@@ -1,0 +1,90 @@
+# 仓库模板：复制为 docker-compose.yml。实际配置请写入已忽略的 .env。
+# 搞钱办 · 单一 Docker Compose 编排
+# 默认读项目根目录 .env；密钥内容不进入此文件或镜像。
+name: getrich
+services:
+  # 应用容器：前端页面和同源 API 由同一个服务提供。
+  app:
+    build:
+      context: "${FACAI_BUILD_CONTEXT:-.}"
+    image: getrich:local
+    # 4180 只绑定本机；Win7 继续使用原来的 PuTTY 隧道。
+    ports:
+      - '127.0.0.1:${FACAI_PUBLIC_PORT:-4180}:4180'
+    environment:
+      # 应用运行方式与邮件开关独立。关闭邮件不会关闭总局。
+      FACAI_RUNTIME: docker
+      FACAI_APP_DATA_DIR: /data/app
+      FACAI_PUBLIC_PORT: '${FACAI_PUBLIC_PORT:-4180}'
+      PORT: '4180'
+      # 总局安装级管理员预留，仅传给后端，不作为登录凭据。
+      FACAI_SUPER_ADMIN_EMAIL: '${FACAI_SUPER_ADMIN_EMAIL:-}'
+      # 邮件是可选模块：none 或 nylas；仅启用时校验邮件服务配置。
+      FACAI_MAIL_PROVIDER: '${FACAI_MAIL_PROVIDER:-none}'
+      NYLAS_CLIENT_ID: '${NYLAS_CLIENT_ID:-}'
+      NYLAS_REGION: '${NYLAS_REGION:-}'
+      NYLAS_API_KEY_FILE: /run/secrets/nylas_api_key
+      # 总局自己的主加密密钥，不与 Nylas Key 共用。
+      FACAI_MASTER_KEY_FILE: /run/secrets/facai_master_key
+    secrets:
+      - nylas_api_key
+      - facai_master_key
+    # 应用私有数据目录；保留邮箱授权等现有文件。
+    volumes:
+      - type: bind
+        source: '${FACAI_APP_DATA_SOURCE:?Private app data directory is required}'
+        target: /data/app
+        bind:
+          create_host_path: false
+    user: '${FACAI_UID:?Host UID is required}:${FACAI_GID:?Host GID is required}'
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "const s=require('node:net').connect(4180,'127.0.0.1');s.on('connect',()=>s.end());s.on('error',()=>process.exit(1));",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+  # PostgreSQL：不发布 5432。应用接库前，数据库继续独立隔离。
+  postgres:
+    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: facai
+      POSTGRES_USER: facai_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/facai_pg_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets:
+      - facai_pg_password
+    networks: [database]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U facai_owner -d facai']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+networks:
+  database:
+    internal: true
+volumes:
+  # 沿用已有数据库卷；Compose 停止、重建或 down -v 都不删除此外部卷。
+  pgdata:
+    external: true
+    name: facai-db_pgdata
+# 这里只引用主机私有文件；不要把密钥原文写进 YAML。
+secrets:
+  nylas_api_key:
+    # 未启用邮件时只挂空文件，不需要真实 Nylas Key。
+    file: '${NYLAS_API_KEY_SOURCE:-./backend/config/no-provider-secret}'
+  facai_master_key:
+    file: '${FACAI_MASTER_KEY_SOURCE:?Path to private application master key file is required}'
+  facai_pg_password:
+    file: "${FACAI_PG_SECRET_FILE:?Set the private PostgreSQL password file}"

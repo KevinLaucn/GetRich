@@ -1,0 +1,207 @@
+import { useState } from 'react';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Field, FieldGroup, FieldLabel, FieldError } from '@/components/ui/field';
+import { WorkspaceInput, WorkspaceTextarea } from '@/components/common/WorkspaceField';
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+  SelectGroup,
+} from '@/components/ui/select';
+import { useCRM } from '@/hooks/useCRM';
+import { readCRM, saveCRM } from '@/services/crm';
+import { createId } from '@/lib/id';
+
+export function CreateCustomer({ type, existing, close, onCreated, storageKey, example }) {
+  const crm = useCRM(storageKey);
+  const [sourceId, setSourceId] = useState(existing?.sourceId ?? crm.sources[0]?.id ?? '');
+  const [companyId, setCompanyId] = useState(existing?.companyId ?? 'none');
+  const [levelId, setLevelId] = useState(existing?.levelId ?? 'none');
+  const [error, setError] = useState('');
+  const title = type === 'company' ? '公司' : '联系人';
+  function submit(event) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const name = String(data.get('name')).trim();
+    if (!name) {
+      setError('请输入名称');
+      return;
+    }
+    const current = readCRM(storageKey);
+    if (!current.sources.some((source) => source.id === sourceId)) {
+      setError('请先在工作区 CRM 中添加来源');
+      return;
+    }
+    if (levelId !== 'none' && !current.levels.some((level) => level.id === levelId)) {
+      setError('所选等级已不存在，请重新选择');
+      return;
+    }
+    const record = {
+      ...existing,
+      id: existing?.id ?? createId(type),
+      type,
+      name,
+      contact: String(data.get('contact')).trim(),
+      note: String(data.get('note')).trim(),
+      sourceId,
+      levelId: levelId === 'none' ? null : levelId,
+      companyId: companyId === 'none' ? null : companyId,
+      status: existing?.status ?? '潜在客户',
+    };
+    const collection = type === 'company' ? 'companies' : 'contacts';
+    try {
+      saveCRM(
+        {
+          ...current,
+          [collection]: existing
+            ? current[collection].map((item) => (item.id === existing.id ? record : item))
+            : [...current[collection], record],
+        },
+        storageKey,
+      );
+      onCreated(type);
+      close();
+    } catch {
+      setError('无法保存，请检查浏览器存储是否可用');
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(value) => {
+        if (!value) close();
+      }}
+    >
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            {existing ? '编辑' : '新建'}
+            {title}
+          </DialogTitle>
+          <DialogDescription>
+            {example ? '保存到示例客户资料。' : '保存到当前浏览器的客户资料。'}
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="customer-name">{title}名称 *</FieldLabel>
+              <WorkspaceInput
+                id="customer-name"
+                name="name"
+                required
+                maxLength={120}
+                autoFocus
+                defaultValue={existing?.name}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="customer-contact">联系方式</FieldLabel>
+              <WorkspaceInput
+                id="customer-contact"
+                name="contact"
+                maxLength={200}
+                placeholder="邮箱、电话或社交账号"
+                defaultValue={existing?.contact}
+              />
+            </Field>
+            {type === 'contact' && (
+              <Field>
+                <FieldLabel htmlFor="customer-company">所属公司</FieldLabel>
+                <Select value={companyId} onValueChange={setCompanyId}>
+                  <SelectTrigger id="customer-company">
+                    <SelectValue>
+                      {companyId === 'none'
+                        ? '未关联公司'
+                        : crm.companies.find((company) => company.id === companyId)?.name}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="none">未关联公司</SelectItem>
+                      {crm.companies.map((company) => (
+                        <SelectItem key={company.id} value={company.id}>
+                          {company.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            )}
+            <Field>
+              <FieldLabel htmlFor="customer-source">来源 *</FieldLabel>
+              <Select value={sourceId} onValueChange={setSourceId}>
+                <SelectTrigger id="customer-source">
+                  <SelectValue>
+                    {crm.sources.find((source) => source.id === sourceId)?.name ?? '请选择来源'}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {crm.sources.map((source) => (
+                      <SelectItem key={source.id} value={source.id}>
+                        {source.name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="customer-level">客户等级</FieldLabel>
+              <Select value={levelId} onValueChange={setLevelId}>
+                <SelectTrigger id="customer-level">
+                  <SelectValue>
+                    {crm.levels.find((level) => level.id === levelId)?.name ?? '未设置'}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="none">未设置</SelectItem>
+                    {crm.levels.map((level) => (
+                      <SelectItem key={level.id} value={level.id}>
+                        {level.name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              {!crm.levels.length && (
+                <p className="text-xs text-muted-foreground">
+                  可在设置 → 工作区 → CRM 添加客户等级。
+                </p>
+              )}
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="customer-note">备注</FieldLabel>
+              <WorkspaceTextarea
+                id="customer-note"
+                name="note"
+                maxLength={2000}
+                defaultValue={existing?.note}
+              />
+            </Field>
+          </FieldGroup>
+          {error && <FieldError>{error}</FieldError>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={close}>
+              取消
+            </Button>
+            <Button type="submit">保存{title}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

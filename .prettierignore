@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.preview/
+.agents/
+package-lock.json
+skills-lock.json
+frontend/src/assets/fonts/

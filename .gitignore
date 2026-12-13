@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.preview/
+.DS_Store
+# 本机环境和编排不进 Git，仅提交示例。
+.env
+.env.local
+.env.*
+!.env.example
+/docker-compose.yml
+/docker-compose.override.yml

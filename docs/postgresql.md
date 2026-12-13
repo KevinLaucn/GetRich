@@ -1,0 +1,42 @@
+# 搞钱办 · PostgreSQL 初始化
+
+本机应用与数据库共用根目录的 `docker-compose.yml`，Compose 项目名为 `getrich`。PostgreSQL 使用原持久卷 `facai-db_pgdata`（外部卷，不随 Compose 删除）和内部 Docker 网络，不发布 5432。不与 Directus 或 Ops 共用库或凭据；4180 的应用也还没有连接数据库。Mac mini 上从项目根目录运行。
+
+```sh
+scripts/facai-db.sh up         # 首次生成本地私有密码、启动、应用缺少的迁移
+scripts/facai-db.sh status
+scripts/facai-db.sh migrate    # 只应用未执行的迁移
+scripts/facai-db.sh psql -c '\dt facai.*'
+scripts/facai-db.sh psql < backend/tests/schema-smoke.sql
+```
+
+编排默认读取已被 Git 忽略的项目根目录 `.env`，可用 `FACAI_COMPOSE_ENV_FILE` 为脚本另指定路径。本机数据库密码文件位于 `~/.facai-db/postgres-password`，不应进入项目、前端、日志或公开链接。可用 `FACAI_PG_SECRET_FILE` 指定另外的受保护绝对路径；修改文件本身不会替数据库轮换已初始化账号密码。
+
+## 迁移与首次配置
+
+| 迁移 | 作用 |
+| --- | --- |
+| `0001_workspace_crm.sql` | 工作区、用户成员、设置、集成引用、CRM、来源、共用标签 |
+| `0002_mail_chat.sql` | 邮件账号／线程／正文／文件夹／附件／同步进度；Chat 渠道、会话、消息 |
+| `0003_commerce_jobs.sql` | 店铺、订单、Etsy 商品快照、广告日报、同步任务及运行记录 |
+| `0004_default_workspace_catalog.sql` | 创建默认工作区及 10 个来源、6 个标签；不创建用户或业务记录 |
+
+迁移按文件名顺序执行；每个文件在独立事务中运行，记录 SHA-256 并用数据库锁串行化。已应用的迁移不可改，变更写新编号。首次预设只填默认工作区一次；后续不覆盖改名或已归档的选项。将来开户页面应在创建工作区的同一事务中复制经确认的预设，不能从别的工作区读数据。
+
+**来源和标签分开。** 来源是客户怎么来的：独立站、Etsy、Amazon、邮件、Instagram、WhatsApp、Facebook、微信、客户转介绍、手动录入。渠道预设不是外部服务已经授权的状态。「公海」是分配状态，不是获客来源。标签是可叠加的业务筛选：重点客户、回头客、印刷定制、等设计稿确认、报价跟进、售后；它们不会自动给客户打标，也不改变邮箱原生标签或跟进状态。
+Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证据，区别于这里的业务获客来源；它的标签选项可带颜色，按用户或团队区分。总局借鉴按工作区归属和独立标签选项，不复制 Macro 的通用属性体系。
+
+## 使用边界
+
+- 当前只启用持久化库和初始化结构；浏览器 CRM 仍用现有存储，Nylas 仍用原连接与授权存储。没有导入真实或模拟客户、订单、邮件。
+- 给 API 接库前先建立服务器端身份及工作区授权，建立最小权限应用角色，不复用迁移所有者。已加同工作区外键；**这不是 API 鉴权或行级安全策略**，不能单凭这些表对外开放。访问邮箱还要独立验证可见权限，网站访客不能读取 Chat 内部便签。
+- 首先用测试邮箱验收同步：重复拉取去重；旧邮件变化对账；单文件夹历史扫描不能覆盖其他文件夹成员关系；邮箱重新授权外部 ID 改变不能盲目合并。原始 HTML 不直接渲染。当前没有启动后台同步、发信或任务消费。
+
+## 备份
+
+```sh
+umask 077
+scripts/facai-db.sh backup > "$HOME/.facai-db/facai-$(date +%F-%H%M%S).dump"
+```
+
+升级前先备份并在隔离数据库验证恢复。应用重启不能当作备份；不要用 `docker compose down -v` 来重启数据库。

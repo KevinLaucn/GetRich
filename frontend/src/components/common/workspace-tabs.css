@@ -1,0 +1,125 @@
+/* Reuse the sidebar's glide layer, geometry and timing; keep it separate from
+   the selected marker so hover never looks like a committed navigation. */
+.workspace-tab-rail {
+  --tab-rail-radius: var(--radius-md);
+  --tab-selection-fill: var(--background);
+}
+
+.workspace-tab-rail [data-glide-row]::before {
+  display: none;
+}
+
+.workspace-tab-rail > .workspace-tab-hover {
+  z-index: -2;
+  border-radius: var(--tab-rail-radius);
+  background: var(--color-fill-hover);
+}
+
+/* Robot Fleet v1.0.0, components/widget/pill-tabs.tsx: the selected pill
+   stays above the hover glide and only slides horizontally and resizes its width.
+   Base UI supplies geometry for real tabs; the shared rail measures other controls. */
+.workspace-tab-indicator {
+  position: absolute;
+  z-index: -1;
+  inset: var(--active-tab-top, 0) auto auto 0;
+  width: var(--active-tab-width);
+  height: var(--active-tab-height);
+  translate: var(--active-tab-left, 0) 0;
+  border-radius: var(--tab-rail-radius);
+  background: var(--tab-selection-fill);
+  pointer-events: none;
+  transition:
+    translate var(--motion-glide-duration) var(--motion-glide-ease),
+    width var(--motion-glide-duration) var(--motion-glide-ease);
+}
+
+/* One pill rail for both true tabs and single-select list filters. */
+.workspace-tab-rail[data-tab-appearance='pill'] {
+  padding: calc(var(--spacing) * 0.75);
+  gap: var(--spacing);
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+}
+
+@media (min-width: 40rem) {
+  .workspace-tab-rail[data-tab-appearance='pill'] {
+    gap: calc(var(--spacing) * 2);
+  }
+}
+
+.workspace-tab-rail[data-tab-appearance='pill'] [data-glide-row] {
+  border-radius: var(--tab-rail-radius);
+}
+
+.workspace-tab-rail[data-tab-appearance='pill'][data-tab-density='compact'] [data-glide-row] {
+  font-size: var(--font-size-aux);
+}
+
+.workspace-tab-rail[data-tab-appearance='pill'][data-tab-density='comfortable'] {
+  height: auto;
+}
+
+.workspace-tab-rail[data-tab-appearance='pill'][data-tab-density='comfortable'] [data-glide-row] {
+  height: auto;
+  padding-block: var(--spacing);
+  padding-inline: calc(var(--spacing) * 2);
+}
+
+@media (min-width: 40rem) {
+  .workspace-tab-rail[data-tab-appearance='pill'][data-tab-density='comfortable'] [data-glide-row] {
+    padding-inline: calc(var(--spacing) * 3);
+  }
+}
+
+.workspace-tab-rail[data-tab-appearance='pill'] [data-slot='toggle-group-item'] {
+  height: calc(100% - 1px);
+  color: var(--muted-foreground);
+}
+
+.workspace-tab-rail[data-tab-appearance='pill'] [data-slot='toggle-group-item']:hover,
+.workspace-tab-rail[data-tab-appearance='pill'] [aria-pressed='true'] {
+  color: var(--foreground);
+}
+
+.workspace-tab-rail[data-tab-appearance='pill']:has(> .workspace-tab-indicator:not([hidden]))
+  [data-slot='tabs-trigger'][data-active],
+.workspace-tab-rail[data-tab-appearance='pill'] [data-slot='toggle-group-item']:hover,
+.workspace-tab-rail[data-tab-appearance='pill'][data-has-selection='true'] [aria-pressed='true'] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.dark .workspace-tab-rail[data-tab-appearance='pill'] {
+  --tab-selection-fill: var(--color-fill-soft);
+}
+
+.workspace-tab-rail[data-tab-appearance='assistant'] {
+  --tab-rail-radius: var(--radius-pill);
+}
+
+.workspace-tab-rail[data-tab-appearance='assistant'] {
+  --tab-selection-fill: var(--assistant-selected);
+}
+
+.workspace-tab-rail[data-tab-appearance='segmented'] {
+  --tab-selection-fill: var(--color-fill-soft);
+}
+
+.workspace-tab-rail[data-tab-appearance='segmented'] [data-slot='toggle-group-item']:hover,
+.workspace-tab-rail[data-tab-appearance='segmented'][data-has-selection='true']
+  [aria-pressed='true'] {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-tab-indicator,
+  .workspace-tab-rail > .list-glide {
+    transition: none;
+  }
+}
+
+/* Decorative layers follow the toggles, so use last-of-type for the end cap. */
+.workspace-tab-rail[data-spacing='0'] > button:last-of-type {
+  border-start-end-radius: var(--tab-rail-radius);
+  border-end-end-radius: var(--tab-rail-radius);
+}

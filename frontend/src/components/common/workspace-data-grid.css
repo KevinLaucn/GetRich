@@ -1,0 +1,60 @@
+/* Official Data Grid slots share the tab rail palette and ListGlide motion. */
+.workspace-data-grid > .workspace-tab-hover {
+  z-index: 1;
+}
+.workspace-data-grid-head th:first-child {
+  border-start-start-radius: var(--radius-lg);
+  border-end-start-radius: var(--radius-lg);
+}
+.workspace-data-grid-head th:last-child {
+  border-start-end-radius: var(--radius-lg);
+  border-end-end-radius: var(--radius-lg);
+}
+.workspace-data-grid-head button {
+  position: relative;
+  z-index: 2;
+  background: transparent;
+}
+.workspace-data-grid-name:hover {
+  text-decoration: none;
+}
+.workspace-data-grid-head button svg {
+  width: calc(var(--spacing) * 2.5);
+  height: calc(var(--spacing) * 2.5);
+  color: var(--color-text-muted);
+}
+/* Mail list separators fade beside the hovered row, leaving the moving
+   ListGlide surface unbroken. Keep the same divider color and timing. */
+.workspace-data-grid tbody td {
+  position: relative;
+}
+.workspace-data-grid tbody tr:not(:last-child) > td::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  pointer-events: none;
+  background: var(--color-divider);
+  opacity: 1;
+  transition: opacity var(--motion-divider-fade-duration) ease var(--motion-divider-fade-delay);
+}
+.workspace-data-grid tbody tr > td:first-child::after {
+  left: calc(var(--spacing) * 3);
+}
+.workspace-data-grid tbody tr > td:last-child::after {
+  right: calc(var(--spacing) * 3);
+}
+.workspace-data-grid tbody tr:hover > td::after,
+.workspace-data-grid tbody tr:focus-within > td::after,
+.workspace-data-grid tbody tr:has(+ tr:hover) > td::after,
+.workspace-data-grid tbody tr:has(+ tr:focus-within) > td::after,
+.workspace-data-grid tbody tr[data-state='selected'] > td::after,
+.workspace-data-grid tbody tr:has(+ tr[data-state='selected']) > td::after {
+  opacity: 0;
+  transition-delay: 0ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-data-grid tbody td::after {
+    transition: none;
+  }
+}

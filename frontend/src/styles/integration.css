@@ -1,0 +1,50 @@
+/* ReUI owns the frame; the existing business views fill its content slots. */
+@layer components {
+  /* Supplement the official wash behind the desktop contact/assistant column only. */
+  @media (min-width: 1200px) {
+    .workspace-shell:has(aside#workspace-assistant)::before {
+      content: '';
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      width: 23rem;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse at 97% 15%, var(--wash-right-cool), transparent 85%),
+        radial-gradient(ellipse at 100% 87%, var(--wash-right-warm), transparent 80%);
+      mask-image: linear-gradient(to right, transparent, currentColor 46%);
+    }
+  }
+  @media (min-width: 1280px) {
+    .workspace-shell:has(aside#workspace-assistant)::before {
+      width: 27rem;
+    }
+  }
+
+  .business-content {
+    min-width: 0;
+  }
+  .business-content,
+  .business-dialog {
+    font: var(--font-size-body)/var(--line-height-body) var(--font-family);
+    color: var(--color-text);
+  }
+  .business-content small,
+  .business-dialog small {
+    font-size: var(--font-size-aux);
+    color: var(--color-text-muted);
+  }
+  /* Match the template's medium emphasis, including native b/strong defaults. */
+  .business-content :is(b, strong, h1, h2, h3),
+  .business-dialog :is(b, strong, h1, h2, h3) {
+    font-weight: var(--font-weight-medium);
+  }
+  .business-content.split-workspace-surface {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    padding: 0;
+    overflow: hidden;
+  }
+}

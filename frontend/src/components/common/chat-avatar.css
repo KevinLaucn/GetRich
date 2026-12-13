@@ -1,0 +1,43 @@
+.cx-avatar-gradient {
+  background:
+    radial-gradient(ellipse at var(--avatar-light), var(--color-chat-avatar-glow), transparent 66%),
+    radial-gradient(ellipse at right bottom, var(--avatar-second), transparent 68%),
+    var(--avatar-first);
+}
+.cx-avatar-gradient[data-avatar-light='top'] { --avatar-light: 66% 5%; }
+.cx-avatar-gradient[data-avatar-light='right'] { --avatar-light: 96% 38%; }
+.cx-avatar-gradient[data-avatar-light='bottom'] { --avatar-light: 36% 96%; }
+.cx-avatar-gradient[data-avatar-light='left'] { --avatar-light: 5% 37%; }
+.cx-avatar .cx-channel-badge {
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  background: var(--color-surface);
+  color: var(--color-chat-accent);
+}
+.cx-avatar .cx-channel-icon {
+  inline-size: 0.625rem;
+  block-size: 0.625rem;
+}
+.cx-avatar-gradient[data-avatar-first='rose'] { --avatar-first: var(--color-chat-avatar-rose); }
+.cx-avatar-gradient[data-avatar-second='rose'] { --avatar-second: var(--color-chat-avatar-rose); }
+.cx-avatar-gradient[data-avatar-first='amber'] { --avatar-first: var(--color-chat-avatar-amber); }
+.cx-avatar-gradient[data-avatar-second='amber'] { --avatar-second: var(--color-chat-avatar-amber); }
+.cx-avatar-gradient[data-avatar-first='teal'] { --avatar-first: var(--color-chat-avatar-teal); }
+.cx-avatar-gradient[data-avatar-second='teal'] { --avatar-second: var(--color-chat-avatar-teal); }
+.cx-avatar-gradient[data-avatar-first='blue'] { --avatar-first: var(--color-chat-avatar-blue); }
+.cx-avatar-gradient[data-avatar-second='blue'] { --avatar-second: var(--color-chat-avatar-blue); }
+.cx-avatar-gradient[data-avatar-first='violet'] { --avatar-first: var(--color-chat-avatar-violet); }
+.cx-avatar-gradient[data-avatar-second='violet'] { --avatar-second: var(--color-chat-avatar-violet); }
+.cx-avatar-gradient[data-avatar-first='mint'] { --avatar-first: var(--color-chat-avatar-mint); }
+.cx-avatar-gradient[data-avatar-second='mint'] { --avatar-second: var(--color-chat-avatar-mint); }
+.cx-avatar-gradient[data-avatar-first='mauve'] { --avatar-first: var(--color-chat-avatar-mauve); }
+.cx-avatar-gradient[data-avatar-second='mauve'] { --avatar-second: var(--color-chat-avatar-mauve); }
+
+.cx-wechat-icon {
+  display: inline-block;
+  inline-size: 1em;
+  block-size: 1em;
+  background: currentColor;
+  mask: url('../../assets/brands/wechat.svg') center / contain no-repeat;
+}
+

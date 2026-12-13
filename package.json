@@ -1,0 +1,22 @@
+{
+  "name": "getrich",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "npm@11.12.1",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace @getrich/frontend",
+    "build": "npm run build --workspace @getrich/frontend",
+    "preview": "npm run preview --workspace @getrich/frontend",
+    "check": "node scripts/check-architecture.mjs && node scripts/check-tokens.mjs",
+    "test": "node --test scripts/tests/*.test.mjs",
+    "serve": "node preview.mjs",
+    "format": "prettier --write frontend/src frontend/*.json frontend/*.js frontend/index.html scripts docs backend contracts README.md AGENTS.md package.json",
+    "format:check": "prettier --check frontend/src frontend/*.json frontend/*.js frontend/index.html scripts docs backend contracts README.md AGENTS.md package.json"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.2"
+  }
+}

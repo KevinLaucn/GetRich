@@ -1,0 +1,59 @@
+import { decodeEditorHtml } from '@/components/editor/rich-text-content';
+import { isImageData } from '@/components/editor/RichTextPaste';
+import { cleanRichHtml } from '@/components/editor/safe-rich-html';
+export { localRichBody } from '@/components/editor/rich-text-content';
+
+export function buildCidContent({ editorState, body, signature, quotedText }, namespace) {
+  const inline = new Map();
+  const root = editorState
+    ? decodeEditorHtml(editorState, (src) => {
+        if (!isImageData(src)) return null;
+        if (!inline.has(src)) {
+          const [descriptor, data] = src.split(',', 2);
+          const contentType = descriptor.slice(5, descriptor.indexOf(';')).toLowerCase();
+          const index = inline.size + 1;
+          const cid = `${namespace}.${index}@facai.invalid`;
+          const extension = contentType.split('/')[1];
+          inline.set(src, { cid, data, contentType, filename: `inline-${index}.${extension}` });
+        }
+        return `cid:${inline.get(src).cid}`;
+      })
+    : document.implementation.createHTMLDocument('').body;
+  if (!editorState) {
+    const paragraph = root.ownerDocument.createElement('p');
+    String(body || '')
+      .split(/\r?\n/)
+      .forEach((line, index) => {
+        if (index) paragraph.append(root.ownerDocument.createElement('br'));
+        paragraph.append(line);
+      });
+    root.append(paragraph);
+  }
+  const sig = signature ? cleanRichHtml(signature).clean.body : null;
+  if (sig?.childNodes.length) {
+    const footer = root.ownerDocument.createElement('div');
+    footer.append(
+      ...Array.from(sig.childNodes, (node) => root.ownerDocument.importNode(node, true)),
+    );
+    root.append(footer);
+  }
+  if (quotedText) {
+    const quote = root.ownerDocument.createElement('blockquote');
+    quotedText.split(/\r?\n/).forEach((line, index) => {
+      if (index) quote.append(root.ownerDocument.createElement('br'));
+      quote.append(line);
+    });
+    root.append(quote);
+  }
+  function extractText(node) {
+    if (node.nodeType === 3) return node.textContent;
+    if (node.tagName === 'BR') return '\n';
+    const text = Array.from(node.childNodes, extractText).join('');
+    return ['DIV', 'P', 'LI'].includes(node.tagName) ? `\n${text}\n` : text;
+  }
+  return {
+    html: root.innerHTML,
+    text: [body, sig && extractText(sig).trim(), quotedText].filter(Boolean).join('\n\n'),
+    inline: [...inline.values()],
+  };
+}

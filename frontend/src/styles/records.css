@@ -1,0 +1,146 @@
+@layer components {
+  /* The divider lives in the gap so the tinted row reads as one unbroken shape. */
+  .glide-list {
+    position: relative;
+    isolation: isolate;
+    --record-inset: 0px;
+  }
+  .glide-records {
+    display: grid;
+    row-gap: calc(var(--spacing) * 2);
+    --record-inset: 11px;
+  }
+  .glide-list [data-glide-row] {
+    position: relative;
+    border-radius: var(--radius-row);
+  }
+  .glide-records .record {
+    position: relative;
+    border-top: 0;
+    border-radius: var(--radius-row);
+    padding-inline: calc(var(--spacing) * 3);
+  }
+  .records.records-flush {
+    padding-inline: 0;
+    --record-inset: 0px;
+  }
+  .record.record-contact {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+  .glide-list [data-glide-row] + [data-glide-row]::before {
+    content: '';
+    position: absolute;
+    inset: -4px 12px auto;
+    height: 1px;
+    pointer-events: none;
+    background: var(--color-divider);
+    opacity: 1;
+    transition: opacity var(--motion-divider-fade-duration) ease var(--motion-divider-fade-delay);
+  }
+  .glide-list [data-glide-row][data-hovered='true']::before,
+  .glide-list [data-glide-row][data-hovered='true'] + [data-glide-row]::before,
+  .glide-records .record.highlight::before,
+  .glide-records .record.highlight + .record::before,
+  .glide-list [data-glide-row][aria-current='true']::before,
+  .glide-list [data-glide-row][aria-current='true'] + [data-glide-row]::before,
+  .glide-list [data-glide-row][data-selected='true']::before,
+  .glide-list [data-glide-row][data-selected='true'] + [data-glide-row]::before,
+  .glide-list [data-glide-row]:focus-visible::before,
+  .glide-list [data-glide-row]:focus-visible + [data-glide-row]::before {
+    opacity: 0;
+    transition-delay: 0ms;
+  }
+  .glide-records .record:hover:enabled {
+    background: transparent;
+    filter: none;
+  }
+  .search-results.glide-list {
+    display: grid;
+    gap: calc(var(--spacing) * 2);
+  }
+  .search-results.glide-list > button {
+    border-bottom: 0;
+    padding-inline: calc(var(--spacing) * 3);
+  }
+  .search-results.glide-list > button:hover {
+    background: transparent;
+  }
+  .glide-records .record.highlight,
+  .glide-records .record.highlight:hover {
+    background: var(--color-fill-hover);
+  }
+  .list-glide {
+    position: absolute;
+    z-index: -1;
+    inset: 0 var(--record-inset) auto;
+    opacity: 0;
+    pointer-events: none;
+    border-radius: var(--radius-row);
+    background: var(--color-fill-hover);
+    transition: opacity var(--motion-glide-fade-duration) var(--motion-glide-ease);
+  }
+  .list-glide[data-visible='true'] {
+    opacity: 1;
+  }
+  .list-glide[data-gliding='true'] {
+    transition:
+      transform var(--motion-glide-duration) var(--motion-glide-ease),
+      height var(--motion-glide-duration) var(--motion-glide-ease),
+      width var(--motion-glide-duration) var(--motion-glide-ease),
+      opacity var(--motion-glide-fade-duration) var(--motion-glide-ease);
+  }
+  .glide-navigation [data-glide-row]::before {
+    display: none;
+  }
+  .glide-navigation [data-glide-row]:hover {
+    background: transparent;
+  }
+  .glide-navigation [data-glide-row][aria-current='page'],
+  .glide-navigation [data-glide-row][aria-pressed='true'] {
+    background: var(--color-fill-soft);
+  }
+  .glide-navigation [data-glide-row]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+  .glide-menu > .list-glide {
+    border-radius: var(--radius-md);
+  }
+  @media (max-width: 650px) {
+    .glide-records {
+      --record-inset: 6px;
+    }
+    .glide-records .record {
+      padding-inline: calc(var(--spacing) * 2);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .list-glide[data-gliding='true'] {
+      transition: opacity var(--motion-glide-fade-duration) var(--motion-glide-ease);
+    }
+    .glide-list [data-glide-row] + [data-glide-row]::before {
+      transition: none;
+    }
+  }
+}
+
+/* Base UI owns activation and focus. The menu shares the list's visual hover layer. */
+.glide-menu [data-glide-row] {
+  color: var(--color-text);
+  border-radius: var(--radius-md);
+  background: transparent;
+}
+.glide-menu [data-glide-row] svg,
+.glide-menu [data-slot='dropdown-menu-shortcut'] {
+  color: var(--color-text-muted);
+}
+.glide-menu [data-glide-row][data-variant='destructive'],
+.glide-menu [data-glide-row][data-variant='destructive'] svg {
+  color: var(--destructive);
+}
+.glide-menu:not(:has(> .list-glide[data-visible='true'])) [data-glide-row]:focus-visible {
+  background: var(--color-fill-hover);
+}
+.glide-menu [data-glide-row][aria-expanded='true']:not(:hover) {
+  background: var(--color-fill-hover);
+}

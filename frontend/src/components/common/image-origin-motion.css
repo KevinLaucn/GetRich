@@ -1,0 +1,66 @@
+[data-slot][data-image-origin] {
+  --image-origin-transform: none;
+  --image-origin-close-start: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot][data-image-origin='measure'] {
+    animation-name: none;
+    opacity: 0;
+  }
+
+  [data-slot][data-image-origin='ready'][data-open] {
+    transform-origin: center;
+    animation: image-origin-expand var(--motion-image-duration) var(--motion-image-ease) both;
+  }
+
+  [data-slot][data-image-origin='closing'][data-closed] {
+    transform-origin: center;
+    animation: image-origin-return var(--motion-image-duration) var(--motion-image-ease) both;
+    pointer-events: none;
+  }
+
+  [data-image-origin='ready'][data-open] [data-image-origin-chrome] {
+    animation: image-origin-chrome var(--motion-image-duration) var(--motion-image-ease) both;
+  }
+
+  [data-image-origin='closing'][data-closed] [data-image-origin-chrome] {
+    opacity: 0;
+  }
+}
+
+@keyframes image-origin-expand {
+  from { transform: var(--image-origin-transform); }
+  to { transform: none; }
+}
+@keyframes image-origin-return {
+  from { transform: var(--image-origin-close-start, none); opacity: 1; }
+  80% { opacity: 1; }
+  to { transform: var(--image-origin-transform); opacity: 0; }
+}
+@keyframes image-origin-chrome {
+  0%, 50% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+/* Keep the existing Dialog backdrop mounted and faded, instead of letting its
+   shorter stock exit reset to full opacity while the popup is still shrinking. */
+.image-lightbox-backdrop {
+  --image-lightbox-close-opacity: 1;
+}
+.image-lightbox-backdrop[data-slot][data-closed] {
+  animation-name: image-lightbox-backdrop-out;
+  animation-fill-mode: both;
+  opacity: 0;
+}
+.image-lightbox-backdrop[data-slot][data-closed]:has(~ [data-image-origin='closing'][data-closed]) {
+  animation-duration: var(--motion-image-duration);
+  animation-timing-function: var(--motion-image-ease);
+}
+@keyframes image-lightbox-backdrop-out {
+  from { opacity: var(--image-lightbox-close-opacity); }
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-lightbox-backdrop[data-slot] { animation: none; }
+}

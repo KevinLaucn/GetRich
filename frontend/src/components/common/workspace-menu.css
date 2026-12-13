@@ -1,0 +1,14 @@
+.workspace-menu-item {
+  min-height: 30px;
+  padding-inline: calc(var(--spacing) * 2);
+}
+.workspace-menu-item[data-menu-check-space] {
+  padding-inline-end: calc(var(--spacing) * 8);
+}
+.workspace-menu-keys {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-tip);
+  padding-inline: var(--spacing);
+  letter-spacing: normal;
+  white-space: nowrap;
+}
