@@ -1,0 +1,108 @@
+name: Sync image to Mobile Cloud CIS
+
+on:
+  workflow_run:
+    workflows: [Build and publish image]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+concurrency:
+  group: cis-image-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CIS_REGISTRY: cis-hub-jinan-1.cmecloud.cn
+      CIS_IMAGE: cis-hub-jinan-1.cmecloud.cn/git/getrich
+    steps:
+      - name: Set temporary authentication path
+        run: echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/cis-registry-auth.json" >> "$GITHUB_ENV"
+      # No checkout or execution of code from the triggering run.
+      - name: Verify upstream published an image
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name == "publish" and .conclusion == "success") | .id')
+          if [[ -z "$published" ]]; then
+            echo 'Upstream did not publish an image; skipping CIS sync.'
+            echo 'published=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$HEAD_BRANCH" == main ]]; then
+            tag=main
+          else
+            tag="${HEAD_BRANCH#v}"
+            [[ "$HEAD_BRANCH" == v* && "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          fi
+          {
+            echo 'published=true'
+            echo "tag=$tag"
+            echo "sha_tag=sha-$HEAD_SHA"
+            echo "source=ghcr.io/${GITHUB_REPOSITORY,,}:sha-$HEAD_SHA"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check CIS credentials
+        if: steps.upstream.outputs.published == 'true'
+        env:
+          CIS_PASSWORD: ${{ secrets.CIS_PASSWORD }}
+        run: |
+          if [[ -z "$CIS_PASSWORD" ]]; then
+            echo '::error::Set repository Actions secret CIS_PASSWORD to the Mobile Cloud CIS registry password.'
+            exit 1
+          fi
+      - name: Install registry copy tool
+        if: steps.upstream.outputs.published == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends skopeo
+      - name: Authenticate registries
+        if: steps.upstream.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CIS_USERNAME: ${{ vars.CIS_USERNAME || 'YDY_1866470_fy8165' }}
+          CIS_PASSWORD: ${{ secrets.CIS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$REGISTRY_AUTH_FILE" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          printf '%s' "$CIS_PASSWORD" | skopeo login --authfile "$REGISTRY_AUTH_FILE" --username "$CIS_USERNAME" --password-stdin "$CIS_REGISTRY"
+      - name: Copy all platforms and verify manifest digest
+        if: steps.upstream.outputs.published == 'true'
+        env:
+          SOURCE: ${{ steps.upstream.outputs.source }}
+          SHA_TAG: ${{ steps.upstream.outputs.sha_tag }}
+          VERSION_TAG: ${{ steps.upstream.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="sha256:$(skopeo inspect --raw "docker://$SOURCE" | sha256sum | cut -d ' ' -f 1)"
+          source="${SOURCE%:*}@$digest"
+          for tag in "$SHA_TAG" "$VERSION_TAG"; do
+            skopeo copy --all --preserve-digests --retry-times 3 \
+              "docker://$source" "docker://$CIS_IMAGE:$tag"
+            actual="sha256:$(skopeo inspect --raw "docker://$CIS_IMAGE:$tag" | sha256sum | cut -d ' ' -f 1)"
+            [[ "$actual" == "$digest" ]] || { echo 'Manifest digest mismatch'; exit 1; }
+          done
+          printf 'CIS images:\n```text\n%s:%s\n%s:%s\n```\nDigest: `%s`\n' \
+            "$CIS_IMAGE" "$SHA_TAG" "$CIS_IMAGE" "$VERSION_TAG" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove registry credentials
+        if: always()
+        run: rm -f "$REGISTRY_AUTH_FILE"
