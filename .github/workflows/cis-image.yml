@@ -84,25 +84,38 @@ jobs:
           umask 077
           printf '%s' "$GH_TOKEN" | skopeo login --authfile "$REGISTRY_AUTH_FILE" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           printf '%s' "$CIS_PASSWORD" | skopeo login --authfile "$REGISTRY_AUTH_FILE" --username "$CIS_USERNAME" --password-stdin "$CIS_REGISTRY"
-      - name: Copy all platforms and verify manifest digest
+      - name: Download all platforms to runner
+        id: download
         if: steps.upstream.outputs.published == 'true'
         env:
           SOURCE: ${{ steps.upstream.outputs.source }}
-          SHA_TAG: ${{ steps.upstream.outputs.sha_tag }}
-          VERSION_TAG: ${{ steps.upstream.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
           digest="sha256:$(skopeo inspect --raw "docker://$SOURCE" | sha256sum | cut -d ' ' -f 1)"
           source="${SOURCE%:*}@$digest"
+          skopeo copy --all --preserve-digests --retry-times 3 \
+            "docker://$source" "oci:$RUNNER_TEMP/cis-image:mirror"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Upload all platforms and verify manifest digest
+        if: steps.upstream.outputs.published == 'true'
+        env:
+          DIGEST: ${{ steps.download.outputs.digest }}
+          SHA_TAG: ${{ steps.upstream.outputs.sha_tag }}
+          VERSION_TAG: ${{ steps.upstream.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
           for tag in "$SHA_TAG" "$VERSION_TAG"; do
             skopeo copy --all --preserve-digests --retry-times 3 \
-              "docker://$source" "docker://$CIS_IMAGE:$tag"
+              "oci:$RUNNER_TEMP/cis-image:mirror" "docker://$CIS_IMAGE:$tag"
             actual="sha256:$(skopeo inspect --raw "docker://$CIS_IMAGE:$tag" | sha256sum | cut -d ' ' -f 1)"
-            [[ "$actual" == "$digest" ]] || { echo 'Manifest digest mismatch'; exit 1; }
+            [[ "$actual" == "$DIGEST" ]] || { echo 'Manifest digest mismatch'; exit 1; }
           done
           printf 'CIS images:\n```text\n%s:%s\n%s:%s\n```\nDigest: `%s`\n' \
-            "$CIS_IMAGE" "$SHA_TAG" "$CIS_IMAGE" "$VERSION_TAG" "$digest" >> "$GITHUB_STEP_SUMMARY"
+            "$CIS_IMAGE" "$SHA_TAG" "$CIS_IMAGE" "$VERSION_TAG" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
       - name: Remove registry credentials
         if: always()
-        run: rm -f "$REGISTRY_AUTH_FILE"
+        run: |
+          rm -f "$REGISTRY_AUTH_FILE"
+          rm -rf "$RUNNER_TEMP/cis-image"

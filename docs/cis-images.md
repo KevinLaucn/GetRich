@@ -11,7 +11,7 @@
 | Secret           | `CIS_PASSWORD` | 移动云 CIS 仓库登录密码                     |
 | Variable（可选） | `CIS_USERNAME` | 默认使用 `YDY_1866470_fy8165`，换账号时覆盖 |
 
-密码仅用于运行时登录，临时认证文件在任务结束时删除。读取私有 GHCR 使用内置 `GITHUB_TOKEN`，需要本仓库对该包有读取权限。
+密码仅用于运行时登录，临时认证文件在任务结束时删除。读取私有 GHCR 使用内置 `GITHUB_TOKEN`，需要本仓库对该包有读取权限。镜像先完整下载为 runner 临时目录中的 OCI 布局，再上传 CIS，避免慢速上传长期占用 GHCR 下载连接；临时镜像在结束时删除。
 
 GitHub 托管 runner 通过公网访问 CIS，必须在移动云开通仓库公网访问。不在 GitHub runner 配置 `10.163.118.59` 或 IPv6 内网 hosts；这类地址只适合同地域移动云主机。
 
