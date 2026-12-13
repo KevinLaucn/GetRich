@@ -1,4 +1,4 @@
-FROM node:22-bookworm@sha256:8a34c4ab3ea2c5cd194f07e317b2a8f09461d3c8b05c4e34c8ccd56d56024c4d
+FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624 AS production
 WORKDIR /app
 COPY dist ./dist
 COPY scripts/preview.mjs scripts/docker-network.mjs ./scripts/

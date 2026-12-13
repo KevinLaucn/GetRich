@@ -18,6 +18,18 @@ npm run serve
 
 `npm run build` 仍输出根目录 `dist/`，已安装的 LaunchAgent 无需改路径。根目录 `preview.mjs` 是兼容入口，实际静态服务在 `scripts/preview.mjs`；继续保留原来的本机/已授权局域网访问限制。
 
+## GitHub 自动构建镜像
+
+工作流在 `.github/workflows/docker-image.yml`。PR、推送 `main`、推送 `v*` 标签和手动运行都会执行安装、`npm run check`、`npm test`、前端构建与生产镜像首页/静态资源检查。Node 统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1；Docker 基础镜像固定多架构 digest。
+
+校验通过后，推送 `main` 发布 `ghcr.io/kevinlaucn/getrich:main`；推送 `v1.2.3` 发布 `:1.2.3`，预发布标签如 `v1.2.3-rc.1` 也支持。每次发布另带 `sha-<完整提交号>` 标签，运行摘要记录镜像 digest。PR 不发布；手动运行仅 main 发布。镜像支持 `linux/amd64` 和 `linux/arm64`，启动检查在 amd64 执行。
+
+发布通过内置 `GITHUB_TOKEN` 的 `packages: write` 权限，无需配置发布 PAT；仓库必须启用 GitHub Actions，已有同名 GHCR 包须允许本仓库 Actions 写入。包的可见性单独在 GitHub Packages 设置；私有包的服务器拉取需要具有 `read:packages` 权限的凭据。
+
+生产镜像使用已校验的 `dist/` 制品和 Dockerfile 的 `production` 目标，显式使用本地构建上下文。构建不传入数据库、Nylas 或应用主密钥，运行检查只生成一次性测试密钥。工作流只发布镜像，不自动更新服务器或执行数据库迁移。
+
+部署时将 Compose 的 app 镜像改为 `ghcr.io/kevinlaucn/getrich:sha-<完整提交号>`（或固定 digest），移除 app 的 `build` 配置，然后执行 `docker compose pull app` 与 `docker compose up -d --no-build app`；继续使用部署主机现有的环境文件、secrets 和数据库卷。回滚时换回旧提交标签或 digest，并执行相同命令。
+
 路径使用浏览器 History API（例如 `/mail`、`/settings/account`）。预览服务只为应用路径返回入口 HTML，不为不存在的资源或 API 返回页面。旧 Hash 链接不再解析。
 
 ## 安装 ReUI 组件

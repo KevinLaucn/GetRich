@@ -1,0 +1,150 @@
+name: Build and publish image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm install --global npm@11.12.1
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v4
+      - name: Build production image for smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: production
+          platforms: linux/amd64
+          load: true
+          tags: getrich:ci
+          cache-from: type=gha,scope=image-amd64
+          cache-to: type=gha,mode=max,scope=image-amd64
+      - name: Check homepage and built assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'docker logs getrich-ci; docker rm -f getrich-ci' EXIT
+          key=$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))")
+          docker run -d --name getrich-ci \
+            -p 127.0.0.1:4180:4180 \
+            -e FACAI_RUNTIME=docker -e FACAI_MAIL_PROVIDER=none \
+            -e FACAI_MASTER_KEY="$key" -e PORT=4180 \
+            -e FACAI_PUBLIC_PORT=4180 getrich:ci
+          curl --fail --silent --show-error --retry 15 --retry-all-errors \
+            --retry-delay 2 --retry-max-time 45 http://localhost:4180/ -o /tmp/getrich-index.html
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const html = readFileSync('/tmp/getrich-index.html', 'utf8');
+          if (!html.includes('<html')) throw new Error('Homepage is not HTML');
+          const paths = [...html.matchAll(/(?:src|href)="(\/assets\/[^"\s]+\.(?:js|css))"/g)].map(match => match[1]);
+          if (!paths.some(path => path.endsWith('.js'))) throw new Error('Missing built JavaScript');
+          for (const path of paths) {
+            const response = await fetch(`http://localhost:4180${path}`);
+            if (!response.ok || !/javascript|text\/css/.test(response.headers.get('content-type') ?? '')) {
+              throw new Error(`Invalid built asset: ${path}`);
+            }
+          }
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: validate
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist/
+      - name: Prepare image tags
+        id: image
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${REPOSITORY,,}"
+          if [[ "$REF" == refs/tags/* ]]; then
+            version="${REF_NAME#v}"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Expected vX.Y.Z or vX.Y.Z-prerelease'; exit 1; }
+            tag="$version"
+          else
+            tag=main
+          fi
+          {
+            echo 'tags<<EOF'
+            echo "$image:$tag"
+            echo "$image:sha-$GITHUB_SHA"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish multi-platform production image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: production
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: |
+            type=gha,scope=image-multi
+            type=gha,scope=image-amd64
+          cache-to: type=gha,mode=max,scope=image-multi
+      - name: Record published digest
+        env:
+          TAGS: ${{ steps.image.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          printf 'Published images:\n```text\n%s\n```\nDigest: `%s`\n' "$TAGS" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
