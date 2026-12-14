@@ -52,6 +52,34 @@ SQL
     } | sql -q -v "version=$version" -v "checksum=$checksum"
   done
 }
+service_secret_file() {
+  "${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"][sys.argv[1]]["file"])' "$1"
+}
+service_role() {
+  local role="$1" secret_name="$2" secret key
+  secret=$(service_secret_file "$secret_name")
+  if [[ "$secret" != /* || "$secret" == "$root/"* || "$secret" == "$(postgres_secret_file)" ]]; then
+    echo 'Set the service database password to a separate private file outside the project.' >&2
+    exit 1
+  fi
+  umask 077
+  mkdir -p "$(dirname "$secret")"
+  [[ ! -L "$secret" ]] || exit 1
+  if [[ ! -e "$secret" ]]; then
+    (set -o noclobber; openssl rand -hex 32 > "$secret")
+  fi
+  chmod 600 "$secret"
+  key=$(cat "$secret")
+  if [[ ! "$key" =~ ^[a-f0-9]{64}$ ]]; then
+    echo 'Invalid mailbox database secret.' >&2
+    exit 1
+  fi
+  {
+    printf '%s\n' "SET log_statement = 'none';" "SET log_min_error_statement = 'panic';" "SET password_encryption = 'scram-sha-256';"
+    printf "ALTER ROLE %s PASSWORD '%s';\n" "$role" "$key"
+  } | sql -q
+  echo "$role database role ready."
+}
 case "${1:-}" in
   up)
     FACAI_PG_SECRET_FILE=$(postgres_secret_file)
@@ -69,8 +97,24 @@ case "${1:-}" in
     migrate
     ;;
   migrate) migrate ;;
+  mail-role) service_role getrich_mail_app mail_db_password ;;
+  pixel-role) service_role getrich_mail_pixel pixel_db_password ;;
+  webhook-roles)
+    webhook_secret=$(service_secret_file webhook_db_password)
+    sync_secret=$(service_secret_file sync_db_password)
+    mailbox_secret=$(service_secret_file mail_db_password)
+    if [[ "$webhook_secret" == "$sync_secret" || "$webhook_secret" == "$mailbox_secret" || "$sync_secret" == "$mailbox_secret" ]]; then
+      echo 'Use distinct private files for ingress, sync worker and mailbox database roles.' >&2
+      exit 1
+    fi
+    service_role getrich_mail_webhook webhook_db_password
+    service_role getrich_mail_sync sync_db_password
+    ;;
+  import-mail-bindings)
+    "${compose[@]}" run --rm --no-deps -T app node backend/src/integrations/nylas/import-legacy-bindings.mjs </dev/null
+    ;;
   status) "${compose[@]}" ps postgres ;;
   psql) shift; sql "$@" ;;
   backup) "${compose[@]}" exec -T postgres pg_dump -Fc --no-owner -U facai_owner -d facai ;;
-  *) echo 'Usage: scripts/facai-db.sh {up|migrate|status|psql|backup}' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/facai-db.sh {up|migrate|mail-role|pixel-role|webhook-roles|import-mail-bindings|status|psql|backup}' >&2; exit 2 ;;
 esac

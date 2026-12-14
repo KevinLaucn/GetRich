@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isAppPagePath, signInPath, workspacePaths } from '../../frontend/src/config/page-paths.js';
+import {
+  isAppPagePath,
+  signInPath,
+  workspacePaths,
+  workspaceRoot,
+  workspaceRedirectPath,
+  workspaceRouteKey,
+  mailThreadIdFromPath,
+  mailThreadPath,
+  mailThreadIdFromLocation,
+  mailDetailRedirect,
+} from '../../frontend/src/config/page-paths.js';
 import {
   defaultSettingsSection,
   filterSettingsGroups,
@@ -20,11 +31,29 @@ test('every settings entry has a unique direct URL', () => {
   }
 });
 
+test('only a UUID is routed as an independent mail thread', () => {
+  const id = '01a19e0b-e209-7933-aa11-0e133cc254c1';
+  const path = '/app/mail/' + id;
+  const canonical = '/app/mail?thread=' + id;
+  assert.equal(mailThreadPath(id), canonical);
+  assert.equal(mailThreadIdFromLocation('/app/mail', '?thread=' + id), id);
+  assert.equal(mailThreadIdFromLocation('/app/mail', '?tab=inbox'), null);
+  assert.equal(mailDetailRedirect(path, '?tab=inbox'), canonical);
+  assert.equal(mailDetailRedirect('/app/mail', '?tab=inbox&thread=' + id), canonical);
+  assert.equal(mailDetailRedirect('/app/mail', '?thread=' + id), null);
+  assert.equal(mailThreadIdFromPath(path), id);
+  assert.equal(workspaceRouteKey(path), 'mail');
+  assert.equal(isAppPagePath(path), true);
+  assert.equal(workspaceRedirectPath(path + '/'), path);
+  assert.equal(isAppPagePath(path + '/extra'), false);
+  assert.equal(isAppPagePath('/app/mail/provider-id'), false);
+});
+
 test('only known and complete settings subpaths match in the app', () => {
   for (const path of [
     workspacePaths.settings,
-    '/settings/missing',
-    '/settings/account/extra',
+    '/app/settings/missing',
+    '/app/settings/account/extra',
     '/mail',
   ]) {
     assert.equal(settingsSectionFromPath(path), null);
@@ -32,13 +61,13 @@ test('only known and complete settings subpaths match in the app', () => {
 });
 
 test('server fallback does not serve the app for missing assets or APIs', () => {
-  for (const path of ['/', signInPath, ...Object.values(workspacePaths)]) {
+  for (const path of ['/', signInPath, workspaceRoot, ...Object.values(workspacePaths)]) {
     assert.equal(isAppPagePath(path), true);
   }
   for (const path of [
     '/assets/missing.js',
     '/api/mail',
-    '/settings/account/extra',
+    '/app/settings/account/extra',
     '/unknown',
     '#/mail',
   ]) {
@@ -48,12 +77,33 @@ test('server fallback does not serve the app for missing assets or APIs', () => 
 
 test('appearance is consolidated under account without a separate navigation item', () => {
   assert.equal(defaultSettingsSection, 'account');
-  assert.equal(settingsSectionFromPath('/settings/appearance'), null);
-  assert.equal(movedSettingsPath('/settings/appearance'), '/settings/account');
+  assert.equal(settingsSectionFromPath('/app/settings/appearance'), null);
+  assert.equal(movedSettingsPath('/app/settings/appearance'), '/app/settings/account');
   for (const query of ['外观', '字体', '掌柜助手']) {
     assert.deepEqual(
       filterSettingsGroups(query).flatMap(({ sections }) => sections.map(({ id }) => id)),
       ['account'],
     );
+  }
+});
+
+test('workspace routes and legacy canonical redirects are bounded to /app', () => {
+  assert.equal(workspacePaths.mail, '/app/mail');
+  assert.equal(workspaceRouteKey('/app/mail'), 'mail');
+  assert.equal(workspaceRouteKey('/app/settings/account'), 'settings');
+  assert.equal(workspaceRedirectPath('/app/'), '/app');
+  assert.equal(workspaceRedirectPath('/app/mail/'), '/app/mail');
+  assert.equal(workspaceRedirectPath('/mail'), '/app/mail');
+  assert.equal(workspaceRedirectPath('/settings/account'), '/app/settings/account');
+  for (const path of [
+    '/apps/mail',
+    '/api/mail',
+    '/assets/mail.js',
+    '/src/mail',
+    '/app/mail/extra',
+    '#/mail',
+    '/app/mail',
+  ]) {
+    assert.equal(workspaceRedirectPath(path), null);
   }
 });

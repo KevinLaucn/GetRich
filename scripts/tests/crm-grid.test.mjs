@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { matchesCRMQuery } from '../../frontend/src/lib/crm-filters.js';
-import { patchCRMRecords } from '../../frontend/src/services/crm.js';
+import { patchCRMRecords } from '../../frontend/src/services/crm-browser-store.js';
 const rule = (field, operator, value, negated = false) => ({
   type: 'rule',
   path: [field],

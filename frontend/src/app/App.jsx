@@ -1,37 +1,84 @@
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useTheme } from 'next-themes';
-import { PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { PanelRightOpen } from 'lucide-react';
 import { AppShell } from '@/components/blocks/app-shell-31/components/app-shell';
-import { IconButton } from '@/components/common/IconButton';
+import { Button } from '@/components/ui/button';
 import { WorkbenchAssistant } from '@/features/assistant/WorkbenchAssistant';
 import { useWorkbenchAssistant } from '@/features/assistant/useWorkbenchAssistant';
 import { WorkspacePage } from '@/pages/WorkspacePage';
 import { GlobalSearch } from '@/features/search/GlobalSearch';
 import { RecordDetails } from '@/features/records/RecordDetails';
-import { quotes } from '@/services/commerce';
+import { quotes } from '@/services/demo-records';
 import { useCRM } from '@/hooks/useCRM';
-import { crmRows, crmStorageKey } from '@/services/crm';
+import { crmRows, crmStorageKey } from '@/services/crm-browser-store';
 import { nav, views, isWorkspaceRoute } from '@/config/navigation';
+import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { workspacePaths } from '@/config/page-paths';
-import { normalizeDataSource, usesExampleData } from '@/config/data-source';
+import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
 import { navigateTo } from '@/lib/browser-navigation';
-import { GLOBAL_SEARCH_KEY } from '@/config/shortcuts';
+import { workspaceBindings } from '@/lib/shortcuts/bindings';
+import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
+import { enterOpenMenuOnArrow, enterOpenModalOnTab, hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
 import { WorkspaceShortcuts } from './WorkspaceShortcuts';
-import { save } from '@/lib/storage';
 import { readLocalProfile, saveLocalProfile } from '@/services/auth/local-profile';
-import { useQuietHours } from '@/hooks/useQuietHours';
+import { useAccountMailPreferences } from '@/features/mail/useAccountMailPreferences';
+import { useMailSendQueue } from '@/features/mail/MailSyncProvider';
+import { toast } from 'sonner';
+import { useQuietHours } from './useQuietHours';
+import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
+import { useMailNotifications } from '@/features/mail/useMailNotifications';
+import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
+import { canUseLocalNylasEndpoint } from '@/services/integrations/nylas';
+import { usesLocalAccountApi } from '@/services/auth/account-session';
 
-export function App({ route, accountEmail, onSignOut }) {
+const noLiveMailboxes = [];
+// Match the shell's xl breakpoint: narrower windows can open the same assistant as a Sheet.
+const dockedAssistantQuery = '(min-width: 64rem)';
+const dbNotificationKeys = [
+  'mailNotificationsEnabled',
+  'mailNotificationScope',
+  'mailNotificationPreview',
+  'mailNotificationSound',
+  'quietHoursEnabled',
+  'quietHoursStart',
+  'quietHoursEnd',
+  'browserNotificationsEnabled',
+  'mailDefaultSendAccount',
+  'mailDefaultReplyMode',
+  'mailUndoSendSeconds',
+  'mailAutoArchiveOnSend',
+];
+
+export function App({ route, accountEmail, isSuperAdmin, onSignOut: endSession }) {
+  const sendQueue = useMailSendQueue();
+  function onSignOut() {
+    if (sendQueue.hasPending()) {
+      toast.warning('还有邮件正在等待或发送，请完成后再退出。', { id: 'mail-send-before-sign-out' });
+      return;
+    }
+    return endSession();
+  }
   const [selections, setSelections] = useState({});
   const { resolvedTheme } = useTheme();
   const theme = resolvedTheme ?? 'light';
-  const [profile, setProfile] = useState(() => readLocalProfile(accountEmail));
+  const [localProfile, setLocalProfile] = useState(() => readLocalProfile(accountEmail));
+  const accountMailPreferences = useAccountMailPreferences(accountEmail);
+  const profile = accountMailPreferences.ready
+    ? {
+        ...localProfile,
+        ...Object.fromEntries(dbNotificationKeys.flatMap((key) => {
+          const value = accountMailPreferences.preferences[key];
+          return value === undefined ? [] : [[key, value]];
+        })),
+      }
+    : localProfile;
+  useWatchMailSyncAccounts(usesLiveData(profile) ? undefined : noLiveMailboxes);
   const example = usesExampleData(profile);
   const crm = useCRM(crmStorageKey(profile, accountEmail));
   const customers = [...crmRows(crm, 'contact'), ...crmRows(crm, 'company')];
   const visibleQuotes = example ? quotes : [];
   const suppressUnreadHints = useQuietHours(profile);
-  const lastProfile = useRef(profile);
+  const lastProfile = useRef(localProfile);
   const updateProfile = (patch) => {
     const next = { ...lastProfile.current, ...patch };
     if (!saveLocalProfile(accountEmail, next)) return false;
@@ -41,20 +88,25 @@ export function App({ route, accountEmail, onSignOut }) {
       setContactsByRoute({});
       setDetail(null);
       setSearch(false);
-      setQs('');
       setFocusId(null);
     }
     lastProfile.current = next;
-    setProfile(next);
+    setLocalProfile(next);
     return true;
   };
+  const updateNotificationPreferences = (patch) =>
+    usesLocalAccountApi ? accountMailPreferences.update(patch) : updateProfile(patch);
+  useMailNotifications(
+    usesLiveData(profile) && canUseLocalNylasEndpoint() && accountMailPreferences.ready,
+    profile,
+  );
+  useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesLocalAccountApi, isSuperAdmin, accountEmail });
   useLayoutEffect(() => {
-    if (profile.font === 'system') document.documentElement.dataset.workspaceFont = 'system';
-    else delete document.documentElement.dataset.workspaceFont;
+    if (profile.font !== defaultWorkspaceFont) document.documentElement.dataset.workspaceFont = profile.font;
     return () => delete document.documentElement.dataset.workspaceFont;
   }, [profile.font]);
   const [desktopAssistant, setDesktopAssistant] = useState(
-      () => matchMedia('(min-width: 1200px)').matches,
+      () => matchMedia(dockedAssistantQuery).matches,
     ),
     [assistantOverride, setAssistant] = useState(null),
     [search, setSearch] = useState(false),
@@ -82,7 +134,7 @@ export function App({ route, accountEmail, onSignOut }) {
     [route],
   );
   useEffect(() => {
-    const mq = matchMedia('(min-width: 1200px)');
+    const mq = matchMedia(dockedAssistantQuery);
     const onChange = (e) => {
       setDesktopAssistant(e.matches);
       setAssistant(null);
@@ -90,43 +142,41 @@ export function App({ route, accountEmail, onSignOut }) {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
-  const [qs, setQs] = useState(''),
-    [focusId, setFocusId] = useState(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [focusId, setFocusId] = useState(null);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    save('theme', theme);
   }, [theme]);
-  useEffect(() => {
-    const f = (e) => {
-      if (
-        !e.defaultPrevented &&
-        !e.isComposing &&
-        !e.target?.closest?.('input, textarea, select, [contenteditable], [role="menu"]') &&
-        !document.querySelector('[data-workspace-shortcuts][data-open]') &&
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === GLOBAL_SEARCH_KEY
-      ) {
-        e.preventDefault();
-        setSearch((x) => !x);
-      }
-    };
-    window.addEventListener('keydown', f);
-    return () => window.removeEventListener('keydown', f);
-  }, []);
+  useEffect(
+    () =>
+      listenForShortcuts(window, (event) => {
+        if (hasOpenKeyboardLayer()) return;
+        const action = matchShortcut(event, workspaceBindings);
+        if (!action) return;
+        event.preventDefault();
+        if (action === 'help') setShortcutsOpen(true);
+        if (action === 'search') setSearch((open) => !open);
+      }),
+    [],
+  );
+  // Modals do not autofocus; only a deliberate Tab enters the top modal.
+  useEffect(() => listenForShortcuts(document, (event) => {
+    enterOpenModalOnTab(event);
+    enterOpenMenuOnArrow(event);
+  }, { capture: true }), []);
   const visibleTabs = views[route];
   const tab = visibleTabs.includes(selections[route]) ? selections[route] : visibleTabs[0];
   const selectTab = (view) => setSelections((prev) => ({ ...prev, [route]: view }));
   const go = (requestedPage, record) => {
     const page = isWorkspaceRoute(requestedPage) ? requestedPage : 'home';
     setSearch(false);
-    setQs('');
     if (page !== route || location.pathname !== workspacePaths[page]) {
       navigateTo(workspacePaths[page]);
     }
     if (record) {
       setSelections((x) => ({ ...x, [page]: views[page][0] }));
       setFocusId(record.id);
-      setDetail(record);
+      setDetail(page === 'contacts' ? null : record);
     } else {
       setFocusId(null);
       setDetail(null);
@@ -137,11 +187,6 @@ export function App({ route, accountEmail, onSignOut }) {
     ...visibleQuotes.map((x) => ({ ...x, page: 'quotes' })),
     ...customers.map((x) => ({ ...x, page: 'contacts' })),
   ];
-  const searchResults = all
-    .filter((x) =>
-      [x.name, x.id, x.customer].join(' ').toLowerCase().includes(qs.trim().toLowerCase()),
-    )
-    .slice(0, 11);
   const d = [...visibleQuotes, ...customers];
   const openAlert = (alert) =>
     go(
@@ -163,19 +208,32 @@ export function App({ route, accountEmail, onSignOut }) {
         onValueChange={selectTab}
         onSearch={() => setSearch(true)}
         onSettings={() => go('settings')}
-        renderFooterAction={(className) => <WorkspaceShortcuts className={className} />}
+        renderFooterAction={(className) => (
+          <WorkspaceShortcuts
+            className={className}
+            open={shortcutsOpen}
+            onOpenChange={setShortcutsOpen}
+            readOnlyMail={usesLiveData(profile)}
+          />
+        )}
         accountEmail={accountEmail}
         operatorProfile={profile}
         onSignOut={onSignOut}
         toolbar={
-          <IconButton
-            cls="absolute right-6 top-6 z-10 max-lg:right-18"
-            icon={assistant ? PanelRightClose : PanelRightOpen}
-            aria-expanded={assistant}
-            aria-controls={assistant ? 'workspace-assistant' : undefined}
-            label={assistant ? '收起掌柜助手' : '打开掌柜助手'}
-            onClick={() => toggleAssistant(!assistant)}
-          />
+          !assistant && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              type="button"
+              className="absolute right-6 top-6 z-10 max-lg:right-18"
+              aria-expanded={false}
+              aria-label="打开招财 AI"
+              title="打开招财 AI"
+              onClick={() => toggleAssistant(true)}
+            >
+              <PanelRightOpen aria-hidden="true" />
+            </Button>
+          )
         }
         assistant={
           <WorkbenchAssistant
@@ -201,13 +259,17 @@ export function App({ route, accountEmail, onSignOut }) {
             assistant,
             setAssistant,
             accountEmail,
+            isSuperAdmin,
             onSignOut,
             profile,
+            accountMailPreferences,
             suppressUnreadHints,
             updateProfile,
+            updateNotificationPreferences,
             focusId,
             onContactChange,
           }}
+          onFocusHandled={setFocusId}
           open={(record) => {
             setDetail(record);
             onContactChange(record);
@@ -215,7 +277,7 @@ export function App({ route, accountEmail, onSignOut }) {
         />
       </AppShell>
       {search && (
-        <GlobalSearch {...{ qs, setQs, searchResults, go }} close={() => setSearch(false)} />
+        <GlobalSearch records={all} go={go} close={() => setSearch(false)} />
       )}
       {detail && <RecordDetails detail={detail} close={() => setDetail(null)} />}
     </div>

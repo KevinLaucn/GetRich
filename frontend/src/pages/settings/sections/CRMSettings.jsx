@@ -1,216 +1,180 @@
 import { useState } from 'react';
-import { GripVertical, Plus, Pencil, Trash2 } from 'lucide-react';
-import { Sortable, SortableItem, SortableItemHandle } from '@/components/reui/sortable';
-import {
-  Frame,
-  FrameHeader,
-  FrameTitle,
-  FrameDescription,
-  FramePanel,
-} from '@/components/reui/frame';
-import { Button } from '@/components/ui/button';
-import { Field, FieldLabel, FieldError } from '@/components/ui/field';
+import { GripVertical, ListFilter, Pencil, Plus, Trash2, TrendingUp, UsersRound } from 'lucide-react';
+import { Modal } from '@/components/common/Modal';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/dialog';
+import { Badge } from '@/components/reui/badge';
+import { Sortable, SortableItem, SortableItemHandle } from '@/components/reui/sortable';
+import { Button } from '@/components/ui/button';
+import { DialogFooter } from '@/components/ui/dialog';
+import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item';
+import { Separator } from '@/components/ui/separator';
 import { useCRM } from '@/hooks/useCRM';
-import {
-  readCRM,
-  saveCRM,
-  crmStorageKey,
-  validateSourceName,
-  sourceInUse,
-  validateLevelName,
-  levelInUse,
-} from '@/services/crm';
 import { createId } from '@/lib/id';
+import {
+  crmStorageKey, levelInUse, readCRM, replaceCRMClassification, saveCRM, sourceInUse,
+} from '@/services/crm-browser-store';
+import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 
-export function CRMSettings({ profile, accountEmail }) {
-  const storageKey = crmStorageKey(profile, accountEmail);
-  return (
-    <div className="flex flex-col gap-6">
-      <CRMOptionSettings key={storageKey + ':sources'} storageKey={storageKey} kind="sources" />
-      <CRMOptionSettings key={storageKey + ':levels'} storageKey={storageKey} kind="levels" />
-    </div>
-  );
-}
+const classifications = {
+  levels: { title: '客户等级', label: '等级', inUse: levelInUse },
+  sources: { title: '客户来源', label: '来源', inUse: sourceInUse },
+};
 
-function CRMOptionSettings({ storageKey, kind }) {
-  const crm = useCRM(storageKey);
-  const isLevel = kind === 'levels';
-  const label = isLevel ? '等级' : '来源';
-  const items = crm[kind];
-  const [editing, setEditing] = useState(null);
+function CategoryManageModal({ category, entries, inUse, onClose, onSave }) {
+  const [items, setItems] = useState(entries);
+  const [editingId, setEditingId] = useState(null);
   const [error, setError] = useState('');
-  function persist(next) {
+  function save() {
     try {
-      saveCRM(next, storageKey);
-      setError('');
-      return true;
-    } catch {
-      setError('无法保存，请检查浏览器存储是否可用');
-      return false;
+      onSave(items);
+    } catch (reason) {
+      setError(reason?.message || '未能保存分类');
     }
   }
-  function submit(event) {
-    event.preventDefault();
-    const name = String(new FormData(event.currentTarget).get('source')).trim();
-    const current = readCRM(storageKey);
-    const message = (isLevel ? validateLevelName : validateSourceName)(
-      current[kind],
-      name,
-      editing.id,
-    );
-    if (message) {
-      setError(message);
-      return;
-    }
-    const sources = editing.id
-      ? current[kind].map((source) => (source.id === editing.id ? { ...source, name } : source))
-      : [...current[kind], { id: createId(isLevel ? 'level' : 'source'), name }];
-    if (persist({ ...current, [kind]: sources })) setEditing(null);
-  }
+
   return (
-    <Frame>
-      <FrameHeader>
-        <FrameTitle>客户{label}</FrameTitle>
-        <FrameDescription>
-          {isLevel
-            ? '拖动手柄调整顺序，联系人和公司的等级选项会同步更新。未选择等级的客户显示“—”。'
-            : '拖动手柄调整顺序，客户侧栏会同步更新。“所有来源”固定显示，不参与配置。'}
-          保存在当前浏览器。
-        </FrameDescription>
-      </FrameHeader>
-      <FramePanel className="flex flex-col gap-4">
-        <Button
-          disabled={storageKey === null}
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            setEditing({ name: '' });
-            setError('');
-          }}
-        >
-          <Plus />
-          添加{label}
-        </Button>
-        <Sortable
-          value={items}
-          onValueChange={(sources) => persist({ ...readCRM(storageKey), [kind]: sources })}
-          getItemValue={(source) => source.id}
-          className="flex flex-col gap-2"
-        >
-          {items.map((source) => (
-            <SortableItem
-              key={source.id}
-              value={source.id}
-              className="flex items-center gap-2 border-b border-border bg-background py-2"
-            >
-              <SortableItemHandle
-                render={
+    <Modal title={category.title} close={onClose} width="sm:max-w-lg">
+      <div className="flex flex-col gap-3">
+        <Sortable value={items} onValueChange={setItems} getItemValue={(item) => item.id} className="flex flex-col gap-2">
+          {items.map((item) => (
+            <SortableItem key={item.id} value={item.id}>
+              <Item variant="outline" size="sm">
+                <ItemMedia>
+                  <SortableItemHandle className="text-muted-foreground hover:text-foreground">
+                    <GripVertical className="size-4" aria-hidden="true" />
+                  </SortableItemHandle>
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  {editingId === item.id ? (
+                    <WorkspaceInput
+                      aria-label={category.label + '名称'}
+                      className="h-7 rounded-[var(--radius-lg)]"
+                      value={item.name}
+                      onChange={(event) => {
+                        setError('');
+                        setItems((current) =>
+                          current.map((entry) =>
+                            entry.id === item.id ? { ...entry, name: event.target.value } : entry,
+                          ),
+                        );
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                        event.preventDefault();
+                        setEditingId(null);
+                      }}
+                    />
+                  ) : (
+                    <ItemTitle className="truncate">{item.name || '未命名'}</ItemTitle>
+                  )}
+                </ItemContent>
+                <ItemActions>
+                  <Button type="button" variant="ghost" size="icon-xs" aria-label={'重命名' + item.name} onClick={() => setEditingId(item.id)}>
+                    <Pencil className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  </Button>
                   <Button
+                    type="button"
                     variant="ghost"
-                    size="icon-sm"
-                    aria-label={`拖动排序${label} ${source.name}`}
-                  />
-                }
-              >
-                <GripVertical />
-              </SortableItemHandle>
-              <span className="min-w-0 flex-1 truncate text-sm">{source.name}</span>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`编辑${label} ${source.name}`}
-                onClick={() => {
-                  setEditing(source);
-                  setError('');
-                }}
-              >
-                <Pencil />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`删除${label} ${source.name}`}
-                onClick={() => {
-                  const current = readCRM(storageKey);
-                  if ((isLevel ? levelInUse : sourceInUse)(current, source.id)) {
-                    setError(`此${label}仍有客户使用，请先调整客户${label}后再删除`);
-                    return;
-                  }
-                  persist({
-                    ...current,
-                    [kind]: current[kind].filter((item) => item.id !== source.id),
-                  });
-                }}
-              >
-                <Trash2 />
-              </Button>
+                    size="icon-xs"
+                    aria-label={inUse(item.id) ? item.name + '仍有客户使用，不能删除' : '删除' + item.name}
+                    disabled={inUse(item.id)}
+                    onClick={() => {
+                      setError('');
+                      setItems((current) => current.filter(({ id }) => id !== item.id));
+                    }}
+                  >
+                    <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  </Button>
+                </ItemActions>
+              </Item>
             </SortableItem>
           ))}
         </Sortable>
-        {!items.length && (
-          <p className="text-sm text-muted-foreground">
-            尚无{label}
-            {storageKey !== null ? `，请添加一个${label}` : ''}。
-          </p>
-        )}
-        {error && !editing && <FieldError>{error}</FieldError>}
-        <p className="text-xs text-muted-foreground">
-          手柄也支持键盘：空格选中，上下方向键移动，空格确认，Esc 取消。改名不会改变已有客户的
-          {label}关联。
-        </p>
-        <Dialog
-          open={Boolean(editing)}
-          onOpenChange={(value) => {
-            if (!value) {
-              setEditing(null);
-              setError('');
-            }
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="w-full border-dashed text-muted-foreground"
+          onClick={() => {
+            const id = createId('crm-cat');
+            setItems((current) => [...current, { id, name: '' }]);
+            setEditingId(id);
+            setError('');
           }}
         >
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>{editing?.id ? `编辑${label}` : `添加${label}`}</DialogTitle>
-              <DialogDescription>{label}会同时用于联系人和公司。</DialogDescription>
-            </DialogHeader>
-            <form onSubmit={submit} className="flex flex-col gap-4">
-              <Field>
-                <FieldLabel htmlFor={`${kind}-name`}>{label}名称</FieldLabel>
-                <WorkspaceInput
-                  id={`${kind}-name`}
-                  name="source"
-                  defaultValue={editing?.name}
-                  required
-                  maxLength={40}
-                  autoFocus
-                />
-                {error && <FieldError>{error}</FieldError>}
-              </Field>
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setEditing(null);
-                    setError('');
-                  }}
-                >
-                  取消
-                </Button>
-                <Button type="submit">保存{label}</Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
-      </FramePanel>
-    </Frame>
+          <Plus className="size-3.5" aria-hidden="true" />
+          添加{category.label}
+        </Button>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <Separator />
+        <DialogFooter>
+          <Button type="button" variant="outline" radius="lg" onClick={onClose}>取消</Button>
+          <Button type="button" radius="lg" onClick={save}>保存</Button>
+        </DialogFooter>
+      </div>
+    </Modal>
+  );
+}
+
+const pendingRules = {
+  management: ['重复客户检测', '客户自动创建'],
+  classifications: ['客户类型', '客户状态', '所属行业'],
+  followup: ['销售阶段', '跟进方式', '默认跟进周期', '客户跟进提醒', '成交失败原因'],
+};
+
+export function CRMSettings({ profile, accountEmail }) {
+  const storageKey = crmStorageKey(profile, accountEmail);
+  const crm = useCRM(storageKey);
+  const [editing, setEditing] = useState(null);
+  const editingKey = editing?.storageKey === storageKey ? editing?.key : null;
+
+  return (
+    <div className="flex flex-col gap-5">
+      <SettingsGroup id="crm-management" title="客户管理" icon={UsersRound}>
+        {pendingRules.management.map((title) => <SettingsRow key={title} title={title} description="未接入" />)}
+      </SettingsGroup>
+      <SettingsGroup id="crm-classifications" title="客户分类" icon={ListFilter}>
+        {Object.entries(classifications).map(([key, category]) => (
+          <SettingsRow
+            key={key}
+            title={
+              <div>
+                <span>{category.title}</span>
+                {crm[key].length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {crm[key].map((item) => <Badge key={item.id} variant="outline" size="lg">{item.name}</Badge>)}
+                  </div>
+                )}
+              </div>
+            }
+            description={storageKey === null ? '空状态不保存分类' : undefined}
+          >
+            <Button type="button" variant="outline" size="sm" aria-label={'管理' + category.title}
+              disabled={storageKey === null} onClick={() => setEditing({ key, storageKey, entries: crm[key] })}>
+              管理
+            </Button>
+          </SettingsRow>
+        ))}
+        {pendingRules.classifications.map((title) => <SettingsRow key={title} title={title} description="未接入" />)}
+      </SettingsGroup>
+      <SettingsGroup id="crm-sales-followup" title="销售与跟进" icon={TrendingUp}>
+        {pendingRules.followup.map((title) => <SettingsRow key={title} title={title} description="未接入" />)}
+      </SettingsGroup>
+      {editingKey && storageKey !== null && (
+        <CategoryManageModal
+          key={editingKey}
+          category={classifications[editingKey]}
+          entries={editing.entries}
+          inUse={(id) => classifications[editingKey].inUse(crm, id)}
+          onClose={() => setEditing(null)}
+          onSave={(items) => {
+            const latest = readCRM(storageKey);
+            if (latest[editingKey] !== editing.entries) throw new Error('分类已更新，请关闭后重新打开');
+            saveCRM(replaceCRMClassification(latest, editingKey, items), storageKey);
+            setEditing(null);
+          }}
+        />
+      )}
+    </div>
   );
 }

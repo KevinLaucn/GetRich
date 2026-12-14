@@ -1,11 +1,6 @@
-// Brand monogram drawn at the design's 36x36 box, inked by its parent.
-// customize: swap in your own glyph at the same viewBox.
+// Reuse the existing app-shell brand slot across desktop, mobile and sign-in.
+import logo from '@/assets/brand/getrich-logo-round.png';
+
 export function ReuiGlyph({ className }) {
-  return (
-    <svg viewBox="0 0 36 36" fill="none" role="img" aria-label="搞钱办" className={className}>
-      <text x="18" y="25" textAnchor="middle" fontSize="23" fontWeight="700" fill="currentColor">
-        财
-      </text>
-    </svg>
-  );
+  return <img alt="搞钱办" className={`rounded-full object-cover ${className ?? ''}`} src={logo} />;
 }

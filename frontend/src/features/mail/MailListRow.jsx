@@ -1,23 +1,32 @@
 import { Check, Mail, MailOpen, Paperclip, Star } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import { MailDate } from './MailMessageMeta';
+import { MailDate, MailOpenTrackingIndicator } from './MailMessageMeta';
 import { MailRowMenu } from './MailRowMenu';
 
 export function MailListRow({
   message,
   fromTitle,
   unread,
+  showUnreadDot = true,
   count,
   hasAttachments,
-  bucket,
   hovered,
   picked,
   selecting,
   onToggle,
   onOpen,
   onAction,
-  labels,
   readOnly,
+  canSetUnread,
+  canCopyThreadLink,
+  showTracking,
+  blockSender,
+  loadBlockSender,
+  canMoveBlockedThread,
+  blockedSenders,
+  onBlockSender,
+  onUnblockSender,
+  readSource,
 }) {
   const Icon = unread ? Mail : MailOpen;
   return (
@@ -29,7 +38,7 @@ export function MailListRow({
     >
       {readOnly ? (
         <span className="mx-select-slot" aria-hidden="true">
-          {unread && <span className="mx-dot" />}
+          {showUnreadDot && unread && <span className="mx-dot" />}
         </span>
       ) : (
         <label className="mx-select-slot">
@@ -40,17 +49,26 @@ export function MailListRow({
             aria-label={`选择邮件：${message.name}`}
           />
           <Check className="mx-select-check size-3" aria-hidden="true" />
-          {unread && <span className="mx-dot" aria-hidden="true" />}
+          {showUnreadDot && unread && <span className="mx-dot" aria-hidden="true" />}
         </label>
       )}
       <MailRowMenu
         message={message}
-        labels={labels}
         onAction={onAction}
         readOnly={readOnly}
+        canSetUnread={canSetUnread}
+        canCopyThreadLink={canCopyThreadLink}
+        blockSender={blockSender}
+        loadBlockSender={loadBlockSender}
+        canMoveBlockedThread={canMoveBlockedThread}
+        blockedSenders={blockedSenders}
+        onBlockSender={onBlockSender}
+        onUnblockSender={onUnblockSender}
+        readSource={readSource}
         row={
           <WorkspaceAction
             type="button"
+            data-mail-row-key={message.id}
             className={unread ? 'mx-row unread' : 'mx-row'}
             onClick={selecting ? onToggle : onOpen}
             aria-pressed={selecting ? picked : undefined}
@@ -78,7 +96,8 @@ export function MailListRow({
             <span className="mx-end">
               {message.star && <Star className="size-3.25 mx-star" aria-label="已收藏" />}
               {hasAttachments && <Paperclip className="size-3.25" aria-label="有附件" />}
-              <MailDate message={message} listBucket={bucket} />
+              {showTracking && <MailOpenTrackingIndicator tracking={message.tracking} />}
+              <MailDate message={message} list />
             </span>
           </WorkspaceAction>
         }

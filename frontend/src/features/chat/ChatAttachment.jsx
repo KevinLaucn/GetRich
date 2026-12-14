@@ -6,7 +6,7 @@ import {
   AttachmentDescription, AttachmentMedia, AttachmentTitle,
 } from '@/components/ui/attachment';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
-import { ImageLightbox } from '@/components/common/ImageLightbox';
+import { ChatImageLightbox } from './ChatImageLightbox';
 import { cn } from 'cn';
 import { canPreviewChatImage, chatAttachmentStore, maxChatFileBytes } from './chat-attachments';
 
@@ -85,7 +85,7 @@ export function ChatAttachment({ entry, onRemove, disabled = false, className, a
             className="block h-auto w-auto max-h-[65dvh] max-w-full rounded-md object-contain"
             onError={() => setFailedSrc(src)}
           />
-          <ImageLightbox
+          <ChatImageLightbox
             src={src}
             name={entry.name}
             originRef={thumbnail}
@@ -101,7 +101,7 @@ export function ChatAttachment({ entry, onRemove, disabled = false, className, a
             >
               <Download aria-hidden="true" />
             </AttachmentAction>
-          </ImageLightbox>
+          </ChatImageLightbox>
         </BubbleContent>
         {error && <span role="status">找不到本地文件</span>}
       </Bubble>
@@ -158,7 +158,7 @@ export function ChatAttachment({ entry, onRemove, disabled = false, className, a
         )}
       </AttachmentContent>
       {compact && src && (
-        <ImageLightbox src={src} name={entry.name} originRef={thumbnail} coverOnly disabled={disabled} />
+        <ChatImageLightbox src={src} name={entry.name} originRef={thumbnail} coverOnly disabled={disabled} />
       )}
       <AttachmentActions>
         <AttachmentAction

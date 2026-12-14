@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  enterMailThread,
+  mailLocation,
+  readMailFolderFromUrl,
+  writeMailFolderToUrl,
+} from '../../frontend/src/features/mail/mail-location.js';
+
+test('mail list folder survives a thread deep-link without entering the shared URL', (t) => {
+  const location = new URL('http://localhost:4178/app/mail?tab=starred');
+  const history = {
+    state: null,
+    replaceState(state, _unused, path) { this.pushState(state, _unused, path); },
+    pushState(state, _unused, path) {
+      this.state = state;
+      location.href = new URL(path, location).href;
+    },
+  };
+  const browser = { location, history, dispatchEvent() {} };
+  t.mock.method(browser, 'dispatchEvent');
+  const globals = Object.fromEntries(['location', 'history', 'window'].map((key) => [
+    key, Object.getOwnPropertyDescriptor(globalThis, key),
+  ]));
+  for (const [key, value] of Object.entries({ location, history, window: browser })) {
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  t.after(() => {
+    for (const [key, descriptor] of Object.entries(globals)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  assert.equal(readMailFolderFromUrl(), '收藏');
+  enterMailThread('709e1111-0000-4000-8000-000000000001');
+  assert.equal(location.search, '?thread=709e1111-0000-4000-8000-000000000001');
+  assert.equal(readMailFolderFromUrl(), '收藏');
+  assert.equal(mailLocation(null), '/app/mail?tab=starred');
+  writeMailFolderToUrl('草稿', { replace: true });
+  assert.equal(location.search, '?tab=drafts');
+  assert.equal(readMailFolderFromUrl(), '草稿');
+  assert.equal(readMailFolderFromUrl({ onlyLive: true }), '收件箱');
+});

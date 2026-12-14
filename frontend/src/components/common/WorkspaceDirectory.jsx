@@ -38,7 +38,8 @@ export function WorkspaceDirectory({
       <WorkspaceSplitSidebar className="workspace-split-scroll" aria-label={sidebarLabel}>
         {sidebarAction && <div className="mb-3">{sidebarAction}</div>}
         <WorkspaceSearch
-          className="workspace-split-search shrink-0"
+          appearance="surface"
+          className="shrink-0"
           aria-label={searchLabel}
           placeholder={searchPlaceholder}
           value={query}

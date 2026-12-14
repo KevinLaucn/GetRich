@@ -11,9 +11,9 @@ export function subscribeToPath(notify) {
   };
 }
 
-export function navigateTo(path, { replace = false } = {}) {
+export function navigateTo(path, { replace = false, state = null } = {}) {
   const { pathname, search, hash } = window.location;
   if (path === pathname + search + hash) return;
-  window.history[replace ? 'replaceState' : 'pushState'](null, '', path);
+  window.history[replace ? 'replaceState' : 'pushState'](state, '', path);
   window.dispatchEvent(new Event(navigationEvent));
 }

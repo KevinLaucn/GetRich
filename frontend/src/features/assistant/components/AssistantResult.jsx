@@ -1,6 +1,6 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { ArrowUpRight, ChevronRight } from 'lucide-react';
-import { Pill } from '@/components/common/Pill';
+import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 
 // The template's flat 14px reply card, filled with our own business records.
 export function AssistantResult({ result, onOpen }) {
@@ -23,7 +23,7 @@ export function AssistantResult({ result, onOpen }) {
                   <span className="truncate font-medium">{record.name}</span>
                   <span className="text-(--shell-ink-soft)">{record.detail}</span>
                 </span>
-                <Pill>{record.status}</Pill>
+                <RecordStatusBadge>{record.status}</RecordStatusBadge>
                 <ChevronRight className="mt-0.5 size-3.5 shrink-0" />
               </WorkspaceAction>
             </li>

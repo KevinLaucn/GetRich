@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createNylasClient } from '../../backend/src/integrations/nylas/client.mjs';
-import { createLocalNylasStore } from '../../backend/src/integrations/nylas/local-store.mjs';
+import { createLocalNylasStore } from '../../backend/src/integrations/nylas/json-binding-store.mjs';
 import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
 
 test('loopback Nylas preflight, explicit save, OAuth grant, replay protection and secret isolation', async () => {
@@ -174,6 +174,19 @@ test('loopback Nylas preflight, explicit save, OAuth grant, replay protection an
     for (const part of ['fixture-grant-private', 'never-return-token', 'test-credential'])
       assert.ok(!final.text.includes(part));
     assert.ok(!String(await readFile(join(folder, 'nylas.json'))).includes('never-return-token'));
+    assert.equal((await call('/authorize', { returnTo: 'https://example.test/' })).status, 400);
+    const mailAuth = await call('/authorize', { returnTo: 'mail', provider: 'imap' });
+    assert.equal(mailAuth.status, 200);
+    const mailUrl = new URL(mailAuth.data.url);
+    assert.equal(mailUrl.searchParams.get('provider'), 'imap');
+    assert.equal(mailUrl.searchParams.get('options'), 'smtp_required');
+    const mailState = mailUrl.searchParams.get('state');
+    const mailCookie = mailAuth.headers['set-cookie'][0].split(';')[0];
+    const mailCallback = await call('/callback?code=fixture-code&state=' + mailState, null, {
+      Cookie: mailCookie,
+    });
+    assert.equal(mailCallback.headers.location, '/app/settings/mail?nylas=connected');
+    assert.equal((await store.read()).accounts.length, 1);
     const expiring = await probe();
     now += 301000;
     assert.equal((await call('/save', { testId: expiring.data.testId })).data.error, 'stale_test');

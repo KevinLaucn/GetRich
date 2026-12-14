@@ -11,6 +11,12 @@ test('authorized inbox projects metadata, scopes cursors by grant and keeps read
   let corrupt = false;
   let writes = 0;
   let configured = true;
+  let secondInboxCount;
+  let indexNotifications = false;
+  const threadForGrant = new Map([
+    ['hidden-grant-a', 'ad047648-059b-4c92-8c39-e15fa4cc564a'],
+    ['hidden-grant-b', '5fa4860a-6bb2-4650-8714-e2edc942603f'],
+  ]);
   const calls = [];
   const client = createNylasClient(async (input, options) => {
     const url = new URL(input);
@@ -21,9 +27,20 @@ test('authorized inbox projects metadata, scopes cursors by grant and keeps read
     const [, , , grant, resource] = url.pathname.split('/');
     assert.ok(['hidden-grant-a', 'hidden-grant-b'].includes(grant));
     if (resource === 'folders') {
+      assert.equal(url.searchParams.get('limit'), '15');
+      assert.ok(url.searchParams.get('select').split(',').includes('unread_count'));
       return Response.json(
         url.searchParams.has('page_token')
-          ? { data: [{ id: `opaque-inbox-${grant}`, name: '收件夹', attributes: ['\\Inbox'] }] }
+          ? {
+              data: [
+                {
+                  id: `opaque-inbox-${grant}`,
+                  name: '收件夹',
+                  attributes: ['\\Inbox'],
+                  unread_count: grant === 'hidden-grant-a' ? 848 : secondInboxCount,
+                },
+              ],
+            }
           : {
               data: [{ id: 'not-inbox', name: 'INBOX', attributes: [] }],
               next_cursor: 'private-folders-page',
@@ -31,8 +48,11 @@ test('authorized inbox projects metadata, scopes cursors by grant and keeps read
       );
     }
     if (resource === 'threads') {
+      if (url.pathname.endsWith('/threads/same-thread-id')) {
+        return Response.json({ data: { id: 'same-thread-id', subject: 'Fixture subject' } });
+      }
       assert.equal(url.searchParams.get('in'), 'opaque-inbox-' + grant);
-      assert.equal(url.searchParams.get('limit'), '20');
+      assert.equal(url.searchParams.get('limit'), '15');
       assert.doesNotMatch(url.searchParams.get('select'), /body|latest_draft_or_message/);
       if (rateLimited)
         return Response.json(
@@ -58,7 +78,36 @@ test('authorized inbox projects metadata, scopes cursors by grant and keeps read
         next_cursor: url.searchParams.has('page_token') ? null : 'private-next/page',
       });
     }
+    if (resource === 'messages' && url.searchParams.get('limit') === '10') {
+      assert.equal(url.searchParams.get('in'), 'opaque-inbox-' + grant);
+      assert.doesNotMatch(url.searchParams.get('select'), /body/);
+      return Response.json({ data: [{
+        id: 'provider-notification-id',
+        thread_id: 'same-thread-id',
+        date: 1000,
+        from: [{ name: 'Sender fixture', email: 'sender@example.test' }],
+        subject: 'New reply in an existing thread',
+        snippet: 'Preview fixture',
+        body: 'NOTIFICATION_BODY_MUST_NOT_LEAK',
+      }] });
+    }
+    if (resource === 'messages' && url.searchParams.get('select') === 'id') {
+      assert.equal(url.searchParams.get('limit'), '200');
+      assert.equal(url.searchParams.has('thread_id'), false);
+      if (grant === 'hidden-grant-b') {
+        return Response.json({
+          data: [{ id: url.searchParams.has('page_token') ? 'b2' : 'b1' }],
+          next_cursor: 'repeating-cursor',
+        });
+      }
+      return Response.json(
+        url.searchParams.has('page_token')
+          ? { data: [{ id: 'duplicate' }, { id: 'tail' }] }
+          : { data: [{ id: 'head' }, { id: 'duplicate' }], next_cursor: 'private-count-cursor' },
+      );
+    }
     assert.equal(resource, 'messages');
+    assert.equal(url.searchParams.get('limit'), '15');
     assert.equal(url.searchParams.get('thread_id'), 'same-thread-id');
     return Response.json({
       data: [
@@ -94,6 +143,15 @@ test('authorized inbox projects metadata, scopes cursors by grant and keeps read
     client,
     store: {
       read: async () => (configured ? settings : null),
+      indexThreads: async (grant, ids) => {
+        if (!indexNotifications) return undefined;
+        assert.deepEqual(ids, ['same-thread-id']);
+        return new Map([['same-thread-id', threadForGrant.get(grant)]]);
+      },
+      resolveThread: async (id) => {
+        const match = [...threadForGrant].find(([, local]) => local === id);
+        return match ? { grant_ref: match[0], external_id: 'same-thread-id' } : null;
+      },
       write: async () => {
         writes++;
       },
@@ -138,6 +196,26 @@ test('authorized inbox projects metadata, scopes cursors by grant and keeps read
         /PRIVATE_UNPROJECTED_BODY|hidden-grant|private-next|same-thread-id/,
       ),
     );
+    const providerRequestsBeforeCount = calls.length;
+    const [badge, badgeAgain] = await Promise.all([
+      get('/unread-count?account=' + a),
+      get('/unread-count?account=' + a),
+    ]);
+    for (const response of [badge, badgeAgain]) {
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body, { unreadCount: 848 });
+      assert.equal(response.headers['cache-control'], 'no-store');
+    }
+    // Counting does not download threads, bodies or perform writes.
+    assert.ok(
+      calls.slice(providerRequestsBeforeCount).every((url) => url.pathname.endsWith('/folders')),
+    );
+    assert.deepEqual((await get('/unread-count?account=' + b)).body, { unreadCount: null });
+    secondInboxCount = 0;
+    assert.deepEqual((await get('/unread-count?account=' + b)).body, { unreadCount: 0 });
+    assert.equal((await get('/unread-count?account=' + 'a'.repeat(64))).status, 409);
+    assert.equal((await get('/unread-count?account=' + a + '&cursor=' + b)).status, 400);
+    assert.equal((await get('/unread-count?account=' + a, { site: 'cross-site' })).status, 403);
     const [thread] = mail.body.threads;
     const next = mail.body.nextCursor;
     const unread = await get(`/inbox?account=${a}&view=unread`);
@@ -162,6 +240,38 @@ test('authorized inbox projects metadata, scopes cursors by grant and keeps read
       detail.body.messages.map(({ body, files }) => [body, files]),
       [['DETAIL_BODY', ['proof.pdf']]],
     );
+    const requestsBeforeTotals = calls.length;
+    for (const response of await Promise.all([
+      get('/total-count?account=' + a),
+      get('/total-count?account=' + a),
+    ])) {
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body, { totalCount: 3 });
+    }
+    assert.equal(calls.length, requestsBeforeTotals + 2);
+    assert.deepEqual((await get('/total-count?account=' + a)).body, {
+      totalCount: 3,
+    });
+    assert.equal(calls.length, requestsBeforeTotals + 2);
+    assert.deepEqual((await get('/total-count?account=' + b)).body, {
+      totalCount: null,
+    });
+    assert.equal((await get('/total-count?account=' + a, { site: 'cross-site' })).status, 403);
+    const previews = await get('/notification-preview?account=' + a);
+    assert.equal(previews.status, 200);
+    assert.equal(previews.headers['cache-control'], 'no-store');
+    assert.deepEqual(previews.body.messages, [{
+      id: previews.body.messages[0].id,
+      timestamp: 1000,
+      sender: 'Sender fixture',
+      senderEmail: 'sender@example.test',
+      subject: 'New reply in an existing thread',
+      snippet: 'Preview fixture',
+    }]);
+    assert.match(previews.body.messages[0].id, /^[a-f0-9]{64}$/);
+    assert.notEqual((await get('/notification-preview?account=' + b)).body.messages[0].id, previews.body.messages[0].id);
+    assert.equal((await get('/notification-preview?account=' + '0'.repeat(64))).status, 409);
+    assert.equal((await get('/notification-preview?account=' + a + '&cursor=' + a)).status, 400);
     assert.equal((await get(`/inbox?account=${a}&in=all`)).status, 400);
     now = 16 * 60_000;
     assert.equal((await get(`/inbox?account=${a}&cursor=${next}`)).status, 409);
@@ -171,6 +281,14 @@ test('authorized inbox projects metadata, scopes cursors by grant and keeps read
     assert.equal(blocked.headers['retry-after'], '3');
     assert.deepEqual(blocked.body, { error: 'provider_limit', retryAfter: 3 });
     rateLimited = false;
+    indexNotifications = true;
+    const notificationA = (await get('/notification-preview?account=' + a)).body.messages[0];
+    const notificationB = (await get('/notification-preview?account=' + b)).body.messages[0];
+    assert.notEqual(notificationA.threadId, notificationB.threadId);
+    assert.doesNotMatch(JSON.stringify(notificationA), /same-thread-id|hidden-grant-a/);
+    assert.equal((await get('/inbox?account=' + a)).body.threads[0].id, notificationA.threadId);
+    assert.equal((await get('/thread-route?thread=' + notificationB.threadId)).body.account, b);
+    indexNotifications = false;
     corrupt = true;
     assert.equal((await get('/inbox?account=' + a)).status, 502);
     assert.equal(writes, 0);

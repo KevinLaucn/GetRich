@@ -3,23 +3,25 @@ import './chat-avatar.css';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Avatar, AvatarBadge, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { chatChannelIcons } from './ChatChannelIcons';
-import { chatAvatarTone } from './chat-avatar';
+import { chatAvatarGradient, chatAvatarTone } from './chat-avatar';
+import { cn } from '@/lib/utils';
 
 export const chatPresenceLabel = { online: '在线', offline: '离线' };
 
-export function ChatAvatar({ identity, channel, size, avatarSrc, presence }) {
+export function ChatAvatar({ identity, channel, size, avatarSrc, presence, initials, className }) {
   const [first, second, highlight] = chatAvatarTone(identity);
   const Channel = chatChannelIcons[channel];
   const presenceLabel = Object.hasOwn(chatPresenceLabel, presence) ? chatPresenceLabel[presence] : null;
   return (
-    <Avatar aria-hidden="true" className="cx-avatar" size={size}>
+    <Avatar aria-hidden="true" className={cn('cx-avatar', className)} size={size}>
       {avatarSrc && <AvatarImage src={avatarSrc} alt="" />}
       <AvatarFallback
         className="cx-avatar-gradient"
         data-avatar-first={first}
         data-avatar-second={second}
         data-avatar-light={highlight}
-      />
+        style={chatAvatarGradient(identity)}
+      >{Array.from(String(initials ?? '').trim())[0]}</AvatarFallback>
       {presenceLabel ? (
         <ActionTooltip label={presenceLabel} trigger={
           <AvatarBadge

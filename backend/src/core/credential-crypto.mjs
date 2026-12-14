@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 const VERSION = 'v1';
@@ -37,6 +37,9 @@ export async function loadCredentialCrypto(env = process.env, read = readFile) {
   }
   const keyId = createHash('sha256').update(key).digest('hex').slice(0, 24);
   return Object.freeze({
+    stableId(purpose, ...parts) {
+      return createHmac('sha256', key).update(JSON.stringify(['facai-stable-id', purpose, ...parts])).digest('hex');
+    },
     encrypt(plaintext, context) {
       if (
         typeof plaintext !== 'string' ||

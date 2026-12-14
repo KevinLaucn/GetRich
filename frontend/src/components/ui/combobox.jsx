@@ -101,6 +101,8 @@ function ComboboxContent({
             className,
           )}
           {...props}
+          initialFocus={false}
+          finalFocus={false}
         />
       </ComboboxPrimitive.Positioner>
     </ComboboxPrimitive.Portal>

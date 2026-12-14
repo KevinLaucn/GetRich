@@ -16,12 +16,12 @@ function ThreadLine() {
 
 // The assistant in skeleton, each surface at its size in the slots' own fill.
 // customize: put your assistant in the panel.
-export function AssistantPanel({ children }) {
+export function AssistantPanel({ children, docked = false }) {
   return (
     <aside
-      aria-label="掌柜助手"
+      aria-label="招财 AI"
       id="workspace-assistant"
-      className="hidden w-80 shrink-0 flex-col pt-11 min-[1200px]:flex xl:w-96"
+      className={`w-80 shrink-0 flex-col pt-11 xl:w-96 ${docked ? 'flex' : 'hidden min-[1200px]:flex'}`}
     >
       <div
         aria-hidden={children ? undefined : true}

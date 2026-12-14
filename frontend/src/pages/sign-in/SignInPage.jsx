@@ -1,5 +1,5 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { EyeIcon, EyeOffIcon } from 'lucide-react';
 import { PageWash } from '@/components/blocks/app-shell-31/components/page-wash';
 import { ReuiGlyph } from '@/components/blocks/app-shell-31/components/reui-mark';
@@ -14,15 +14,10 @@ const PROVIDERS = [
 ];
 
 export function SignInPage({ authenticate }) {
-  const title = useRef(null);
   const submitting = useRef(false);
   const [shown, setShown] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    title.current?.focus();
-  }, []);
 
   async function submit(event) {
     event.preventDefault();
@@ -65,19 +60,17 @@ export function SignInPage({ authenticate }) {
           className="relative rounded-(--radius-auth-sheet) bg-(--shell-auth-sheet) px-6 pt-8 pb-6 sm:px-8"
         >
           <header className="mb-6 flex flex-col items-center gap-4 text-center">
-            <span className="grid size-11 place-items-center rounded-full bg-(--shell-auth-mark) shadow-(--shell-rim)">
-              <ReuiGlyph className="size-9" />
+            <span className="grid size-16 place-items-center rounded-full bg-(--shell-auth-mark) shadow-(--shell-rim)">
+              <ReuiGlyph className="size-14" />
             </span>
             <div className="grid gap-1.5">
               <h1
                 id="sign-in-title"
-                ref={title}
-                tabIndex={-1}
                 className="text-xl font-medium outline-none"
               >
                 登录搞钱办
               </h1>
-              <p className="text-xs text-(--shell-ink-soft)">使用演示账号进入运营工作台。</p>
+              <p className="text-xs text-(--shell-ink-soft)">全域运营平台</p>
             </div>
           </header>
           <div className="mb-6 grid gap-4" aria-label="第三方登录">
@@ -164,9 +157,6 @@ export function SignInPage({ authenticate }) {
               {pending ? '正在验证…' : '登录'}
             </Button>
           </form>
-          <p className="mt-4 text-xs text-(--shell-ink-soft)">
-            仅供本地演示，不要使用真实邮箱密码。
-          </p>
         </div>
       </section>
     </main>

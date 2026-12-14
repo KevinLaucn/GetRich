@@ -1,3 +1,4 @@
+import { ariaShortcut, mailListBindings, shortcutHint } from '@/lib/shortcuts/bindings';
 import { Archive, Mail, MailOpen, RotateCcw, Star, StarOff, Trash2, X } from 'lucide-react';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { Button } from '@/components/ui/button';
@@ -40,11 +41,12 @@ export function MailBulkToolbar({
                 variant="outline"
                 size="sm"
                 className="rounded-full"
-                aria-keyshortcuts="Control+K"
+                aria-keyshortcuts={ariaShortcut(mailListBindings.bulkMenu)}
               />
             }
           >
-            操作 <kbd className="workspace-menu-keys">Ctrl + K</kbd>
+            操作{' '}
+            <kbd className="workspace-menu-keys">{shortcutHint(mailListBindings.bulkMenu)}</kbd>
           </DropdownMenuTrigger>
           <WorkspaceMenuContent className="w-48" align="center" side="top" aria-label="批量操作">
             {actions.map(({ id, icon: Icon, label, danger }) => {
@@ -69,9 +71,9 @@ export function MailBulkToolbar({
           size="sm"
           className="rounded-full"
           onClick={onClear}
-          aria-keyshortcuts="Escape"
+          aria-keyshortcuts={ariaShortcut(mailListBindings.clear)}
         >
-          清除 <kbd className="workspace-menu-keys">Esc</kbd>
+          清除 <kbd className="workspace-menu-keys">{shortcutHint(mailListBindings.clear)}</kbd>
         </Button>
       </div>
     </div>

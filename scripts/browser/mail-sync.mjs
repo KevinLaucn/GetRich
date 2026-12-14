@@ -1,0 +1,980 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+
+const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-sync-'));
+const chrome = spawn(
+  process.env.CHROME_BINARY ||
+    (process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : 'chromium'),
+  [
+    '--headless',
+    '--no-first-run',
+    '--disable-background-networking',
+    '--remote-debugging-port=0',
+    '--user-data-dir=' + folder,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+let ws;
+regression: try {
+  let dev;
+  for (let n = 0; n < 50; n++) {
+    try {
+      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
+      break;
+    } catch {
+      await wait(100);
+    }
+  }
+  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((ok, fail) => {
+    ws.addEventListener('open', ok, { once: true });
+    ws.addEventListener('error', fail, { once: true });
+  });
+  let id = 0;
+  const call = (method, params = {}) =>
+    new Promise((ok, fail) => {
+      const seq = ++id;
+      const read = ({ data }) => {
+        const msg = JSON.parse(data);
+        if (msg.id !== seq) return;
+        ws.removeEventListener('message', read);
+        if (msg.error) fail(msg.error);
+        else ok(msg.result);
+      };
+      ws.addEventListener('message', read);
+      ws.send(JSON.stringify({ id: seq, method, params }));
+    });
+  const evaluate = async (expression) => {
+    const r = await call('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (r.exceptionDetails)
+      throw Error(r.exceptionDetails.exception?.description ?? 'Browser evaluation failed');
+    return r.result.value;
+  };
+  await call('Page.enable');
+  await call('Network.enable');
+  await call('Network.setBlockedURLs', { urls: ['*://*/api/*', 'https://*/*'] });
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await call('Page.addScriptToEvaluateOnNewDocument', {
+    source: `{
+      const email='mail-sync@example.test';
+      const auditSkeleton = ${process.argv.includes('--skeleton-audit') || process.argv.includes('--inbox-skeleton-only')};
+      const auditNotifications = ${process.argv.includes('--notifications-only')};
+      if (!auditSkeleton) sessionStorage.setItem('fcj-demo-session-v1', JSON.stringify({email}));
+      localStorage.setItem('fcj-account-profile:'+email, JSON.stringify({dataSource:sessionStorage.getItem('fixture-mode')||'live'}));
+      const accounts=[
+        {id:'mailbox-a', email:'first@example.test', provider:'google', canSetSenderName:true, canSetSenderDefaults:true, canSetSignature:true, canDisconnect:true, signatureHtml:'<p>Thanks!</p>', ...JSON.parse(sessionStorage.getItem('speaker-fixture')||'{}')},
+        {id:'mailbox-b', email:'second@example.test', provider:'imap', canSetSenderName:true},
+      ];
+      const fixtureKey='sync-fixtures';
+      const original={
+        'mailbox-a':{state:'running',syncedCount:6,totalCount:10,lastCompletedAt:null},
+        'mailbox-b':{state:'running',syncedCount:83,totalCount:null,lastCompletedAt:null}
+      };
+      if(!sessionStorage.getItem(fixtureKey)) sessionStorage.setItem(fixtureKey, JSON.stringify(original));
+      window.changeSync=(id, value)=> {
+        const saved=JSON.parse(sessionStorage.getItem(fixtureKey));
+        saved[id]=value;
+        sessionStorage.setItem(fixtureKey,JSON.stringify(saved));
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      window.liveMailRequests=0;
+      window.retryCalls=[];
+      window.resyncCalls=[];
+      const deferDetails = ${process.argv.includes('--connection-layout-only')};
+      const pendingDetails = {};
+      const replyDetails = (key, value) => deferDetails
+        ? new Promise(resolve => { pendingDetails[key] = () => resolve(Response.json(value)); })
+        : Promise.resolve(Response.json(value));
+      window.hasPendingDetails = () => Boolean(pendingDetails.grant && pendingDetails.webhook);
+      window.finishDetails = key => pendingDetails[key]();
+
+      window.disconnectCalls=[];
+      const pendingSkeleton = {};
+      const replySkeleton = (key, value) => auditSkeleton
+        ? new Promise(resolve => { pendingSkeleton[key] = () => resolve(Response.json(value)); })
+        : Promise.resolve(Response.json(value));
+      window.finishSkeleton = key => pendingSkeleton[key]();
+      if (auditNotifications) {
+        window.notifications = [];
+        window.notificationJsErrors = [];
+        window.addEventListener('error', e => window.notificationJsErrors.push(e.message));
+        window.previewReads = [];
+        window.previewRevision = 0;
+        window.playedSounds = 0;
+        window.permissionRequests = 0;
+        window.fakeForeground = true;
+        document.hasFocus = () => window.fakeForeground;
+        window.Notification = class {
+          static permission = 'default';
+          static async requestPermission() {
+            window.permissionRequests++;
+            this.permission = 'granted';
+            return 'granted';
+          }
+          constructor(title, options) { window.notifications.push({title,...options}); }
+        };
+        window.AudioContext = class {
+          state = 'running';
+          currentTime = 0;
+          createOscillator() {
+            return {frequency:{setValueAtTime(){}},connect(){},start(){window.playedSounds++},stop(){},disconnect(){}};
+          }
+          createGain() {
+            return {gain:{setValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){},disconnect(){}};
+          }
+        };
+      }
+      if (auditNotifications) {
+        window.fixturePushEnabled = false;
+        window.receipts = [];
+        window.streams = [];
+        const seen = new Set();
+        const endpoint = 'https://fcm.googleapis.com/fcm/send/fixture';
+        const getRegistration = navigator.serviceWorker.getRegistration.bind(navigator.serviceWorker);
+        navigator.serviceWorker.getRegistration = (...args) => !window.fixturePushEnabled ? getRegistration(...args) : Promise.resolve({
+          pushManager:{ getSubscription:async()=>({endpoint, options:{applicationServerKey:new Uint8Array([1,2,3]).buffer}}) },
+          active:{postMessage:({type,id},[port])=>{
+            if(type==='mail-alert-commit') { port.postMessage(true); return; }
+            if(type==='mail-alert-release') { seen.delete(id); port.postMessage(true); return; }
+            const first=!seen.has(id); seen.add(id); port.postMessage(first);
+          }},
+        });
+        window.EventSource=class extends EventTarget {
+          constructor(url) { super(); this.url=url; window.streams.push(this); }
+          close() { this.closed=true; }
+          offer(data) { if (!this.closed) this.dispatchEvent(new MessageEvent('mail',{data:JSON.stringify(data)})); }
+        };
+      }
+      const native=window.fetch;
+      window.fetch=(uri,init) => {
+        const url=new URL(uri,location.origin);
+        const account=url.searchParams.get('account');
+        const route=url.pathname;
+        if(route.startsWith('/api/integrations/nylas/')) window.liveMailRequests++;
+        if(route==='/api/account/session') {
+          const value={email,isSuperAdmin:sessionStorage.getItem('mail-admin-fixture')==='yes'};
+          if (window.sessionRead) return Promise.resolve(Response.json(value));
+          window.sessionRead=true;
+          return replySkeleton('session',value);
+        }
+        if(auditNotifications && route==='/api/account/mail-push') {
+          if(!window.fixturePushEnabled) return Promise.resolve(Response.json({},{status:404}));
+          return crypto.subtle.digest('SHA-256',new TextEncoder().encode('https://fcm.googleapis.com/fcm/send/fixture')).then(
+            bytes=>Response.json({publicKey:'AQID',endpointHash:[...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join('')})
+          );
+        }
+        if(auditNotifications && route.endsWith('/mail-push/foreground/ack')) {
+          window.receipts.push(JSON.parse(init.body).receipt);
+          return Promise.resolve(Response.json({accepted:true}));
+        }
+        if(route==='/api/account/mail-preferences') {
+          if(auditNotifications) {
+            const hour = new Date().getHours();
+            const clock = value => String(value % 24).padStart(2, '0') + ':00';
+            const stored=JSON.parse(sessionStorage.getItem('notification-fixture')||'null') ?? {
+              mailNotificationsEnabled:true, mailNotificationScope:'all', mailNotificationPreview:true,
+              mailNotificationSound:false, quietHoursEnabled:false, quietHoursStart:clock(hour),
+              quietHoursEnd:clock(hour+1), browserNotificationsEnabled:false,
+            };
+            if(init?.method==='PATCH') {
+              Object.assign(stored,JSON.parse(init.body));
+              sessionStorage.setItem('notification-fixture',JSON.stringify(stored));
+            }
+            return Promise.resolve(Response.json(stored));
+          }
+          return replySkeleton('preferences',{mailRemoteImagesEnabled:true});
+        }
+        if(route==='/api/integrations/nylas/status') return Promise.resolve(Response.json({configured:{region:'us'}}));
+        if(route.endsWith('/mail/accounts')) return replySkeleton('accounts',{accounts:accounts.filter(a=>!sessionStorage.getItem('removed:'+a.id)),nextCursor:null});
+        if(route.endsWith('/mail/notification-preview')) {
+          window.previewReads.push(account);
+          return Promise.resolve(Response.json({messages:[{
+            id:account+'-message-'+window.previewRevision, timestamp:1800000000+window.previewRevision,
+            sender:'Fixture sender', subject:'Fixture subject', snippet:'Fixture snippet',
+            threadId:'ad047648-059b-4c92-8c39-e15fa4cc564a',
+          }]}));
+        }
+        if(auditNotifications && route.endsWith('/mail/thread-route')){
+          window.notificationThreadRequests = (window.notificationThreadRequests || 0) + 1;
+          const id=url.searchParams.get('thread');
+          if(id!=='ad047648-059b-4c92-8c39-e15fa4cc564a') throw Error('Wrong notification thread');
+          return Promise.resolve(Response.json({account:'mailbox-a',thread:{id,subject:'Notification thread fixture',unread:false}}));
+        }
+        if(auditNotifications && route.endsWith('/mail/thread')){
+          return Promise.resolve(Response.json({messages:[],nextCursor:null}));
+        }
+        if(route.endsWith('/mail/aliases')){
+          if(account!=='mailbox-a') throw Error('Unscoped aliases');
+          return replySkeleton('aliases',{aliases:['alias@example.test']});
+        }
+        if(route.endsWith('/mail/sender-name')||route.endsWith('/mail/sender-defaults')){
+          if(account!=='mailbox-a'||init?.method!=='POST') throw Error('Unscoped sender preferences');
+          const input=JSON.parse(init.body);
+          const changes=route.endsWith('/mail/sender-name')?{senderName:input.name}:input;
+          const current=JSON.parse(sessionStorage.getItem('speaker-fixture')||'{}');
+          sessionStorage.setItem('speaker-fixture',JSON.stringify({...current,...changes}));
+          return Promise.resolve(Response.json(changes));
+        }
+        if(route.endsWith('/mail/signature')){
+          const data=JSON.parse(init.body);
+          if(account!=='mailbox-a' || init.method!=='POST') throw Error('Unscoped signature save');
+          window.savedSignature=data.signatureHtml;
+          return Promise.resolve(Response.json(data));
+        }
+        if(route.endsWith('/mail/connection-details')){
+          if(account!=='mailbox-a') throw Error('Unscoped connection details');
+          return replyDetails('grant',{state:'connected', checkedAt:'2026-12-14T04:30:00.000Z', createdAt:'2026-12-12T16:19:00Z', scopes:[
+            'https://www.googleapis.com/auth/gmail.readonly',
+            'https://www.googleapis.com/auth/calendar.readonly',
+            'openid'
+          ]});
+        }
+        if(route.endsWith('/mail/webhook-status')){
+          if(account!=='mailbox-a') throw Error('Unscoped Webhook check');
+          return replyDetails('webhook',{state:'active', messageEvents:['message.created']});
+        }
+        if(route.endsWith('/mail/connection-test')){
+          if(account!=='mailbox-a') throw Error('Unscoped connection test');
+          window.mailConnectionTestCalls = (window.mailConnectionTestCalls || 0) + 1;
+          return Promise.resolve(Response.json({state:'connected', readable:true, checkedAt:window.mailConnectionTestCalls===1?'2026-12-14T04:50:00.000Z':'2026-12-14T04:51:00.000Z'}));
+        }
+        if(route.endsWith('/mail/disconnect')){
+          if(account!=='mailbox-a' || init.method!=='POST' || JSON.parse(init.body).confirmEmail!=='first@example.test')
+            throw Error('Unscoped mailbox removal');
+          window.disconnectCalls.push(account);
+          sessionStorage.setItem('removed:'+account,'yes');
+          return Promise.resolve(Response.json({disconnected:true}));
+        }
+        if(route.endsWith('/mail/inbox')) return replySkeleton('inbox',{
+          threads:auditSkeleton || auditNotifications ? [{
+            id:'inbox-fixture', subject:'Inbox fixture', timestamp:1800000000, unread:true,
+            participants:[{email:'sender@example.test'}], count:1,
+          }] : [],
+          nextCursor:null,
+        });
+        if(route.endsWith('/mail/total-count')) return Promise.resolve(Response.json({totalCount:15,lowerBound:false}));
+        if(route.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:0}));
+        if(route.endsWith('/mail/sync-status')) return Promise.resolve(Response.json(
+          JSON.parse(sessionStorage.getItem(fixtureKey))[account]
+        ));
+        if(route.endsWith('/mail/sync-retry')) {
+          if(init?.method!=='POST') throw Error('Retry is not POST');
+          window.retryCalls.push(account);
+          const resumed={state:'running', syncedCount:83, totalCount:null,lastCompletedAt:null};
+          changeSync(account,resumed);
+          return Promise.resolve(Response.json(resumed));
+        }
+        if(route.endsWith('/mail/resync')) {
+          if(init?.method!=='POST' || account!=='mailbox-a') throw Error('Unscoped resync');
+          window.resyncCalls.push(account);
+          const saved=JSON.parse(sessionStorage.getItem(fixtureKey))[account];
+          const resumed={...saved,state:'running',requested:true};
+          changeSync(account,resumed);
+          return Promise.resolve(Response.json(resumed));
+        }
+        return native(uri,init);
+      };
+    }`,
+  });
+  const check = async (expression) => {
+    for (let n = 0; n < 100; n++) {
+      if (await evaluate(expression).catch(() => false)) return;
+      await wait(80);
+    }
+    throw Error('Not observed: ' + expression + ' on ' + (await evaluate('location.pathname')));
+  };
+  const row = (email) =>
+    `[...document.querySelectorAll('[role=listitem]')].find(x=>x.textContent.includes(${JSON.stringify(email)}))`;
+  const first = row('first@example.test');
+  const second = row('second@example.test');
+  const state = (box, value) => `!!${box}?.querySelector('[data-mail-sync-state=${value}]')`;
+  const openSettings = () =>
+    call('Page.navigate', { url: 'http://localhost:4178/app/settings/mail' });
+  if (process.argv.includes('--notifications-only')) {
+    await call('Page.navigate', { url: 'http://localhost:4178/app/settings/notifications' });
+    const toggle = async (label, enabled) => {
+      const selector = JSON.stringify(`[role=switch][aria-label="${label}"]`);
+      await check(`!!document.querySelector(${selector} + ':not([data-disabled])')`);
+      await evaluate(`document.querySelector(${selector}).click()`);
+      await check(`document.querySelector(${selector})?.getAttribute('aria-checked') === '${enabled}'`);
+    };
+    await toggle('桌面通知', true);
+    assert.equal(await evaluate('window.permissionRequests'), 1);
+    await check('window.previewReads.length >= 2');
+    assert.equal(await evaluate('window.notifications.length'), 0); // No notices for the initial inbox.
+    await toggle('通知内容预览', false);
+    await toggle('邮件提示音', true);
+    await evaluate(`document.querySelector('button[aria-label^=通知范围]').click()`);
+    const mailbox = "[...document.querySelectorAll('[role=menuitemradio]')].find(node=>node.textContent.includes('first@example.test'))";
+    await check(`!!(${mailbox})`);
+    await evaluate(`(${mailbox}).click()`);
+    await check(`JSON.parse(sessionStorage.getItem('notification-fixture')).mailNotificationScope === 'mailbox-a' && window.previewReads.length >= 3`);
+    await evaluate("history.pushState({}, '', '/app'); window.dispatchEvent(new PopStateEvent('popstate'))");
+    const poll = async (revision) => {
+      const before = await evaluate('window.previewReads.length');
+      await evaluate(`window.previewRevision=${revision}; document.dispatchEvent(new Event('visibilitychange'))`);
+      await check(`window.previewReads.length > ${before}`);
+      await evaluate('new Promise(resolve => setTimeout(resolve, 90))');
+    };
+    const scopeStart = await evaluate('window.previewReads.length');
+    await poll(1);
+    assert.ok((await evaluate(`window.previewReads.slice(${scopeStart})`)).every(id=>id==='mailbox-a'));
+    assert.deepEqual(await evaluate('window.notifications'), []); // Foreground emits only the card.
+    assert.equal(await evaluate('window.playedSounds'), 1);
+    await poll(1);
+    assert.equal(await evaluate('window.notifications.length'), 0);
+    const mailPath = '/app/mail?thread=ad047648-059b-4c92-8c39-e15fa4cc564a';
+    const cardLink = `document.querySelector('[data-sonner-toast]:not([data-removed=true]) a[href="${mailPath}"]')`;
+    await check(`!!(${cardLink})`);
+    const card = `(${cardLink}).closest('[role=status]')`;
+    assert.equal(await evaluate(`[...(${card}).querySelectorAll('button')].some(b=>b.textContent.trim()==='查看')`), false);
+    await wait(450); // Let the toast finish sliding to its click target.
+    const {x, y} = await evaluate(`(() => {
+      const r=(${card}).getBoundingClientRect();
+      return {x:r.left+10,y:r.bottom-10};
+    })()`);
+    assert.equal(await evaluate(`document.elementFromPoint(${x},${y})?.closest('a')?.getAttribute('href')`), mailPath);
+    await call('Input.dispatchMouseEvent', {type:'mousePressed',x,y,button:'left',clickCount:1});
+    await call('Input.dispatchMouseEvent', {type:'mouseReleased',x,y,button:'left',clickCount:1});
+    await check(`location.pathname+location.search === '${mailPath}'`);
+    try {
+      await check("document.body.textContent.includes('Notification thread fixture')");
+    } catch (error) {
+      console.error(await evaluate("({threadCalls:window.notificationThreadRequests, title:document.title, text:document.body.innerText.slice(0,600), errors:window.notificationJsErrors})"));
+      throw error;
+    }
+
+    await evaluate("history.pushState({}, '', '/app/settings/notifications'); window.dispatchEvent(new PopStateEvent('popstate'))");
+    await toggle('启用免打扰', true);
+    await poll(2);
+    assert.equal(await evaluate('window.notifications.length'), 0);
+    assert.equal(await evaluate('window.playedSounds'), 1);
+    await evaluate("history.pushState({}, '', '/app/mail'); window.dispatchEvent(new PopStateEvent('popstate'))");
+    await check("!!document.querySelector('.mx-row.unread') && !document.querySelector('.mx-row-entry .mx-dot')");
+    await evaluate("history.pushState({}, '', '/app/settings/notifications'); window.dispatchEvent(new PopStateEvent('popstate'))");
+    await toggle('启用免打扰', false);
+    await poll(2);
+    assert.equal(await evaluate('window.notifications.length'), 0); // No replay of mail suppressed by quiet hours.
+    await poll(3);
+    assert.equal(await evaluate('window.notifications.length'), 0);
+    assert.equal(await evaluate('window.playedSounds'), 2);
+    await check(`!!(${cardLink})`);
+    await evaluate(`(${card}).querySelector('[aria-label=关闭通知]').click()`);
+    assert.equal(await evaluate('location.pathname'), '/app/settings/notifications');
+    await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '预览').click()");
+    await check(`!!(${cardLink})`);
+    assert.equal(await evaluate('window.notifications.length'), 0);
+    await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '试听').click()");
+    assert.equal(await evaluate('window.playedSounds'), 4); // Preview and explicit sound test each play once.
+    await check(`!!(${cardLink})`);
+    await evaluate(`(${cardLink}).focus()`);
+    await call('Input.dispatchKeyEvent', {type:'keyDown',key:'Enter',windowsVirtualKeyCode:13});
+    await call('Input.dispatchKeyEvent', {type:'keyUp',key:'Enter',windowsVirtualKeyCode:13});
+    await check(`location.pathname+location.search === '${mailPath}'`);
+    await evaluate("history.pushState({}, '', '/app/settings/notifications'); window.dispatchEvent(new PopStateEvent('popstate'))");
+
+    // A different browser tab/window is active; only one native alert is allowed.
+    await evaluate("window.fakeForeground=false; window.dispatchEvent(new Event('blur'))");
+    await poll(4);
+    assert.deepEqual(await evaluate('window.notifications'), [{
+      title:'收到新邮件', body:'您有一封新邮件。', tag:'getrich-mail:mailbox-a-message-4',
+    }]);
+    await evaluate("window.fakeForeground=true; window.dispatchEvent(new Event('focus'))");
+    await poll(4);
+    await check(`!(${cardLink})`);
+    assert.equal(await evaluate('window.notifications.length'),1);
+    await toggle('通知内容预览', true);
+    await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '发送测试通知').click()");
+    await check("window.notifications.length === 2");
+    assert.deepEqual(await evaluate('window.notifications.at(-1)'), {
+      title:'Fixture sender', body:'Fixture subject\nFixture snippet', tag:'facai-notification-test', renotify:true,
+    });
+    await toggle('通知内容预览', false);
+    await evaluate("window.fixturePushEnabled=true; window.dispatchEvent(new Event('workspace:mail-push-change'))");
+    await check("!!window.streams.at(-1) && !window.streams.at(-1).closed");
+    const pushFixture = {
+      id:'eb442abaf70c4b1afb9959e0bde3c703', account:'mailbox-a', title:'Sensitive fixture',
+      subtitle:'Subject', description:'Summary', path:mailPath, receipt:'foreground-receipt',
+    };
+    await evaluate(`window.streams.at(-1).offer(${JSON.stringify(pushFixture)})`);
+    await check("window.receipts.includes('foreground-receipt')");
+    await check(`!!(${cardLink})`);
+    assert.ok(!(await evaluate(`(${card}).textContent`)).includes('Sensitive fixture'));
+    assert.equal(await evaluate('window.notifications.length'),2);
+    await evaluate("window.fakeForeground=false; window.dispatchEvent(new Event('blur'))");
+    await check('window.streams.at(-1).closed === true');
+    await evaluate("window.fakeForeground=true; window.dispatchEvent(new Event('focus'))");
+    await check("window.streams.length === 2 && !window.streams.at(-1).closed");
+    await evaluate(`window.streams.at(-1).offer(${JSON.stringify({...pushFixture,receipt:'same-mail-second-receipt'})})`);
+    await check("window.receipts.includes('same-mail-second-receipt')");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-sonner-toast]:not([data-removed=true]) a[href="${mailPath}"]').length`),1);
+    assert.equal(await evaluate('window.notifications.length'),2);
+
+    await toggle('新邮件通知', false);
+    await call('Page.reload');
+    await check("document.querySelector('[role=switch][aria-label=新邮件通知]')?.getAttribute('aria-checked') === 'false'");
+    assert.equal(await evaluate('window.previewReads.length'), 0);
+    assert.equal(await evaluate("JSON.parse(sessionStorage.getItem('notification-fixture')).mailNotificationPreview"), false);
+    assert.equal(await evaluate("JSON.parse(sessionStorage.getItem('notification-fixture')).browserNotificationsEnabled"), true);
+    console.log('Verified notification permission, real inbox snapshots with fixtures, workspace-wide scope, privacy, sound, quiet hours, duplicate handling and persistence. Verified foreground card versus background system delivery, push channel focus/reconnect deduplication, latest-mail desktop test and thread navigation.');
+    break regression;
+  }
+  const inboxSkeletonOnly = process.argv.includes('--inbox-skeleton-only');
+  if (process.argv.includes('--skeleton-audit') || inboxSkeletonOnly) {
+    if (!inboxSkeletonOnly) {
+      await openSettings();
+      await check("!!document.querySelector('[aria-label=正在恢复工作台会话] [data-slot=skeleton]')");
+      assert.equal(await evaluate('location.pathname'), '/app/settings/mail');
+      assert.equal(await evaluate("!!document.querySelector('input[type=password]')"), false);
+      await evaluate("window.finishSkeleton('session')");
+      await check(
+        "document.querySelectorAll('[aria-label=正在读取已授权邮箱] [data-slot=skeleton]').length === 4",
+      );
+      const list = '[aria-label=正在读取已授权邮箱]';
+      assert.equal(
+        await evaluate(`!!document.querySelector(${JSON.stringify(list)}+' button')`),
+        false,
+      );
+      await check(
+        "document.querySelectorAll('section[aria-labelledby=mail-privacy] dd[aria-busy=true] [data-slot=skeleton]').length === 3",
+      );
+      await evaluate("window.finishSkeleton('preferences')");
+      await check(
+        "!!document.querySelector('button[aria-label=\"加载外链图片：自动加载\"]:not([disabled])')",
+      );
+      await evaluate("window.finishSkeleton('accounts')");
+      await check(`!!${first}`);
+      assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(list)})`), false);
+      await evaluate(`${first}.querySelector('button').click()`);
+      const settingsAction =
+        "[...document.querySelectorAll('[role=menuitem]')].find(x=>x.textContent.trim()==='账户设置')";
+      await check(`!!${settingsAction}`);
+      await evaluate(settingsAction + '.click()');
+      await check(`(() => {
+        const titles = [...document.querySelectorAll('[role=dialog] [data-slot=frame-panel-title]')];
+        const sender = titles.find(x=>x.textContent.trim()==='发件身份');
+        const signature = titles.find(x=>x.textContent.trim()==='邮件签名');
+        return sender && signature && sender.getBoundingClientRect().x === signature.getBoundingClientRect().x &&
+          sender.closest('header').nextElementSibling?.textContent.includes('别名邮箱');
+      })()`);
+      const aliasLoading = '[role=dialog] [aria-label=正在读取别名邮箱] [data-slot=skeleton]';
+      await check(`!!document.querySelector(${JSON.stringify(aliasLoading)})`);
+      const dialogHeight = await evaluate("document.querySelector('[role=dialog]').scrollHeight");
+      await evaluate("window.finishSkeleton('aliases')");
+      await check(
+        "document.querySelector('[role=dialog]')?.textContent.includes('alias@example.test')",
+      );
+      assert.equal(
+        await evaluate("document.querySelector('[role=dialog]').scrollHeight"),
+        dialogHeight,
+      );
+    }
+    await call('Page.navigate', { url: 'http://localhost:4178/app/mail' });
+    await check("!!document.querySelector('[aria-label=正在恢复工作台会话] [data-slot=skeleton]')");
+    await evaluate("window.finishSkeleton('session')");
+
+    await check(
+      "!!document.querySelector('[aria-label=正在读取邮件侧栏] [data-slot=skeleton]') && !!document.querySelector('.mx-main [data-slot=skeleton]')",
+    );
+    await evaluate("window.finishSkeleton('accounts')");
+    await check(
+      "!!document.querySelector('[aria-label=邮件文件夹]') && !document.querySelector('[aria-label=正在读取邮件侧栏]')",
+    );
+    const loadingRows = '[aria-label=正在读取邮件列表]';
+    const measureLoading = `(() => {
+      const list = document.querySelector(${JSON.stringify(loadingRows + ' .mx-list-loading-rows')});
+      if (!list?.firstElementChild) return null;
+      const row = list.firstElementChild.getBoundingClientRect();
+      const end = list.lastElementChild.getBoundingClientRect().bottom;
+      const gap = parseFloat(getComputedStyle(list).rowGap);
+      return {
+        rows: list.childElementCount,
+        space: list.getBoundingClientRect().bottom - end,
+        step: row.height + gap,
+        scrolls: list.closest('.workspace-split-scroll').scrollHeight > list.closest('.workspace-split-scroll').clientHeight + 1,
+      };
+    })()`;
+    const verifyFill = async () => {
+      await check(`(m => m && m.rows > 0 && m.space >= -1 && m.space < m.step && !m.scrolls)(${measureLoading})`);
+      return (await evaluate(measureLoading)).rows;
+    };
+    const skeletonTop = `document.querySelector(${JSON.stringify(loadingRows)} + ' .mx-list-loading-row').getBoundingClientRect().top`;
+    const firstRowTop = "document.querySelector('.mx-row-entry').getBoundingClientRect().top";
+    const desktopRows = await verifyFill();
+    const desktopBefore = await evaluate(skeletonTop);
+    assert.ok(desktopRows > 4);
+    await call('Emulation.setDeviceMetricsOverride', {
+      width: 1440, height: 600, deviceScaleFactor: 1, mobile: false,
+    });
+    await check(`(m => m && m.rows < ${desktopRows})(${measureLoading})`);
+    const shortRows = await verifyFill();
+    await call('Emulation.setDeviceMetricsOverride', {
+      width: 390, height: 840, deviceScaleFactor: 1, mobile: false,
+    });
+    const mobileRows = await verifyFill();
+    const before = await evaluate(skeletonTop);
+    await evaluate("window.finishSkeleton('inbox')");
+    await check(`!document.querySelector(${JSON.stringify(loadingRows)}) && !!document.querySelector('.mx-row')`);
+    const after = await evaluate(firstRowTop);
+    assert.ok(Math.abs(after - before) <= 1, `First row moved by ${after - before}px`);
+    await call('Emulation.setDeviceMetricsOverride', {
+      width: 1440, height: 900, deviceScaleFactor: 1, mobile: false,
+    });
+    await check('innerWidth === 1440');
+    const desktopAfter = await evaluate(firstRowTop);
+    assert.ok(Math.abs(desktopAfter - desktopBefore) <= 1, `Desktop first row moved by ${desktopAfter - desktopBefore}px`);
+    console.log(`First row shift on load: desktop ${desktopAfter - desktopBefore}px, mobile ${after - before}px.`);
+    console.log(`Mail list skeleton fills without scrolling: desktop ${desktopRows}, short ${shortRows}, mobile ${mobileRows} rows.`);
+
+    console.log(
+      inboxSkeletonOnly ? 'Verified delayed session and inbox skeleton (fixture only).' :
+        'Verified real-mode skeletons: delayed session, mailbox list, preferences and alias value (fixture only).',
+    );
+    break regression;
+  }
+  await openSettings();
+  await check(state(first, 'running'));
+  await check(state(second, 'running'));
+  const dashboard = 'a[href="https://dashboard-v3.nylas.com/"]';
+  assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(dashboard)})`), false);
+  await evaluate("sessionStorage.setItem('mail-admin-fixture','yes')");
+  await openSettings();
+  await check(`(() => {
+    const link = document.querySelector(${JSON.stringify(dashboard)});
+    const header = link?.closest('header');
+    const heading = header?.querySelector('h2');
+    const text = link?.querySelector('span');
+    const icon = link?.querySelector('svg');
+    if (!text || !icon) return false;
+    const t = text.getBoundingClientRect();
+    const i = icon.getBoundingClientRect();
+    return Math.abs(t.y + t.height / 2 - i.y - i.height / 2) < 1 &&
+      i.width === 12 && getComputedStyle(icon).color !== getComputedStyle(text).color &&
+      heading?.textContent === '邮箱账号' &&
+      link.textContent.trim() === 'Nylas 控制台' && link.target === '_blank' &&
+      link.relList.contains('noopener') && link.relList.contains('noreferrer') &&
+      heading.getBoundingClientRect().right <= link.getBoundingClientRect().left;
+  })()`);
+
+  if (process.argv.includes('--dashboard-only')) {
+    await call('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await openSettings();
+    await check(`!!document.querySelector(${JSON.stringify(dashboard)})`);
+    await check(`(() => {
+      const link = document.querySelector(${JSON.stringify(dashboard)});
+      const bounds = link?.getBoundingClientRect();
+      return bounds?.width > 0 && bounds.right <= innerWidth;
+    })()`);
+    console.log(
+      'Verified Nylas shortcut: admin only, on the account heading, safely opens in a new window, fits narrow layout.',
+    );
+    break regression;
+  }
+
+  assert.equal(
+    await evaluate(`(() => {
+      const row = ${first};
+      const content = row.querySelector('[data-slot=item-content]').getBoundingClientRect();
+      const status = row.querySelector('[data-slot=account-row-status]').getBoundingClientRect();
+      const actions = row.querySelector('[data-slot=item-actions]').getBoundingClientRect();
+      return content.right <= status.left && status.right <= actions.left &&
+        Math.abs((status.top + status.bottom) / 2 - (actions.top + actions.bottom) / 2) < 1;
+    })()`),
+    true,
+  );
+  await check(`!!${first}.querySelector('[data-slot=spinner]')`);
+  if (process.argv.includes('--sync-status-only')) {
+    await check(`${first}.querySelector('[role=status]')?.textContent.trim() === '同步中'`);
+    assert.equal(await evaluate(`!!${first}.querySelector('[role=progressbar]')`), false);
+    await evaluate(
+      `changeSync('mailbox-a',{state:'retrying',syncedCount:6,totalCount:null,lastSyncedAt:'2026-12-14T04:56:00Z'})`,
+    );
+    await check(state(first, 'retrying'));
+    assert.equal(
+      await evaluate(`${first}.querySelector('time')?.dateTime`),
+      '2026-12-14T04:56:00Z',
+    );
+    assert.equal(await evaluate(`!!${first}.querySelector('[data-slot=spinner]')`), false);
+    await evaluate(
+      `changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,lastSyncedAt:'2026-12-14T04:57:00Z'})`,
+    );
+    await check(state(first, 'complete'));
+    assert.equal(
+      await evaluate(`${first}.querySelector('time')?.dateTime`),
+      '2026-12-14T04:57:00Z',
+    );
+    assert.match(
+      await evaluate(`${first}.querySelector('[role=status]').textContent.trim()`),
+      /^上次同步：\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/,
+    );
+    await evaluate(
+      `changeSync('mailbox-b',{state:'failed',syncedCount:3,finishedAt:'2026-12-14T04:58:00Z'})`,
+    );
+    await check(`!!${second}.querySelector('button[aria-label^=重试同步]')`);
+    console.log(
+      'Verified mailbox status: spinner only during active sync, last successful time, retry stays available.',
+    );
+    break regression;
+  }
+  assert.equal(await evaluate(`${first}.querySelectorAll('button').length`), 1);
+  const chooseMailboxAction = async (label) => {
+    await evaluate(`${first}.querySelector('button').click()`);
+    const item = `[...document.querySelectorAll('[role=menuitem]')].find(x=>x.textContent.trim()===${JSON.stringify(label)})`;
+    await check(`!!${item}`);
+    await evaluate(item + '.click()');
+  };
+  const closeDialog = async () => {
+    await evaluate("document.querySelector('[role=dialog] button[aria-label=关闭]').click()");
+    await check("!document.querySelector('[role=dialog][data-open]')");
+  };
+  if (process.argv.includes('--sender-settings-only')) {
+    const dialog = '[role=dialog][data-open]';
+    await chooseMailboxAction('账户设置');
+    const fill = async (id, value) => {
+      await check(`!!document.querySelector('${dialog} ${id}')`);
+      await evaluate(
+        `(() => { const field=document.querySelector('${dialog} ${id}'); field.focus(); field.select(); })()`,
+      );
+      await call('Input.insertText', { text: value });
+    };
+    await fill('#mailbox-account-sender-name', 'QA Display Name');
+    await fill('#mailbox-account-reply-to', 'reply-qa@example.test');
+    await evaluate(`document.querySelector('${dialog} button[type=submit]').click()`);
+    await check(`!document.querySelector('${dialog}')`);
+    const saved = await evaluate("JSON.parse(sessionStorage.getItem('speaker-fixture'))");
+    assert.equal(saved.senderName, 'QA Display Name');
+    assert.equal(saved.replyTo, 'reply-qa@example.test');
+    await openSettings();
+    await check(state(first, 'running'));
+    await chooseMailboxAction('账户设置');
+    assert.equal(
+      await evaluate("document.querySelector('#mailbox-account-sender-name').value"),
+      'QA Display Name',
+    );
+    assert.equal(
+      await evaluate("document.querySelector('#mailbox-account-reply-to').value"),
+      'reply-qa@example.test',
+    );
+    await closeDialog();
+    console.log(
+      'Verified sender name and Reply-To from account settings through mailbox-scoped save and reload (fixture).',
+    );
+    break regression;
+  }
+  if (process.argv.includes('--connection-layout-only')) {
+    const points = [];
+    const measure = () =>
+      evaluate(`(() => {
+      const dialog = document.querySelector('[role=dialog][data-open]');
+      const info = dialog.querySelector('dl');
+      const status = dialog.querySelector('[aria-label=服务状态]');
+      const footer = dialog.querySelector('[data-slot=dialog-footer]');
+      return [dialog.offsetWidth, dialog.offsetHeight, dialog.scrollHeight, info.offsetHeight, status.offsetHeight, footer.offsetTop];
+    })()`);
+    for (const width of [1440, 390]) {
+      if (width === 390) {
+        await evaluate("sessionStorage.removeItem('sync-fixtures')");
+        await call('Emulation.setDeviceMetricsOverride', {
+          width,
+          height: 844,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await openSettings();
+        await check(state(first, 'running'));
+      }
+      points.length = 0;
+      await chooseMailboxAction('连接详情');
+      await check('window.hasPendingDetails()');
+      await check("!!document.querySelector('[role=dialog] dl [data-slot=skeleton]')");
+      points.push(await measure());
+      await evaluate("window.finishDetails('grant')");
+      await check("document.querySelector('[role=dialog]')?.textContent.includes('授权有效')");
+      points.push(await measure());
+      await evaluate(
+        `changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,lastCompletedAt:'2026-12-13T21:08:00Z'})`,
+      );
+      await check("document.querySelector('[role=dialog]')?.textContent.includes('10 / 10 封')");
+      points.push(await measure());
+      await evaluate("window.finishDetails('webhook')");
+      await check("document.querySelector('[role=dialog]')?.textContent.includes('新邮件')");
+      points.push(await measure());
+      await check("!document.querySelector('[role=dialog] dl [data-slot=skeleton]')");
+      console.log(
+        'Connection dialog [width, height, scroll height, info height, status height, footer top]',
+        points,
+      );
+      for (const point of points) assert.deepEqual(point, points[0]);
+    }
+    break regression;
+  }
+  const dialogStyle = `(() => {
+    const dialog = document.querySelector('[role=dialog][data-open]');
+    const header = getComputedStyle(dialog.querySelector('[data-slot=dialog-header]'));
+    const title = getComputedStyle(dialog.querySelector('[data-slot=dialog-title]'));
+    return {
+      backgroundImage: header.backgroundImage, backgroundColor: header.backgroundColor,
+      fontSize: title.fontSize, fontWeight: title.fontWeight,
+      padding: header.padding, width: dialog.offsetWidth,
+    };
+  })()`;
+  const centeredTitle = `(() => {
+    const header = document.querySelector('[role=dialog][data-open] [data-slot=dialog-header]');
+    const range = document.createRange();
+    range.selectNodeContents(header.querySelector('[data-slot=dialog-title]'));
+    const text = range.getBoundingClientRect();
+    const bar = header.getBoundingClientRect();
+    const close = header.querySelector('button').getBoundingClientRect();
+    return Math.abs(text.left - bar.left - parseFloat(getComputedStyle(header).paddingInlineStart)) < 1 &&
+      text.left < (bar.left + bar.right) / 2 &&
+      Math.abs((text.top + text.bottom - bar.top - bar.bottom) / 2) < 3 &&
+      Math.abs((close.top + close.bottom - bar.top - bar.bottom) / 2) < 1 &&
+      text.right < close.left;
+  })()`;
+  const scopeButton = '[role=dialog][data-open] button[data-slot=collapsible-trigger]';
+  await chooseMailboxAction('连接详情');
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('Nylas 已启用')");
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('新邮件')");
+  await check(
+    "document.querySelector('[role=dialog]')?.textContent.includes('Gmail / Google Workspace')",
+  );
+  await check(
+    "document.querySelector('[aria-label=服务状态]')?.textContent.replace(/\\s/g,'').includes('收件已授权发件未授权联系人未授权')",
+  );
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('连接信息')");
+  await check(`(() => {
+    const label = [...document.querySelectorAll('[role=dialog] dt')].find(x => x.textContent === '连接服务');
+    const image = label?.nextElementSibling?.querySelector('img');
+    const text = image?.nextElementSibling;
+    if (!image?.naturalWidth || text?.textContent !== 'Nylas' || image.alt !== '') return false;
+    const a = image.getBoundingClientRect(), b = text.getBoundingClientRect();
+    return a.height === 14 && a.right < b.left && Math.abs(a.y + a.height/2 - b.y - b.height/2) < 1;
+  })()`);
+
+  await check(
+    "document.querySelector('[role=dialog] [role=status]')?.textContent.includes('尚未测试')",
+  );
+  assert.match((await evaluate(dialogStyle)).backgroundImage, /radial-gradient\(/);
+  assert.equal(await evaluate(centeredTitle), true);
+  assert.equal(await evaluate("!!document.activeElement.closest('[role=dialog]')"), false);
+  await check(`document.querySelector('${scopeButton}')?.textContent.includes('3 项')`);
+  await evaluate(`document.querySelector('${scopeButton}').click()`);
+  await check("document.querySelector('ul[aria-label=授权范围明细]')?.children.length===3");
+  await check(
+    "document.querySelector('ul[aria-label=授权范围明细]')?.textContent.includes('calendar.readonly')",
+  );
+  await evaluate(
+    "[...document.querySelectorAll('[role=dialog] button')].find(x=>x.textContent==='测试连接').click()",
+  );
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('测试通过')");
+  const testTimestamp = "document.querySelector('[role=dialog] [role=status] time')?.dateTime";
+  await check(`${testTimestamp} === '2026-12-14T04:50:00.000Z'`);
+  await closeDialog();
+  await chooseMailboxAction('连接详情');
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('Nylas 已启用')");
+  assert.equal(await evaluate(testTimestamp), '2026-12-14T04:50:00.000Z');
+  assert.equal(await evaluate('window.mailConnectionTestCalls'), 1);
+  await evaluate(
+    "[...document.querySelectorAll('[role=dialog] button')].find(x=>x.textContent==='测试连接').click()",
+  );
+  await check(`${testTimestamp} === '2026-12-14T04:51:00.000Z'`);
+  if (process.argv.includes('--connection-test-only')) {
+    console.log(
+      'Verified manual test timestamp, report reopening, and connection information heading.',
+    );
+    break regression;
+  }
+  await closeDialog();
+  await evaluate("document.querySelector('button[aria-label$=签名]').click()");
+  await check("!!document.querySelector('textarea[aria-label=邮件签名]')");
+  assert.equal(await evaluate("document.activeElement?.tagName === 'TEXTAREA'"), false);
+  await evaluate(
+    "(() => { const field=document.querySelector('textarea[aria-label=邮件签名]');field.focus();field.select(); })()",
+  );
+  await call('Input.insertText', { text: 'Updated signature' });
+  await check(
+    "document.querySelector('[aria-label=签名预览]').textContent.includes('Updated signature')",
+  );
+  await evaluate("document.querySelector('[role=dialog] button[type=submit]').click()");
+  await check("window.savedSignature?.includes('Updated signature')");
+  await check("!document.querySelector('[role=dialog][data-open]')");
+  assert.equal(await evaluate(`!!${first}.querySelector('[data-slot=spinner]')`), true);
+  assert.equal(await evaluate(`!!${second}.querySelector('[data-slot=spinner]')`), true);
+  assert.equal(await evaluate(`!!${second}.querySelector('[role=progressbar]')`), false);
+  assert.equal(await evaluate(`!!${first}.querySelector('[role=progressbar]')`), false);
+  await evaluate(`${first}.querySelector('button').focus()`);
+  await evaluate(
+    `changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10, lastCompletedAt:'2026-01-01T12:00:00Z'})`,
+  );
+  await check(state(first, 'complete'));
+  await check(`${first}.textContent.includes('上次同步：')`);
+  assert.equal(
+    await evaluate(`(() => {
+    const row = ${first};
+    const label = row.querySelector('[role=status]').getBoundingClientRect();
+    const slot = row.querySelector('[data-slot=account-row-status]').getBoundingClientRect();
+    return Math.abs(label.right - slot.right) < 2;
+  })()`),
+    true,
+    '完成时间应靠右对齐到三点菜单旁',
+  );
+  assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]')===null`), true);
+  assert.equal(await evaluate(`${first}.querySelector('time')?.dateTime`), '2026-01-01T12:00:00Z');
+  assert.equal(await evaluate(`${first}.textContent.includes('10 / 10 封')`), false);
+  await check(
+    `[...document.querySelectorAll('[data-sonner-toast]')].some(x=>x.textContent.includes('邮件同步完成'))`,
+  );
+  assert.equal(await evaluate(`document.activeElement===${first}.querySelector('button')`), true);
+  await chooseMailboxAction('重新同步');
+  await check(state(first, 'running'));
+  await check(`!!${first}.querySelector('[data-slot=spinner]')`);
+  assert.deepEqual(await evaluate('window.resyncCalls'), ['mailbox-a']);
+  await evaluate(`${first}.querySelector('button').click()`);
+  const resyncItem =
+    "[...document.querySelectorAll('[role=menuitem]')].find(x=>x.textContent.trim()==='重新同步')";
+  await check(`${resyncItem}?.getAttribute('aria-disabled')==='true'`);
+  await call('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await call('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await evaluate(
+    `changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,lastCompletedAt:'2026-01-01T12:00:00Z',lastManualCompletedAt:'2026-01-01T12:02:00Z'})`,
+  );
+  await check(state(first, 'complete'));
+  assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]')===null`), true);
+  assert.equal(await evaluate(`${first}.querySelector('time')?.dateTime`), '2026-01-01T12:02:00Z');
+  assert.deepEqual(await evaluate('window.resyncCalls'), ['mailbox-a']);
+  assert.equal(
+    await evaluate(
+      `!!document.querySelector('[data-sonner-toaster][data-x-position=right][data-y-position=bottom]')`,
+    ),
+    true,
+  );
+  assert.equal(
+    await evaluate("getComputedStyle(document.querySelector('[data-sonner-toaster]')).position"),
+    'fixed',
+  );
+  await evaluate(`changeSync('mailbox-b',{state:'retrying',syncedCount:83,totalCount:null})`);
+  await check(state(second, 'retrying'));
+  assert.equal(
+    await evaluate(
+      `[...document.querySelectorAll('[data-sonner-toast]')].some(x=>x.textContent.includes('邮件同步暂停'))`,
+    ),
+    false,
+  );
+  await evaluate(
+    `changeSync('mailbox-b',{state:'failed',syncedCount:83,totalCount:null,finishedAt:'2026-01-01T12:05:00Z'})`,
+  );
+  await check(state(second, 'failed'));
+  await check(
+    `[...document.querySelectorAll('[data-sonner-toast]')].some(x=>x.textContent.includes('邮件同步暂停'))`,
+  );
+  await evaluate(`${second}.querySelector('button[aria-label^=重试同步]').click()`);
+  await check(state(second, 'running'));
+  assert.deepEqual(await evaluate('retryCalls'), ['mailbox-b']);
+  await evaluate("localStorage.setItem('fcj-ui-theme','dark')");
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await openSettings();
+  await check(state(first, 'complete'));
+  await check(state(second, 'running'));
+  assert.equal(await evaluate("document.documentElement.classList.contains('dark')"), true);
+  assert.equal(await evaluate("document.querySelectorAll('[data-sonner-toast]').length"), 0);
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await chooseMailboxAction('删除邮箱连接');
+  await check("document.querySelector('[role=alertdialog] button[type=submit]').disabled");
+  assert.deepEqual(await evaluate('window.disconnectCalls'), []);
+  await evaluate("document.querySelector('input[aria-label=确认邮箱地址]').focus()");
+  await call('Input.insertText', { text: 'first@example.test' });
+  await check("!document.querySelector('[role=alertdialog] button[type=submit]').disabled");
+  await evaluate("document.querySelector('[role=alertdialog] button[type=submit]').click()");
+  await check(`!${first}`);
+  assert.deepEqual(await evaluate('window.disconnectCalls'), ['mailbox-a']);
+  await call('Page.navigate', { url: 'http://localhost:4178/app/mail' });
+  await check("!!document.querySelector('.mx-account')");
+  assert.equal(await evaluate("!!document.querySelector('[data-mail-sync-state]')"), false);
+  await evaluate("sessionStorage.setItem('fixture-mode','sample')");
+  await openSettings();
+  const preview = row('studio@huayin.example');
+  await check(`!!${preview}?.querySelector('button')`);
+  await evaluate(`${preview}.querySelector('button').click()`);
+  await check(`${resyncItem}?.getAttribute('aria-disabled')==='true'`);
+  const sampleDetails =
+    "[...document.querySelectorAll('[role=menuitem]')].find(node=>node.textContent.trim()==='连接详情')";
+  await check('!!' + sampleDetails);
+  await evaluate(sampleDetails + '.click()');
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('联系人已授权')");
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await check(centeredTitle);
+  await evaluate(`document.querySelector('${scopeButton}').click()`);
+  await check(
+    "document.querySelector('ul[aria-label=授权范围明细]')?.textContent.includes('openid')",
+  );
+  const detailsStyle = await evaluate(dialogStyle);
+  assert.match(detailsStyle.backgroundImage, /radial-gradient\(/);
+  await evaluate(
+    "[...document.querySelectorAll('[role=dialog] button')].find(x=>x.textContent==='测试连接').click()",
+  );
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('测试通过')");
+  assert.equal(await evaluate('window.liveMailRequests'), 0);
+  await closeDialog();
+  await call('Page.navigate', { url: 'http://localhost:4178/app/mail' });
+  await check("!!document.querySelector('.mx-write')");
+  await evaluate("document.querySelector('.mx-write').click()");
+  await check("!!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  assert.deepEqual(await evaluate(dialogStyle), detailsStyle);
+  assert.equal(await evaluate(centeredTitle), true);
+  await closeDialog();
+  console.log(
+    'Verified sync status, bottom-right completion/failure, preserved focus, retry and reload dedup (desktop light + mobile dark).',
+  );
+} finally {
+  ws?.close();
+  chrome.kill();
+  await wait(250);
+  await rm(folder, { recursive: true, force: true }).catch(() => {});
+}

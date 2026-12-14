@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Medusa">
+  <defs>
+    <linearGradient id="medusa-grad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#4F46E5" />
+    </linearGradient>
+  </defs>
+  <path
+    fill="url(#medusa-grad)"
+    fill-rule="evenodd"
+    d="M32 6L55 19.25v25.5L32 58 9 44.75v-25.5L32 6zm0 14a12 12 0 1 0 0 24 12 12 0 0 0 0-24z"
+  />
+</svg>

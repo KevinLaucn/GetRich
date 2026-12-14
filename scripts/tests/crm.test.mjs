@@ -10,7 +10,27 @@ import {
   saveCRM,
   validateLevelName,
   levelInUse,
-} from '../../frontend/src/services/crm.js';
+  replaceCRMClassification,
+} from '../../frontend/src/services/crm-browser-store.js';
+
+test('classification editing updates names by ID, preserves customer records, and refuses invalid changes', () => {
+  const crm = {
+    sources: [{ id: 'source-a', name: '来源甲' }, { id: 'source-b', name: '来源乙' }],
+    levels: [{ id: 'level-a', name: '等级甲' }],
+    contacts: [{ id: 'c', sourceId: 'source-a', levelId: 'level-a' }],
+    companies: [{ id: 'co', sourceId: 'source-b', levelId: 'level-a' }],
+  };
+  const renamed = replaceCRMClassification(crm, 'sources', [
+    { id: 'source-b', name: ' 来源乙新名 ' }, crm.sources[0],
+  ]);
+  assert.equal(renamed.contacts, crm.contacts);
+  assert.equal(crmRows(renamed, 'company')[0].channel, '来源乙新名');
+  assert.equal(crmRows(crm, 'company')[0].channel, '来源乙');
+  assert.throws(() => replaceCRMClassification(crm, 'sources', [crm.sources[0]]), /使用/);
+  assert.throws(() => replaceCRMClassification(crm, 'levels', []), /使用/);
+  assert.throws(() => replaceCRMClassification(crm, 'levels', [...crm.levels, { id: 'new', name: '等级甲' }]), /已存在/);
+  assert.throws(() => replaceCRMClassification(crm, 'levels', [...crm.levels, { id: 'new', name: ' ' }]), /请输入/);
+});
 
 test('level rename and reorder preserve both contact and company assignments', () => {
   const crm = {
@@ -48,7 +68,7 @@ test('older CRM storage gains an empty level list without losing customer data',
       return JSON.stringify(saved);
     },
   };
-  const migrated = (await import('../../frontend/src/services/crm.js?levels-migration')).readCRM();
+  const migrated = (await import('../../frontend/src/services/crm-browser-store.js?levels-migration')).readCRM();
   assert.deepEqual(migrated, { ...saved, levels: [] });
   delete globalThis.localStorage;
 });

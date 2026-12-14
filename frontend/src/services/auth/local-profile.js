@@ -1,5 +1,6 @@
-import { notificationQuietDefaults } from '../notification-preferences.js';
+import { notificationMailDefaults, notificationQuietDefaults } from '../notification-preferences.js';
 import { defaultDataSource, normalizeDataSource } from '../../config/data-source.js';
+import { defaultWorkspaceFont, normalizeWorkspaceFont } from '../../config/workspace-fonts.js';
 
 // Profile preferences are local and scoped to the login, not auth credentials.
 export const profileNameLimit = 60;
@@ -12,21 +13,24 @@ const defaults = {
   fullName: '',
   avatar: '',
   timeZone: 'device',
-  font: 'harmony',
+  font: defaultWorkspaceFont,
   landing: 'home',
   browserNotificationsEnabled: false,
   dataSource: defaultDataSource,
   ...notificationQuietDefaults,
+  ...notificationMailDefaults,
 };
 
 export function readLocalProfile(email) {
   if (!email) return { ...defaults };
   try {
     const saved = JSON.parse(localStorage.getItem(profileKey(email)) ?? 'null');
+    const { mailRemoteImagesEnabled, mailOpenTrackingEnabled, ...local } = saved ?? {};
     return {
       ...defaults,
       fullName: localStorage.getItem(legacyKey(email)) ?? '',
-      ...saved,
+      ...local,
+      font: normalizeWorkspaceFont(local.font),
       dataSource: normalizeDataSource(saved?.dataSource),
     };
   } catch {

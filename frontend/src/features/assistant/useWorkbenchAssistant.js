@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { abortableDelay, streamAssistantReply } from '@/services/assistant';
+import { abortableDelay, streamAssistantReply } from '@/services/assistant-demo';
 import { assistantContext } from './context';
 
 const emptySession = (route) => ({

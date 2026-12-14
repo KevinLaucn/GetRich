@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { cn } from 'cn';
 
+import { ariaShortcut, dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
 import { Button } from '@/components/ui/button';
 import { XIcon } from 'lucide-react';
 
@@ -18,7 +19,13 @@ function DialogPortal({ ...props }) {
 }
 
 function DialogClose({ ...props }) {
-  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
+  return (
+    <DialogPrimitive.Close
+      data-slot="dialog-close"
+      aria-keyshortcuts={props.disabled ? undefined : ariaShortcut(dialogDismissBinding)}
+      {...props}
+    />
+  );
 }
 
 function DialogOverlay({ className, ...props }) {
@@ -34,7 +41,13 @@ function DialogOverlay({ className, ...props }) {
   );
 }
 
-function DialogContent({ className, children, overlayProps, showCloseButton = true, ...props }) {
+function DialogContent({
+  className,
+  children,
+  overlayProps,
+  showCloseButton = true,
+  ...props
+}) {
   return (
     <DialogPortal>
       <DialogOverlay {...overlayProps} />
@@ -45,16 +58,24 @@ function DialogContent({ className, children, overlayProps, showCloseButton = tr
           className,
         )}
         {...props}
+        initialFocus={false}
+        finalFocus={false}
       >
         {children}
         {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            render={<Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />}
+          <DialogClose
+            title={`关闭（${shortcutHint(dialogDismissBinding)}）`}
+            render={
+              <Button
+                variant="ghost"
+                className="absolute top-2 right-2 cursor-pointer rounded-full hover:bg-card"
+                size="icon-xs"
+              />
+            }
           >
-            <XIcon />
-            <span className="sr-only">Close</span>
-          </DialogPrimitive.Close>
+            <XIcon strokeWidth={2.5} />
+            <span className="sr-only">关闭</span>
+          </DialogClose>
         )}
       </DialogPrimitive.Popup>
     </DialogPortal>
@@ -78,9 +99,7 @@ function DialogFooter({ className, showCloseButton = false, children, ...props }
       {...props}
     >
       {children}
-      {showCloseButton && (
-        <DialogPrimitive.Close render={<Button variant="outline" />}>Close</DialogPrimitive.Close>
-      )}
+      {showCloseButton && <DialogClose render={<Button variant="outline" />}>关闭</DialogClose>}
     </div>
   );
 }

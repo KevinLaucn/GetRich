@@ -2,6 +2,7 @@ import * as React from "react"
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog"
 import { cn } from "cn"
 
+import { ariaShortcut, dialogDismissBinding } from '@/lib/shortcuts/bindings';
 import { Button } from "@/components/ui/button"
 
 function AlertDialog({
@@ -58,6 +59,8 @@ function AlertDialogContent({
           className
         )}
         {...props}
+        initialFocus={false}
+        finalFocus={false}
       />
     </AlertDialogPortal>
   )
@@ -165,6 +168,7 @@ function AlertDialogCancel({
   return (
     <AlertDialogPrimitive.Close
       data-slot="alert-dialog-cancel"
+      aria-keyshortcuts={props.disabled ? undefined : ariaShortcut(dialogDismissBinding)}
       className={cn(className)}
       render={<Button variant={variant} size={size} />}
       {...props}

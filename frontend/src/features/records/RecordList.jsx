@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useMessageListGlide } from '@/hooks/useListGlide';
 import { ListGlide } from '@/components/common/ListGlide';
 import { Boxes, UsersRound, FileText, PackageCheck, ChevronRight } from 'lucide-react';
-import { Pill } from '@/components/common/Pill';
+import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
 
 import { fmt, usd } from '@/lib/format';
@@ -102,7 +102,7 @@ export function RecordList({ rows, type, open, focusId, showTools = true, flush 
                 </div>
               </>
             )}
-            <Pill>{x.status}</Pill>
+            <RecordStatusBadge>{x.status}</RecordStatusBadge>
             <ChevronRight className="size-3.75 row-arrow" />
           </WorkspaceAction>
         ))}

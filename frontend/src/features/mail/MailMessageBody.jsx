@@ -9,12 +9,12 @@ import {
 } from '@/components/ui/collapsible';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 
-export function MailQuote({ quotedText }) {
+export function MailQuote({ quotedText, children }) {
   const [open, setOpen] = useState(false);
   const quote = quotedText?.trim();
   const label = open ? '隐藏引用文本' : '显示引用文本';
 
-  return quote ? (
+  return quote || children ? (
     <Collapsible className="mx-mail-quote" onOpenChange={setOpen}>
       <ActionTooltip
         label={label}
@@ -29,7 +29,7 @@ export function MailQuote({ quotedText }) {
         }
       />
       <AnimatedCollapsibleContent>
-        <blockquote className="mx-mail-quoted-text">{quote}</blockquote>
+        {children || <blockquote className="mx-mail-quoted-text">{quote}</blockquote>}
       </AnimatedCollapsibleContent>
     </Collapsible>
   ) : null;
@@ -39,21 +39,33 @@ function richNodes(node, key) {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent;
   const tag = node.tagName.toLowerCase();
   const props = { key };
+  if (node.style?.length) {
+    props.style = Object.fromEntries(Array.from(node.style, (property) => [
+      property.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()),
+      node.style.getPropertyValue(property),
+    ]));
+  }
   if (tag === 'img') {
     props.src = node.getAttribute('src');
     props.alt = node.getAttribute('alt');
     props.className = 'mx-compose-pasted-image';
+    props.loading = 'lazy';
+    props.decoding = 'async';
+    props.referrerPolicy = 'no-referrer';
   } else if (tag === 'a') {
     props.href = node.getAttribute('href');
     props.target = '_blank';
     props.rel = 'noopener noreferrer';
   } else if (tag === 'li' && node.style.listStyleType === 'none') {
     props.style = { listStyleType: 'none' };
+  } else if (tag === 'td' || tag === 'th') {
+    props.colSpan = node.getAttribute('colspan') ?? undefined;
+    props.rowSpan = node.getAttribute('rowspan') ?? undefined;
   }
   return createElement(
     tag,
     props,
-    ...(tag === 'img' || tag === 'br' ? [] : Array.from(node.childNodes, richNodes)),
+    ...(['img', 'br', 'hr'].includes(tag) ? [] : Array.from(node.childNodes, richNodes)),
   );
 }
 
@@ -82,20 +94,45 @@ function LocalRichBody({ body, editorState }) {
   );
 }
 
-export function ProviderMailBody({ body, truncated }) {
+function remoteImageSource(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    // Exclude the app origin, literal IPs and common non-public DNS suffixes.
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        (url.port && url.port !== '443') || !host.includes('.') ||
+        host === window.location.hostname || /^[\d.]+$/.test(host) ||
+        /\.(localhost|local|internal|test|invalid|example|lan|home|onion|arpa)$/.test(host)) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+export function ProviderMailBody({ body, snippet, truncated, remoteImages = false, inlineImages }) {
   const rendered = useMemo(() => {
     // Parse detached, keep only allowed markup, and never pass through an image source.
     try {
-      const { clean, omittedImage } = cleanRichHtml(body);
-      return { nodes: Array.from(clean.body.childNodes, richNodes), omittedImage };
+      const { clean, omittedImage } = cleanRichHtml(body ?? '', {
+        keepMailLayout: true,
+        imageSource: (src) => {
+          if (src.startsWith('cid:')) return inlineImages?.[src.slice(4).replace(/^<|>$/g, '')];
+          if (/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/]+=*$/i.test(src) && src.length <= 2_800_000)
+            return src;
+          return remoteImages ? remoteImageSource(src) : null;
+        },
+      });
+      return { nodes: clean.body.hasChildNodes() ? Array.from(clean.body.childNodes, richNodes) : snippet,
+        plain: !clean.body.childElementCount, omittedImage };
     } catch {
       return { nodes: '此邮件的正文格式无法显示。', omittedImage: false };
     }
-  }, [body]);
+  }, [body, snippet, remoteImages, inlineImages]);
   return (
     <>
-      <div className="mx-rich-message mx-message-text">{rendered.nodes}</div>
-      {rendered.omittedImage && <small>邮件图片默认不加载。</small>}
+      <div className="mx-rich-message mx-message-text mx-provider-message"
+        data-plain={rendered.plain || undefined}>{rendered.nodes}</div>
+      {rendered.omittedImage && <small>{remoteImages ? '部分图片无法加载。' : '邮件图片默认不加载。'}</small>}
       {truncated && <p role="note">正文过长，此处仅显示前半部分。</p>}
     </>
   );

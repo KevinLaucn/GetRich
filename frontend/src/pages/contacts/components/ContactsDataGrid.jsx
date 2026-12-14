@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { ContactsGridView } from '@/components/blocks/solution-crm-3/components/contacts-grid';
 import { ContactDetailSheet } from '@/components/blocks/solution-crm-3/components/contact-detail-sheet';
 import { DataGridColumnHeader } from '@/components/reui/data-grid/data-grid-column-header';
@@ -12,20 +12,20 @@ import { Badge } from '@/components/reui/badge';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { useCRM } from '@/hooks/useCRM';
-import { crmRows, readCRM, saveCRM, patchCRMRecords } from '@/services/crm';
+import { readCRM, saveCRM, patchCRMRecords } from '@/services/crm-browser-store';
 
 export function ContactsDataGrid({
   rows,
   type = 'contact',
   onEdit,
   onCreate,
+  selected,
+  onSelect,
   accountEmail,
   profile,
   storageKey,
 }) {
   const crm = useCRM(storageKey);
-  const [detailId, setDetailId] = useState(null);
-  const selected = crmRows(crm, type).find((row) => row.id === detailId);
   const ownerOptions = useMemo(
     () => [
       {
@@ -75,7 +75,7 @@ export function ContactsDataGrid({
                 <WorkspaceMenuContent align="start">
                   <WorkspaceMenuItem
                     label="查看详情"
-                    onClick={() => setDetailId(row.original.id)}
+                    onClick={() => onSelect(row.original.id)}
                   />
                   <WorkspaceMenuItem label="编辑客户" onClick={() => onEdit(row.original)} />
                 </WorkspaceMenuContent>
@@ -117,7 +117,7 @@ export function ContactsDataGrid({
         },
       })),
     ],
-    [type, title, onEdit, ownerOptions],
+    [type, title, onEdit, onSelect, ownerOptions],
   );
   const fields = useMemo(
     () => [
@@ -187,7 +187,7 @@ export function ContactsDataGrid({
     },
   ];
   const editFromSheet = (row) => {
-    setDetailId(null);
+    onSelect(null);
     onEdit(row);
   };
   return (
@@ -199,7 +199,7 @@ export function ContactsDataGrid({
         title={title}
         description={`${rows.length} 条记录 · ${crm.companies.length} 家公司`}
         onCreate={onCreate}
-        onView={(row) => setDetailId(row.id)}
+        onView={(row) => onSelect(row.id)}
         bulkFields={bulkFields}
         onBulk={(ids, field, value) =>
           saveCRM(
@@ -212,7 +212,7 @@ export function ContactsDataGrid({
         contact={selected}
         open={Boolean(selected)}
         onOpenChange={(open) => {
-          if (!open) setDetailId(null);
+          if (!open) onSelect(null);
         }}
         onEdit={editFromSheet}
         facts={

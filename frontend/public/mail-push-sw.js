@@ -1,0 +1,123 @@
+const mailThread = /^\/app\/mail\?thread=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const defaultPath = '/app/mail';
+function safePath(path) {
+  return typeof path === 'string' && mailThread.test(path) ? path : defaultPath;
+}
+
+const notificationId = /^[a-f0-9]{32}$/;
+const receiptLifetime = 40 * 60_000;
+const reservationLifetime = 1250;
+let ledger;
+function receiptLedger() {
+  ledger ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open('getrich-mail-alerts', 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('receipts', {keyPath:'id'}).createIndex('expires','expires');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  }).catch((error) => { ledger = undefined; throw error; });
+  return ledger;
+}
+
+async function reserveAlert(id, mode = 'push') {
+  const database = await receiptLedger();
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction('receipts','readwrite');
+    const entries = tx.objectStore('receipts');
+    let won = true;
+    {
+      const when = Date.now();
+      const get = entries.get(id);
+      get.onsuccess = () => {
+        const previous = get.result;
+        if (mode === 'release' || mode === 'clear') {
+          if (mode === 'clear' || previous?.pending) entries.delete(id);
+        } else if (mode === 'commit') {
+          if (previous?.pending) entries.put({id,expires:when+receiptLifetime});
+        } else if (mode === 'push' && previous?.pending && previous.expires > when) {
+          won = 'pending';
+        } else {
+          won = !previous || previous.expires <= when;
+          if (won) entries.put({id,expires:when+(mode==='claim' ? reservationLifetime : receiptLifetime),
+            pending:mode==='claim'});
+        }
+      };
+      const expired = entries.index('expires').openKeyCursor(IDBKeyRange.upperBound(when));
+      expired.onsuccess = () => {
+        const cursor = expired.result;
+        if (cursor) { if (cursor.primaryKey !== id) entries.delete(cursor.primaryKey); cursor.continue(); }
+      };
+    }
+    tx.oncomplete = () => resolve(won);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+self.addEventListener('message', (event) => {
+  const { type, id } = event.data ?? {};
+  if (!['mail-alert-claim','mail-alert-release','mail-alert-commit'].includes(type) || typeof id !== 'string' ||
+      !notificationId.test(id) || !event.source?.url || !event.ports[0]) return;
+  const url = new URL(event.source.url);
+  if (url.origin !== self.location.origin || !url.pathname.startsWith('/app/')) return;
+  event.waitUntil(reserveAlert(id,type.slice('mail-alert-'.length)).then(
+    (claimed) => event.ports[0].postMessage(claimed),
+    () => event.ports[0].postMessage(null),
+  ));
+});
+
+self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()));
+
+self.addEventListener('push', (event) => {
+  let message = {};
+  try { message = event.data?.json() ?? {}; } catch { /* generic notification */ }
+  const testId = typeof message.testId === 'string' &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.testId) ? message.testId : null;
+  event.waitUntil((async () => {
+    const id = !testId && typeof message.notificationId === 'string' && notificationId.test(message.notificationId)
+      ? message.notificationId : null;
+    if (id) {
+      let claimed = await reserveAlert(id).catch(() => true);
+      if (claimed === 'pending') {
+        await new Promise((resolve) => setTimeout(resolve,reservationLifetime));
+        claimed = await reserveAlert(id).catch(() => true);
+      }
+      if (claimed !== true) return;
+    }
+    let outcome = 'displayed';
+    try {
+      await self.registration.showNotification(
+        typeof message.title === 'string' ? message.title : '收到新邮件',
+        {
+          body: typeof message.body === 'string' ? message.body : '您有一封新邮件。',
+          tag: testId ? 'mail-push-test' : typeof message.tag === 'string' ? message.tag : 'getrich-mail',
+          ...(testId ? { renotify: true } : {}),
+          data: { path: safePath(message.path) },
+        },
+      );
+    } catch {
+      outcome = 'display_failed';
+      if (id) await reserveAlert(id,'clear').catch(() => {});
+    }
+    if (!testId) return;
+    const tabs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const tab of tabs) {
+      const url = new URL(tab.url);
+      if (url.origin === self.location.origin && url.pathname.startsWith('/app/')) {
+        tab.postMessage({ type: 'mail-push-test-result', testId, outcome });
+      }
+    }
+  })());
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = new URL(safePath(event.notification.data?.path), self.location.origin).href;
+  event.waitUntil((async () => {
+    const tabs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const existing = tabs.find(({ url }) => url === target);
+    // Preserve an open draft or other working tab.
+    if (existing) await existing.focus();
+    else await self.clients.openWindow(target);
+  })());
+});

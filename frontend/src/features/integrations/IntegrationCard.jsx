@@ -1,93 +1,97 @@
-import { useEffect, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { Badge } from '@/components/reui/badge';
 import { Frame, FrameFooter, FramePanel } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
-import { Switch } from '@/components/ui/switch';
-import { canUseLocalNylasEndpoint, readNylasConnection } from '@/services/integrations/nylas';
 import { IntegrationBrand } from './IntegrationBrand';
-import { IntegrationSetupDialog } from './IntegrationSetupDialog';
-import { hasAuthorizedNylasMailbox } from './nylasSetupState';
 
-// Adapted from ReUI settings-13. Keep connection state separate from the UI controls.
-export function IntegrationCard({ app }) {
-  const { id, name, purpose, homepage: url } = app;
-  const [local, setLocal] = useState(null);
-  const localSupported = id === 'nylas' && canUseLocalNylasEndpoint();
-  const [localState, setLocalState] = useState(() => (localSupported ? 'loading' : null));
-  useEffect(() => {
-    if (!localSupported) return;
-    const controller = new AbortController();
-    readNylasConnection(controller.signal)
-      .then((next) => {
-        if (!controller.signal.aborted) {
-          setLocal(next);
-          setLocalState('ready');
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setLocalState('failed');
-      });
-    return () => controller.abort();
-  }, [localSupported]);
-  const nylasAuthorized = localSupported && hasAuthorizedNylasMailbox(local?.configured);
-  const status =
-    id === 'nylas' && !localSupported
-      ? '本机配置'
-      : localState === 'loading'
-        ? '读取配置中'
-        : localState === 'failed'
-          ? '状态不可用'
-          : nylasAuthorized
-            ? '邮箱已授权'
-            : local?.managed
-              ? local.configured
-                ? '待授权邮箱'
-                : '服务端未就绪'
-              : local?.configured
-                ? '应用已配置'
-                : '未接入';
+const integrationStatusMeta = {
+  healthy: {
+    label: '运行正常',
+    variant: 'success-light',
+    dotClass: 'bg-success',
+    textClass: 'text-success-foreground',
+    description: '最近一次连接检测成功',
+  },
+  unverified: {
+    label: '未验证',
+    variant: 'warning-light',
+    dotClass: 'bg-warning',
+    textClass: 'text-warning-foreground',
+    description: '尚未确认连接状态',
+  },
+  auth_expired: {
+    label: '授权过期',
+    variant: 'warning-light',
+    dotClass: 'bg-warning',
+    textClass: 'text-warning-foreground',
+    description: '需要在服务商处检查授权',
+  },
+  error: {
+    label: '连接异常',
+    variant: 'destructive-light',
+    dotClass: 'bg-destructive',
+    textClass: 'text-destructive-foreground',
+    description: 'API 请求失败、网络异常或服务不可用',
+  },
+  disabled: {
+    label: '已停用',
+    variant: 'secondary',
+    dotClass: 'bg-muted-foreground',
+    textClass: 'text-muted-foreground',
+    description: '保留连接配置，停止服务调用',
+  },
+  not_connected: {
+    label: '未连接',
+    variant: 'outline',
+    dotClass: 'bg-muted-foreground',
+    textClass: 'text-muted-foreground',
+    description: '尚未建立服务连接',
+  },
+};
+
+export function IntegrationCard({ app, statusDetail, connectionControls }) {
+  const { id, name, purpose, homepage: url, connectionStatus = 'not_connected' } = app;
+  const meta = integrationStatusMeta[connectionStatus] ?? integrationStatusMeta.not_connected;
 
   return (
     <Frame role="article" aria-label={name}>
-      <FramePanel className="flex flex-col gap-4">
-        <div className="flex items-start justify-between gap-4">
-          <IntegrationBrand id={id} />
-          {url && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              nativeButton={false}
-              render={<a href={url} target="_blank" rel="noopener noreferrer" />}
-              aria-label={`打开 ${name} 官网（新窗口）`}
-            >
-              <ExternalLink aria-hidden="true" className="opacity-60" />
-            </Button>
-          )}
+      <FramePanel className="flex flex-1 flex-col justify-between gap-4">
+        <div className="flex flex-col gap-4">
+          <div className="flex items-start justify-between gap-4">
+            <IntegrationBrand id={id} />
+            {url && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                nativeButton={false}
+                render={<a href={url} target="_blank" rel="noopener noreferrer" />}
+                aria-label={`打开 ${name} 官网（新窗口）`}
+              >
+                <ExternalLink aria-hidden="true" className="opacity-60" />
+              </Button>
+            )}
+          </div>
+          <div className="grid gap-1">
+            <h2 className="text-sm font-medium">{name}</h2>
+            <small className="text-muted-foreground">{purpose}</small>
+          </div>
         </div>
-        <div className="grid gap-1">
-          <h2 className="text-sm font-medium">{name}</h2>
-          <p className="text-sm text-muted-foreground">{purpose}</p>
+        <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
+          <span
+            className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${meta.textClass}`}
+          >
+            <span className={`size-1.5 rounded-full ${meta.dotClass}`} aria-hidden="true" />
+            {meta.label}
+          </span>
+          <small
+            className="truncate text-right text-muted-foreground"
+            title={statusDetail ?? meta.description}
+          >
+            {statusDetail ?? meta.description}
+          </small>
         </div>
       </FramePanel>
-      <FrameFooter className="flex-row flex-wrap items-center justify-between gap-2 p-2">
-        <IntegrationSetupDialog
-          app={app}
-          local={local}
-          localState={localState}
-          onConfigured={setLocal}
-        />
-        <div className="flex items-center gap-2">
-          <Badge variant="outline">{status}</Badge>
-          {(id !== 'nylas' || localState === 'ready') && (
-            <Switch
-              disabled={!nylasAuthorized}
-              readOnly={nylasAuthorized}
-              checked={nylasAuthorized}
-              aria-label={`启用 ${name}`}
-            />
-          )}
-        </div>
+      <FrameFooter className="min-h-12 flex-row flex-wrap items-center justify-between gap-2 p-2">
+        {connectionControls ?? <small className="text-muted-foreground">暂未接入</small>}
       </FrameFooter>
     </Frame>
   );

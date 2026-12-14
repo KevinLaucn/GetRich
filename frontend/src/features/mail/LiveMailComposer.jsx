@@ -1,0 +1,262 @@
+import { useRef, useState } from 'react';
+import { Modal } from '@/components/common/Modal';
+import { cleanRichHtml } from '@/components/editor/safe-rich-html';
+import { sendNylasMessage } from '@/services/integrations/nylas';
+import { MailComposeForm } from './MailComposeForm';
+import { ProviderMailBody } from './MailMessageBody';
+import { addressKey, mailRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
+import { defaultMailSignature } from './mail-send-identity';
+
+const titles = { new: '写邮件', reply: '回复邮件', forward: '转发邮件' };
+function composeDraft(kind, original, account, replyMode = 'reply') {
+  const address = account.email;
+  const from = original?.from ?? [];
+  const to = original?.to ?? [];
+  const cc = original?.cc ?? [];
+  const targets = original?.replyTo?.length ? original.replyTo : from;
+  const addresses = (items) =>
+    items
+      .map(({ email }) => email)
+      .filter(Boolean)
+      .join(', ');
+  const recipients =
+    kind === 'reply'
+      ? replyRecipients(
+          {
+            replyTo: addresses(targets),
+            to: addresses(to),
+            cc: addresses(cc),
+            direction: from.some(({ email }) => addressKey(email) === addressKey(address))
+              ? 'outgoing'
+              : 'incoming',
+          },
+          address,
+          { replyAll: replyMode === 'replyAll' },
+        )
+      : { to: '', cc: '' };
+  const originalSubject = original?.subject || '';
+  const name =
+    kind === 'reply' && !/^re\s*:/i.test(originalSubject)
+      ? 'Re: ' + originalSubject
+      : kind === 'forward' && !/^(?:fw|fwd)\s*:/i.test(originalSubject)
+        ? 'Fwd: ' + originalSubject
+        : originalSubject;
+  return {
+    kind,
+    name,
+    ...recipients,
+    bcc: '',
+    body: '',
+    files: [],
+    localAttachments: [],
+    recipientNames: Object.fromEntries(
+      [...from, ...to, ...cc, ...targets]
+        .filter(({ email, name }) => email && name)
+        .map(({ email, name }) => [addressKey(email), name]),
+    ),
+  };
+}
+
+function originalQuote(original) {
+  const { clean } = cleanRichHtml(original.body || '', {
+    keepMailLayout: true,
+    imageSource: (value) => {
+      const cid = value.startsWith('cid:') && value.slice(4).replace(/^<|>$/g, '');
+      return cid && original.inlineIds?.includes(cid) ? 'cid:' + cid : null;
+    },
+  });
+  const headings = [
+    [
+      '发件人',
+      original.from.map(({ name, email }) => [name, email].filter(Boolean).join(' ')).join(', '),
+    ],
+    ['日期', original.timestamp ? new Date(original.timestamp * 1000).toLocaleString() : ''],
+    ['主题', original.subject],
+    [
+      '收件人',
+      original.to
+        .map(({ email }) => email)
+        .filter(Boolean)
+        .join(', '),
+    ],
+  ];
+  const envelope = clean.createElement('div');
+  envelope.append('---------- 转发邮件 ----------', clean.createElement('br'));
+  for (const [label, value] of headings) {
+    if (value) envelope.append(label + '：' + value, clean.createElement('br'));
+  }
+  if (!clean.body.hasChildNodes() && original.snippet) clean.body.append(original.snippet);
+  clean.body.prepend(envelope);
+  return clean.body;
+}
+
+function fileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',', 2)[1]);
+    reader.onerror = reader.onabort = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+export function LiveMailComposer({
+  account,
+  accounts,
+  composer,
+  onClose,
+  onSent,
+  onScheduleSend,
+  trackingRequested,
+  replyMode = 'reply',
+  undoSendSeconds = 0,
+}) {
+  const { kind, original, thread } = composer;
+  const [sendAccountId, setSendAccountId] = useState(() => composer.accountId ?? account.id);
+  const writableAccounts = kind === 'new' ? accounts.filter(({ canWrite }) => canWrite) : [account];
+  const sender = writableAccounts.find(({ id, canWrite }) => id === sendAccountId && canWrite);
+  const [draft, setDraft] = useState(
+    () => composer.draft ?? composeDraft(kind, original, account, replyMode),
+  );
+  const [pending, setPending] = useState(false);
+  const [uncertain, setUncertain] = useState(Boolean(composer.retryPayload));
+  const [error, setError] = useState(composer.sendError ?? '');
+  const inFlight = useRef(false);
+  const previous = useRef(composer.retryPayload ?? null);
+  const signature = Object.hasOwn(draft, 'signature')
+    ? draft.signature
+    : defaultMailSignature(sender, kind);
+  function selectSender(id) {
+    if (kind !== 'new' || inFlight.current || uncertain || !writableAccounts.some((entry) => entry.id === id)) return;
+    previous.current = null;
+    setError('');
+    setSendAccountId(id);
+  }
+  const change = (patch) => {
+    if (inFlight.current || uncertain) return;
+    previous.current = null;
+    setError('');
+    setDraft((current) => ({ ...current, ...patch }));
+  };
+  async function deliver(mode) {
+    if (mode !== 'send' || inFlight.current || sender?.canWrite !== true) return;
+    inFlight.current = true;
+    setPending(true);
+    setError('');
+    try {
+      if (!previous.current) {
+        const requestKey = Date.now() + '.' + crypto.randomUUID();
+        const { buildCidContent } = await import('./mail-rich-content');
+        const rich = buildCidContent(
+          {
+            ...draft,
+            signature,
+            cleanQuotedHtml: kind === 'forward' ? originalQuote(original) : null,
+          },
+          requestKey,
+        );
+        const local = draft.localAttachments ?? [];
+        if (local.reduce((sum, { size }) => sum + size, 0) > 2_100_000)
+          throw new Error('附件超过当前发送大小限制，请减少附件。');
+        const files = [
+          ...rich.inline.map(({ filename, contentType, data, cid }) => ({
+            filename,
+            content_type: contentType,
+            content: data,
+            content_id: cid,
+          })),
+          ...(await Promise.all(
+            local.map(async ({ name, file }) => ({
+              filename: name,
+              content_type: file.type,
+              content: await fileBase64(file),
+            })),
+          )),
+        ];
+        const recipientList = (value) =>
+          mailRecipients(value).map((entry) => recipientIdentity(entry, draft.recipientNames));
+        const payload = {
+          kind,
+          requestKey,
+          subject: draft.name,
+          body: rich.html,
+          files,
+          ...(trackingRequested && sender.canTrack ? { tracking: true } : {}),
+          to: recipientList(draft.to),
+          cc: recipientList(draft.cc),
+          bcc: recipientList(draft.bcc),
+          ...(original ? { thread, message: original.id } : {}),
+        };
+        if (new Blob([JSON.stringify(payload)]).size > 2_900_000)
+          throw new Error('正文与附件超过当前发送大小限制，请减少附件。');
+        previous.current = payload;
+      }
+      if (!uncertain && undoSendSeconds > 0 && onScheduleSend) {
+        onScheduleSend({
+          accountId: sender.id,
+          payload: previous.current,
+          draft,
+          composer,
+          seconds: undoSendSeconds,
+        });
+        return;
+      }
+      const result = await sendNylasMessage(sender.id, previous.current);
+      if (result.sent !== true) throw Object.assign(new Error(), { code: 'invalid_response' });
+      onSent({ accountId: sender.id, kind, thread });
+    } catch (cause) {
+      if (
+        [
+          'provider_unavailable',
+          'provider_rejected',
+          'invalid_response',
+          'mail_send_expired',
+        ].includes(cause?.code)
+      ) {
+        setUncertain(true);
+        setError(
+          cause.code === 'mail_send_expired'
+            ? cause.message
+            : '未能确认发送结果。请先查看「已发送」；再次点击发送会使用同一发送编号。',
+        );
+      } else {
+        setError(cause?.message || '无法准备邮件，请检查附件。');
+      }
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
+  return (
+    <Modal
+      title={titles[kind]}
+      close={() => {
+        if (!inFlight.current) onClose();
+      }}
+      width="wide"
+      headerVariant="gradient"
+      dismissDisabled={pending}
+      contentClassName="mx-mail-compose-dialog"
+    >
+      <MailComposeForm
+        live
+        readOnlyFields={uncertain}
+        draft={{ ...draft, signature, saving: pending, saveError: sender?.canWrite ? error : '此邮箱不可发信，草稿尚未发送。' }}
+        sendDisabled={sender?.canWrite !== true}
+        accounts={writableAccounts}
+        sender={sender ?? account}
+        directory={draft.recipientNames}
+        onSenderChange={selectSender}
+        onChange={change}
+        onDeliver={deliver}
+        quotedPreview={
+          kind === 'forward' && (
+            <>
+              <p>转发将包含原邮件正文和附件。</p>
+              <ProviderMailBody body={original.body} snippet={original.snippet} />
+            </>
+          )
+        }
+      />
+    </Modal>
+  );
+}

@@ -515,15 +515,14 @@ function CascaderSubmenuContent({
   const typeaheadRef = React.useRef({ buffer: "", at: 0 })
 
   /**
-   * Keyboard opens land on the first entry; a pointer open falls through to
-   * Base UI's default, the popup, so a click paints no focus ring. Not an
-   * effect of our own: Base UI's focus manager runs on open and wins the race.
+   * Arrow-key navigation can explicitly enter the flyout. Pointer opening
+   * and closing never move focus on their own.
    */
   const initialFocus = React.useCallback(() => {
     const byKeyboard = keyboardRef.current
     keyboardRef.current = false
-    if (!byKeyboard) return true
-    return menuItems(popupRef.current)[0] ?? true
+    if (!byKeyboard) return false
+    return menuItems(popupRef.current)[0] ?? false
   }, [keyboardRef])
 
   const closeAndReturn = React.useCallback(() => {
@@ -621,6 +620,7 @@ function CascaderSubmenuContent({
         <PopoverPrimitive.Popup
           ref={popupRef}
           initialFocus={initialFocus}
+          finalFocus={false}
           data-slot="cascader-submenu-content"
           /* Roving focus, named by the row that opens it. `tabIndex={-1}` lets
              a pointer open park focus here without adding a Tab stop. */

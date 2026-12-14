@@ -84,7 +84,7 @@ export function AssistantTurn({ turn, onRetry, onOpen }) {
           <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-(--assistant-mark) text-(--assistant-mark-foreground)">
             <Sparkles className="size-3" />
           </span>
-          <span>掌柜助手</span>
+          <span>招财 AI</span>
           <span className="ml-auto text-xs text-(--shell-ink-soft)">{turn.time}</span>
         </MessageHeader>
         <div className="ml-2.5 flex min-w-0 flex-col gap-3 border-l border-(--shell-line) pl-[17px]">

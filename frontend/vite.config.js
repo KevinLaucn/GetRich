@@ -5,17 +5,22 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
 
-export default defineConfig(() => ({
-  root,
-  define: {
-    __FACAI_DEMO_VERIFIER__: JSON.stringify(
-      loadEnv('demo', root, 'FACAI_DEMO_').FACAI_DEMO_VERIFIER ?? '',
-    ),
-  },
-  plugins: [react(), tailwindcss()],
-  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
-  build: {
-    outDir: fileURLToPath(new URL('../dist', import.meta.url)),
-    emptyOutDir: true,
-  },
-}));
+export default defineConfig(() => {
+  const useAccountApi =
+    process.env.FACAI_RUNTIME === 'docker' && process.env.FACAI_PREVIEW_MODE === 'development';
+  return {
+    root,
+    define: {
+      __FACAI_LOCAL_ACCOUNT_API__: JSON.stringify(useAccountApi),
+      __FACAI_DEMO_VERIFIER__: JSON.stringify(
+        useAccountApi ? '' : (loadEnv('demo', root, 'FACAI_DEMO_').FACAI_DEMO_VERIFIER ?? ''),
+      ),
+    },
+    plugins: [react(), tailwindcss()],
+    resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
+    build: {
+      outDir: fileURLToPath(new URL('../dist', import.meta.url)),
+      emptyOutDir: true,
+    },
+  };
+});

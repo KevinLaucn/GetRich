@@ -11,11 +11,15 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Kbd } from '@/components/ui/kbd';
-import { WORKSPACE_SHORTCUT_COLUMNS } from '@/config/shortcuts';
+import {
+  ariaShortcut,
+  workspaceBindings,
+  workspaceShortcutColumns,
+} from '@/lib/shortcuts/bindings';
 
-export function WorkspaceShortcuts({ className }) {
+export function WorkspaceShortcuts({ className, open, onOpenChange, readOnlyMail }) {
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger
         render={
           <Button
@@ -24,6 +28,7 @@ export function WorkspaceShortcuts({ className }) {
             className={className}
             title="快捷键"
             aria-label="快捷键"
+            aria-keyshortcuts={ariaShortcut(workspaceBindings.help)}
           />
         }
       >
@@ -37,22 +42,31 @@ export function WorkspaceShortcuts({ className }) {
         <DialogHeader>
           <DialogTitle>键盘快捷键</DialogTitle>
           <DialogDescription>
-            Windows 版。邮件列表的单封操作需先让该邮件行获得焦点。
+            Windows 版。邮件列表的单封操作需先让对应邮件行获得焦点。
+            {readOnlyMail && '真实邮箱的详情快捷键，以当前邮件工具栏的提示为准。'}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-5 sm:grid-cols-2 sm:gap-6">
-          {WORKSPACE_SHORTCUT_COLUMNS.map((column) => (
+          {workspaceShortcutColumns(readOnlyMail).map((column) => (
             <div className="space-y-5" key={column[0].section}>
               {column.map(({ section, entries }) => (
                 <section key={section}>
                   <h3 className="mb-2 text-sm font-medium">{section}</h3>
                   <dl className="space-y-2">
-                    {entries.map(({ label, keys }) => (
+                    {entries.map(({ label, keys, hint, aliases }) => (
                       <div key={label} className="flex items-center justify-between gap-2">
                         <dt className="text-sm text-muted-foreground">{label}</dt>
                         <dd className="flex shrink-0 gap-1">
-                          {keys.map((key) => (
-                            <Kbd key={key}>{key}</Kbd>
+                          {[hint ? [hint] : keys, ...(aliases ?? [])].map((chord, index) => (
+                            <span key={chord.join('+')} className="flex items-center gap-1">
+                              {index > 0 && <span className="text-muted-foreground">/</span>}
+                              {chord.map((key) => (
+                                <Kbd key={key}>
+                                  {{ ArrowUp: '↑', ArrowDown: '↓', ContextMenu: '菜单键' }[key] ??
+                                    key}
+                                </Kbd>
+                              ))}
+                            </span>
                           ))}
                         </dd>
                       </div>

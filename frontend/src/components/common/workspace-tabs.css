@@ -38,7 +38,8 @@
   padding: calc(var(--spacing) * 0.75);
   gap: var(--spacing);
   border-radius: var(--radius-lg);
-  background: var(--muted);
+  background-color: var(--muted);
+  background-image: var(--surface-frame-wash);
 }
 
 @media (min-width: 40rem) {
@@ -95,10 +96,8 @@
 
 .workspace-tab-rail[data-tab-appearance='assistant'] {
   --tab-rail-radius: var(--radius-pill);
-}
-
-.workspace-tab-rail[data-tab-appearance='assistant'] {
   --tab-selection-fill: var(--assistant-selected);
+  background-image: var(--surface-frame-wash);
 }
 
 .workspace-tab-rail[data-tab-appearance='segmented'] {

@@ -1,5 +1,5 @@
 import { chatChannelTabs } from './chat-channels';
-import { workspacePaths } from './page-paths';
+import { workspacePaths, workspaceRouteKey } from './page-paths';
 import { mailViews } from './mail-views';
 import {
   LayoutDashboard,
@@ -31,10 +31,7 @@ export const scopes = {
 };
 export const title = (route) => nav.find((x) => x[0] === route)?.[1] ?? nav[0][1];
 export const isWorkspaceRoute = (key) => Object.hasOwn(workspacePaths, key);
-export const routeFromPath = (path) => {
-  const key = path.split('/')[1];
-  return isWorkspaceRoute(key) ? key : 'home';
-};
+export const routeFromPath = workspaceRouteKey;
 
 export const RAIL_ITEMS = nav.map(([id, label, Icon]) => ({
   id,

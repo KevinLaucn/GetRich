@@ -235,7 +235,7 @@ function StepperTrigger({ className, children, tabIndex, render, ...props }) {
   });
 }
 
-function StepperIndicator({ children, className }) {
+function StepperIndicator({ children, className, ...props }) {
   const { state, isLoading } = useStepItem();
   const { indicators } = useStepper();
 
@@ -248,6 +248,7 @@ function StepperIndicator({ children, className }) {
         'rounded-full text-xs',
         className,
       )}
+      {...props}
     >
       <div className="absolute">
         {indicators &&
@@ -265,7 +266,7 @@ function StepperIndicator({ children, className }) {
   );
 }
 
-function StepperSeparator({ className }) {
+function StepperSeparator({ className, ...props }) {
   const { state } = useStepItem();
 
   return (
@@ -276,6 +277,7 @@ function StepperSeparator({ className }) {
         'bg-muted rounded-sm m-0.5 group-data-[orientation=horizontal]/stepper-nav:h-0.5 group-data-[orientation=horizontal]/stepper-nav:flex-1 group-data-[orientation=vertical]/stepper-nav:h-12 group-data-[orientation=vertical]/stepper-nav:w-0.5',
         className,
       )}
+      {...props}
     />
   );
 }
@@ -308,7 +310,7 @@ function StepperDescription({ children, className }) {
   );
 }
 
-function StepperNav({ children, className }) {
+function StepperNav({ children, className, ...props }) {
   const { activeStep, orientation } = useStepper();
 
   return (
@@ -320,9 +322,74 @@ function StepperNav({ children, className }) {
         'group/stepper-nav inline-flex data-[orientation=horizontal]:w-full data-[orientation=horizontal]:flex-row data-[orientation=vertical]:flex-col',
         className,
       )}
+      {...props}
     >
       {children}
     </nav>
+  );
+}
+
+/**
+ * 公共流程步骤条导航组件（吸收自 ReUI Stepper 流程线样式，当前步骤及之前采用七彩渐变，之后为浅灰色）。
+ */
+function StepperFlowNav({ steps, idPrefix, ariaLabel = '流程步骤', className }) {
+  const { activeStep } = useStepper();
+  const normalizedSteps = steps.map((item, index) =>
+    typeof item === 'string'
+      ? { title: item, step: index + 1 }
+      : { title: item.title, step: item.step ?? index + 1 },
+  );
+
+  return (
+    <StepperNav
+      data-slot="stepper-flow-nav"
+      role="tablist"
+      aria-label={ariaLabel}
+      className={cn(
+        'mx-auto flex w-full items-center justify-center',
+        normalizedSteps.length <= 2 ? 'max-w-xs' : 'max-w-md',
+        className,
+      )}
+    >
+      {normalizedSteps.map(({ title, step }, index) => {
+        const isReached = step <= activeStep;
+        const isLineReached = step < activeStep;
+        return (
+          <StepperItem key={step} step={step} className="relative not-last:flex-1 last:flex-none">
+            <StepperTrigger
+              type="button"
+              id={idPrefix ? `${idPrefix}-step-${step}` : undefined}
+              aria-controls={idPrefix ? `${idPrefix}-panel-${step}` : undefined}
+              className="flex min-w-0 justify-start gap-1.5"
+            >
+              <StepperIndicator
+                className={cn(
+                  '[&_svg:not([class*=size-])]:size-3.5',
+                  isReached
+                    ? 'bg-primary/85 text-primary-foreground data-[state=active]:bg-primary/85 data-[state=active]:text-primary-foreground data-[state=completed]:bg-primary/85 data-[state=completed]:text-primary-foreground'
+                    : 'bg-muted text-muted-foreground',
+                )}
+              >
+                {step}
+              </StepperIndicator>
+              <StepperTitle
+                className={cn('truncate', !isReached && 'text-muted-foreground')}
+              >
+                {title}
+              </StepperTitle>
+            </StepperTrigger>
+            {index < normalizedSteps.length - 1 && (
+              <StepperSeparator
+                className={cn('mx-2.5', isLineReached ? 'bg-transparent' : 'bg-muted')}
+                style={
+                  isLineReached ? { backgroundImage: 'var(--text-rainbow-gradient)' } : undefined
+                }
+              />
+            )}
+          </StepperItem>
+        );
+      })}
+    </StepperNav>
   );
 }
 
@@ -369,4 +436,5 @@ export {
   StepperPanel,
   StepperContent,
   StepperNav,
+  StepperFlowNav,
 };

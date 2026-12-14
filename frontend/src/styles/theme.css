@@ -24,6 +24,31 @@
   font-display: optional;
 }
 
+/* Optional faces are fetched by the browser only when their family is used. */
+@font-face {
+  font-family: 'Noto Sans SC';
+  src: url('/src/assets/fonts/NotoSansSC.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Serif SC';
+  src: url('/src/assets/fonts/NotoSerifSC.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai';
+  src: local('LXGW WenKai'), url('/src/assets/fonts/LXGWWenKai.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
 /* Single authoring entry: fonts, official shadcn/ReUI colors, and business roles. */
 @font-face {
   font-family: 'Inter Login';
@@ -81,6 +106,7 @@
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
   --color-muted: var(--muted);
+  --color-skeleton-soft: color-mix(in srgb, var(--muted) 78%, transparent);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
@@ -148,6 +174,7 @@
     -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
     sans-serif;
   --font-family: 'HarmonyOS Sans SC', var(--font-device-sans);
+  --font-workspace-fallback: 'HarmonyOS Sans SC', var(--font-device-sans);
   --font-size-avatar: 10px;
   --font-size-compact: 0.8rem;
   --font-size-aux: 12px;
@@ -202,6 +229,7 @@
   --size-workspace-balanced-tab-track: 59rem;
   --size-assistant-textarea-max: 6.5rem;
   --space-workspace-edge: 0.75rem;
+  --space-workspace-shell-max: calc(var(--spacing) * 6);
   --space-workspace-toolbar-inline: 1rem;
   --space-workspace-list-inset: 0.5rem;
   --space-workspace-list-gap: 0.5rem;
@@ -252,9 +280,10 @@
   --color-text-subtle: var(--shell-ink-soft);
   --color-line: var(--shell-line);
   --color-divider: var(--palette-mauve-100);
-  --color-fill-soft: var(--palette-mauve-100);
-  --color-mail-compose-header: var(--palette-neutral-100);
-  --color-fill-hover: color-mix(in srgb, var(--palette-mauve-100) 50%, transparent);
+  --color-fill-soft: color-mix(in srgb, var(--palette-mauve-100) 45%, transparent);
+  --color-dialog-gradient-header: var(--palette-neutral-100);
+  --color-assistant-gradient-header: color-mix(in oklab, var(--color-dialog-gradient-header) 55%, var(--color-surface));
+  --color-fill-hover: color-mix(in srgb, var(--palette-mauve-100) 20%, transparent);
   --color-action: var(--palette-mauve-700);
   --color-on-action: var(--palette-white);
   --color-accent: var(--palette-teal-700);
@@ -266,22 +295,14 @@
   --color-mail-detail-date: color-mix(in srgb, var(--color-text-muted) 90%, var(--color-surface));
   --color-info: var(--info-foreground);
   /* Categorical mesh colors for generated chat avatar fallbacks. */
-  --color-chat-avatar-rose: var(--palette-rose-400);
-  --color-chat-avatar-amber: var(--palette-amber-300);
-  --color-chat-avatar-teal: var(--palette-teal-300);
-  --color-chat-avatar-blue: color-mix(
-    in srgb,
-    var(--palette-blue-500) 65%,
-    var(--palette-blue-100)
-  );
-  --color-chat-avatar-violet: var(--palette-violet-300);
-  --color-chat-avatar-mint: color-mix(
-    in srgb,
-    var(--palette-emerald-500) 55%,
-    var(--palette-teal-100)
-  );
-  --color-chat-avatar-mauve: var(--palette-mauve-300);
-  --color-chat-avatar-glow: color-mix(in srgb, var(--palette-white) 83%, transparent);
+  --color-chat-avatar-rose: color-mix(in srgb, rgb(var(--wash-red)) 18%, var(--color-surface));
+  --color-chat-avatar-amber: color-mix(in srgb, rgb(var(--wash-yellow)) 23%, var(--color-surface));
+  --color-chat-avatar-teal: color-mix(in srgb, rgb(var(--wash-cyan)) 20%, var(--color-surface));
+  --color-chat-avatar-blue: color-mix(in srgb, var(--wash-right-cool) 65%, var(--color-surface));
+  --color-chat-avatar-violet: color-mix(in srgb, rgb(var(--wash-violet)) 17%, var(--color-surface));
+  --color-chat-avatar-mint: color-mix(in srgb, rgb(var(--wash-green)) 19%, var(--color-surface));
+  --color-chat-avatar-mauve: color-mix(in srgb, var(--wash-right-warm) 65%, var(--color-surface));
+  --color-chat-avatar-glow: color-mix(in srgb, var(--color-surface) 72%, transparent);
   --color-chat-accent: var(--palette-mauve-600);
   --color-chat-timestamp: color-mix(in srgb, var(--color-text-muted) 86%, transparent);
   --color-chat-own-message: color-mix(in srgb, var(--color-surface) 90%, var(--palette-violet-300));
@@ -290,8 +311,9 @@
   --color-mail-tip-surface: var(--palette-white);
   --color-mail-tip-ink: var(--palette-mauve-600);
   --color-mail-tip-line: var(--palette-mauve-200);
-  --space-mail-thread-gutter: clamp(0.5rem, 1.2vw, 1rem);
-  --width-workspace-reading: 60%;
+  --width-workspace-reading: 56rem;
+  --width-workspace-message: 38rem;
+  --width-workspace-settings: 64rem;
   --color-success-bg: color-mix(in srgb, var(--success) 10%, transparent);
   --color-success-text: var(--success-foreground);
   --color-warning-bg: color-mix(in srgb, var(--warning) 10%, transparent);
@@ -377,6 +399,91 @@
   --wash-violet: 208, 18, 255;
   --wash-right-cool: rgb(182 201 244 / 0.42);
   --wash-right-warm: rgb(217 192 235 / 0.33);
+  --text-rainbow-gradient: linear-gradient(
+    90deg,
+    color-mix(in srgb, rgb(var(--wash-red)) 46%, var(--color-text-muted)) 0%,
+    color-mix(in srgb, rgb(var(--wash-yellow)) 44%, var(--color-text-muted)) 18%,
+    color-mix(in srgb, rgb(var(--wash-lime)) 42%, var(--color-text-muted)) 36%,
+    color-mix(in srgb, rgb(var(--wash-green)) 44%, var(--color-text-muted)) 54%,
+    color-mix(in srgb, rgb(var(--wash-cyan)) 48%, var(--color-text-muted)) 70%,
+    color-mix(in srgb, var(--palette-blue-500) 52%, var(--color-text-muted)) 85%,
+    color-mix(in srgb, rgb(var(--wash-violet)) 48%, var(--color-text-muted)) 100%
+  );
+  --border-rainbow-soft: linear-gradient(
+    135deg,
+    color-mix(in srgb, rgb(var(--wash-red)) 38%, var(--color-border)) 0%,
+    color-mix(in srgb, rgb(var(--wash-yellow)) 38%, var(--color-border)) 24%,
+    color-mix(in srgb, rgb(var(--wash-lime)) 36%, var(--color-border)) 48%,
+    color-mix(in srgb, rgb(var(--wash-cyan)) 42%, var(--color-border)) 72%,
+    color-mix(in srgb, rgb(var(--wash-violet)) 42%, var(--color-border)) 100%
+  );
+  --surface-frame-wash:
+    radial-gradient(ellipse 58% 72% at 6% 12%, rgba(var(--wash-violet), 0.03), transparent 72%),
+    radial-gradient(ellipse 55% 68% at 32% 4%, rgba(var(--wash-lime), 0.0275), transparent 74%),
+    radial-gradient(ellipse 58% 72% at 62% 10%, rgba(var(--wash-green), 0.025), transparent 74%),
+    radial-gradient(
+      ellipse 56% 70% at 92% 14%,
+      color-mix(in srgb, var(--wash-right-cool) 18%, transparent),
+      transparent 74%
+    ),
+    radial-gradient(ellipse 55% 70% at 22% 96%, rgba(var(--wash-cyan), 0.025), transparent 74%),
+    radial-gradient(
+      ellipse 54% 70% at 90% 94%,
+      color-mix(in srgb, var(--wash-right-warm) 20%, transparent),
+      transparent 74%
+    );
+  /* Use the shell's layered color wash instead of narrow bands in this small badge. */
+  --unread-badge-wash-opacity: 0.09;
+  --unread-badge-base: color-mix(in srgb, var(--palette-mauve-100) 72%, var(--palette-white));
+  --unread-dot-base: color-mix(in srgb, var(--palette-violet-300) 55%, var(--palette-mauve-300));
+  --surface-unread-badge:
+    radial-gradient(
+      ellipse 85% 76% at 10% 12%,
+      rgba(var(--wash-violet), var(--unread-badge-wash-opacity)),
+      transparent
+    ),
+    radial-gradient(
+      ellipse 70% 78% at 68% 3%,
+      rgba(var(--wash-red), var(--unread-badge-wash-opacity)),
+      transparent
+    ),
+    radial-gradient(
+      ellipse 64% 86% at 98% 34%,
+      rgba(var(--wash-yellow), var(--unread-badge-wash-opacity)),
+      transparent
+    ),
+    radial-gradient(
+      ellipse 83% 68% at 94% 97%,
+      rgba(var(--wash-lime), var(--unread-badge-wash-opacity)),
+      transparent
+    ),
+    radial-gradient(
+      ellipse 72% 65% at 47% 100%,
+      rgba(var(--wash-green), var(--unread-badge-wash-opacity)),
+      transparent
+    ),
+    radial-gradient(
+      ellipse 84% 80% at 0% 83%,
+      rgba(var(--wash-cyan), var(--unread-badge-wash-opacity)),
+      transparent
+    ),
+    radial-gradient(
+        ellipse 88% 76% at 26% 56%,
+        color-mix(
+          in srgb,
+          var(--palette-blue-500) calc(var(--unread-badge-wash-opacity) * 100%),
+          transparent
+        ),
+        transparent
+      )
+      var(--unread-badge-base);
+  --surface-unread-badge-foreground: var(--palette-mauve-600);
+  --surface-progress-theme-fill: linear-gradient(
+    90deg,
+    var(--palette-violet-300),
+    color-mix(in srgb, var(--palette-blue-100) 70%, var(--palette-blue-500)),
+    color-mix(in srgb, var(--palette-teal-100) 65%, var(--palette-teal-300))
+  );
   /* Full template assistant surfaces; values remain centralized here. */
   --assistant-bubble: var(--palette-mauve-100);
   --assistant-mark: var(--shell-ink);
@@ -451,9 +558,9 @@
   --color-text-subtle: var(--shell-ink-soft);
   --color-line: var(--shell-line);
   --color-divider: color-mix(in srgb, var(--palette-white) 5%, transparent);
-  --color-fill-soft: var(--palette-neutral-800);
-  --color-mail-compose-header: var(--palette-neutral-800);
-  --color-fill-hover: var(--palette-neutral-800);
+  --color-fill-soft: color-mix(in srgb, var(--palette-neutral-800) 52%, transparent);
+  --color-dialog-gradient-header: var(--palette-neutral-800);
+  --color-fill-hover: color-mix(in srgb, var(--palette-neutral-800) 30%, transparent);
   --color-mail-thread-hover: var(--color-fill-hover);
   --color-action: var(--palette-mauve-200);
   --color-on-action: var(--palette-neutral-900);
@@ -513,6 +620,25 @@
   --shell-field-ring: color-mix(in oklab, var(--palette-white) 10%, transparent);
   --wash-right-cool: rgb(109 145 224 / 0.24);
   --wash-right-warm: rgb(163 116 201 / 0.21);
+  --surface-frame-wash:
+    radial-gradient(ellipse 58% 72% at 6% 12%, rgba(var(--wash-violet), 0.02), transparent 72%),
+    radial-gradient(ellipse 55% 68% at 32% 4%, rgba(var(--wash-lime), 0.015), transparent 74%),
+    radial-gradient(ellipse 58% 72% at 62% 10%, rgba(var(--wash-green), 0.015), transparent 74%),
+    radial-gradient(
+      ellipse 56% 70% at 92% 14%,
+      color-mix(in srgb, var(--wash-right-cool) 16%, transparent),
+      transparent 74%
+    ),
+    radial-gradient(ellipse 55% 70% at 22% 96%, rgba(var(--wash-cyan), 0.0175), transparent 74%),
+    radial-gradient(
+      ellipse 54% 70% at 90% 94%,
+      color-mix(in srgb, var(--wash-right-warm) 18%, transparent),
+      transparent 74%
+    );
+  --unread-badge-wash-opacity: 0.13;
+  --unread-badge-base: var(--palette-mauve-800);
+  --unread-dot-base: color-mix(in srgb, var(--palette-violet-300) 40%, var(--palette-mauve-500));
+  --surface-unread-badge-foreground: var(--palette-white);
   --menu-glass: var(--popover);
   --menu-lift: var(--accent);
   --menu-rule: var(--border);
@@ -542,4 +668,24 @@
 /* User preference, set only while the signed-in workspace is mounted. */
 :root[data-workspace-font='system'] {
   --font-family: var(--font-device-sans);
+}
+
+:root[data-workspace-font='pingfang-sc'] {
+  --font-family: 'PingFang SC', var(--font-workspace-fallback);
+}
+
+:root[data-workspace-font='microsoft-yahei'] {
+  --font-family: 'Microsoft YaHei', var(--font-workspace-fallback);
+}
+
+:root[data-workspace-font='noto-sans-sc'] {
+  --font-family: 'Noto Sans SC', var(--font-workspace-fallback);
+}
+
+:root[data-workspace-font='noto-serif-sc'] {
+  --font-family: 'Noto Serif SC', var(--font-workspace-fallback);
+}
+
+:root[data-workspace-font='lxgw-wenkai'] {
+  --font-family: 'LXGW WenKai', var(--font-workspace-fallback);
 }

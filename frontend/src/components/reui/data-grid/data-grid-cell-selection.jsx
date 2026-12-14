@@ -1908,7 +1908,7 @@ function DataGridCellSelection({ apiRef, clipboard = true, keyboard = true }) {
   // must NOT refocus: the browser already moved focus where the user
   // clicked, and yanking it back would reroute their next keystrokes into
   // the grid.
-  const closeEditorSession = (advance, refocus = true) => {
+  const closeEditorSession = (advance, refocus = false) => {
     setEditorSession(null);
     if (advance) {
       // Same visual-space step as keyboard navigation, so a commit on a
@@ -2107,6 +2107,7 @@ function DataGridCellEditorOverlay({ viewport, session, enterAdvance, onCommit, 
   };
 
   const handleKeyDown = (event) => {
+    if (event.isComposing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     const element = event.currentTarget;
     if (event.key === 'Escape') {
       event.preventDefault();

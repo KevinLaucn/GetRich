@@ -1,5 +1,6 @@
+import { Skeleton } from '@/components/ui/skeleton';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import { createElement, lazy, Suspense, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useId, useRef, useState } from 'react';
 import { ChevronRight, Info, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { WorkspaceInput, WorkspaceTextarea } from '@/components/common/WorkspaceField';
@@ -17,32 +18,11 @@ import { MailRecipientCombobox } from './MailRecipientCombobox';
 import { MailAccountMenu } from './MailAccountMenu';
 import { MailComposeFooter } from './MailComposeFooter';
 import { maxLocalAttachmentBytes } from './mail-local-attachments';
-import { cleanRichHtml } from '@/components/editor/safe-rich-html';
+import { MailSignaturePreview } from './MailSignaturePreview';
 
 const RichTextEditor = lazy(() => import('@/components/editor/RichTextEditor'));
 
-function SignaturePreview({ signature }) {
-  const content = useMemo(() => {
-    if (!signature) return '（未填写签名）';
-    if (!/<\/?[a-z][^>]*>/i.test(signature)) return signature;
-    function render(node, key) {
-      if (node.nodeType === Node.TEXT_NODE) return node.textContent;
-      if (node.nodeType !== Node.ELEMENT_NODE) return null;
-      const tag = node.tagName.toLowerCase();
-      if (tag === 'br') return <br key={key} />;
-      const props =
-        tag === 'a'
-          ? { key, href: node.getAttribute('href'), target: '_blank', rel: 'noopener noreferrer' }
-          : { key };
-      return createElement(tag, props, Array.from(node.childNodes, render));
-    }
-    const { clean } = cleanRichHtml(signature);
-    return Array.from(clean.body.childNodes, render);
-  }, [signature]);
-  return <div className="mx-compose-signature-preview">{content}</div>;
-}
-
-function ComposeSignature({ signature, address, onChange }) {
+function ComposeSignature({ signature, savedSignature, address, onChange, live }) {
   const [editing, setEditing] = useState(false);
   if (signature === null) {
     return (
@@ -50,46 +30,58 @@ function ComposeSignature({ signature, address, onChange }) {
         type="button"
         variant="ghost"
         size="xs"
-        onClick={() => onChange(demoMailSignature(address))}
+        onClick={() => {
+          if (!live) {
+            onChange(demoMailSignature(address));
+            return;
+          }
+          const saved = savedSignature?.trim() || '';
+          setEditing(!saved);
+          onChange(saved);
+        }}
       >
         添加签名
       </Button>
     );
   }
   return (
-    <Collapsible className="mx-compose-signature">
+    <Collapsible defaultOpen={editing} className="mx-compose-signature">
       <div className="mx-compose-signature-heading">
         <CollapsibleTrigger className="mx-compose-signature-trigger">
           <ChevronRight className="size-3.5" aria-hidden="true" />
           签名
         </CollapsibleTrigger>
         <ActionTooltip
-          label="此签名随本地草稿保存，可展开编辑。"
+          label={live ? '签名会附在邮件正文末尾。' : '此签名随本地草稿保存，可展开编辑。'}
           side="bottom"
           trigger={
-            <WorkspaceAction
+            <Button
               type="button"
-              className="mx-detail-action mx-thread-action mx-compose-signature-tip"
+              variant="ghost"
+              size="icon-xs"
+              className="mx-compose-signature-tip size-5 cursor-pointer rounded-full text-muted-foreground hover:bg-card hover:text-foreground"
               aria-label="签名说明"
             >
               <Info className="size-3" aria-hidden="true" />
-            </WorkspaceAction>
+            </Button>
           }
         />
         <ActionTooltip
           label="移除签名"
           trigger={
-            <WorkspaceAction
+            <Button
               type="button"
-              className="mx-detail-action mx-thread-action"
+              variant="ghost"
+              size="icon-xs"
+              className="cursor-pointer rounded-full text-muted-foreground hover:bg-card hover:text-foreground"
               aria-label="移除签名"
               onClick={() => {
                 setEditing(false);
                 onChange(null);
               }}
             >
-              <X className="size-3.5" aria-hidden="true" />
-            </WorkspaceAction>
+              <X className="size-3.5" strokeWidth={2.5} aria-hidden="true" />
+            </Button>
           }
         />
       </div>
@@ -100,18 +92,29 @@ function ComposeSignature({ signature, address, onChange }) {
               <WorkspaceTextarea
                 rows="3"
                 aria-label="编辑签名"
-                autoFocus
                 value={signature || ''}
                 onChange={(event) => onChange(event.target.value)}
               />
-              <Button type="button" variant="ghost" size="xs" onClick={() => setEditing(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="cursor-pointer justify-self-start px-0 text-muted-foreground hover:bg-transparent hover:text-foreground"
+                onClick={() => setEditing(false)}
+              >
                 完成
               </Button>
             </>
           ) : (
             <>
-              <SignaturePreview signature={signature} />
-              <Button type="button" variant="ghost" size="xs" onClick={() => setEditing(true)}>
+              <MailSignaturePreview signature={signature} />
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="cursor-pointer justify-self-start px-0 text-muted-foreground hover:bg-transparent hover:text-foreground"
+                onClick={() => setEditing(true)}
+              >
                 编辑签名
               </Button>
             </>
@@ -130,6 +133,10 @@ export function MailComposeForm({
   onSenderChange,
   onChange,
   onDeliver,
+  live = false,
+  quotedPreview,
+  readOnlyFields = false,
+  sendDisabled = false,
 }) {
   const [ccOpen, setCcOpen] = useState(() => Boolean(draft.cc));
   const [bccOpen, setBccOpen] = useState(() => Boolean(draft.bcc));
@@ -139,8 +146,8 @@ export function MailComposeForm({
   const [formatting, setFormatting] = useState(false);
   const form = useRef(null);
   const [attachmentError, setAttachmentError] = useState('');
-  const canSave = Boolean(draft.body.trim() || draft.files?.length);
-  const canSend = canSave && hasMailAddress(draft.to);
+  const canSave = Boolean(draft.body.trim() || draft.files?.length || (live && draft.kind === 'forward'));
+  const canSend = !sendDisabled && canSave && hasMailAddress(draft.to);
   const busy = draft.imagePending || draft.saving;
   function deliver(mode, at) {
     if (busy || !(mode === 'draft' ? canSave : canSend) || !form.current?.reportValidity()) return;
@@ -182,6 +189,7 @@ export function MailComposeForm({
         deliver('send');
       }}
     >
+      <fieldset disabled={busy || readOnlyFields} inert={live && (draft.saving || readOnlyFields)} className="contents">
       <div className="mx-compose-address-row mx-compose-sender">
         <span className="mx-compose-field-label">发件人</span>
         <div className="mx-compose-sender-body">
@@ -195,7 +203,11 @@ export function MailComposeForm({
             <WorkspaceAction type="button" aria-pressed={ccOpen} onClick={() => setCcOpen(!ccOpen)}>
               抄送
             </WorkspaceAction>
-            <WorkspaceAction type="button" aria-pressed={bccOpen} onClick={() => setBccOpen(!bccOpen)}>
+            <WorkspaceAction
+              type="button"
+              aria-pressed={bccOpen}
+              onClick={() => setBccOpen(!bccOpen)}
+            >
               密送
             </WorkspaceAction>
             <WorkspaceAction
@@ -241,24 +253,22 @@ export function MailComposeForm({
             value={draft.name}
             onChange={(event) => onChange({ name: event.target.value })}
             placeholder="主题"
-            autoFocus={draft.kind === 'reply'}
           />
         </label>
       )}
       <div className="mx-compose-edit-area">
         <Suspense
           fallback={
-            <p className="mx-compose-placeholder" role="status">
-              正在打开编辑器…
-            </p>
+            <div className="mx-compose-edit-surface" role="status" aria-busy="true" aria-label="正在加载邮件编辑器">
+              <Skeleton className="mx-compose-placeholder h-3.5 w-1/3 motion-reduce:animate-none" aria-hidden="true" />
+            </div>
           }
         >
           <RichTextEditor
             initialText={draft.body}
             initialState={draft.editorState}
-            onChange={onChange}
+            onChange={(patch) => { if (!draft.saving) onChange(patch); }}
             placeholder={draft.kind === 'reply' ? '输入回复…' : '输入邮件内容…'}
-            autoFocus={draft.kind === 'reply'}
             formatting={formatting}
             formatId={formatId}
           />
@@ -278,11 +288,15 @@ export function MailComposeForm({
         />
         <ComposeSignature
           signature={draft.signature ?? null}
+          savedSignature={sender.signatureHtml}
           address={sender.email}
           onChange={(signature) => onChange({ signature })}
+          live={live}
         />
         <MailQuote quotedText={draft.quotedText} />
+        {quotedPreview}
       </div>
+      </fieldset>
       <MailComposeFooter
         formatting={formatting}
         formatId={formatId}
@@ -294,6 +308,7 @@ export function MailComposeForm({
         onDraft={() => deliver('draft')}
         onSchedule={(at) => deliver('schedule', at)}
         onFiles={pickFiles}
+        live={live}
       />
     </form>
   );

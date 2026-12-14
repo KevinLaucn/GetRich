@@ -1,5 +1,8 @@
 import { useEffect } from 'react';
-import { COMMAND_PRIORITY_HIGH, KEY_ENTER_COMMAND, $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot } from 'lexical';
+import { composerBindings } from '@/lib/shortcuts/bindings';
+import { matchShortcut } from '@/lib/shortcuts/events';
+import { $generateNodesFromDOM } from '@lexical/html';
+import { COMMAND_PRIORITY_HIGH, KEY_ENTER_COMMAND, $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot, $insertNodes } from 'lexical';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
@@ -10,9 +13,8 @@ import { ListPlugin } from '@lexical/react/LexicalListPlugin';
 import { CheckListPlugin } from '@lexical/react/LexicalCheckListPlugin';
 import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin';
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
-import { AutoFocusPlugin } from '@lexical/react/LexicalAutoFocusPlugin';
 import { RichTextPaste } from './RichTextPaste';
-import { safeRichLink } from './safe-rich-html';
+import { cleanRichHtml, safeRichLink } from './safe-rich-html';
 import { richTextEditorNodes } from './rich-text-content';
 import { RichTextLinkPreview } from './RichTextLinkPreview';
 import { RichTextFormatting } from './RichTextFormatting';
@@ -28,12 +30,30 @@ function seedText(text) {
   };
 }
 
+function seedHtml(html) {
+  return (editor) => {
+    const root = $getRoot();
+    if (!html) {
+      root.append($createParagraphNode());
+      return;
+    }
+    const { clean } = cleanRichHtml(html);
+    const nodes = $generateNodesFromDOM(editor, clean);
+    root.select();
+    if (nodes.length) {
+      $insertNodes(nodes);
+    } else {
+      root.append($createParagraphNode());
+    }
+  };
+}
+
 function SubmitOnEnter({ onSubmit }) {
   const [editor] = useLexicalComposerContext();
   useEffect(() => {
     if (!onSubmit) return;
     return editor.registerCommand(KEY_ENTER_COMMAND, (event) => {
-      if (!event || event.shiftKey || event.isComposing || event.keyCode === 229) return false;
+      if (!event || matchShortcut(event, composerBindings, { allowEditable: true }) !== 'submit') return false;
       event.preventDefault();
       onSubmit();
       return true;
@@ -50,10 +70,10 @@ function EditorEditability({ editable }) {
 
 export default function RichTextEditor({
   initialText,
+  initialHtml,
   initialState,
   onChange,
   placeholder,
-  autoFocus,
   formatting,
   formatId,
   bodyLabel = '邮件正文',
@@ -76,7 +96,8 @@ export default function RichTextEditor({
           list: { checklist: 'mx-compose-checklist' },
           code: 'mx-compose-code-block',
         },
-        editorState: initialState || seedText(initialText ?? ''),
+        editorState:
+          initialState || (initialHtml !== undefined ? seedHtml(initialHtml) : seedText(initialText ?? '')),
         onError(error) {
           throw error;
         },
@@ -93,7 +114,6 @@ export default function RichTextEditor({
       </div>
       <RichTextPaste onFiles={onPasteFiles} onPendingChange={(imagePending) => onChange({ imagePending })} />
       {onSubmit && <SubmitOnEnter onSubmit={onSubmit} />}
-      {autoFocus && <AutoFocusPlugin />}
       <HistoryPlugin />
       <ListPlugin />
       <CheckListPlugin />

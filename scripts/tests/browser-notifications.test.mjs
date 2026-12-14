@@ -4,6 +4,7 @@ import {
   browserNotificationState,
   requestBrowserNotifications,
   showBrowserNotification,
+  notifyNewMail,
 } from '../../frontend/src/services/browser-notifications.js';
 
 test('permission request only occurs on a supported secure origin with undecided permission', async () => {
@@ -25,6 +26,26 @@ test('permission request only occurs on a supported secure origin with undecided
   Notification.permission = 'granted';
   assert.equal(await requestBrowserNotifications(browser), 'granted');
   assert.equal(requests, 1);
+});
+
+test('new mail respects mailbox scope and disables sender, subject and snippet preview', () => {
+  const calls = [];
+  class Notification {
+    static permission = 'granted';
+    constructor(...args) { calls.push(args); }
+  }
+  const browser = { isSecureContext: true, Notification };
+  const message = { id: 'message-2', accountId: 'mailbox-b', sender: 'Sender', subject: 'Subject', snippet: 'Snippet' };
+  const profile = { browserNotificationsEnabled: true, mailNotificationScope: 'mailbox-a' };
+  assert.equal(notifyNewMail(profile, message, browser), 'filtered');
+  assert.equal(notifyNewMail(profile, {}, browser), 'filtered');
+  assert.equal(notifyNewMail({ ...profile, mailNotificationScope: 'all', mailNotificationsEnabled: false }, message, browser), 'off');
+  assert.equal(notifyNewMail({ ...profile, mailNotificationScope: 'all', mailNotificationPreview: false }, message, browser), 'requested');
+  assert.equal(notifyNewMail({ ...profile, mailNotificationScope: 'mailbox-b' }, message, browser), 'requested');
+  assert.deepEqual(calls, [
+    ['收到新邮件', { body: '您有一封新邮件。', tag: 'getrich-mail:message-2' }],
+    ['Sender', { body: 'Subject\nSnippet', tag: 'getrich-mail:message-2' }],
+  ]);
 });
 
 test('delivery requires opt-in, native permission and no active quiet hours', () => {

@@ -62,10 +62,6 @@ import {
 } from "@/components/ui/tooltip"
 import { ChevronRightIcon, CornerDownRightIcon, CopyIcon, ArrowLeftRightIcon, LayersIcon, SlidersHorizontalIcon, Trash2Icon, XIcon, EllipsisVerticalIcon } from "lucide-react"
 
-/** The ref half of `autoFocusProps`: a CALLBACK ref, the one shape an editor
- *  can spread onto any element without a cast, and a no-op here. */
-const noopAutoFocusRef = () => {}
-
 function defaultValueDisplay(
   value,
   operator,
@@ -342,10 +338,6 @@ function FilterValueEditor(
     value: draft,
     onValueChange: (next) => setDraft(next),
     host: "amend",
-    autoFocusProps: {
-      ref: noopAutoFocusRef,
-      autoFocus: true,
-    },
     commit: (next, commitOptions) => {
       actions.updateRule(rule.id, {
         value: (next === undefined ? draft : next),
@@ -538,14 +530,6 @@ export function FilterOperatorPopover(
       />
       <PopoverContent
         align="start"
-        /* Base UI restores focus to the trigger as this panel closes, which
-           lands on the condition segment AFTER the value editor has opened and
-           focused its input, so a keyboard user is dropped back a step and
-           cannot reach the value at all. Suppressed only while the handoff is
-           up; a function because Base UI resolves it at close time, which is
-           when the ref is accurate. Radix runs the same guard through
-           `onCloseAutoFocus`. */
-        finalFocus={() => !handoff.current}
         /* `w-auto` with a FLOOR: a catalog sizes to its longest label, and a
            boolean field's "is" and "is not" would read as a scrap of paper. */
         className={cn("w-auto min-w-40 p-0", className)}

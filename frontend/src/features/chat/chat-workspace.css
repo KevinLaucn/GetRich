@@ -136,7 +136,7 @@
 }
 .cx-turn-body {
   min-width: 0;
-  max-inline-size: min(82%, 38rem);
+  max-inline-size: var(--width-workspace-message);
 }
 .cx-turn[data-author='visitor'] .cx-turn-row {
   justify-content: flex-start;

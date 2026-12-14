@@ -1,3 +1,5 @@
+import { composerBindings } from '@/lib/shortcuts/bindings';
+import { matchShortcut } from '@/lib/shortcuts/events';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { WorkspaceFileInput, WorkspaceTextarea } from '@/components/common/WorkspaceField';
 import { useLayoutEffect, useRef } from 'react';
@@ -51,18 +53,13 @@ export function AssistantComposer({ model }) {
             ref={input}
             rows={1}
             maxLength={8000}
-            aria-label="询问掌柜助手"
+            aria-label="询问招财 AI"
             value={model.prompt}
             onChange={(event) => model.setPrompt(event.target.value)}
             placeholder="问问待报价询价或客户跟进…"
             className="min-h-8 max-h-(--size-assistant-textarea-max) min-w-0 flex-1 resize-none bg-transparent py-1.5 text-xs text-(--shell-ink) outline-none placeholder:text-(--shell-ink-soft)"
             onKeyDown={(event) => {
-              if (
-                event.key === 'Enter' &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing &&
-                event.keyCode !== 229
-              ) {
+              if (matchShortcut(event, composerBindings, { allowEditable: true }) === 'submit') {
                 event.preventDefault();
                 model.reply();
               }

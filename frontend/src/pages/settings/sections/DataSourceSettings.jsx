@@ -15,7 +15,7 @@ export function DataSourceSettings({ profile, updateProfile }) {
     >
       <SettingsRow
         title="数据来源"
-        description="空状态不加载业务记录；模拟数据用于演练；真实数据只使用已接入的来源。页面布局不变。"
+        description="空状态不加载记录；模拟数据用于演练；真实数据不填充样例。尚未接入服务器的客户资料仍只保存在当前浏览器。"
       >
         <SegmentedControl
           label="工作区数据来源"

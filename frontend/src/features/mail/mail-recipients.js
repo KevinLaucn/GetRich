@@ -53,7 +53,7 @@ export function replyRecipientNames(message) {
 export function mailRecipientDirectory(messages, ownAddress) {
   const directory = new Map();
   for (const message of messages) {
-    if (['草稿', '已安排日程', '废纸篓', '垃圾邮件'].includes(message.folder)) continue;
+    if (['草稿', '定时发送', '废纸篓', '垃圾邮件'].includes(message.folder)) continue;
     for (const [email, name] of Object.entries(replyRecipientNames(message))) {
       if (!email.includes('@') || email === addressKey(ownAddress)) continue;
       if (!directory.has(email)) directory.set(email, name);
@@ -62,7 +62,7 @@ export function mailRecipientDirectory(messages, ownAddress) {
   return Object.fromEntries(directory);
 }
 
-export function replyRecipients(message, ownAddress) {
+export function replyRecipients(message, ownAddress, { replyAll = true } = {}) {
   const outgoing = message.direction === 'outgoing' || message.folder === '已发送';
   const seen = new Set([addressKey(ownAddress)]);
   const unique = (entries) =>
@@ -72,6 +72,15 @@ export function replyRecipients(message, ownAddress) {
       seen.add(key);
       return true;
     });
+  if (!replyAll) {
+    const primary = outgoing
+      ? mailRecipients(message.to).slice(0, 1)
+      : mailRecipients(message.replyTo || message.fromEmail || message.from).slice(0, 1);
+    return {
+      to: unique(primary).join(', '),
+      cc: '',
+    };
+  }
   return {
     to: unique([
       ...(outgoing ? [] : mailRecipients(message.replyTo || message.fromEmail || message.from)),

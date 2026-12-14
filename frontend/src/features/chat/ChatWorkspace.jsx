@@ -9,10 +9,8 @@ import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Inbox, MessageCircle, Star } from 'lucide-react';
-import { chatSeed } from '@/services/mock/chat-fixtures';
-import { demoChatHistory } from '@/services/mock/chat-histories';
+import { exampleChatHistory, exampleChatVisitorSession, loadExampleConversations, saveExampleConversations } from '@/services/chat-example-store';
 import { ChatAvatar, chatPresenceLabel } from '@/components/common/ChatAvatar';
-import { websiteVisitorSession } from '@/services/mock/chat-visitor-sessions';
 import { ChatComposer } from './ChatComposer';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import {
@@ -32,7 +30,6 @@ import { ChatMessageHistory } from './ChatMessageHistory';
 import {
   chatStates,
   matchesChat,
-  normalizeChat,
   chatIdentity,
   chatMessages,
   formatChatConversationNumber,
@@ -42,24 +39,8 @@ import { ListGlide } from '@/components/common/ListGlide';
 import { ChatStatusMenu } from './ChatStatusMenu';
 import './chat-workspace.css';
 
-const key = 'fcj-chat';
-const seed = chatSeed.map(normalizeChat);
-const ids = new Set(seed.map((x) => x.id));
-function load() {
-  try {
-    const old = JSON.parse(localStorage.getItem(key));
-    if (Array.isArray(old)) {
-      const byId = new Map(old.filter(Boolean).map((x) => [x.id, x]));
-      return [
-        ...seed.map((x) => (byId.has(x.id) ? { ...x, ...normalizeChat(byId.get(x.id)) } : x)),
-        ...old.filter((x) => x && !ids.has(x.id)).map(normalizeChat),
-      ];
-    }
-  } catch {}
-  return seed;
-}
 export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, example = true }) {
-  const [items, setItems] = useState(() => (example ? load() : [])),
+  const [items, setItems] = useState(() => (example ? loadExampleConversations() : [])),
     [selection, setSelection] = useState(null),
     [q, setQ] = useState(''),
     [status, setStatus] = useState('open');
@@ -73,20 +54,17 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
   const sending = useRef(false);
   const itemsRef = useRef(items);
   const scroll = useRef(null);
-  const back = useRef(null);
-  const lastOpenedEntry = useRef(null);
   const { hover, bindings, isHovered } = useMessageListGlide(
     JSON.stringify([channel, status, q, selection]),
   );
   const visible = items.filter((x) => matchesChat(x, channel, status, q));
   const current = visible.find((x) => x.id === selection) ?? visible[0];
-  const messages = chatMessages(current, example && current ? demoChatHistory(current.id) : []);
+  const messages = chatMessages(current, example ? exampleChatHistory(current) : []);
   const displayNumber = formatChatConversationNumber(current?.displayNumber);
   // 后端接入约定（contracts/chat-conversations.md）：在线状态只用于独立站实时聊天，
   // 由网站访客会话的心跳/连接状态提供；未提供就不显示，不能把未知当离线。
   // 社媒消息、已读回执或最后发送时间都不能推断访客在线。
-  const presence =
-    current?.channel === 'web' ? websiteVisitorSession(current)?.presence : undefined;
+  const presence = example ? exampleChatVisitorSession(current)?.presence : undefined;
   useEffect(() => {
     onContactChange?.(current ?? null);
   }, [current, onContactChange]);
@@ -105,14 +83,9 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
       itemsRef.current = next;
       setItems(next);
     }
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-      commit();
-      return true;
-    } catch {
-      if (!persistentOnly) commit();
-      return false;
-    }
+    const persisted = saveExampleConversations(next);
+    if (persisted || !persistentOnly) commit();
+    return persisted;
   }
   function choose(x) {
     setSelection(x.id);
@@ -214,9 +187,6 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [current?.id, current?.replies?.length, current?.internalNotes?.length, mobileThread]);
-  useEffect(() => {
-    if (mobileThread && back.current?.offsetWidth) back.current.focus({ preventScroll: true });
-  }, [mobileThread]);
   function changeFilter(setter, value) {
     setter(value);
     setSelection(null);
@@ -238,7 +208,8 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
       <WorkspaceSplitSidebar className="cx-list" aria-label="会话列表">
         <div className="cx-tools">
           <WorkspaceSearch
-            className="cx-search workspace-split-search"
+            appearance="surface"
+            className="cx-search"
             aria-label="搜索访客会话"
             placeholder="搜访客、主题或消息"
             value={q}
@@ -267,7 +238,7 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
         >
           <ListGlide hover={hover} />
           {visible.map((x) => {
-            const latest = chatMessages(x, demoChatHistory(x.id), undefined, false).at(-1);
+            const latest = chatMessages(x, example ? exampleChatHistory(x) : [], undefined, false).at(-1);
             return (
               <WorkspaceAction
                 type="button"
@@ -276,10 +247,7 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
                 data-hovered={isHovered(x.id)}
                 aria-current={current?.id === x.id ? 'true' : undefined}
                 className={'cx-entry workspace-current-row ' + (x.unread ? 'cx-unread' : '')}
-                onClick={(event) => {
-                  lastOpenedEntry.current = event.currentTarget;
-                  choose(x);
-                }}
+                onClick={() => choose(x)}
               >
                 <ChatAvatar identity={chatIdentity(x)} channel={x.channel} />
                 <span className="cx-entry-main">
@@ -313,7 +281,6 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
           <>
             <header className="cx-detail-head workspace-split-toolbar">
               <Button
-                ref={back}
                 type="button"
                 variant="ghost"
                 size="icon-sm"
@@ -322,9 +289,6 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
                 onClick={() => {
                   setMobileThread(false);
                   setNotice('');
-                  requestAnimationFrame(() =>
-                    lastOpenedEntry.current?.focus({ preventScroll: true }),
-                  );
                 }}
               >
                 <ArrowLeft aria-hidden="true" />

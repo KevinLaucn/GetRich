@@ -50,7 +50,7 @@ export function AppShell({
           onSignOut={onSignOut}
         />
       </div>
-      <div className="relative flex min-w-0 flex-1 flex-col gap-4 px-3 py-6 sm:px-6 lg:flex-row lg:gap-6 lg:pl-0">
+      <div className="workspace-shell-body relative flex min-w-0 flex-1 flex-col gap-4 py-6 lg:flex-row lg:gap-6">
         <MobileRailSheet
           active={railItem}
           onActiveChange={setRailItem}
@@ -62,7 +62,7 @@ export function AppShell({
           onSignOut={onSignOut}
         />
         {toolbar}
-        <div className="flex min-h-0 min-w-0 flex-1 gap-6">
+        <div className="workspace-shell-panels flex min-h-0 min-w-0 flex-1">
           <WorkspacePanel
             key={railItem}
             tabs={tabs}

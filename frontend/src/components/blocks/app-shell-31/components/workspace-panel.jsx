@@ -194,7 +194,7 @@ export function WorkspacePanel({
             // The trigger is a cut tab, so a ring on its box would hang off the
             // shape. The focus ring moves onto the label instead.
             className={
-              'group/tab h-full! w-[calc(var(--tab-f)*100%)] min-w-0 flex-none truncate rounded-md px-0.5 text-xs font-medium text-(--shell-ink-soft) shadow-none! after:hidden focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none data-active:border-transparent data-active:bg-transparent data-active:text-(--shell-ink) sm:text-sm dark:text-(--shell-ink-soft) dark:data-active:border-transparent dark:data-active:bg-transparent dark:data-active:text-(--shell-ink) ' +
+              'group/tab cursor-pointer h-full! w-[calc(var(--tab-f)*100%)] min-w-0 flex-none truncate rounded-md px-0.5 text-xs font-medium text-(--shell-ink-soft) shadow-none! after:hidden focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none data-active:border-transparent data-active:bg-transparent data-active:text-(--shell-ink) sm:text-sm dark:text-(--shell-ink-soft) dark:data-active:border-transparent dark:data-active:bg-transparent dark:data-active:text-(--shell-ink) ' +
               (extended ? '' : balanced ? 'sm:px-2 lg:px-5' : 'sm:px-2 lg:w-(--tab-w) lg:px-5')
             }
           >

@@ -11,11 +11,10 @@ export function SecuritySettings({ email, onSignOut }) {
       <SettingsGroup
         id="security-verification"
         title="登录与密码"
-        description="查看用于进入工作台的邮箱和登录方式。"
         icon={KeyRound}
       >
         <SettingsRow title="登录邮箱">
-          <span className="break-all text-sm text-muted-foreground">{email}</span>
+          <span className="block break-all text-sm text-muted-foreground">{email}</span>
         </SettingsRow>
         <SettingsRow title="登录方式">
           <Badge variant="secondary">邮箱与密码</Badge>
@@ -27,7 +26,6 @@ export function SecuritySettings({ email, onSignOut }) {
       <SettingsGroup
         id="security-two-step"
         title="两步验证与恢复"
-        description="接入后可增加登录验证，并准备失去设备时的恢复方式。"
         icon={ShieldCheck}
       >
         <SettingsRow title="验证器应用" description="使用验证器生成一次性验证码。">
@@ -40,10 +38,9 @@ export function SecuritySettings({ email, onSignOut }) {
       <SettingsGroup
         id="security-session"
         title="登录会话"
-        description="只显示当前会话，不列出未验证的设备。"
         icon={Monitor}
       >
-        <SettingsRow title="当前浏览器" description="退出后，需要重新登录才能访问工作台。">
+        <SettingsRow title="当前浏览器" description="退出后需重新登录。">
           <Button type="button" size="sm" variant="outline" onClick={onSignOut}>
             <LogOut aria-hidden="true" /> 退出登录
           </Button>

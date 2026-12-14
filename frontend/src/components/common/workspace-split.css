@@ -90,6 +90,7 @@
 }
 
 .workspace-split-main {
+  container: workspace-pane / inline-size;
   position: relative;
 }
 
@@ -102,14 +103,9 @@
   padding: var(--space-workspace-edge) var(--space-workspace-toolbar-inline);
 }
 
-.workspace-split-search [data-slot='workspace-input'] {
-  border-radius: var(--radius-control);
-  background: var(--color-surface);
-  font-size: var(--font-size-ui);
-}
-
 .workspace-current-row:is([aria-current='page'], [aria-current='true']) {
-  background: var(--color-fill-soft);
+  background-color: var(--color-fill-soft);
+  background-image: var(--surface-frame-wash);
 }
 
 .workspace-current-row:focus-visible {
@@ -138,17 +134,6 @@
 
 .workspace-scroll-no-gutter::-webkit-scrollbar {
   display: none;
-}
-
-/* Center a reading column inside its own pane, not the entire shell. */
-@media (min-width: 1024px) {
-  .workspace-reading-width {
-    width: var(--width-workspace-reading);
-    margin-inline: auto;
-  }
-  .workspace-reading-width.workspace-pane-inset {
-    padding-inline: 0;
-  }
 }
 
 .workspace-split-grid [data-workspace-back] {

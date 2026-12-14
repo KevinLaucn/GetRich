@@ -1,8 +1,9 @@
 .cx-avatar-gradient {
   background:
     radial-gradient(ellipse at var(--avatar-light), var(--color-chat-avatar-glow), transparent 66%),
-    radial-gradient(ellipse at right bottom, var(--avatar-second), transparent 68%),
-    var(--avatar-first);
+    radial-gradient(ellipse at var(--avatar-x) var(--avatar-y), var(--avatar-second), transparent var(--avatar-stop)),
+    linear-gradient(var(--avatar-angle), var(--avatar-first), var(--avatar-second));
+  color: var(--color-text);
 }
 .cx-avatar-gradient[data-avatar-light='top'] { --avatar-light: 66% 5%; }
 .cx-avatar-gradient[data-avatar-light='right'] { --avatar-light: 96% 38%; }

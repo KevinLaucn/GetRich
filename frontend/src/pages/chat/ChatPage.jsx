@@ -7,7 +7,7 @@ export function ChatPage({ tab, onContactChange, suppressUnreadHints, profile })
       channel={chatChannelForTab(tab)}
       example={usesExampleData(profile)}
       onContactChange={onContactChange}
-      showUnreadDot={!suppressUnreadHints && profile?.chatUnreadHintsEnabled !== false}
+      showUnreadDot={!suppressUnreadHints}
     />
   );
 }

@@ -16,3 +16,9 @@ WeChat 标志取自 [Simple Icons 16.0.0](https://github.com/simple-icons/simple
 商标归各自所有者，仅在本地工作台用于识别服务商，不表示合作或背书。
 
 展示参考 ReUI `list-8`：按图形比例显示，不固定占用同一宽度，不统一加背景框、边框、阴影或裁圆。圆形只用于像 Etsy 这样选用频道头像的标志。厂商提供深浅背景版本时，分别使用对应原图，不用滤镜改品牌色。
+
+## 邮箱服务商
+
+- `mail/gmail.png`：[Google 官方 Gmail 产品图标](https://www.gstatic.com/images/branding/product/2x/gmail_2020q4_48dp.png)。
+- `mail/outlook.png`：[Microsoft 官方 Outlook 网页应用图标](https://res-h3.public.cdn.office.net/assets/mail/pwa/v1/pngs/Outlook.48x48x32.png)。
+- IMAP 是一种通用协议，使用现有 Lucide 图标，不把它当作品牌。图标随构建打包，运行时不请求第三方图片。

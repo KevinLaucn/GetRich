@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { CalendarClock, Clock, FileText, Send } from 'lucide-react';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { ComposerTools } from '@/components/common/ComposerTools';
@@ -8,6 +8,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { mailScheduleChoices } from './mail-schedule';
 
@@ -28,8 +36,8 @@ export function MailComposeFooter({
   formatting,
   formatId,
   onFormatting,
+  live = false,
 }) {
-  const clock = useRef(null);
   const [custom, setCustom] = useState(false);
   return (
     <>
@@ -39,20 +47,61 @@ export function MailComposeFooter({
         </p>
       )}
       {custom && (
-        <Suspense fallback={<p role="status">正在打开日历…</p>}>
-          <MailScheduleDialog
-            canSend={canSend}
-            busy={busy}
-            error={error}
-            returnFocus={clock}
-            onClose={() => setCustom(false)}
-            onSchedule={onSchedule}
-          />
-        </Suspense>
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !busy) setCustom(false);
+          }}
+        >
+          <DialogContent
+            showCloseButton={false}
+            className="max-h-[85svh] overflow-y-auto sm:max-w-md"
+            data-mail-schedule-dialog=""
+          >
+            <DialogHeader>
+              <DialogTitle>自选发送时间</DialogTitle>
+              <DialogDescription>
+                按这台设备的时区安排。仅在本地演示，不会实际发信。
+              </DialogDescription>
+            </DialogHeader>
+            <Suspense
+              fallback={
+                <div
+                  aria-busy="true"
+                  aria-label="正在加载发送时间"
+                  role="status"
+                  className="grid gap-4"
+                >
+                  <div className="flex flex-col items-center gap-4 sm:grid sm:grid-cols-[3fr_2fr]">
+                    <Skeleton
+                      className="h-64 w-full max-w-xs motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                    <Skeleton
+                      className="h-52 w-full max-w-xs motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <Skeleton
+                    className="h-8 w-2/3 justify-self-end motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                </div>
+              }
+            >
+              <MailScheduleDialog
+                canSend={canSend}
+                busy={busy}
+                error={error}
+                onSchedule={onSchedule}
+              />
+            </Suspense>
+          </DialogContent>
+        </Dialog>
       )}
       <div className="mx-compose-footer">
         <ActionTooltip
-          label="模拟发送，不会实际发信"
+          label={live ? '发送邮件' : '模拟发送，不会实际发信'}
           disabled={!canSend || busy}
           trigger={
             <Button type="submit" className="rounded-full" disabled={!canSend || busy}>
@@ -60,50 +109,51 @@ export function MailComposeFooter({
             </Button>
           }
         />
-        <DropdownMenu>
-          <ActionTooltip
-            label="稍后发送"
-            trigger={
-              <DropdownMenuTrigger
-                type="button"
-                ref={clock}
-                className="mx-detail-action mx-thread-action"
-                aria-label="稍后发送"
-              >
-                <Clock className="size-4" aria-hidden="true" />
-              </DropdownMenuTrigger>
-            }
-          />
-          <WorkspaceMenuContent align="start" side="top" aria-label="稍后发送" className="w-52">
-            {mailScheduleChoices().map(({ key, label }) => (
+        {!live && (
+          <DropdownMenu>
+            <ActionTooltip
+              label="稍后发送"
+              trigger={
+                <DropdownMenuTrigger
+                  type="button"
+                  className="mx-detail-action mx-thread-action"
+                  aria-label="稍后发送"
+                >
+                  <Clock className="size-4" aria-hidden="true" />
+                </DropdownMenuTrigger>
+              }
+            />
+            <WorkspaceMenuContent align="start" side="top" aria-label="稍后发送" className="w-52">
+              {mailScheduleChoices().map(({ key, label }) => (
+                <WorkspaceMenuItem
+                  key={key}
+                  rowId={key}
+                  label={label}
+                  icon={Clock}
+                  disabled={!canSend || busy}
+                  onClick={() =>
+                    onSchedule(mailScheduleChoices().find((choice) => choice.key === key)?.at)
+                  }
+                />
+              ))}
               <WorkspaceMenuItem
-                key={key}
-                rowId={key}
-                label={label}
-                icon={Clock}
-                disabled={!canSend || busy}
-                onClick={() =>
-                  onSchedule(mailScheduleChoices().find((choice) => choice.key === key)?.at)
-                }
+                rowId="custom"
+                label="自选时间…"
+                icon={CalendarClock}
+                disabled={busy}
+                onClick={() => requestAnimationFrame(() => setCustom(true))}
               />
-            ))}
-            <WorkspaceMenuItem
-              rowId="custom"
-              label="自选时间…"
-              icon={CalendarClock}
-              disabled={busy}
-              onClick={() => requestAnimationFrame(() => setCustom(true))}
-            />
-            <DropdownMenuSeparator />
-            <WorkspaceMenuItem
-              rowId="draft"
-              label="保存本地草稿"
-              icon={FileText}
-              disabled={!canSave || busy}
-              onClick={onDraft}
-            />
-          </WorkspaceMenuContent>
-        </DropdownMenu>
+              <DropdownMenuSeparator />
+              <WorkspaceMenuItem
+                rowId="draft"
+                label="保存本地草稿"
+                icon={FileText}
+                disabled={!canSave || busy}
+                onClick={onDraft}
+              />
+            </WorkspaceMenuContent>
+          </DropdownMenu>
+        )}
         <ComposerTools
           busy={busy}
           onFiles={onFiles}

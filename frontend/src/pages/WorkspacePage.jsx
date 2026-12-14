@@ -20,7 +20,7 @@ export function WorkspacePage(props) {
   const Page = pages[route] ?? HomePage;
   return (
     <div
-      className={`business-content ${splitRoutes.has(route) ? 'split-workspace-surface' : ''}`}
+      className={`business-content workspace-content-width ${splitRoutes.has(route) ? 'split-workspace-surface' : ''}`}
       key={route + ':' + normalizeDataSource(props.profile?.dataSource)}
     >
       <Page {...props} />

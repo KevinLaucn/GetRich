@@ -67,7 +67,8 @@
   }
   .glide-records .record.highlight,
   .glide-records .record.highlight:hover {
-    background: var(--color-fill-hover);
+    background-color: var(--color-fill-hover);
+    background-image: var(--surface-frame-wash);
   }
   .list-glide {
     position: absolute;
@@ -76,7 +77,8 @@
     opacity: 0;
     pointer-events: none;
     border-radius: var(--radius-row);
-    background: var(--color-fill-hover);
+    background-color: var(--color-fill-hover);
+    background-image: var(--surface-frame-wash);
     transition: opacity var(--motion-glide-fade-duration) var(--motion-glide-ease);
   }
   .list-glide[data-visible='true'] {
@@ -97,7 +99,8 @@
   }
   .glide-navigation [data-glide-row][aria-current='page'],
   .glide-navigation [data-glide-row][aria-pressed='true'] {
-    background: var(--color-fill-soft);
+    background-color: var(--color-fill-soft);
+    background-image: var(--surface-frame-wash);
   }
   .glide-navigation [data-glide-row]:focus-visible {
     outline: 2px solid var(--ring);

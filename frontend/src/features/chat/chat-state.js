@@ -1,23 +1,7 @@
 import { dayAt } from '../../lib/local-date.js';
 import { chatTime } from '../../lib/chat-time.js';
-import { chatChannelNames } from '../../config/chat-channels.js';
-export { chatChannelNames };
-
-export const chatStates = {
-  open: { name: '进行中', replyable: true },
-  pending: { name: '等待中', replyable: true },
-  resolved: { name: '已解决', replyable: false },
-};
-export function normalizeChat(record) {
-  const { folder, status, channel, ...rest } = record;
-  return {
-    ...rest,
-    // Retain excluded spam records in storage; merge the old snooze category into waiting.
-    status: status === 'spam' ? 'spam' : status === 'snoozed' ? 'pending' :
-      Object.hasOwn(chatStates, status) ? status : folder === '已结束' ? 'resolved' : 'open',
-    channel: Object.hasOwn(chatChannelNames, channel) ? channel : 'web',
-  };
-}
+export { chatChannelNames } from '../../config/chat-channels.js';
+export { chatStates } from '../../lib/chat-record.js';
 export function matchesChat(record, channel, status, query) {
   return (channel === 'all' || record.channel === channel) &&
     record.status === status &&

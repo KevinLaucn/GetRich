@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createMailSendQueue } from '../../frontend/src/features/mail/mail-send-queue.js';
+import { defaultMailSignature } from '../../frontend/src/features/mail/mail-send-identity.js';
+
+function fixture() {
+  const timers = new Map();
+  const calls = [];
+  let sequence = 0;
+  const queue = createMailSendQueue({
+    setTimer(run) { timers.set(++sequence, run); return sequence; },
+    clearTimer(id) { timers.delete(id); },
+  });
+  function enqueue(key, options = {}) {
+    return queue.schedule({
+      key, delay: 5000, draft: { key },
+      send: async () => { calls.push(key); },
+      ...options,
+    });
+  }
+  async function fire(id) {
+    const pending = timers.get(id);
+    timers.delete(id);
+    await pending?.();
+  }
+  return { queue, enqueue, fire, calls };
+}
+
+test('two accepted messages keep independent timers and each sends only once', async () => {
+  const { enqueue, calls, fire } = fixture();
+  enqueue('A');
+  enqueue('B');
+  assert.equal(enqueue('B'), null);
+  await fire(1);
+  await fire(2);
+  await fire(1);
+  assert.deepEqual(calls, ['A', 'B']);
+});
+
+test('undo A leaves B scheduled and restores only A without replacing an open draft', async () => {
+  const { enqueue, calls, fire, queue } = fixture();
+  const attachment = { name: 'proof.txt' };
+  const draftA = { key: 'A', accountId: 'box-A', draft: { body: 'proof', localAttachments: [attachment] } };
+  const undo = enqueue('A', { draft: draftA });
+  enqueue('B');
+  assert.equal(undo(), true);
+  assert.equal(undo(), false);
+  assert.deepEqual(queue.snapshot(), [draftA]); // No composer setter is captured by the queue.
+  await fire(1);
+  await fire(2);
+  assert.deepEqual(calls, ['B']);
+  assert.equal(queue.takeDraft(), draftA);
+  assert.deepEqual(queue.snapshot(), []);
+});
+
+test('undo no longer works once the send request has started', async () => {
+  const { enqueue, fire, queue } = fixture();
+  let finish;
+  let toastCanUndo = true;
+  const undo = enqueue('A', {
+    onStart() { toastCanUndo = false; },
+    send: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  const running = fire(1);
+  assert.equal(toastCanUndo, false);
+  assert.equal(undo(), false);
+  assert.deepEqual(queue.snapshot(), []);
+  finish();
+  await running;
+  assert.equal(queue.hasPending(), false);
+});
+
+test('route subscribers may detach; session shutdown cancels delayed work and suppresses stale outcomes', async () => {
+  const { enqueue, calls, fire, queue } = fixture();
+  const leaveRoute = queue.subscribe(() => assert.fail('no draft state change expected'));
+  enqueue('A');
+  leaveRoute();
+  await fire(1);
+  assert.deepEqual(calls, ['A']);
+  let finish;
+  let dismissed = 0;
+  enqueue('B', {
+    send: () => new Promise((resolve) => { finish = resolve; }),
+    onSuccess: () => assert.fail('old session result should not surface'),
+    onFinish: () => { dismissed++; },
+  });
+  const running = fire(2);
+  enqueue('C', { onFinish: () => { dismissed++; } });
+  queue.deactivate();
+  assert.equal(dismissed, 2);
+  assert.equal(queue.hasPending(), false);
+  await fire(3);
+  finish();
+  await running;
+  assert.deepEqual(calls, ['A']);
+});
+
+test('uncertain send recovery is one-shot and can preserve the original request id', async () => {
+  const { enqueue, fire, queue } = fixture();
+  let recover;
+  enqueue('A', {
+    send() { throw new Error('network unavailable'); },
+    onFailure(_error, restore) { recover = restore; },
+  });
+  await fire(1);
+  const payload = { requestKey: 'A' };
+  recover({ key: 'A', retryPayload: payload });
+  recover({ key: 'duplicate' });
+  assert.equal(queue.takeDraft().retryPayload, payload);
+  assert.equal(queue.takeDraft(), undefined);
+});
+
+test('automatic signature follows the selected sender and sender presets', () => {
+  const a = { signatureHtml: '<p>A</p>' };
+  const b = { signatureHtml: '<p>B</p>', defaultReplySignature: false };
+  assert.equal(defaultMailSignature(a, 'new'), '<p>A</p>');
+  assert.equal(defaultMailSignature(b, 'new'), '<p>B</p>');
+  assert.equal(defaultMailSignature(b, 'reply'), null);
+  assert.equal(defaultMailSignature({ ...a, defaultNewSignature: false }, 'new'), null);
+  assert.equal(defaultMailSignature(undefined, 'new'), null);
+});

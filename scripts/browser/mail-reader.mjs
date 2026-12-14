@@ -1,0 +1,525 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+
+const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-reader-'));
+const chrome = spawn(
+  process.env.CHROME_BINARY ||
+    (process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : 'chromium'),
+  [
+    '--headless',
+    '--no-first-run',
+    '--disable-background-networking',
+    '--remote-debugging-port=0',
+    '--user-data-dir=' + folder,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+let ws;
+regression: try {
+  let dev;
+  for (let n = 0; n < 50; n++) {
+    try {
+      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
+      break;
+    } catch {
+      await wait(100);
+    }
+  }
+  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((ok, fail) => {
+    ws.addEventListener('open', ok, { once: true });
+    ws.addEventListener('error', fail, { once: true });
+  });
+  let id = 0;
+  const call = (method, params = {}) =>
+    new Promise((ok, fail) => {
+      const seq = ++id;
+      const read = ({ data }) => {
+        const msg = JSON.parse(data);
+        if (msg.id !== seq) return;
+        ws.removeEventListener('message', read);
+        if (msg.error) fail(msg.error);
+        else ok(msg.result);
+      };
+      ws.addEventListener('message', read);
+      ws.send(JSON.stringify({ id: seq, method, params }));
+    });
+  const evaluate = async (expression) => {
+    const r = await call('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (r.exceptionDetails)
+      throw Error(r.exceptionDetails.exception?.description ?? 'Browser evaluation failed');
+    return r.result.value;
+  };
+  await call('Page.enable');
+  await call('Network.enable');
+  await call('Network.setBlockedURLs', { urls: ['*://*/api/*', 'https://*/*'] });
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 2300,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  // Every API response is synthetic. CDN requests are blocked even when images are enabled.
+  const replyFixture = process.argv.some((arg) =>
+    ['--signature-only', '--quotes-only'].includes(arg),
+  )
+    ? '<blockquote id="editorial-quote">Current editorial quote</blockquote><div class="gmail_quote"><blockquote type="cite">Historical quote fixture<script>throw Error("Unsafe fixture")</script><a href="javascript:alert(1)">Unsafe link</a></blockquote></div>'
+    : '';
+  const markup = `<html><head><title>Fixture document title only</title><style>
+ .hero > td {background-color: #f1ede5; font-size:24px; padding: 17px}
+ .hero td {background-image:url(https://cdn.getrich-check.com/css-probe.png)}
+ :host {display:none}
+ @media (max-width: 600px) {.hero td {font-size:18px}}
+ </style></head><body><table width="100%"><tr><td align="center" style="display:block"><table class="letter" width="100%" style="max-width:600px" cellspacing="0" cellpadding="12"><tbody><tr class="hero"><td colspan="2" style="color:#1a73e8;text-align:center">Shine by design</td></tr></tbody></table></td></tr></table><img alt="hero" src="https://cdn.getrich-check.com/hero.png"><img src="cid:logo@example.test" width="144" alt="Logo"><img width="1" height="1" src="https://cdn.getrich-check.com/beacon.png"><hr><p>Full content</p>${replyFixture}</body></html>`;
+  await call('Page.addScriptToEvaluateOnNewDocument', {
+    source: `{
+ const email='unread-qa@example.test';
+ sessionStorage.setItem('fcj-demo-session-v1',JSON.stringify({email}));
+ const key='fcj-account-profile:'+email;
+ if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
+ window.attachmentRequests=0;
+ window.signatureSends=[];
+ const clickAnchor=HTMLAnchorElement.prototype.click;
+ HTMLAnchorElement.prototype.click=function() {
+   if (this.download && this.href.startsWith('blob:')) { window.savedAttachment=this.download; return; }
+   return clickAnchor.apply(this,arguments);
+ };
+ const native=window.fetch;
+ window.fetch=(uri,init) => {
+   const u=new URL(uri,location.origin);
+   if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email}));
+   if(u.pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({configured:{region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
+   if(u.pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({
+     mailRemoteImagesEnabled: sessionStorage.getItem('reader-images')==='on',
+     mailOpenTrackingEnabled: false
+   }));
+   if(u.pathname.endsWith('/mail/accounts'))
+     return Promise.resolve(Response.json({accounts:[{id:'a',email:'first@example.test',canWrite:true,signatureHtml:'<p><strong>Signature fixture</strong></p>',defaultNewSignature:sessionStorage.getItem('signature-mode')!=='reply',defaultReplySignature:sessionStorage.getItem('signature-mode')==='reply'},{id:'b',email:'second@example.test'}],nextCursor:null}));
+   if(u.pathname.endsWith('/mail/send')) {
+     if(init?.method!=='POST'||u.searchParams.get('account')!=='a') throw Error('Unscoped test send');
+     window.signatureSends.push(JSON.parse(init.body));
+     return Promise.resolve(Response.json({sent:true}));
+   }
+   if(u.pathname.endsWith('/mail/inbox')) {
+     const row={id:'fixture',subject:'Fixture',unread:true,snippet:'One thread only',timestamp:1800000000,participants:[{name:'Fixture',email:'fixture@example.test'}],count:1};
+     const today = new Date();
+     today.setHours(9, 7, 0, 0);
+     const yesterday = new Date(today);
+     yesterday.setDate(yesterday.getDate() - 1);
+     const threads = ${process.argv.includes('--list-date-only')} ? [
+       {...row, id:'today', subject:'Today fixture', timestamp:today.getTime()/1000},
+       {...row, subject:'Yesterday fixture', timestamp:yesterday.getTime()/1000},
+     ] : [row];
+     return Promise.resolve(Response.json({threads,nextCursor:null}));
+   }
+   if(u.pathname.endsWith('/mail/total-count')) return Promise.resolve(Response.json({totalCount:1,lowerBound:false}));
+   if(u.pathname.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:1}));
+   if(u.pathname.endsWith('/mail/contact-picture')) return Promise.resolve(Response.json({url:
+     sessionStorage.getItem('avatar-fallback')!=='on' && ['sender@example.test','first@example.test'].includes(u.searchParams.get('email'))
+       ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
+       : null}));
+   const original={id:'msg',from:[{email:'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test'}],cc:[],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:['logo@example.test'],body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:'proof-ref',filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
+   if(u.pathname.endsWith('/mail/thread'))return Promise.resolve(Response.json({messages:[{...original,body:undefined,bodyMissing:true}],nextCursor:null}));
+   if(u.pathname.endsWith('/mail/inline-image'))return Promise.resolve(Response.json({url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='}));
+   if(u.pathname.endsWith('/mail/attachment')){
+     if (u.searchParams.get('account')!=='a' || u.searchParams.get('thread')!=='fixture' || u.searchParams.get('message')!=='msg' || u.searchParams.get('attachment')!=='proof-ref') throw Error('Attachment scope mismatch');
+     window.attachmentRequests++;
+     return Promise.resolve(new Response('test',{headers:{'content-type':'application/octet-stream'}}));
+   }
+   if(u.pathname.endsWith('/mail/message'))return Promise.resolve(Response.json({message:original}));
+   return native(uri,init);
+ };
+ }`,
+  });
+  const openPath = (path) => call('Page.navigate', { url: 'http://localhost:4178' + path });
+  const check = async (expression) => {
+    for (let n = 0; n < 75; n++) {
+      if (await evaluate(expression).catch(() => false)) return;
+      await wait(95);
+    }
+    throw Error(
+      'Not observed: ' +
+        expression +
+        '; actual route: ' +
+        (await evaluate('location.pathname+location.search')),
+    );
+  };
+  const click = async (selector) => {
+    await check('!!document.querySelector(' + JSON.stringify(selector) + ')');
+    await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  };
+  const reader = "document.querySelector('.mx-provider-message')?.shadowRoot";
+  const select = (selector) => reader + '?.querySelector(' + JSON.stringify(selector) + ')';
+  const style = (selector, property) => 'getComputedStyle(' + select(selector) + ').' + property;
+  const openLetter = async () => {
+    await openPath('/app/mail');
+    await click('.mx-row');
+    await click('.mx-thread-trigger');
+    await check(select('img[alt=Logo]') + '?.naturalWidth===1');
+  };
+
+  if (process.argv.includes('--list-date-only')) {
+    const rowTime = '.mx-row time';
+    for (const width of [1440, 390]) {
+      await call('Emulation.setDeviceMetricsOverride', {
+        width, height: 900, deviceScaleFactor: 1, mobile: false,
+      });
+      await openPath('/app/mail');
+      await check(`document.querySelectorAll(${JSON.stringify(rowTime)}).length === 2`);
+      const labels = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(rowTime)}), time => {
+        const [year, month, day] = time.dateTime.match(/\\d+/g).map(Number);
+        const prefix = year === new Date().getFullYear() ? '' : year + '年';
+        const title = time.closest('.mx-row').querySelector('.mx-msg');
+        const subject = title.querySelector('strong').textContent;
+        const sender = title.previousElementSibling.getBoundingClientRect();
+        const summary = title.getBoundingClientRect();
+        const trailing = title.nextElementSibling.getBoundingClientRect();
+        const spacing = parseFloat(getComputedStyle(title).getPropertyValue('--spacing'));
+        return {
+          text: time.textContent,
+          expected: subject === 'Today fixture' ? '09:07' : prefix + month + '月' + day + '日',
+          subject,
+          fits: time.getBoundingClientRect().right <= Math.min(window.innerWidth, time.closest('.mx-row').getBoundingClientRect().right),
+          titleVisible: title.getBoundingClientRect().width > 0,
+          columnSpacing: summary.left - sender.right >= spacing * 3 - 1 &&
+            trailing.left - summary.right >= spacing * 3 - 1,
+        };
+      })`);
+      assert.deepEqual(labels.map(({subject}) => subject), ['Today fixture', 'Yesterday fixture']);
+      for (const {text, expected, fits, titleVisible, columnSpacing} of labels) {
+        assert.equal(text, expected);
+        assert.equal(fits, true);
+        assert.equal(titleVisible, true);
+        assert.equal(columnSpacing, true);
+      }
+      await click('.mx-group:last-child .mx-row');
+      await check('!!document.querySelector(".mx-thread-date-collapsed time")');
+      assert.match(await evaluate('document.querySelector(".mx-thread-date-collapsed time").textContent'), /^\d{4}年.* GMT.* \d{2}:\d{2}$/);
+      await click('.mx-thread-trigger');
+      await check('document.querySelector(".mx-thread-date-expanded time")?.getBoundingClientRect().width > 0');
+      assert.match(await evaluate('document.querySelector(".mx-thread-date-expanded time").textContent'), /^\d{4}年.* GMT.* \d{2}:\d{2}$/);
+      console.log(`Mail dates at ${width}px: ${labels.map(({text}) => text).join(' / ')}; thread includes full date and time`);
+    }
+    break regression;
+  }
+
+  if (process.argv.includes('--quotes-only')) {
+    await openLetter();
+    const toggle = 'button[aria-label="显示引用文本"]';
+    const hide = 'button[aria-label="隐藏引用文本"]';
+    await check(`!!document.querySelector(${JSON.stringify(toggle)})`);
+    assert.equal(
+      await evaluate(select('#editorial-quote') + '?.textContent'),
+      'Current editorial quote',
+    );
+    assert.equal(await evaluate(select('.gmail_quote') + ' ?? null'), null);
+    assert.equal(
+      await evaluate(
+        `document.querySelector(${JSON.stringify(toggle)}).getAttribute('aria-expanded')`,
+      ),
+      'false',
+    );
+    await evaluate(`document.querySelector(${JSON.stringify(toggle)}).focus()`);
+    await call('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: ' ',
+      code: 'Space',
+      text: ' ',
+      unmodifiedText: ' ',
+      windowsVirtualKeyCode: 32,
+    });
+    await call('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: ' ',
+      code: 'Space',
+      windowsVirtualKeyCode: 32,
+    });
+    const history = "document.querySelector('.mx-mail-quote .mx-provider-message')?.shadowRoot";
+    await check(
+      history + "?.querySelector('.gmail_quote')?.textContent.includes('Historical quote fixture')",
+    );
+    assert.equal(
+      await evaluate(history + "?.querySelector('script, a[href^=javascript]') ?? null"),
+      null,
+    );
+    await click(hide);
+    await check(
+      `document.querySelector(${JSON.stringify(toggle)})?.getAttribute('aria-expanded')==='false'`,
+    );
+    const cases = await evaluate(`(async () => {
+      const {prepareMailReaderDocument} = await import('/src/features/mail/mail-reader-document.js');
+      const split = (html) => {const {content,history}=prepareMailReaderDocument(html);return [content.textContent, history?.textContent??null]};
+      return [
+        split('<p>Hello</p><blockquote>Ordinary quotation</blockquote>'),
+        split('<blockquote type="cite">Prior mail only</blockquote>'),
+        split('<p>Hello</p><blockquote type="cite">Apple or Thunderbird history</blockquote>'),
+        split('<p>Hello</p><div id="divRplyFwdMsg">From:</div><div>Outlook history</div>'),
+        split('<p>Hello</p><p class="gmail_quote">Ordinary text with a reused class</p>')
+      ];
+    })()`);
+    assert.deepEqual(cases, [
+      ['HelloOrdinary quotation', null],
+      ['Prior mail only', null],
+      ['Hello', 'Apple or Thunderbird history'],
+      ['Hello', 'From:Outlook history'],
+      ['HelloOrdinary text with a reused class', null],
+    ]);
+    console.log(
+      'Verified collapsed provider history, keyboard and pointer toggles, safe rendered body, and unclassified quotes left alone.',
+    );
+    break regression;
+  }
+  if (process.argv.includes('--signature-only')) {
+    const modal = '.mx-mail-compose-dialog[data-open]';
+    const editor = modal + ' [contenteditable=true]';
+    const setBody = async () => {
+      await check(`!!document.querySelector(${JSON.stringify(editor)})`);
+      await evaluate(`document.querySelector(${JSON.stringify(editor)}).focus()`);
+      await call('Input.insertText', { text: 'Mailbox signature test body' });
+    };
+    const enter = () =>
+      call('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+      });
+    const fillRecipient = async () => {
+      await check(`!!document.querySelector('${modal} input[aria-label=收件人]')`);
+      await evaluate(`document.querySelector('${modal} input[aria-label=收件人]').focus()`);
+      await call('Input.insertText', { text: 'recipient@example.test' });
+      await enter();
+    };
+    const byText = (label) =>
+      evaluate(
+        `[...document.querySelectorAll('${modal} button')].find(el=>el.textContent.trim()===${JSON.stringify(label)}).click()`,
+      );
+    const send = async (n, expectedKind, signatureCount) => {
+      const button = modal + ' button[type=submit]';
+      await check(`!!document.querySelector('${button}:not(:disabled)')`);
+      await click(button);
+      await check(`window.signatureSends.length===${n}`);
+      const payload = await evaluate('window.signatureSends.at(-1)');
+      assert.equal(payload.kind, expectedKind);
+      assert.equal((payload.body.match(/Signature fixture/g) ?? []).length, signatureCount);
+      if (signatureCount) assert.match(payload.body, /<strong>Signature fixture<\/strong>/);
+      await check(`!document.querySelector('${modal}')`);
+      return payload;
+    };
+    await openPath('/app/mail');
+    await click('.mx-write');
+    await fillRecipient();
+    await setBody();
+    await send(1, 'new', 1);
+
+    await openLetter();
+    await check(
+      "document.querySelector('.mx-mail-quote-toggle')?.getAttribute('aria-expanded')==='false'",
+    );
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await setBody();
+    const standardReply = await send(1, 'reply', 0);
+    assert.equal(standardReply.body.includes('<blockquote'), false);
+    assert.equal(standardReply.thread, 'fixture');
+    assert.equal(standardReply.message, 'msg');
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await setBody();
+    await byText('添加签名');
+    await send(2, 'reply', 1);
+
+    await click('[data-mail-action=forward]:not(:disabled)');
+    await fillRecipient();
+    await setBody();
+    await byText('添加签名');
+    const forwarded = await send(3, 'forward', 1);
+    assert.ok(forwarded.body.indexOf('Signature fixture') < forwarded.body.indexOf('<blockquote'));
+
+    await evaluate("sessionStorage.setItem('signature-mode','reply')");
+    await openLetter();
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await setBody();
+    await send(1, 'reply', 1);
+    await click('.mx-write');
+    await fillRecipient();
+    await setBody();
+    await send(2, 'new', 0);
+    console.log(
+      'Verified signature HTML exactly once on automatic and manual insert; disabled defaults respected; forward quotes follow the signature. Provider mocked.',
+    );
+    break regression;
+  }
+  await openLetter();
+  await check(
+    'document.querySelector(".mx-account-trigger [data-slot=avatar-image]")?.naturalWidth===1',
+  );
+  assert.equal(await evaluate('window.attachmentRequests'), 0);
+  await click('[aria-label="下载附件：proof.pdf"]');
+  await check("window.savedAttachment==='proof.pdf'");
+  assert.equal(await evaluate('window.attachmentRequests'), 1);
+
+  const senderAvatar = '.mx-thread-contact-trigger [data-slot="avatar-image"]';
+  await check('document.querySelector(' + JSON.stringify(senderAvatar) + ')?.naturalWidth===1');
+  await check(
+    'document.querySelector(".mx-thread-pill [data-slot=avatar-image]")?.naturalWidth===1',
+  );
+  await click('.mx-thread-contact-trigger');
+  await check('document.querySelector("[role=menu] [data-size=lg] img")?.naturalWidth===1');
+  await call('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await call('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await check('!document.querySelector("[role=menu]")');
+  assert.equal(
+    await evaluate(select('body') + '.textContent.includes("Fixture document title only")'),
+    false,
+  );
+  const gutters = await evaluate(`(() => {
+    const table = ${select('table.letter')};
+    const inner = table.getBoundingClientRect();
+    const outer = table.parentElement.getBoundingClientRect();
+    return { left: inner.left - outer.left, right: outer.right - inner.right };
+  })()`);
+  assert.ok(
+    gutters.left > 10 && Math.abs(gutters.left - gutters.right) <= 1,
+    JSON.stringify(gutters),
+  );
+
+  assert.equal(await evaluate(select('td[colspan="2"]') + '.textContent'), 'Shine by design');
+  assert.equal(await evaluate(select('table.letter') + '.getAttribute("cellpadding")'), '12');
+  assert.equal(await evaluate(style('.hero td', 'color')), 'rgb(26, 115, 232)');
+  assert.equal(await evaluate(style('.hero td', 'backgroundColor')), 'rgb(241, 237, 229)');
+  assert.equal(await evaluate(style('.hero td', 'backgroundImage')), 'none');
+  assert.equal(await evaluate(style('.hero td', 'fontSize')), '24px');
+  assert.equal(await evaluate(style('.hero td', 'paddingTop')), '17px');
+  assert.equal(await evaluate(reader + '.querySelectorAll("img").length'), 1);
+  assert.equal(
+    await evaluate('getComputedStyle(document.querySelector(".mx-provider-message")).display'),
+    'block',
+  );
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 540,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await check(style('.hero td', 'fontSize') + "==='18px'");
+  await check('document.querySelector(' + JSON.stringify(senderAvatar) + ')?.naturalWidth===1');
+  await evaluate("document.documentElement.classList.add('dark')");
+  await click('.mx-thread-contact-trigger');
+  await check('document.querySelector("[role=menu] [data-size=lg] img")?.naturalWidth===1');
+  await call('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await call('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await evaluate("document.documentElement.classList.remove('dark')");
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 2300,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+
+  await evaluate("sessionStorage.setItem('reader-images','on')");
+  await openLetter();
+  await check('!!' + select('img[alt=hero]'));
+  assert.equal(await evaluate(select('img[alt=hero]') + '.referrerPolicy'), 'no-referrer');
+  assert.equal(await evaluate(reader + '.querySelectorAll("img").length'), 2);
+  assert.equal(await evaluate(style('.hero td', 'backgroundImage')), 'none');
+  await evaluate(
+    'Array.from(document.querySelectorAll("button")).find((button) => button.textContent.trim()==="写邮件").click()',
+  );
+  await check(
+    'document.querySelector(".mx-mail-compose-dialog [data-slot=avatar-image]")?.naturalWidth===1',
+  );
+  await evaluate("sessionStorage.setItem('avatar-fallback','on')");
+  await openLetter();
+  const fallback = '.mx-thread-contact-trigger [data-slot="avatar-fallback"]';
+  await check('document.querySelector(' + JSON.stringify(fallback) + ')?.textContent==="S"');
+  const gradient = await evaluate(
+    'getComputedStyle(document.querySelector(' + JSON.stringify(fallback) + ')).backgroundImage',
+  );
+  assert.ok(gradient.includes('linear-gradient') && gradient.includes('radial-gradient'));
+  await click('.mx-thread-contact-trigger');
+  assert.equal(
+    await evaluate(
+      'getComputedStyle(document.querySelector("[role=menu] [data-slot=avatar-fallback]")).backgroundImage',
+    ),
+    gradient,
+  );
+  await call('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await call('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await openLetter();
+  assert.equal(
+    await evaluate(
+      'getComputedStyle(document.querySelector(' + JSON.stringify(fallback) + ')).backgroundImage',
+    ),
+    gradient,
+  );
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 540,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await evaluate("document.documentElement.classList.add('dark')");
+  const darkGradient = await evaluate(
+    'getComputedStyle(document.querySelector(' + JSON.stringify(fallback) + ')).backgroundImage',
+  );
+  assert.ok(darkGradient.includes('linear-gradient'));
+  assert.notEqual(darkGradient, gradient);
+  await openPath('/app/settings/mail?nylas=connected');
+  const successText = '邮箱授权成功，已自动保存。';
+  await check('document.body.textContent.includes(' + JSON.stringify(successText) + ')');
+  const successAt = Date.now();
+  await check('!document.body.textContent.includes(' + JSON.stringify(successText) + ')');
+  assert.ok(
+    Date.now() - successAt >= 2700,
+    'authorization success must remain visible for three seconds',
+  );
+  console.log(
+    'Verified live mailbox fixture: sender/contact/own/sidebar/composer avatars, dark/narrow menus, authored styles, responsive rules, CID, remote-image preference, and isolated layout.',
+  );
+} finally {
+  ws?.close();
+  chrome.kill();
+  await wait(250);
+  await rm(folder, { recursive: true, force: true }).catch(() => {});
+}

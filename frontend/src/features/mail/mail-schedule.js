@@ -1,4 +1,4 @@
-export const scheduledFolder = '已安排日程';
+export const scheduledFolder = '定时发送';
 
 const localClockFormat = new Intl.DateTimeFormat('zh-CN', {
   month: 'long',

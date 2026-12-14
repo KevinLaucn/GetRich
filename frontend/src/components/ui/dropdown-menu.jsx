@@ -41,6 +41,8 @@ function DropdownMenuContent({
             className,
           )}
           {...props}
+          initialFocus={false}
+          finalFocus={false}
         />
       </MenuPrimitive.Positioner>
     </MenuPrimitive.Portal>

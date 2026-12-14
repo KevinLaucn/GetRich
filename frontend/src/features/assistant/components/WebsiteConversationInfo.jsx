@@ -1,12 +1,13 @@
 import React from 'react';
-import { AppWindow, Clock, Languages, Link2, Monitor } from 'lucide-react';
-import { CollapsibleFrame } from '@/components/common/CollapsibleFrame';
-import { websiteVisitorSession } from '@/services/mock/chat-visitor-sessions';
+import { AppWindow, ChevronRight, Clock, Languages, Link2, Monitor } from 'lucide-react';
+import { Frame, FrameHeader, FramePanel } from '@/components/reui/frame';
+import { Collapsible, CollapsibleTrigger, AnimatedCollapsibleContent } from '@/components/ui/collapsible';
+import { exampleChatVisitorSession } from '@/services/chat-example-store';
 import { chatTime } from '@/lib/chat-time';
 
 export function WebsiteConversationInfo({ conversation }) {
   if (conversation?.channel !== 'web') return null;
-  const session = websiteVisitorSession(conversation);
+  const session = exampleChatVisitorSession(conversation);
   const started = session?.startedAt ? chatTime({ sentAt: session.startedAt }) : null;
   const rows = [
     ['发起时间', Clock, started?.label ? <time dateTime={started.dateTime}>{started.label}</time> : null],
@@ -17,10 +18,18 @@ export function WebsiteConversationInfo({ conversation }) {
   ].filter(([, , value]) => value);
 
   return (
-    <CollapsibleFrame
-      label="对话信息"
-      data-slot="website-conversation-info"
-    >
+    <Frame stacked dense spacing="sm" className="w-full shrink-0" data-slot="website-conversation-info">
+      <Collapsible defaultOpen>
+        <CollapsibleTrigger className="group flex w-full rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <FrameHeader className="flex grow flex-row items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-2 text-left text-sm font-medium">对话信息</span>
+            <span className="flex shrink-0 items-center gap-2">
+              <ChevronRight className="size-4 text-muted-foreground transition-transform group-aria-expanded:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
+            </span>
+          </FrameHeader>
+        </CollapsibleTrigger>
+        <AnimatedCollapsibleContent>
+          <FramePanel>
       {rows.length ? (
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2.5 text-xs">
           {rows.map(([label, Icon, value]) => (
@@ -36,6 +45,9 @@ export function WebsiteConversationInfo({ conversation }) {
       ) : (
         <p className="text-xs text-muted-foreground">这条对话没有记录访客环境。</p>
       )}
-    </CollapsibleFrame>
+          </FramePanel>
+        </AnimatedCollapsibleContent>
+      </Collapsible>
+    </Frame>
   );
 }

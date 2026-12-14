@@ -1,6 +1,6 @@
 import { ContactRound } from 'lucide-react';
-import { people } from '@/services/commerce';
-import { Pill } from '@/components/common/Pill';
+import { people } from '@/services/demo-records';
+import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { ChatAvatar } from '@/components/common/ChatAvatar';
 import { WebsiteConversationInfo } from './WebsiteConversationInfo';
 import { chatChannelNames } from '@/config/chat-channels';
@@ -8,7 +8,7 @@ import { chatIdentity, formatChatConversationNumber } from '@/lib/chat-identity'
 
 export function ContactProfile({ source, route }) {
   const name = source?.from ?? source?.customer ?? (route === 'contacts' ? source?.name : null);
-  const person = source?.live
+  const person = source?.crmSource ? source : source?.live
     ? null
     : people.find((item) => item.name === name || item.contact === name);
   if (!name)
@@ -54,14 +54,15 @@ export function ContactProfile({ source, route }) {
           <h2 className="break-words text-sm font-medium">{name}</h2>
           {route !== 'chat' && (
             <p className="text-xs text-(--shell-ink-soft)">
-              {source.live ? '来自当前邮件' : '本地演示资料'}
+              {source.crmSource === 'browser' ? '客户资料仅保存在当前浏览器' :
+                source.live ? '来自当前邮件' : '本地演示资料'}
             </p>
           )}
         </div>
       </div>
       {person?.status && (
         <div>
-          <Pill>{person.status}</Pill>
+          <RecordStatusBadge>{person.status}</RecordStatusBadge>
         </div>
       )}
       <dl className="flex flex-col gap-4">

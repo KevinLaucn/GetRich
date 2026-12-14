@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { workspaceSettingsPath } from '@/config/page-paths';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { UsersRound, Building2, Globe2, Layers, Settings2 } from 'lucide-react';
 import { WorkspaceDirectory } from '@/components/common/WorkspaceDirectory';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useCRM } from '@/hooks/useCRM';
-import { crmRows, crmStorageKey } from '@/services/crm';
+import { crmRows, crmStorageKey } from '@/services/crm-browser-store';
 import { usesExampleData } from '@/config/data-source';
 import { navigateTo } from '@/lib/browser-navigation';
 import { CreateCustomer } from './components/CreateCustomer';
@@ -15,7 +16,7 @@ const categories = [
   { id: 'contact', name: '联系人', icon: UsersRound },
   { id: 'company', name: '公司', icon: Building2 },
 ];
-export function ContactsPage({ open, focusId, accountEmail, profile }) {
+export function ContactsPage({ focusId, onFocusHandled, onContactChange, accountEmail, profile }) {
   const storageKey = crmStorageKey(profile, accountEmail);
   const example = usesExampleData(profile);
   const crm = useCRM(storageKey);
@@ -24,13 +25,28 @@ export function ContactsPage({ open, focusId, accountEmail, profile }) {
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(null);
   const [editing, setEditing] = useState(null);
+  const [detailId, setDetailId] = useState(null);
   useEffect(() => {
     if (focusId) {
-      setCategory(focusId.startsWith('company-') ? 'company' : 'contact');
-      setChannel('all');
-      setQuery('');
+      const type = crm.companies.some(({ id }) => id === focusId)
+        ? 'company'
+        : crm.contacts.some(({ id }) => id === focusId) ? 'contact' : null;
+      if (type) {
+        setCategory(type);
+        setDetailId(focusId);
+        setChannel('all');
+        setQuery('');
+      }
+      onFocusHandled?.((current) => current === focusId ? null : current);
     }
-  }, [focusId]);
+  }, [focusId, crm.companies, crm.contacts, onFocusHandled]);
+  const selectedContact = useMemo(() => {
+    const row = crmRows(crm, category).find(({ id }) => id === detailId);
+    return row ? { ...row, crmSource: example ? 'example' : 'browser' } : null;
+  }, [crm, category, detailId, example]);
+  useEffect(() => {
+    onContactChange?.(selectedContact);
+  }, [onContactChange, selectedContact]);
   useEffect(() => {
     if (channel !== 'all' && !crm.sources.some((source) => source.id === channel))
       setChannel('all');
@@ -64,7 +80,10 @@ export function ContactsPage({ open, focusId, accountEmail, profile }) {
           count: item.id === 'contact' ? crm.contacts.length : crm.companies.length,
         }))}
         category={category}
-        onCategoryChange={setCategory}
+        onCategoryChange={(next) => {
+          setDetailId(null);
+          setCategory(next);
+        }}
         channelLabel="来源"
         channels={[
           { id: 'all', name: '所有来源', icon: Layers },
@@ -87,7 +106,7 @@ export function ContactsPage({ open, focusId, accountEmail, profile }) {
             variant="ghost"
             size="sm"
             className="mt-3"
-            onClick={() => navigateTo('/settings/crm')}
+            onClick={() => navigateTo(workspaceSettingsPath('crm'))}
           >
             <Settings2 />
             管理来源
@@ -98,8 +117,8 @@ export function ContactsPage({ open, focusId, accountEmail, profile }) {
           <ContactsDataGrid
             key={category + channel + query}
             rows={rows}
-            open={open}
-            focusId={focusId}
+            selected={selectedContact}
+            onSelect={setDetailId}
             type={category}
             onEdit={setEditing}
             onCreate={storageKey === null ? undefined : setCreating}

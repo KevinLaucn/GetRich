@@ -7,13 +7,13 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 
-export function AccountChoice({ label, options, value, onChange }) {
+export function AccountChoice({ label, options, value, onChange, disabled = false }) {
   const selected = options.find((option) => option.value === value) ?? options[0];
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={`${label}：${selected.label}`}
-        render={<Button type="button" size="sm" variant="outline" />}
+        render={<Button type="button" size="sm" variant="outline" disabled={disabled} />}
       >
         {selected.label}
         <ChevronDown aria-hidden="true" />

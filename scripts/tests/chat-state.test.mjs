@@ -1,7 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chatStates, chatChannelNames, matchesChat, normalizeChat } from '../../frontend/src/features/chat/chat-state.js';
+import { chatStates, normalizeChat } from '../../frontend/src/lib/chat-record.js';
+import { chatChannelNames, matchesChat } from '../../frontend/src/features/chat/chat-state.js';
 import { chatSeed } from '../../frontend/src/services/mock/chat-fixtures.js';
+import { exampleChatHistory, exampleChatVisitorSession, loadExampleConversations, saveExampleConversations } from '../../frontend/src/services/chat-example-store.js';
+
+test('chat example storage preserves saved replies, old state mappings and extra records', () => {
+  const original = chatSeed[0];
+  const saved = new Map([['fcj-chat', JSON.stringify([
+    { id: original.id, channel: original.channel, status: 'snoozed', replies: ['saved reply'] },
+    { id: 'custom-chat', channel: 'unknown', folder: '已结束' },
+    { id: 'excluded-spam', channel: 'web', status: 'spam' },
+    null,
+  ])]]);
+  const storage = { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const chats = loadExampleConversations(storage);
+  assert.equal(chats[0].name, original.name);
+  assert.equal(chats[0].status, 'pending');
+  assert.deepEqual(chats[0].replies, ['saved reply']);
+  assert.equal(chats.find(({ id }) => id === 'custom-chat').status, 'resolved');
+  assert.equal(chats.find(({ id }) => id === 'excluded-spam').status, 'spam');
+  assert.equal(saveExampleConversations(chats, storage), true);
+  assert.deepEqual(loadExampleConversations(storage), chats);
+  assert.ok(exampleChatHistory(chats[0]).length > 0);
+  assert.equal(exampleChatVisitorSession(chats[0])?.presence, 'online');
+});
+
+test('unavailable or corrupt chat demo storage does not pretend to save updates', () => {
+  const unavailable = {
+    getItem() { throw new Error('blocked'); },
+    setItem() { throw new Error('quota'); },
+  };
+  assert.equal(loadExampleConversations(unavailable).length, chatSeed.length);
+  assert.equal(loadExampleConversations({ getItem: () => '{invalid' }).length, chatSeed.length);
+  assert.equal(saveExampleConversations([], unavailable), false);
+  assert.equal(exampleChatVisitorSession({ id: 'LT-001', channel: 'instagram' }), null);
+});
+
+test('avatar geometry is stable by normalized email and varies without changing theme colors', async () => {
+  const { chatAvatarTone, chatAvatarGradient } = await import('../../frontend/src/components/common/chat-avatar.js');
+  assert.deepEqual(chatAvatarTone(' Person@Example.com '), chatAvatarTone('person@example.com'));
+  assert.deepEqual(chatAvatarGradient(' Person@Example.com '), chatAvatarGradient('person@example.com'));
+  const shapes = new Set(Array.from({ length: 100 }, (_, index) =>
+    JSON.stringify(chatAvatarGradient(`person${index}@example.com`))));
+  assert.equal(shapes.size, 100);
+  for (const value of shapes) assert.ok(!value.includes('rgb'));
+});
 
 test('legacy chat statuses migrate without losing replies', () => {
   const replies = [{ text: 'Proof attached' }];

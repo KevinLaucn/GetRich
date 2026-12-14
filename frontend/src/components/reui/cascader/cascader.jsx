@@ -2243,38 +2243,6 @@ function CascaderContent({
   ...props
 }) {
   const { labels } = useCascaderActions()
-  const popupRef = React.useRef(null)
-
-  // `initialFocus` needs the popup element, and `ref` is the one prop
-  // `mergeProps` does NOT merge, so it is chained by hand rather than spread.
-  const setPopup = React.useCallback(
-    (node) => {
-      popupRef.current = node
-      if (typeof ref === "function") ref(node)
-      else if (ref) ref.current = node
-    },
-    [ref]
-  )
-
-  /**
-   * Focus goes to the search field, where the level keys and
-   * `aria-activedescendant` live. Base UI's own default agrees but is COMPUTED
-   * FROM THE FIRST RENDER, when the field has not mounted, and collapses to
-   * "do not move focus": measured, a KEYBOARD open left focus on the trigger
-   * and cost two Tabs to reach the footer where a pointer open cost one.
-   *
-   * `initialFocus` rather than an effect, because anything scheduled alongside
-   * Base UI's focus manager is a race; the field is resolved INSIDE the
-   * callback, which runs after the layout effects. Touch is handed back to
-   * Base UI on purpose - focusing the popup keeps the Android keyboard shut.
-   */
-  const initialFocus = React.useCallback((openType) => {
-    const popup = popupRef.current
-    if (!popup) return true
-    if (openType === "touch") return popup
-    return (popup.querySelector('[data-slot="cascader-input"]') ?? true);
-  }, [])
-
   return (
     // Conditional spreads throughout: `mergeProps` iterates own keys, so an
     // explicit `undefined` reads as "deleted" rather than "not supplied".
@@ -2294,14 +2262,15 @@ function CascaderContent({
         className="isolate z-50"
       >
         <ComboboxPrimitive.Popup
-          ref={setPopup}
+          ref={ref}
           data-slot="cascader-content"
           /* Marks a menu surface for the docs design-system picker. An
              attribute, not a class, so the panel's look stays self-contained. */
           data-menu-target=""
           /* The input inside makes this a `role="dialog"`, unnamed by default. */
           aria-label={labels.panelLabel}
-          initialFocus={initialFocus}
+          initialFocus={false}
+          finalFocus={false}
           className={cn(
             CONTENT_SURFACE_CLASS,
             "group/combobox-content relative flex max-h-(--available-height) max-w-(--available-width) min-w-(--anchor-width) origin-(--transform-origin) flex-col",

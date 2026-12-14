@@ -19,7 +19,7 @@ import {
   SelectGroup,
 } from '@/components/ui/select';
 import { useCRM } from '@/hooks/useCRM';
-import { readCRM, saveCRM } from '@/services/crm';
+import { readCRM, saveCRM } from '@/services/crm-browser-store';
 import { createId } from '@/lib/id';
 
 export function CreateCustomer({ type, existing, close, onCreated, storageKey, example }) {
@@ -101,7 +101,6 @@ export function CreateCustomer({ type, existing, close, onCreated, storageKey, e
                 name="name"
                 required
                 maxLength={120}
-                autoFocus
                 defaultValue={existing?.name}
               />
             </Field>

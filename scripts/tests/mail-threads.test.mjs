@@ -5,6 +5,7 @@ import {
   indexMailThreads,
   readMailThread,
   splitThreadCards,
+  demoThreadRouteId,
 } from '../../frontend/src/features/mail/mail-threads.js';
 
 const base = {
@@ -22,6 +23,14 @@ const draft = { ...base, id: 'draft', folder: '草稿' };
 const other = { ...base, id: 'other-account', accountId: 'two' };
 const sameSubject = { ...base, id: 'same-subject', threadId: undefined };
 const data = [latest, deleted, earlier, sent, draft, other, sameSubject];
+
+test('demo deep links identify a conversation rather than its latest message', () => {
+  assert.match(demoThreadRouteId(latest), /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  assert.equal(demoThreadRouteId(latest), demoThreadRouteId(earlier));
+  assert.equal(demoThreadRouteId(latest), demoThreadRouteId(sent));
+  assert.notEqual(demoThreadRouteId(latest), demoThreadRouteId(other));
+  assert.notEqual(demoThreadRouteId(latest), demoThreadRouteId(draft));
+});
 
 test('threads are scoped by account and explicit id, with chronological messages', () => {
   const index = indexMailThreads(data);

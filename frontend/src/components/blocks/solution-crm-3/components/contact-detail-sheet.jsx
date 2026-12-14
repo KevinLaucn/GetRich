@@ -1,4 +1,3 @@
-import { useRef } from 'react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -15,14 +14,11 @@ import { Badge } from '@/components/reui/badge';
 import { XIcon, PencilIcon } from 'lucide-react';
 
 export function ContactDetailSheet({ contact, open, onOpenChange, onEdit, facts = [] }) {
-  const focus = useRef(null);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
-        ref={focus}
         side="right"
         showCloseButton={false}
-        initialFocus={focus}
         tabIndex={-1}
         className="inset-y-4 right-4 left-auto h-[calc(100svh-2rem)] w-[min(26rem,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden p-0 outline-none"
       >
@@ -77,7 +73,9 @@ export function ContactDetailSheet({ contact, open, onOpenChange, onEdit, facts 
                 <PencilIcon aria-hidden="true" />
                 编辑资料
               </Button>
-              <p className="text-xs text-muted-foreground">本地演示客户，未连接外部通讯录。</p>
+              <p className="text-xs text-muted-foreground">
+                {contact.crmSource === 'browser' ? '客户资料仅保存在当前浏览器' : '示例客户'}
+              </p>
             </SheetFooter>
           </>
         )}

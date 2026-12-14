@@ -4,6 +4,13 @@ export const notificationQuietDefaults = {
   quietHoursEnd: '08:00',
 };
 
+export const notificationMailDefaults = {
+  mailNotificationsEnabled: true,
+  mailNotificationScope: 'all',
+  mailNotificationPreview: true,
+  mailNotificationSound: false,
+};
+
 export function mailAccountUnreadEnabled(profile, accountId) {
   const muted = profile.mutedUnreadMailAccountIds;
   return !(Array.isArray(muted) && muted.includes(accountId));

@@ -21,24 +21,29 @@ export function mailTimestamp(message) {
   };
 }
 
-export function mailListDate(message, bucket) {
+export function mailListTimestamp(message, now = new Date()) {
   const stamp = timestampParts(message);
-  if (!stamp) return '';
-  if (bucket === 'today' || bucket === 'yesterday') {
-    return stamp.timeLabel ? stamp.timeLabel.padStart(5, '0') : stamp.dateLabel;
-  }
-  return bucket === 'week' ? stamp.weekday : stamp.dateLabel;
+  if (!stamp) return { text: '', dateTime: undefined };
+  const year = message.date.slice(0, 4);
+  const day = Number(year) === now.getFullYear() ? stamp.dateLabel : `${year}年${stamp.dateLabel}`;
+  return {
+    text: message.date === dayKey(now) && stamp.timeLabel ? stamp.timeLabel.padStart(5, '0') : day,
+    dateTime: stamp.dateTime,
+  };
 }
 
 export function mailDetailedTimestamp(message) {
   const stamp = timestampParts(message);
   if (!stamp) return { text: '', dateTime: undefined };
   const date = new Date(stamp.timeLabel ? stamp.dateTime : `${stamp.dateTime}T12:00:00`);
-  const day = chineseLongDay.format(date);
-  if (!stamp.timeLabel) return { text: day, dateTime: stamp.dateTime };
+  const { year, month, day, weekday } = Object.fromEntries(
+    chineseLongDay.formatToParts(date).map(({ type, value }) => [type, value]),
+  );
+  const label = `${year}年${month}月${day}日 ${weekday}`;
+  if (!stamp.timeLabel) return { text: label, dateTime: stamp.dateTime };
   const zone = localOffset.formatToParts(date).find((part) => part.type === 'timeZoneName')?.value;
   return {
-    text: [day, zone, stamp.timeLabel.padStart(5, '0')].filter(Boolean).join(' '),
+    text: [label, zone, stamp.timeLabel.padStart(5, '0')].filter(Boolean).join(' '),
     dateTime: stamp.dateTime,
   };
 }

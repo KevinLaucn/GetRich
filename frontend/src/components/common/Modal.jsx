@@ -1,4 +1,6 @@
+import { dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
 import { WorkspaceDialogContent } from './WorkspaceDialogContent';
+import { panelGradientHeader, panelHeaderAction, panelHeaderTitle } from './workspace-panel-chrome';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -9,24 +11,41 @@ import {
 } from '@/components/ui/dialog';
 import { X } from 'lucide-react';
 import { cn } from 'cn';
-import { useWorkspaceTabRail } from './WorkspaceTabs';
 
-function CompactDialogClose() {
-  const rail = useWorkspaceTabRail({ className: 'workspace-dialog-close absolute right-2 top-2' });
+function ModalClose({ disabled, centered }) {
   return (
-    <div {...rail.props}>
-      {rail.hover}
-      <DialogClose
-        data-glide-row="close"
-        render={<Button variant="ghost" size="icon-xs" aria-label="关闭" />}
-      >
-        <X />
-      </DialogClose>
-    </div>
+    <DialogClose
+      disabled={disabled}
+      render={
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className={cn(
+            'absolute end-2',
+            panelHeaderAction,
+            centered ? 'top-1/2 -translate-y-1/2' : 'top-2',
+          )}
+          aria-label="关闭"
+          title={`关闭（${shortcutHint(dialogDismissBinding)}）`}
+        />
+      }
+    >
+      <X strokeWidth={2.5} aria-hidden="true" />
+    </DialogClose>
   );
 }
 
-export function Modal({ title, close, children, contentClassName, width, compactHeader = false }) {
+export function Modal({
+  title,
+  close,
+  children,
+  contentClassName,
+  width,
+  dismissDisabled,
+  compactHeader = false,
+  headerVariant = 'default',
+}) {
+  const gradientHeader = headerVariant === 'gradient';
   return (
     <Dialog
       open
@@ -37,30 +56,28 @@ export function Modal({ title, close, children, contentClassName, width, compact
       <WorkspaceDialogContent
         width={width}
         showCloseButton={false}
-        className={cn('max-h-[80svh] overflow-y-auto', contentClassName)}
+        className={cn(
+          'max-h-[80svh] overflow-y-auto',
+          gradientHeader && 'gap-0 p-0',
+          contentClassName,
+        )}
       >
-        <DialogHeader>
-          <DialogTitle className={compactHeader ? 'text-(length:--font-size-ui)' : undefined}>
+        <DialogHeader
+          className={
+            gradientHeader
+              ? cn(panelGradientHeader, 'relative px-4 py-2.5 pe-12 text-start')
+              : undefined
+          }
+        >
+          <DialogTitle
+            className={compactHeader || gradientHeader ? panelHeaderTitle : undefined}
+          >
             {title}
           </DialogTitle>
           <DialogDescription className="sr-only">查看和处理当前工作台的内容。</DialogDescription>
+          {gradientHeader && <ModalClose disabled={dismissDisabled} centered />}
         </DialogHeader>
-        {compactHeader ? (
-          <CompactDialogClose />
-        ) : (
-          <DialogClose
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="absolute right-2 top-2"
-                aria-label="关闭"
-              />
-            }
-          >
-            <X />
-          </DialogClose>
-        )}
+        {!gradientHeader && <ModalClose disabled={dismissDisabled} />}
         <div className="business-dialog">{children}</div>
       </WorkspaceDialogContent>
     </Dialog>

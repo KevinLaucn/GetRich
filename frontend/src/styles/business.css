@@ -48,7 +48,8 @@
     justify-content: space-between;
     gap: calc(var(--spacing) * 2);
     border-radius: var(--radius-assistant-header);
-    background: var(--shell-tint);
+    background-color: var(--shell-tint);
+    background-image: var(--surface-frame-wash);
     padding: 0 0 0 calc(var(--spacing) * 3);
     margin: var(--spacing);
     min-height: 36px;
@@ -578,6 +579,15 @@
   }
   .widechart .col:nth-child(7n + 1) > span {
     z-index: 1;
+  }
+}
+@layer utilities {
+  [data-slot='frame'] {
+    background-color: var(--color-surface);
+    background-image: var(--surface-frame-wash);
+  }
+  .surface-wash {
+    background-image: var(--surface-frame-wash);
   }
 }
 [data-order-source='etsy'] {

@@ -10,11 +10,13 @@
 
 ## 分层
 
-- `frontend/src/services/assistant.js`：无 UI 的演示数据适配，输出 `step → start → delta → result`。未来真实 AI/SSE/WebSocket 只替换这一层。
+- `frontend/src/services/assistant-demo.js`：无 UI 的演示数据适配，输出 `step → start → delta → result`。未来真实 AI/SSE/WebSocket 只替换这一层。
 - `frontend/src/features/assistant/useWorkbenchAssistant.js`：每页的对话、输入草稿、附件、建议视图和独立 AbortController。切页不会把结果写到另一页，清空或卸载会取消对应请求。
 - `frontend/src/features/assistant/components/`：组合模板视觉和现有 MessageScroller、Message、Bubble、Trace 与 ReUI Badge。
 
 ## 当前行为
+
+工作台在 `lg`（1024 像素）及以上默认显示右侧助手；更窄时自动收起。仍可从顶部按钮手动打开右侧抽屉，不占业务区栏宽。
 
 右侧面板现在默认展示第一个页签“联系人信息”，第二个页签为“对话”，不再展示建议列表或顶部“掌柜助手”标题。联系人资料跟随打开的邮件、当前访客会话或客户记录；只使用已有字段及同名客户，未关联时不编造联系方式。切换页签不取消流式回答。
 

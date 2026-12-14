@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { MailComposeIdentity } from './MailComposeIdentity';
+import { ChatAvatar } from '@/components/common/ChatAvatar';
 
 export function MailAccountMenu({ accounts, selected, onChange, disabled, sidebar = false, note }) {
   const label = sidebar ? '邮箱账号' : '发件人';
@@ -41,7 +42,8 @@ export function MailAccountMenu({ accounts, selected, onChange, disabled, sideba
       >
         {sidebar ? (
           <>
-            <b aria-hidden="true">{selected.initial}</b>
+            <b aria-hidden="true"><ChatAvatar identity={selected.email} initials={selected.initial}
+              avatarSrc={selected.avatarUrl} className="size-full" /></b>
             <strong title={selected.email}>{selected.email}</strong>
           </>
         ) : (
@@ -49,6 +51,7 @@ export function MailAccountMenu({ accounts, selected, onChange, disabled, sideba
             name={selected.name}
             email={selected.email}
             initial={selected.initial}
+            avatarUrl={selected.avatarUrl}
           />
         )}
         <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -57,9 +60,9 @@ export function MailAccountMenu({ accounts, selected, onChange, disabled, sideba
         <DropdownMenuGroup>
           {note && <DropdownMenuLabel>{note}</DropdownMenuLabel>}
           <DropdownMenuRadioGroup value={selected.id} onValueChange={onChange}>
-            {accounts.map(({ id, name, email, initial }) => (
+            {accounts.map(({ id, name, email, initial, avatarUrl }) => (
               <WorkspaceMenuItem key={id} kind="radio" value={id} rowId={id} closeOnClick>
-                <MailComposeIdentity name={name} email={`<${email}>`} initial={initial} />
+                <MailComposeIdentity name={name} email={`<${email}>`} initial={initial} avatarUrl={avatarUrl} />
               </WorkspaceMenuItem>
             ))}
           </DropdownMenuRadioGroup>

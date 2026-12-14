@@ -1,0 +1,988 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+
+// Optional Chromium regression. All application API requests are blocked.
+const origin = new URL(process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178');
+assert.ok(['localhost', '127.0.0.1'].includes(origin.hostname), 'Use an isolated loopback preview');
+const theme = process.env.GETRICH_FOCUS_THEME === 'dark' ? 'dark' : 'light';
+const binary =
+  process.env.CHROME_BINARY ||
+  (process.platform === 'darwin'
+    ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    : 'chromium');
+const folder = await mkdtemp(join(tmpdir(), 'getrich-hmr-chrome-'));
+const chrome = spawn(
+  binary,
+  [
+    '--headless',
+    '--no-first-run',
+    '--disable-background-networking',
+    '--remote-debugging-port=0',
+    '--user-data-dir=' + folder,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+let ws;
+audit: try {
+  let dev;
+  for (let n = 0; n < 50; n++) {
+    try {
+      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
+      break;
+    } catch {
+      await wait(100);
+    }
+  }
+  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((ok, fail) => {
+    ws.addEventListener('open', ok, { once: true });
+    ws.addEventListener('error', fail, { once: true });
+  });
+  let id = 0,
+    hmr;
+  ws.addEventListener('message', ({ data }) => {
+    const msg = JSON.parse(data);
+    if (msg.method === 'Runtime.exceptionThrown')
+      console.log(msg.params.exceptionDetails.exception?.description);
+    if (msg.method === 'Network.webSocketFrameReceived')
+      console.log('hmr', msg.params.response.payloadData.slice(0, 220));
+    if (msg.method === 'Network.webSocketHandshakeResponseReceived')
+      console.log('websocket', msg.params.response.status);
+    if (msg.method === 'Network.webSocketFrameError')
+      console.log('ws error', msg.params.errorMessage);
+    if (msg.method === 'Network.webSocketCreated' && msg.params.url.includes('__getrich_hmr'))
+      hmr = msg.params.url;
+  });
+  const call = (method, params = {}) =>
+    new Promise((ok, fail) => {
+      const seq = ++id;
+      const read = ({ data }) => {
+        const msg = JSON.parse(data);
+        if (msg.id !== seq) return;
+        ws.removeEventListener('message', read);
+        if (msg.error) fail(msg.error);
+        else ok(msg.result);
+      };
+      ws.addEventListener('message', read);
+      ws.send(JSON.stringify({ id: seq, method, params }));
+    });
+  const evaluate = async (expression) => {
+    const r = await call('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (r.exceptionDetails)
+      throw Error(r.exceptionDetails.exception?.description ?? 'Browser evaluation failed');
+    return r.result.value;
+  };
+  await call('Page.enable');
+  await call('Network.enable');
+  await call('Runtime.enable');
+  const mailListInsetsAudit = process.argv.includes('--mail-list-insets');
+  const rawMimeAudit = process.argv.includes('--mail-raw-mime');
+  const blockSenderAudit = process.argv.includes('--mail-block-sender');
+  const sendAudit = process.argv.includes('--mail-send-queue');
+  const localRefreshAudit = rawMimeAudit || blockSenderAudit || sendAudit || process.argv.includes('--mail-local-refresh');
+  const rawFixture = (id) => id === 'c'.repeat(64)
+    ? 'From: newer@example.test\r\nDate: Mon, 14 Dec 2026 02:00:00 GMT\r\nMessage-ID: <newest@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=browser-test\r\n\r\n--browser-test\r\nContent-Disposition: attachment; filename="proof.bin"\r\n\r\noriginal attachment\r\n--browser-test--\r\n'
+    : 'MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nolder raw source\r\n';
+  const rawCalls = [];
+  let rawFailure = false;
+  await call('Network.setBlockedURLs', { urls: localRefreshAudit ? ['https://*/*'] : ['*://*/api/*', 'https://*/*'] });
+  let inboxReads = 0, detailReads = 0, revision = 0;
+  let senderUnavailable = false;
+  const fixtureRecipient = { email: 'to-only@example.test', name: '只是收件人' };
+  const mailWrites = [];
+  const fixturePreferences = {
+    mailRemoteImagesEnabled: false, mailRemoteImagesMode: 'manual', mailOpenTrackingEnabled: false,
+    mailBlockTrackersEnabled: true, mailNotificationsEnabled: false, mailNotificationScope: 'all',
+    mailNotificationPreview: true, mailNotificationSound: false, quietHoursEnabled: false,
+    quietHoursStart: '22:00', quietHoursEnd: '08:00', browserNotificationsEnabled: false,
+    mailDefaultSendAccount: 'primary', mailDefaultReplyMode: 'reply', mailUndoSendSeconds: 5,
+    mailAutoArchiveOnSend: true, mailBlockedSenders: [fixtureRecipient],
+  };
+  let releaseInbox, releaseDetail, releaseSend;
+  const sentPayloads = [];
+  if (localRefreshAudit) {
+    await call('Fetch.enable', { patterns: [{ urlPattern: '*://localhost:*/api/*' }] });
+    const mailbox = 'a'.repeat(64);
+    const thread = '709e1111-0000-4000-8000-000000000001';
+    const base = '/api/integrations/nylas/mail/';
+    const sender = [{ name: '测试联系人', email: 'friend@example.test' }];
+    const original = { id: 'b'.repeat(64), from: sender, to: [], cc: [], replyTo: [],
+      subject: '本地已保存线程', snippet: '本地旧邮件正文', timestamp: 1781999999,
+      body: '<p>本地旧邮件正文</p>', bodyMissing: false, truncated: false, files: [], inlineIds: [], attachments: [] };
+    ws.addEventListener('message', async ({ data }) => {
+      const event = JSON.parse(data);
+      if (event.method !== 'Fetch.requestPaused') return;
+      const { requestId, request } = event.params;
+      const path = new URL(request.url).pathname;
+      const send = (response, status = 200) => call('Fetch.fulfillRequest', {
+        requestId, responseCode: status, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+        body: Buffer.from(JSON.stringify(response)).toString('base64'),
+      }).catch((error) => {
+        // Closing the menu or switching routes aborts outstanding fixture reads.
+        if ((!blockSenderAudit && !sendAudit) || error.message !== 'Invalid InterceptionId.') throw error;
+      });
+      if (blockSenderAudit && request.method !== 'GET') {
+        mailWrites.push(path);
+        if (path === '/api/account/mail-preferences' && request.method === 'PATCH') {
+          Object.assign(fixturePreferences, JSON.parse(request.postData));
+          return void await send(fixturePreferences);
+        }
+      }
+      if (sendAudit && request.method === 'POST' && path === base + 'send') {
+        sentPayloads.push({ account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) });
+        await new Promise((resolve) => { releaseSend = resolve; });
+        return void await send({ sent: true });
+      }
+      if (sendAudit && request.method === 'POST' && path === '/api/account/logout') return void await send({});
+      if (request.method !== 'GET') return void await send({ error: 'fixture_write_forbidden' }, 403);
+      if (path === '/api/account/session') return void await send({ email: 'dialog-test@example.test', isSuperAdmin: false });
+      if ((blockSenderAudit || sendAudit) && path === '/api/account/mail-preferences') return void await send(fixturePreferences);
+      if (path === base + 'accounts') return void await send({ accounts: [
+        { id: mailbox, email: 'fixture@example.test', provider: 'google', ...(blockSenderAudit || sendAudit ? { canWrite: true, aliases: ['alias@example.test'] } : {}), ...(sendAudit ? { signatureHtml: '<p>Signature A</p>' } : {}) },
+        ...(sendAudit ? [
+          { id: 'e'.repeat(64), email: 'second@example.test', provider: 'google', canWrite: true, signatureHtml: '<p>Signature B</p>' },
+          { id: 'f'.repeat(64), email: 'readonly@example.test', provider: 'google', canWrite: false },
+        ] : []),
+      ] });
+      if (path === base + 'sync-status') return void await send({ enabled: true, state: 'complete', syncedCount: 3, totalCount: 3,
+        lastCompletedAt: '2026-12-13T00:00:00.000Z', lastSyncedAt: new Date(Date.UTC(2026,11,13,1,revision)).toISOString() });
+      if (path === base + 'inbox') {
+        if (++inboxReads > 1 && !rawMimeAudit && !blockSenderAudit && !sendAudit) await new Promise((resolve) => { releaseInbox = resolve; });
+        return void await send({ source: 'archive', nextCursor: null, threads: [{ id: thread,
+          subject: inboxReads > 1 && !blockSenderAudit ? '后台更新后的线程' : original.subject,
+          participants: blockSenderAudit ? [fixtureRecipient] : sender, snippet: '已保存', unread: false, starred: false, hasAttachments: false, timestamp: 1781999999, count: 1 }] });
+      }
+      if (path === base + 'thread') {
+        if (blockSenderAudit) {
+          ++detailReads;
+          const fromAlias = { ...original, id: 'c'.repeat(64), timestamp: original.timestamp + 2,
+            from: [{ name: '我的别名', email: 'alias@example.test' }], to: [fixtureRecipient] };
+          const ambiguous = { ...original, id: 'd'.repeat(64), timestamp: original.timestamp + 1,
+            from: [...sender, fixtureRecipient] };
+          await wait(150);
+          return void await send({ nextCursor: null, source: 'archive',
+            messages: senderUnavailable ? [fromAlias, ambiguous, original] : [fromAlias, original] });
+        }
+        if (++detailReads > 1 && !rawMimeAudit) await new Promise((resolve) => { releaseDetail = resolve; });
+        return void await send({ source: 'archive', refreshing: detailReads === 1, nextCursor: null,
+          messages: detailReads === 1 && !rawMimeAudit ? [original] : [original, { ...original, id: 'c'.repeat(64),
+            timestamp: 1782000000, snippet: '增量新增的邮件', body: '<p>增量新增的邮件</p>' }] });
+      }
+      if (path === base + 'raw-message') {
+        const selected = new URL(request.url).searchParams.get('message');
+        rawCalls.push(selected);
+        if (rawFailure) return void await send({ error: 'raw_mime_unavailable' }, 409);
+        return void await call('Fetch.fulfillRequest', {
+          requestId, responseCode: 200,
+          responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' },
+            { name: 'X-GetRich-Mail-Source', value: selected === 'c'.repeat(64) ? 'message' : 'mime' }],
+          body: Buffer.from(rawFixture(selected)).toString('base64'),
+        });
+      }
+      if (path === base + 'thread-route') return void await send({ account: mailbox, thread: { id: thread, subject: original.subject, unread: false, starred: false } });
+      if (path === base + 'total-count') return void await send({ totalCount: 3 });
+      if (path === base + 'unread-count') return void await send({ unreadCount: 0 });
+      return void await send({ error: 'not_found' }, 404);
+    });
+    await call('Page.addScriptToEvaluateOnNewDocument', {
+      source: `Object.defineProperty(document, "visibilityState", { get: () => "visible" }); localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"live"}');`,
+    });
+  } else {
+    // Strictly isolate the data plane while allowing the server-session bootstrap fixture.
+    await call('Page.addScriptToEvaluateOnNewDocument', {
+      source: `const browserFetch = window.fetch; window.fetch = (input, options) => {
+        if (new URL(input instanceof Request ? input.url : input, location.origin).pathname === '/api/account/session') {
+          return Promise.resolve(Response.json({email:'dialog-test@example.test',isSuperAdmin:false}));
+        } return browserFetch(input, options);
+      };`,
+    });
+  }
+  await call('Page.addScriptToEvaluateOnNewDocument', {
+    source: `sessionStorage.setItem('fcj-demo-session-v1','{"email":"dialog-test@example.test"}');localStorage.setItem('fcj-ui-theme', ${JSON.stringify(theme)});`,
+  });
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await call('Page.navigate', { url: new URL('/app/mail', origin).href });
+  const check = async (expression) => {
+    for (let n = 0; n < 75; n++) {
+      if (await evaluate(expression).catch(() => false)) return;
+      await wait(95);
+    }
+    throw Error(
+      'Not observed: ' +
+        expression +
+        '; focus: ' +
+        (await evaluate('document.activeElement.outerHTML.slice(0,220)')),
+    );
+  };
+  async function key(key, code, windowsVirtualKeyCode, modifiers = 0, text) {
+    await call('Input.dispatchKeyEvent', {
+      type: text ? 'keyDown' : 'rawKeyDown',
+      key,
+      code,
+      windowsVirtualKeyCode,
+      modifiers,
+      ...(text ? { text } : {}),
+    });
+    await call('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key,
+      code,
+      windowsVirtualKeyCode,
+      modifiers,
+    });
+  }
+  const openPath = (path) => call('Page.navigate', { url: new URL(path, origin).href });
+  const click = async (selector) => {
+    await check('!!document.querySelector(' + JSON.stringify(selector) + ')');
+    await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  };
+
+  const focus = () =>
+    evaluate(`(() => {
+   const e=document.activeElement;
+   return {tag:e.tagName, id:e.id, role:e.getAttribute('role'), slot:e.dataset.slot,
+      label:e.getAttribute('aria-label'), tabs:e.tabIndex, inside:e.closest('[data-open][role]')?.dataset.slot};
+ })()`);
+  const trace = async (label) => {
+    await wait(300);
+    console.log(label, await focus());
+  };
+  const pointer = async (selector, button = 'left', horizontal = 0.5, vertical = 0.5, hold = 0) => {
+    await check(`!!document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`);
+    const point = await evaluate(
+      `(() => {const e=document.querySelector(${JSON.stringify(selector)}); e.scrollIntoView({block:'nearest'}); const b=e.getBoundingClientRect(); return {x:b.x+b.width*${horizontal},y:b.y+b.height*${vertical}};})()`,
+    );
+    await call('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      ...point,
+      button,
+      clickCount: 1,
+    });
+    if (hold) await wait(hold);
+    await call('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      ...point,
+      button,
+      clickCount: 1,
+    });
+  };
+
+  const routeCheck = (path) =>
+    check(
+      'location.pathname===' +
+        JSON.stringify(path) +
+        ' && !!document.querySelector("[role=tablist]")',
+    );
+  const field = (selector) =>
+    check('document.activeElement.matches(' + JSON.stringify(selector) + ')');
+  const bodyFocus = () => field('body');
+  const dialog = '[data-slot=dialog-content][data-open]';
+  const reply = '.mx-mail-compose-dialog[data-open]';
+  const record = [];
+  const ok = async (label) => {
+    const item = [label, await focus()];
+    record.push(item);
+    console.log(JSON.stringify(item));
+  };
+  if (sendAudit) {
+    const button = (label) => `[...document.querySelectorAll('button')].find(el => el.textContent.trim() === ${JSON.stringify(label)})`;
+    async function press(label) {
+      await check(`!!${button(label)} && !${button(label)}.disabled`);
+      await evaluate(`${button(label)}.click()`);
+    }
+    async function fill(selector, text) {
+      await pointer(selector);
+      await call('Input.insertText', { text });
+    }
+    async function start(subject, body) {
+      await press('写邮件');
+      await fill(reply + ' [aria-label=收件人]', 'recipient@example.test');
+      await key('Enter', 'Enter', 13);
+      await fill(reply + ' .mx-compose-subject input', subject);
+      await fill(reply + ' [contenteditable=true]', body);
+    }
+    await start('message A', 'draft A');
+    await press('发送');
+    await check(`!document.querySelector('${reply}') && !!${button('撤销')}`);
+    await start('message B', 'draft B');
+    await evaluate(`(() => {
+      const picker = document.querySelector('${reply} input[type=file]');
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['proof payload'], 'proof.txt', { type: 'text/plain' }));
+      picker.files = transfer.files;
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await check(`document.querySelector('${reply}').textContent.includes('proof.txt')`);
+    await pointer(reply + ' [aria-label^="发件人"]');
+    await check("[...document.querySelectorAll('[role=menuitemradio]')].some(el => el.textContent.includes('second@example.test'))");
+    assert.equal(await evaluate("[...document.querySelectorAll('[role=menuitemradio]')].some(el => el.textContent.includes('readonly@example.test'))"), false);
+    await evaluate("[...document.querySelectorAll('[role=menuitemradio]')].find(el => el.textContent.includes('second@example.test')).click()");
+    await check(`document.querySelector('${reply} [aria-label^="发件人"]').getAttribute('aria-label').includes('second@example.test')`);
+    assert.equal(await evaluate("document.querySelector('[aria-label^=邮箱账号]').getAttribute('aria-label').includes('fixture@example.test')"), true);
+    await press('撤销');
+    await check(`document.querySelector('${reply} [contenteditable=true]')?.textContent.includes('draft B')`);
+    await press('发送');
+    await check(`document.querySelector('${reply} [contenteditable=true]')?.textContent.includes('draft A')`);
+    await key('Escape', 'Escape', 27);
+    await evaluate("history.pushState(null, '', '/app/home'); window.dispatchEvent(new Event('workspace:navigate'))");
+    await check("location.pathname === '/app/home' && !document.querySelector('.mx-nav')");
+    for(let n=0;n<95 && !releaseSend;n++) await wait(100);
+    assert.ok(releaseSend, 'Pending message should dispatch after route change');
+    assert.equal(await evaluate(`!!${button('撤销')}`), false);
+    assert.equal(sentPayloads.length, 1);
+    assert.equal(sentPayloads[0].account, 'e'.repeat(64));
+    assert.equal(sentPayloads[0].subject, 'message B');
+    assert.match(sentPayloads[0].body, /draft B/);
+    assert.match(sentPayloads[0].body, /Signature B/);
+    assert.doesNotMatch(sentPayloads[0].body, /Signature A/);
+    assert.equal(sentPayloads[0].files.find(({ filename }) => filename === 'proof.txt')?.content, Buffer.from('proof payload').toString('base64'));
+    await evaluate("history.pushState(null, '', '/app/settings/security'); window.dispatchEvent(new Event('workspace:navigate'))");
+    await press('退出登录');
+    await check("location.pathname === '/app/settings/security' && document.body.innerText.includes('请完成后再退出')");
+    assert.equal(await evaluate("!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"), true);
+    releaseSend();
+    await check("document.body.innerText.includes('已成功发送')");
+    await press('退出登录');
+    await check("location.pathname === '/sign-in' && !!document.querySelector('input[type=password]')");
+    console.log('Mail sending: verified independent undo, sender signature and attachment, in-app navigation, and sign-out guard; mock send only.');
+    break audit;
+  }
+  if (blockSenderAudit) {
+    const choose = (label) => evaluate(`[...document.querySelectorAll('button, [role=menuitem]')].find(el => el.textContent.trim() === ${JSON.stringify(label)})?.click()`);
+    const action = (label) => `[...document.querySelectorAll('[role=menuitem]')].some(el => el.textContent.trim() === ${JSON.stringify(label)})`;
+    const escape = () => key('Escape', 'Escape', 27);
+    const correctSender = "document.querySelector('[role=dialog]')?.textContent.includes('friend@example.test')";
+    await check("!!document.querySelector('.mx-row')");
+    assert.equal(detailReads, 0, 'Inbox loading must not fetch all thread projections');
+    assert.deepEqual(mailWrites, []);
+    await pointer('.mx-row', 'right');
+    await check(action('屏蔽发件人'));
+    assert.equal(await evaluate(action('取消屏蔽')), false, 'Must not choose the already blocked To-only participant');
+    await choose('屏蔽发件人');
+    await check(correctSender);
+    await click('[role=dialog] [role=checkbox]');
+    await check("document.querySelector('[role=dialog] [role=checkbox]').getAttribute('aria-checked') === 'true'");
+    await escape();
+    await check("!document.querySelector('[role=dialog]')");
+    await pointer('.mx-row-more');
+    await check(action('屏蔽发件人'));
+    await choose('屏蔽发件人');
+    await check(correctSender);
+    await check("document.querySelector('[role=dialog] [role=checkbox]').getAttribute('aria-checked') === 'false'");
+    await choose('确认屏蔽');
+    for (let n = 0; n < 30 && fixturePreferences.mailBlockedSenders.length < 2; n++) await wait(50);
+    assert.deepEqual(mailWrites, ['/api/account/mail-preferences']);
+    assert.deepEqual(fixturePreferences.mailBlockedSenders.map(({ email }) => email),
+      ['friend@example.test', 'to-only@example.test']);
+    await click('.mx-row');
+    await pointer('button.mx-thread-more-btn');
+    await check(action('取消屏蔽'));
+    await escape();
+    await check("!document.querySelector('[role=menu][data-open]')");
+    senderUnavailable = true;
+    await pointer('button.mx-thread-more-btn');
+    await wait(550);
+    assert.equal(await evaluate(action('取消屏蔽')), false);
+    assert.equal(await evaluate(action('屏蔽发件人')), false);
+    assert.deepEqual(mailWrites, ['/api/account/mail-preferences']);
+    console.log('Block sender: row context, row dropdown and thread menu agree on verified From; no automatic move and cancelled opt-in resets.');
+    break audit;
+  }
+  if (mailListInsetsAudit) {
+    await check("!!document.querySelector('.mx-message-list .mx-row')");
+    const insets = `(() => {
+      const style = getComputedStyle(document.querySelector('.mx-message-list'));
+      return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
+    })()`;
+    assert.deepEqual(await evaluate(insets), ['14px', '18px', '14px', '18px']);
+    await call('Emulation.setDeviceMetricsOverride', { width: 600, height: 900, deviceScaleFactor: 1, mobile: false });
+    await check(`${insets}.join(' ') === '8px 12px 8px 12px'`);
+    console.log('Mail list inline insets verified: desktop 18px, narrow 12px; block insets unchanged.');
+    break audit;
+  }
+  if (rawMimeAudit) {
+    await evaluate(`(() => {
+      const save = URL.createObjectURL;
+      const captured = new Map();
+      URL.createObjectURL = (blob) => { const url = save.call(URL, blob); captured.set(url, blob); return url; };
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (!captured.has(this.href)) return click.call(this);
+        const name = this.download;
+        captured.get(this.href).text().then(bytes => { window.downloaded = { name, bytes }; });
+      };
+    })()`);
+    const button = (label) => evaluate(`[...document.querySelectorAll('button, [role=menuitem]')].find(el => el.textContent.trim() === ${JSON.stringify(label)})?.click()`);
+    await check("!!document.querySelector('.mx-row-more')");
+    await pointer('.mx-row-more');
+    await check("[...document.querySelectorAll('[role=menuitem]')].some(el=>el.textContent.includes('查看最新一封邮件原文'))");
+    await button('查看最新一封邮件原文');
+    await check("document.querySelector('pre')?.textContent.includes('newest@example.test')");
+    await button('下载 .eml');
+    await check("window.downloaded?.name?.endsWith('.eml')");
+    assert.equal(await evaluate('window.downloaded.bytes'), rawFixture('c'.repeat(64)));
+    assert.deepEqual(rawCalls, ['c'.repeat(64)]);
+    await key('Escape', 'Escape', 27);
+    await check("!document.querySelector('pre')");
+    await evaluate("[...document.querySelectorAll('.mx-message-list button')].find(el => el.textContent.includes('本地已保存线程'))?.click()");
+    const olderHeader = '[data-glide-row="' + 'b'.repeat(64) + '"]';
+    const olderTrigger = olderHeader + ' .mx-thread-trigger';
+    const olderRawButton = olderHeader + ' button[aria-label^="查看此封邮件原文"]';
+    await check(`!!document.querySelector(${JSON.stringify(olderTrigger)})`);
+    if (await evaluate(`document.querySelector(${JSON.stringify(olderTrigger)}).getAttribute('aria-expanded') !== 'true'`))
+      await click(olderTrigger);
+    await check(`!!document.querySelector(${JSON.stringify(olderRawButton)})?.getClientRects().length`);
+    await click(olderRawButton);
+    await check("document.querySelector('pre')?.textContent.includes('older raw source')");
+    assert.equal(rawCalls.at(-1), 'b'.repeat(64));
+    await button('下载 MIME');
+    await check("window.downloaded?.name?.endsWith('.mime')");
+    assert.equal(await evaluate('window.downloaded.bytes'), rawFixture('b'.repeat(64)));
+    await key('Escape', 'Escape', 27);
+    rawFailure = true;
+    await click(olderRawButton);
+    await check("document.querySelector('[role=dialog] [role=alert]')?.textContent.includes('无法读取')");
+    assert.equal(await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(el=>el.textContent.trim()==='下载 .eml')?.disabled"), true);
+    console.log('Raw MIME: latest row, selected older message, exact download, MIME-only format and unavailable error verified.');
+    break audit;
+  }
+  if (localRefreshAudit) {
+    const list = '.mx-message-list';
+    await check(`document.querySelector('${list}')?.textContent.includes('本地已保存线程')`);
+    await check("!!document.querySelector('[data-mail-sync-state=complete]')");
+    revision = 1;
+    await evaluate("document.dispatchEvent(new Event('visibilitychange'))");
+    for (let n=0;n<70 && !releaseInbox;n++) await wait(100);
+    assert.ok(releaseInbox, 'Sync completion should trigger a list refresh');
+    assert.equal(await evaluate(`document.querySelector('${list}')?.textContent.includes('本地已保存线程') && !document.querySelector('${list} [data-slot=skeleton]')`), true);
+    releaseInbox();
+    await check(`document.querySelector('${list}')?.textContent.includes('后台更新后的线程')`);
+    await evaluate(`[...document.querySelectorAll('${list} button')].find(el=>el.textContent.includes('后台更新后的线程'))?.click()`);
+    await check("new URLSearchParams(location.search).get('thread')?.startsWith('709e1111-')");
+    await check("document.querySelector('.mx-thread-letter')?.textContent.includes('本地旧邮件正文')");
+    for (let n=0;n<70 && !releaseDetail;n++) await wait(100);
+    assert.ok(releaseDetail, 'A pending targeted delta should refresh the thread');
+    assert.equal(await evaluate("document.querySelector('.mx-thread-letter')?.textContent.includes('本地旧邮件正文')"), true);
+    releaseDetail();
+    await check("document.querySelector('.mx-thread-letter')?.textContent.includes('增量新增的邮件')");
+    console.log('Mail archive: sync refresh retained list rows and detail content while the delta was pending.');
+    break audit;
+  }
+  if (process.argv.includes('--assistant-layout-only')) {
+    const resize = (width) => call('Emulation.setDeviceMetricsOverride', {
+      width, height: 900, deviceScaleFactor: 1, mobile: false,
+    });
+    const docked = '!!document.querySelector("aside#workspace-assistant")?.getClientRects().length';
+    const toggle = 'button[aria-label="打开招财 AI"]';
+    const collapse = '#workspace-assistant header > button[aria-label="收起招财 AI"]';
+    const sheet = '!!document.querySelector("#workspace-assistant[role=dialog][data-open]")';
+    const path = '/app/settings/notifications';
+    await resize(1203);
+    await openPath(path);
+    await routeCheck(path);
+    await check(docked);
+    await resize(1023);
+    await check('!document.querySelector("#workspace-assistant")');
+    await click(toggle);
+    await check(sheet);
+    await key('Escape', 'Escape', 27);
+    await check('!(' + sheet + ')');
+    await resize(1024);
+    await check(docked);
+    await check(`(() => {
+      const button=document.querySelector(${JSON.stringify(collapse)});
+      return button && button.nextElementSibling &&
+        button.getBoundingClientRect().right <= button.nextElementSibling.getBoundingClientRect().left;
+    })()`);
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:0,y:0});
+    const collapseButton = `document.querySelector(${JSON.stringify(collapse)})`;
+    await check(`getComputedStyle(${collapseButton}).backgroundColor === 'rgba(0, 0, 0, 0)'`);
+    assert.notEqual(await evaluate(`getComputedStyle(${collapseButton}.parentElement).backgroundImage`),'none');
+    assert.equal(await evaluate(`${collapseButton}.querySelector('svg').getBoundingClientRect().width`),20);
+    assert.ok(await evaluate(`getComputedStyle(${collapseButton}.parentElement).backgroundColor.includes('oklab')`));
+
+    const pos = await evaluate(`(() => { const r=${collapseButton}.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',...pos});
+    await check(`getComputedStyle(${collapseButton}).backgroundColor !== 'rgba(0, 0, 0, 0)'`);
+    assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(toggle)})`), false);
+    await click(collapse);
+    await check('!(' + docked + ')');
+    await click(toggle);
+    await check(docked);
+    await resize(1023);
+    await check('!(' + docked + ') && !(' + sheet + ')');
+    await resize(390);
+    await openPath(path);
+    await routeCheck(path);
+    await check('!document.querySelector("#workspace-assistant")');
+    await click(toggle);
+    await check(sheet);
+    await key('Escape', 'Escape', 27);
+    await check('!(' + sheet + ')');
+    console.log('Assistant: docked at 1024px and 1203px; closed below 1024px, with manual opening available.');
+    break audit;
+  }
+  if (process.argv.includes('--workspace-fonts-only')) {
+    const path = '/app/settings/account';
+    const control = 'button[aria-label^="字体："]';
+    await openPath(path);
+    await routeCheck(path);
+    await check(`document.querySelector(${JSON.stringify(control)})?.textContent.includes('HarmonyOS Sans SC')`);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(({name}) => /(?:Noto(?:Sans|Serif)SC|LXGWWenKai).*\\.woff2/i.test(name))"), false);
+    for (const [value, name, webfont] of [
+      ['pingfang-sc', 'PingFang SC', false],
+      ['microsoft-yahei', 'Microsoft YaHei', false],
+      ['noto-sans-sc', 'Noto Sans SC', true],
+      ['noto-serif-sc', 'Noto Serif SC', true],
+      ['lxgw-wenkai', 'LXGW WenKai', true],
+    ]) {
+      await click(control);
+      await click(`[role=menuitemradio][data-glide-row="${value}"]`);
+      await check(`document.documentElement.dataset.workspaceFont === ${JSON.stringify(value)}`);
+      assert.ok((await evaluate('getComputedStyle(document.documentElement).fontFamily')).split(',')[0].includes(name));
+      if (webfont) {
+        const loaded = await evaluate(`document.fonts.load(${JSON.stringify('400 16px "' + name + '"')}, '搞钱办字体').then((faces) => faces.length > 0 && faces.every(face => face.status === 'loaded')).catch(() => ({family: getComputedStyle(document.documentElement).fontFamily, resources: performance.getEntriesByType('resource').filter(({initiatorType}) => initiatorType === 'css').map(e => [e.name, e.responseStatus, e.transferSize])}))`);
+        assert.equal(loaded, true, name);
+      }
+    }
+    await openPath(path);
+    await check(`document.documentElement.dataset.workspaceFont === 'lxgw-wenkai' && document.querySelector(${JSON.stringify(control)})?.textContent.includes('LXGW WenKai')`);
+    await click(control);
+    await click('[role=menuitemradio][data-glide-row="system"]');
+    await check("document.documentElement.dataset.workspaceFont === 'system'");
+    await click(control);
+    await click('[role=menuitemradio][data-glide-row="harmony"]');
+    await check("!document.documentElement.dataset.workspaceFont");
+    console.log('Workspace fonts: five options, three webfonts loaded only on selection, reload persistence and original options verified.');
+    break audit;
+  }
+  if (process.argv.includes('--settings-layout-only')) {
+    for (const width of [2048,1700,1330,1268,1024,390]) {
+      for (const [route, heading] of [
+        ['account','account-profile-heading'], ['security','security-verification'],
+      ]) {
+        await call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:false});
+        const path='/app/settings/'+route;
+        await openPath(path);
+        await routeCheck(path);
+        await check(`!!document.getElementById('${heading}')?.getClientRects().length`);
+        const metrics=await evaluate(`(() => {
+          const group=document.getElementById('${heading}').closest('section');
+          const pane=group.closest('.workspace-split-main');
+          const rows=[...group.querySelectorAll('dl > div')];
+          const row=rows.at(-1);
+          const rowStyle=getComputedStyle(row);
+          const inset=group.closest('.workspace-pane-inset');
+          const padding=getComputedStyle(inset);
+          const usable=inset.clientWidth-parseFloat(padding.paddingLeft)-parseFloat(padding.paddingRight);
+          return {
+            available:pane.clientWidth, usable, group:group.clientWidth, groupScroll:group.scrollWidth,
+            paneScroll:pane.scrollWidth, columns:rowStyle.gridTemplateColumns.trim().split(/ +/).length,
+            assistant:!!document.querySelector('aside#workspace-assistant')?.getClientRects().length,
+            rowOverflow:rows.some(item=>item.scrollWidth>item.clientWidth+1 && getComputedStyle(item).display==='grid'),
+            titleAligned:Math.abs(group.getBoundingClientRect().left-pane.querySelector('h1').getBoundingClientRect().left)<1,
+          };
+        })()`);
+        assert.ok(Math.abs(metrics.group - Math.min(1024, metrics.usable)) <= 2, JSON.stringify({width,route,...metrics}));
+        assert.ok(!metrics.rowOverflow && metrics.groupScroll <= metrics.group+1 &&
+          metrics.paneScroll <= metrics.available+1, JSON.stringify({width,route,...metrics}));
+        assert.ok(metrics.titleAligned, JSON.stringify({width,route,...metrics}));
+        if (width>=1268) assert.equal(metrics.columns,2,JSON.stringify({width,route,...metrics}));
+        if (width===390) assert.equal(metrics.columns,1);
+        assert.equal(metrics.assistant,width>=1024);
+        console.log(JSON.stringify({width,route,...metrics}));
+      }
+    }
+    break audit;
+  }
+  if (process.argv.includes('--chat-data-only')) {
+    await check("location.pathname==='/app/mail'");
+    await evaluate(`localStorage.setItem('fcj-chat', JSON.stringify([{
+      id:'LT-001', status:'open', channel:'web', replies:['浏览器旧版本留言'], unread:true,
+    }]));`);
+    await openPath('/app/chat');
+    await check("document.querySelector('[aria-label=聊天记录]')?.textContent.includes('浏览器旧版本留言')");
+    await click('[aria-label=标记星标]');
+    await check("JSON.parse(localStorage.getItem('fcj-chat')).find(x=>x.id==='LT-001')?.starred");
+    await openPath('/app/chat');
+    await check("!!document.querySelector('[aria-label=取消星标]')");
+    await check("document.querySelector('[aria-label=聊天记录]')?.textContent.includes('浏览器旧版本留言')");
+    await check("!!document.querySelector('.cx-composer input[type=file]')");
+    await evaluate(`(async () => {
+      const canvas=document.createElement('canvas'); canvas.width=2; canvas.height=2;
+      const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      const input=document.querySelector('.cx-composer input[type=file]');
+      const transfer=new DataTransfer();
+      transfer.items.add(new File([png], 'fixture.png', {type:'image/png'}));
+      input.files=transfer.files;
+      input.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    await check("!document.querySelector('[aria-label=发送回复]')?.disabled");
+    await click('[aria-label=发送回复]');
+    await click('[aria-label="查看原图 fixture.png"]');
+    await check("!!document.querySelector('[role=dialog][data-open] img[src^=\"data:image/png\"]')");
+    await wait(320);
+    await pointer('[aria-label="关闭大图"]', 'left', 0.5, 0.03, 160);
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await click('[aria-label="查看原图 fixture.png"]');
+    await check("!!document.querySelector('[role=dialog][data-open] img[src^=\"data:image/png\"]')");
+    await key('Escape', 'Escape', 27);
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await evaluate(`localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"live"}');`);
+    await openPath('/app/chat');
+    await check("!!document.querySelector('.cx-detail') && !document.querySelector('.cx-entry')");
+    assert.ok(await evaluate("!document.body.textContent.includes('浏览器旧版本留言')"));
+    console.log('Chat example legacy data, reload persistence, lightbox and live-mode isolation verified.');
+    break audit;
+  }
+  if (process.argv.includes('--workspace-width-only')) {
+    const sections = ['home','mail','chat','contacts','quotes','settings/account'];
+    const resize = (width) => call('Emulation.setDeviceMetricsOverride',{
+      width,height:960,deviceScaleFactor:1,mobile:false,
+    });
+    for (const width of [2048,1440,1268,1024,900,650,390,320]) {
+      await resize(width);
+      for (const route of sections) {
+        const path='/app/'+route;
+        await openPath(path);
+        await routeCheck(path);
+        await check('!!document.querySelector("[data-slot=tabs-content]:not([hidden]) > .business-content")');
+        const metrics=await evaluate(`(() => {
+          const page=document.querySelector('[data-slot=tabs-content]:not([hidden]) > .business-content');
+          const viewport=page.closest('[data-slot=tabs-content]');
+          const visiblePanes=[...page.querySelectorAll('.workspace-split-main,.workspace-split-sidebar')].filter(n=>n.getClientRects().length);
+          const body=document.documentElement;
+          return { page:page.clientWidth, content:page.scrollWidth, tabs:viewport.clientWidth, viewport:body.clientWidth,
+            document:body.scrollWidth, paneOverflow:visiblePanes.some(n=>n.scrollWidth>n.clientWidth+2) };
+        })()`);
+        assert.ok(metrics.page>0 && metrics.content<=metrics.page+2 && metrics.document<=metrics.viewport+2 &&
+          !metrics.paneOverflow,JSON.stringify({width,route,...metrics}));
+      }
+      console.log(`Workspace: 6 routes fit at ${width}px`);
+    }
+    for (const width of [2048,1330,390]) {
+      await resize(width);
+      await openPath('/app/mail');
+      await routeCheck('/app/mail');
+      await click('.mx-row');
+      await check("!!document.querySelector('.mx-thread-letter')");
+      const article=await evaluate(`(() => {
+        const node=document.querySelector('.mx-thread-letter');
+        return { width: Math.round(node.getBoundingClientRect().width),
+          available:node.parentElement.clientWidth, scroll:node.scrollWidth, inner:node.clientWidth };
+      })()`);
+      assert.ok(Math.abs(article.width - Math.min(896,article.available))<=2 &&
+        article.scroll<=article.inner+2,JSON.stringify({width,...article}));
+      await openPath('/app/chat');
+      await routeCheck('/app/chat');
+      await click('.cx-entry');
+      await check("!!document.querySelector('.cx-detail-head')?.getClientRects().length && !!document.querySelector('.cx-thread')");
+      const chat=await evaluate(`(() => {
+        const pane=document.querySelector('.cx-detail');
+        const thread=document.querySelector('.cx-thread');
+        const bubbles=[...thread.querySelectorAll('.cx-turn-body')];
+        return { thread:thread.clientWidth, pane:pane.clientWidth, bubbles:bubbles.length,
+          overflow:bubbles.some(n=>n.scrollWidth>n.clientWidth+2), scroll:thread.scrollWidth };
+      })()`);
+      assert.ok(chat.bubbles>0 && !chat.overflow && chat.scroll<=chat.thread+2 &&
+        chat.thread>=chat.pane-32,JSON.stringify({width,...chat}));
+      console.log(`Mail reading column and chat detail verified at ${width}px`);
+    }
+    break audit;
+  }
+  const fullRoutes = [
+    '/app/home',
+    '/app/quotes',
+    '/app/settings/account',
+    '/app/contacts',
+    '/app/chat',
+    '/app/mail',
+  ];
+  for (const path of fullRoutes) {
+    await openPath(path);
+    await routeCheck(path);
+    await bodyFocus();
+    assert.equal(
+      await evaluate(
+        "document.querySelector('[data-slot=tabs-content]:not([hidden])')?.getAttribute('tabindex')",
+      ),
+      null,
+      path,
+    );
+    await ok(path + ' arrival');
+  }
+  const listRow = '.mx-row';
+  await key('j', 'KeyJ', 74, 0, 'j');
+  await field('.mx-row');
+  await ok('J from an unfocused list focuses a real row');
+  await pointer(listRow, 'right');
+  await check("!!document.querySelector('[role=menu][data-open]')");
+  await key('ArrowDown', 'ArrowDown', 40);
+  await check("!!document.activeElement.closest('[role=menu][data-open]')");
+  await key('Escape', 'Escape', 27);
+  await check("!document.querySelector('[role=menu][data-open]')");
+  await bodyFocus();
+  await ok('right-click menu: ArrowDown then Esc');
+  await pointer(listRow);
+  await check("!!document.querySelector('.mx-letter')");
+  await pointer('.mx-letter h2');
+  await bodyFocus();
+  await key('r', 'KeyR', 82, 0, 'r');
+  await check(
+    "!!document.querySelector('.mx-mail-compose-dialog[data-open] [contenteditable=true]')",
+  );
+  await bodyFocus();
+  await ok('reply after lazy editor mount');
+  await key('Tab', 'Tab', 9);
+  await check("!!document.activeElement.closest('.mx-mail-compose-dialog')");
+  await key('Tab', 'Tab', 9, 8);
+  await check("!!document.activeElement.closest('.mx-mail-compose-dialog')");
+  await key('Escape', 'Escape', 27);
+  await check("!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  await bodyFocus();
+  await key('r', 'KeyR', 82, 0, 'r');
+  await check("!!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  await pointer(reply + ' [aria-label=关闭]');
+  await check("!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  await bodyFocus();
+  await key('r', 'KeyR', 82, 0, 'r');
+  await check("!!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  await bodyFocus();
+  await ok('R → Esc → R and R → X → R');
+  if (process.argv.includes('--close-edge-only')) {
+    for (const [x, y] of [[0.5, 0.12], [0.5, 0.88], [0.12, 0.5], [0.88, 0.5]]) {
+      await wait(180);
+      await pointer(reply + ' [aria-label=关闭]', 'left', x, y, 160);
+      await check(`!document.querySelector('${reply}')`);
+      await bodyFocus();
+      if (x !== 0.88) {
+        await key('r', 'KeyR', 82, 0, 'r');
+        await check(`!!document.querySelector('${reply}')`);
+      }
+    }
+    console.log('Reply close: four physical edges dismiss without moving keyboard focus.');
+    break audit;
+  }
+  await pointer(reply + ' [contenteditable=true]');
+  await field('.mx-mail-compose-dialog [contenteditable=true]');
+  await key('r', 'KeyR', 82, 0, 'r');
+  await check("document.activeElement.textContent === 'r'");
+  await call('Input.imeSetComposition', { text: '中文', selectionStart: 2, selectionEnd: 2 });
+  await evaluate(
+    "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true,isComposing:true}))",
+  );
+  await check("!!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  await call('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  await ok('reply typing R and composing Escape do not fire shortcuts');
+  if (process.argv.includes('--link-controls-only')) {
+    const linkInput = '[data-mail-selection-menu] [aria-label=链接地址]';
+    const selectForLink = async () => {
+      await pointer(reply + ' [contenteditable=true]');
+      await evaluate(`(() => {
+        const field = document.querySelector('${reply} [contenteditable=true]');
+        const range = document.createRange();
+        range.selectNodeContents(field);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()`);
+      await pointer('[data-mail-selection-menu] button[aria-label=添加链接]');
+      await check(`!!document.querySelector(${JSON.stringify(linkInput)})`);
+    };
+    const linkAction = (label) =>
+      evaluate(
+        `[...document.querySelectorAll('[data-mail-selection-menu] [data-slot=item-actions] [data-slot=button]')].find(e=>e.textContent.trim()===${JSON.stringify(label)}).click()`,
+      );
+    await selectForLink();
+    assert.equal(
+      await evaluate(`(() => {
+      const url = document.querySelector(${JSON.stringify(linkInput)});
+      const search = document.querySelector('.mx-search [data-slot=workspace-input]');
+      if (!search || url.dataset.slot !== 'workspace-input' || url.type !== 'text' || search.type !== 'search') return false;
+      const a = getComputedStyle(url), b = getComputedStyle(search);
+      return ['height','borderRadius','paddingInlineStart','paddingInlineEnd','fontSize','borderColor'].every(k=>a[k]===b[k]);
+    })()`),
+      true,
+    );
+    await pointer(linkInput);
+    await call('Input.insertText', { text: 'javascript:invalid' });
+    await linkAction('应用');
+    await check(
+      `document.querySelector(${JSON.stringify(linkInput)})?.getAttribute('aria-invalid')==='true'`,
+    );
+    await linkAction('取消');
+    await check(
+      `!document.querySelector(${JSON.stringify(linkInput)}) && !document.querySelector('.mx-compose-content a')`,
+    );
+    await selectForLink();
+    await pointer(linkInput);
+    await call('Input.insertText', { text: 'reader@example.com' });
+    await key('Enter', 'Enter', 13);
+    await check(
+      '!!document.querySelector(\'.mx-compose-content a[href="mailto:reader@example.com"]\')',
+    );
+    await ok('link panel shares search styling and cancel/apply behavior');
+  }
+
+  await pointer(reply + ' [aria-label=稍后发送]');
+  await check(
+    "!![...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.includes('自选时间'))",
+  );
+  await pointer('[role=menuitem][data-glide-row=custom]');
+  await check(
+    "[...document.querySelectorAll('[data-mail-schedule-dialog][data-open] button')].some(e=>e.textContent.trim()==='确认定时')",
+  );
+
+  await check(
+    "!!document.querySelector('[data-mail-schedule-dialog][data-open]') && !document.activeElement.closest('[data-mail-schedule-dialog]')",
+  );
+  await key('Escape', 'Escape', 27);
+  await check(
+    "!document.querySelector('[data-mail-schedule-dialog][data-open]') && !!document.querySelector('.mx-mail-compose-dialog[data-open]')",
+  );
+  await ok('nested schedule Esc closes top only');
+  await key('Escape', 'Escape', 27);
+  await check("!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  await bodyFocus();
+  await check("!document.querySelector('.mx-mail-compose-dialog')");
+  await openPath('/app/mail');
+  await routeCheck('/app/mail');
+  await pointer('.mx-row');
+  await click('[data-mail-action=forward]:not(:disabled)');
+  await check("!!document.querySelector('.mx-mail-compose-dialog [contenteditable=true]')");
+  assert.equal(
+    await evaluate("!!document.activeElement.closest('.mx-mail-compose-dialog')"),
+    false,
+  );
+  await key('Escape', 'Escape', 27);
+  await check("!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  await check("!document.querySelector('.mx-mail-compose-dialog')");
+  await key('k', 'KeyK', 75, 2);
+  await check("!!document.querySelector('[aria-label=搜索工作台]')");
+  assert.equal(
+    await evaluate("!!document.activeElement.closest('.global-search-dialog,[role=dialog]')"),
+    false,
+  );
+  await key('Tab', 'Tab', 9);
+  await check("!!document.activeElement.closest('[role=dialog]')");
+  await key('Escape', 'Escape', 27);
+  await check("!document.querySelector('[aria-label=搜索工作台]')");
+  await ok('search open, explicit Tab, Esc');
+  await openPath('/app/mail');
+  await routeCheck('/app/mail');
+  await pointer('.mx-write');
+  await check("!!document.querySelector('.mx-mail-compose-dialog [contenteditable=true]')");
+  assert.equal(
+    await evaluate("!!document.activeElement.closest('.mx-mail-compose-dialog')"),
+    false,
+  );
+  await key('Escape', 'Escape', 27);
+  await check("!document.querySelector('.mx-mail-compose-dialog[data-open]')");
+  await ok('compose open and close');
+  await openPath('/app/contacts');
+  await routeCheck('/app/contacts');
+  await pointer('[aria-label=添加过滤]');
+  await check("!!document.querySelector('[data-slot=popover-content][data-open]')");
+  await field('[aria-label=添加过滤]');
+  await key('Escape', 'Escape', 27);
+  await ok('CRM filter does not autofocus on opening');
+  await evaluate(
+    "Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim()==='新建').click()",
+  );
+  await check(
+    "Array.from(document.querySelectorAll('[role=menuitem]')).some(e=>e.textContent.includes('新建联系人'))",
+  );
+  await evaluate(
+    "Array.from(document.querySelectorAll('[role=menuitem]')).find(e=>e.textContent.includes('新建联系人')).click()",
+  );
+  await check("!!document.querySelector('#customer-name')");
+  await bodyFocus();
+  await ok('new contact does not focus first field');
+  await pointer('#customer-source');
+  await check("!!document.querySelector('[data-slot=select-content][data-open]')");
+  await check("!!document.activeElement.closest('[data-slot=select-content][data-open]')");
+  await ok('Base UI select open retains built-in option navigation');
+  await key('Escape', 'Escape', 27);
+  await check(
+    "!document.querySelector('[data-slot=select-content][data-open]') && !!document.querySelector('#customer-name')",
+  );
+  await check("!document.activeElement.closest('[data-slot=select-content]')");
+  assert.notEqual(await evaluate('document.activeElement.id'), 'customer-source');
+  await ok('select Esc does not restore trigger');
+  await key('Escape', 'Escape', 27);
+  await check("!document.querySelector('#customer-name')");
+  await openPath('/app/chat');
+  await routeCheck('/app/chat');
+  await check("!!document.querySelector('.cx-compose-editor [contenteditable=true]')");
+  await bodyFocus();
+  const notes = '[role=tab][data-value=note]';
+  await check(
+    "Array.from(document.querySelectorAll('[role=tab]')).some(e=>e.textContent.trim()==='私人便签')",
+  );
+  await evaluate(
+    "Array.from(document.querySelectorAll('[role=tab]')).find(e=>e.textContent.trim()==='私人便签').click()",
+  );
+  await check("!!document.querySelector('[aria-label=输入私人便签][contenteditable=true]')");
+  await bodyFocus();
+  await pointer('[aria-label=输入私人便签][contenteditable=true]');
+  await field('[aria-label=输入私人便签][contenteditable=true]');
+  await call('Input.imeSetComposition', { text: '中文测', selectionStart: 3, selectionEnd: 3 });
+  await evaluate(
+    "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,isComposing:true}))",
+  );
+  await field('[aria-label=输入私人便签][contenteditable=true]');
+  await check("document.activeElement.textContent.includes('中文测')");
+  assert.equal(
+    await evaluate("document.querySelectorAll('.cx-thread-panel [contenteditable]').length"),
+    0,
+  );
+  await call('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  await ok('chat note switch and IME Enter does not submit');
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 440,
+    height: 860,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await openPath('/app/settings');
+  await routeCheck('/app/settings');
+  await click('.workspace-nav-row[data-glide-row=account]');
+  await check(
+    "location.pathname==='/app/settings/account' && document.activeElement===document.body",
+  );
+  await click('[data-workspace-back]');
+  await check("location.pathname==='/app/settings' && document.activeElement===document.body");
+  await click('[aria-label=打开导航]');
+  await check(
+    "!!document.querySelector('[data-slot=sheet-content][data-open]') && !document.activeElement.closest('[data-slot=sheet-content]')",
+  );
+  await key('Tab', 'Tab', 9);
+  await check("!!document.activeElement.closest('[data-slot=sheet-content]')");
+  await key('Escape', 'Escape', 27);
+  await check("!document.querySelector('[data-slot=sheet-content][data-open]')");
+  await check("!document.activeElement.closest('[data-slot=sheet-content]')");
+  assert.notEqual(await evaluate("document.activeElement.getAttribute('aria-label')"), '打开导航');
+  await ok('mobile navigation Sheet');
+  console.log(JSON.stringify(record, null, 2));
+} finally {
+  ws?.close();
+  chrome.kill();
+  await wait(250);
+  await rm(folder, { recursive: true, force: true }).catch(() => {});
+}

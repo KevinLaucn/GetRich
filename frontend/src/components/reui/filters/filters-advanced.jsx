@@ -1477,49 +1477,6 @@ export function FiltersAdvancedPanel(
     target?.focus()
   }, [issues])
 
-  /* ---------------------------- focus recovery ---------------------------- */
-
-  /** Whether the panel, or a menu of its own, held focus a moment ago. A
-   * blur WITH a `relatedTarget` is focus arriving somewhere real; a blur
-   * with none, or none at all when the element is simply removed, is what
-   * this exists to repair. */
-  const heldFocus = React.useRef(false)
-  const addRowRef = React.useRef(null)
-
-  /** Puts focus back after a mutation that destroyed the thing holding it:
-   * measured at 50, 200, 600 and 1200ms after Convert to group, Remove,
-   * Ungroup and Move to group, `document.activeElement` was the BODY,
-   * because a menu restores focus to a trigger the action unmounted. */
-  const restoreFocus = React.useCallback(() => {
-    // A handoff is mid-air and owns focus: between one step being answered
-    // and the next opening `document.activeElement` IS the body.
-    if (focusStore.getSnapshot().autoOpen) return
-    if (!heldFocus.current) return
-    const active = document.activeElement
-    if (active && active !== document.body) return
-    const rows = Array.from(
-      bodyRef.current?.querySelectorAll(ROW_SELECTOR) ?? []
-    )
-    const { id, segment } = focusStore.getSnapshot()
-    const row = id
-      ? rows.find((candidate) => candidate.dataset.nodeId === id)
-      : undefined
-    const cells = row ? ownCells(row) : []
-    const target =
-      cells.find((entry) => entry.getAttribute(CELL_ATTRIBUTE) === segment) ??
-      cells[0] ??
-      (rows[0] ? ownCells(rows[0])[0] : undefined) ??
-      addRowRef.current ??
-      undefined
-    target?.focus()
-  }, [focusStore])
-
-  // In the passive effect, not a frame later: React removes the control in
-  // the mutation phase, so a menu's restore then aims at a detached node.
-  React.useEffect(() => {
-    restoreFocus()
-  }, [query, announcementSeq, restoreFocus])
-
   /* -------------------------------- adding -------------------------------- */
 
   const addRow = React.useCallback(() => {
@@ -1685,14 +1642,7 @@ export function FiltersAdvancedPanel(
     "data-slot": "filters-advanced",
     "data-readonly": actions.readOnly || undefined,
 
-    // Capture, and on the PANEL, so portaled menus report too.
-    onFocusCapture: () => {
-      heldFocus.current = true
-    },
 
-    onBlurCapture: (event) => {
-      if (event.relatedTarget) heldFocus.current = false
-    }
   }
 
   /** The empty state, resolved once: the panel's own prop, else the root's.
@@ -1813,9 +1763,6 @@ export function FiltersAdvancedPanel(
         )}
       >
         <Button
-          /* The last resort of `restoreFocus`: the only control that exists
-             at every query. */
-          ref={addRowRef}
           /* OUTLINE, and the only pair in the panel with a box: they are
              what the footer is FOR. */
           variant="outline"

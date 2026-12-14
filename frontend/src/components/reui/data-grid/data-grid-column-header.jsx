@@ -1,7 +1,7 @@
 'use client';
 // Opted out of React Compiler with the rest of the grid (see data-grid.tsx).
 'use no memo';
-import { memo, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useMemo } from 'react';
 import {
   getColumnHeaderLabel,
   getDataGridHeaderSpans,
@@ -37,11 +37,6 @@ import {
   PinOffIcon,
 } from 'lucide-react';
 
-// Unpinning moves a column into another header list (pinned, windowed center),
-// which remounts its header, so the focus request outlives the button: the next
-// header rendered for that column takes it. `column` is a stable reference.
-const pendingUnpinFocus = new WeakSet();
-
 function DataGridColumnHeaderInner({ column, title, icon, className, filter, visibility = false }) {
   const { i18n, isLoading, table, props } = useDataGrid();
   const resolvedTitle = title ?? getColumnHeaderLabel(column);
@@ -65,10 +60,6 @@ function DataGridColumnHeaderInner({ column, title, icon, className, filter, vis
       : '';
   const isSorted = column.getIsSorted();
   const isPinned = column.getIsPinned();
-  const menuTriggerRef = useRef(null);
-  useLayoutEffect(() => {
-    if (pendingUnpinFocus.delete(column)) menuTriggerRef.current?.focus();
-  });
   const canSort = column.getCanSort();
   const canPin = column.getCanPin();
   const canResize = column.getCanResize();
@@ -355,7 +346,6 @@ function DataGridColumnHeaderInner({ column, title, icon, className, filter, vis
       <div className="-ms-2 flex h-full items-center justify-between gap-1.5">
         <DropdownMenu>
           <DropdownMenuTrigger
-            ref={menuTriggerRef}
             render={
               <Button variant="ghost" className={headerButtonClassName} disabled={isLoading}>
                 {icon && icon}
@@ -376,18 +366,7 @@ function DataGridColumnHeaderInner({ column, title, icon, className, filter, vis
               size="icon-sm"
               variant="ghost"
               className="rounded-lg size-7"
-              onClick={(event) => {
-                const scrollArea = event.currentTarget.closest(
-                  '[data-slot="scroll-area-viewport"]',
-                );
-                pendingUnpinFocus.add(column);
-                column.pin(false);
-                // A column the virtual window leaves unmounted claims nothing,
-                // so the grid's scroll area takes focus instead of the page.
-                requestAnimationFrame(() => {
-                  if (pendingUnpinFocus.delete(column)) scrollArea?.focus();
-                });
-              }}
+              onClick={() => column.pin(false)}
               aria-label={i18n.labels.unpinColumn(resolvedTitle)}
               title={i18n.labels.unpinColumn(resolvedTitle)}
             >

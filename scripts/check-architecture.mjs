@@ -74,6 +74,10 @@ for (const file of walk(src).filter((file) => /\.(jsx?|css)$/.test(file))) {
     const target = spec.startsWith('@/') ? join(src, spec.slice(2)) : resolve(dirname(file), spec);
     const found = resolveImport(target);
     assert(found, `${name}: unresolved import ${specifier}`);
+    if (name === 'services/http-client.js' && found === join(root, 'contracts/http/routes.mjs')) {
+      count++;
+      continue;
+    }
     assert(found.startsWith(src + '/'), `${name}: frontend imports outside its source tree`);
     const destination = relative(src, found).replaceAll('\\', '/');
     if (name.startsWith('components/'))

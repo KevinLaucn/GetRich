@@ -7,6 +7,7 @@ import {
   $isRangeSelection,
   $setSelection,
   FORMAT_TEXT_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
 } from 'lexical';
 import { $createCodeNode, $isCodeNode } from '@lexical/code-core';
 import { $isLinkNode, TOGGLE_LINK_COMMAND } from '@lexical/link';
@@ -46,6 +47,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ItemActions } from '@/components/ui/item';
 import {
   DropdownMenu,
   DropdownMenuRadioGroup,
@@ -128,7 +130,7 @@ export function RichTextFormatting({ id, docked }) {
   const [url, setUrl] = useState('');
   const [linkError, setLinkError] = useState(false);
   const hold = useRef(false);
-  const escapeSuppressed = useRef(false);
+  const selectionSuppressed = useRef(false);
 
   function close() {
     hold.current = false;
@@ -159,12 +161,11 @@ export function RichTextFormatting({ id, docked }) {
     const win = editor.getRootElement()?.ownerDocument.defaultView;
     if (!anchor || !win) return;
     function escape(event) {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      escapeSuppressed.current = true;
+      selectionSuppressed.current = true;
       close();
-      editor.focus();
     }
     win.addEventListener('keydown', escape, true);
     return () => win.removeEventListener('keydown', escape, true);
@@ -181,7 +182,8 @@ export function RichTextFormatting({ id, docked }) {
         const isMenu = (target) => target instanceof Element && target.closest(menuScope);
         function refresh() {
           clearTimeout(timer);
-          if (down || hold.current || escapeSuppressed.current || isMenu(doc.activeElement)) return;
+          if (down || hold.current || selectionSuppressed.current || isMenu(doc.activeElement))
+            return;
           const selection = doc.getSelection();
           if (
             !win.matchMedia('(hover: hover) and (pointer: fine)').matches ||
@@ -215,7 +217,7 @@ export function RichTextFormatting({ id, docked }) {
         function pointerDown(event) {
           if (isMenu(event.target)) return;
           if (root.contains(event.target)) {
-            escapeSuppressed.current = false;
+            selectionSuppressed.current = false;
             down = true;
             clearTimeout(timer);
             setAnchor(null);
@@ -230,7 +232,7 @@ export function RichTextFormatting({ id, docked }) {
           if (!root.contains(event.target) && !isMenu(event.target)) close();
         }
         function resumeSelection(event) {
-          if (event.key !== 'Escape') escapeSuppressed.current = false;
+          if (event.key !== 'Escape') selectionSuppressed.current = false;
         }
         doc.addEventListener('selectionchange', refresh);
         doc.addEventListener('pointerdown', pointerDown, true);
@@ -252,15 +254,20 @@ export function RichTextFormatting({ id, docked }) {
   );
 
   function act(fn, floating = false) {
-    editor.update(() => {
-      if (floating && selectedRange.current) $setSelection(selectedRange.current.clone());
-      else if (!$isRangeSelection($getSelection())) {
-        if (lastSelection.current) $setSelection(lastSelection.current.clone());
-        else $getRoot().selectEnd();
-      }
-      const selection = $getSelection();
-      if ($isRangeSelection(selection)) fn(selection);
-    });
+    const root = editor.getRootElement();
+    const keepDOMSelection = root?.contains(root.ownerDocument.activeElement);
+    editor.update(
+      () => {
+        if (floating && selectedRange.current) $setSelection(selectedRange.current.clone());
+        else if (!$isRangeSelection($getSelection())) {
+          if (lastSelection.current) $setSelection(lastSelection.current.clone());
+          else $getRoot().selectEnd();
+        }
+        const selection = $getSelection();
+        if ($isRangeSelection(selection)) fn(selection);
+      },
+      keepDOMSelection ? undefined : { tag: SKIP_DOM_SELECTION_TAG },
+    );
   }
 
   function apply([value, , , command, createNode], inline, floating) {
@@ -307,6 +314,13 @@ export function RichTextFormatting({ id, docked }) {
     setLinkEntry(true);
   }
 
+  function dismissLink() {
+    // Applying or cancelling keeps the editor selection; don't reopen its toolbar
+    // until the user selects again or interacts with the editor.
+    selectionSuppressed.current = true;
+    close();
+  }
+
   function saveLink() {
     const href = wholeMailLink(url);
     if (!href) {
@@ -314,8 +328,7 @@ export function RichTextFormatting({ id, docked }) {
       return;
     }
     act(() => editor.dispatchCommand(TOGGLE_LINK_COMMAND, href), true);
-    close();
-    editor.focus();
+    dismissLink();
   }
 
   const type = blockOptions.find(([value]) => value === block)?.[1] || '正文';
@@ -353,8 +366,11 @@ export function RichTextFormatting({ id, docked }) {
             {linkEntry ? (
               <div className="grid gap-2" aria-label="插入链接">
                 <WorkspaceInput
-                  autoFocus
+                  leadingIcon={Link2}
+                  appearance="surface"
                   value={url}
+                  autoComplete="off"
+                  spellCheck={false}
                   aria-label="链接地址"
                   aria-invalid={linkError || undefined}
                   placeholder="输入网址或邮箱"
@@ -363,7 +379,13 @@ export function RichTextFormatting({ id, docked }) {
                     setLinkError(false);
                   }}
                   onKeyDown={(event) => {
-                    if (event.key !== 'Enter') return;
+                    if (
+                      event.key !== 'Enter' ||
+                      event.isComposing ||
+                      event.nativeEvent.isComposing ||
+                      event.nativeEvent.keyCode === 229
+                    )
+                      return;
                     event.preventDefault();
                     saveLink();
                   }}
@@ -373,22 +395,14 @@ export function RichTextFormatting({ id, docked }) {
                     请输入有效的网址或邮箱。
                   </span>
                 )}
-                <div className="flex justify-end gap-2">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      close();
-                      editor.focus();
-                    }}
-                  >
+                <ItemActions className="justify-end">
+                  <Button type="button" size="xs" variant="outline" onClick={dismissLink}>
                     取消
                   </Button>
                   <Button type="button" size="xs" onClick={saveLink}>
                     应用
                   </Button>
-                </div>
+                </ItemActions>
               </div>
             ) : (
               <div

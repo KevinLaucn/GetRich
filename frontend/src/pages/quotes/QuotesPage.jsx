@@ -12,7 +12,7 @@ import { WorkspaceDirectory } from '@/components/common/WorkspaceDirectory';
 import { RecordList } from '@/features/records/RecordList';
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
 import { Button } from '@/components/ui/button';
-import { quotes as sampleQuotes } from '@/services/commerce';
+import { quotes as sampleQuotes } from '@/services/demo-records';
 import { usesExampleData, usesLiveData } from '@/config/data-source';
 const categories = [
   { id: 'all', name: '全部询价', icon: Files },

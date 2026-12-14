@@ -1,6 +1,6 @@
 # 搞钱办 · PostgreSQL 初始化
 
-本机应用与数据库共用根目录的 `docker-compose.yml`，Compose 项目名为 `getrich`。PostgreSQL 使用原持久卷 `facai-db_pgdata`（外部卷，不随 Compose 删除）和内部 Docker 网络，不发布 5432。不与 Directus 或 Ops 共用库或凭据；4180 的应用也还没有连接数据库。Mac mini 上从项目根目录运行。
+本机应用与数据库共用根目录的 `docker-compose.yml`，Compose 项目名为 `getrich`。PostgreSQL 使用原持久卷 `facai-db_pgdata`（外部卷，不随 Compose 删除）和内部 Docker 网络，不发布 5432。不与 Directus 或 Ops 共用库或凭据；本机 4178 的邮件授权连接到此库。Mac mini 上从项目根目录运行。
 
 ```sh
 scripts/facai-db.sh up         # 首次生成本地私有密码、启动、应用缺少的迁移
@@ -20,6 +20,14 @@ scripts/facai-db.sh psql < backend/tests/schema-smoke.sql
 | `0002_mail_chat.sql` | 邮件账号／线程／正文／文件夹／附件／同步进度；Chat 渠道、会话、消息 |
 | `0003_commerce_jobs.sql` | 店铺、订单、Etsy 商品快照、广告日报、同步任务及运行记录 |
 | `0004_default_workspace_catalog.sql` | 创建默认工作区及 10 个来源、6 个标签；不创建用户或业务记录 |
+| `0005_rename_default_workspace.sql` | 更新默认工作区名称 |
+| `0006_nylas_mailbox_bindings.sql` | Nylas 邮箱授权归属与最小权限角色 |
+| `0011_mail_archive.sql` | 独立正文、参与人索引、附件元数据与同步断点 |
+| `0012_nylas_webhook_queue.sql` | Webhook 队列、重复投递去重和独立服务权限 |
+| `0013_mailbox_signatures.sql` | 按邮箱保存发件签名 |
+| `0014_nylas_mailbox_disconnect.sql` | 断开邮箱连接，停止同步并保留本地归档 |
+| `0015_mail_archive_repair.sql` | 精确识别缺失正文和本地删除的邮件归档 |
+| `0016_mail_resync_request.sql` | 按邮箱防重复调度手动增量补齐 |
 
 迁移按文件名顺序执行；每个文件在独立事务中运行，记录 SHA-256 并用数据库锁串行化。已应用的迁移不可改，变更写新编号。首次预设只填默认工作区一次；后续不覆盖改名或已归档的选项。将来开户页面应在创建工作区的同一事务中复制经确认的预设，不能从别的工作区读数据。
 
@@ -28,9 +36,32 @@ Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证
 
 ## 使用边界
 
-- 当前只启用持久化库和初始化结构；浏览器 CRM 仍用现有存储，Nylas 仍用原连接与授权存储。没有导入真实或模拟客户、订单、邮件。
+- CRM 仍用已有存储。启用本机邮件归档后，可将已授权邮箱的正文和附件描述写入 PostgreSQL；不下载附件本体。详见[邮件归档契约](../contracts/mail-archive.md)。
+
+### 邮箱授权的存储边界
+
+「设置 → 邮件」选择 Google Workspace 或 IMAP。两者都走 Nylas 托管授权，回调校验成功后回到邮件设置。IMAP 要求在 Nylas 授权页配置 SMTP。密码不经搞钱办前端或后端，Nylas 管理邮箱服务商的访问及刷新令牌。Nylas 应用 API Key 独立留在 Docker secret，一次性授权码不持久化。
+
+本机 Docker 将授权绑定写入 `facai.mail_accounts`。数据按本机工作区 `studio`、Nylas 应用与区域隔离；单独的 `getrich_mail_app` 角色只能调用绑定读写函数，不直接访问业务表。只有本机预览端点使用该角色，不能借它开放多人访问。正式上线前必须建立身份、工作区和邮箱授权检查；私有邮箱不通过这组函数开放。
+
+已有部署的导入操作：
+
+```sh
+# .env 先配置独立的 FACAI_MAIL_DB_PASSWORD_SOURCE，放在仓库之外。
+scripts/facai-db.sh migrate
+scripts/facai-db.sh mail-role
+# 已将 GETRICH_IMAGE 固定到发布版本。若用 getrich:local，按本机 Docker 文档先构建。
+docker compose pull --policy always app
+# 仅当旧私有 grants.json 含已有绑定时运行。没有则直接重新授权。
+scripts/facai-db.sh import-mail-bindings
+docker compose up -d --no-build --no-deps --wait app
+scripts/facai-db.sh psql < backend/tests/nylas-bindings-smoke.sql
+```
+
+导入只在命令显式执行时发生，按 grant ID 更新或插入，不改旧文件。导入后应用运行时只读写数据库；旧文件留作私有备份即可。
+
 - 给 API 接库前先建立服务器端身份及工作区授权，建立最小权限应用角色，不复用迁移所有者。已加同工作区外键；**这不是 API 鉴权或行级安全策略**，不能单凭这些表对外开放。访问邮箱还要独立验证可见权限，网站访客不能读取 Chat 内部便签。
-- 首先用测试邮箱验收同步：重复拉取去重；旧邮件变化对账；单文件夹历史扫描不能覆盖其他文件夹成员关系；邮箱重新授权外部 ID 改变不能盲目合并。原始 HTML 不直接渲染。当前没有启动后台同步、发信或任务消费。
+- 首先用测试邮箱验收同步：重复拉取去重；旧邮件变化对账；单文件夹历史扫描不能覆盖其他文件夹成员关系；邮箱重新授权外部 ID 改变不能盲目合并。原始 HTML 由隔离的阅读器安全展示。归档开关不启用发信或其他业务任务。
 
 ## 备份
 

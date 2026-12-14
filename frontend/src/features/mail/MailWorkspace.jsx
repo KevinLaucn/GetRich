@@ -1,5 +1,8 @@
+import { useMailNavigationKeys } from './useMailNavigationKeys';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { MailSidebar } from './MailSidebar';
+import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
+import { enterMailThread, mailLocation, openMailWindow, readMailFolderFromUrl, readMailThreadRoute, writeMailFolderToUrl } from './mail-location';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { WorkspaceSplit, WorkspaceSplitMain } from '@/components/common/WorkspaceSplit';
 import { Button } from '@/components/ui/button';
@@ -23,7 +26,7 @@ import {
 } from './mail-recipients';
 import { removeLocalAttachments, storeLocalAttachments } from './mail-local-attachments';
 import { dueLocalMail, scheduledFolder } from './mail-schedule';
-import { groupMailRows, indexMailThreads, readMailThread } from './mail-threads';
+import { demoThreadRouteId, groupMailRows, indexMailThreads, readMailThread } from './mail-threads';
 import { defaultMailView } from '@/config/mail-views';
 import {
   isMailWorkflowView,
@@ -31,28 +34,40 @@ import {
   toggleMailWorkflowLabel,
   withMailWorkflowLabels,
 } from './mail-workflow';
-import { dateBuckets, dateGroup, dateOf, dayKey, mailClock, mailTimestamp } from './mail-time';
-import { MailDetailActions } from './MailDetailActions';
+import { dateGroup, dateOf, dayKey, mailClock, mailTimestamp } from './mail-time';
+import { MailDetailActions, MailThreadHeader } from './MailDetailActions';
+import { resolveMailBlockSender } from './mail-block-sender';
 import { MailListRow } from './MailListRow';
 import { MailBulkToolbar } from './MailBulkToolbar';
-import { MAIL_DETAIL_SHORTCUTS } from '@/config/shortcuts';
+import {
+  ariaShortcut,
+  mailListBindings,
+  mailNavigationBindings,
+} from '@/lib/shortcuts/bindings';
+import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
+import { hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
 import { applyMailBatch, mailActionFields } from './mail-action-state';
 import './mail-workspace.css';
 
 const address = defaultMailAccount.email;
 const mailAccount = (id) => demoMailAccounts.find((account) => account.id === id);
+const demoBlockSender = (messages, ownAddress) =>
+  resolveMailBlockSender(
+    messages.map((message) => ({
+      from: [{ email: message.fromEmail, name: message.from }],
+      timestamp: Date.parse(mailTimestamp(message).dateTime ?? ''),
+      draft: message.direction === 'outgoing' || ['草稿', scheduledFolder].includes(message.folder),
+    })),
+    ownAddress,
+  );
 const draftSender = (draft) =>
   mailAccount(draft?.senderAccountId) ?? mailAccount(draft?.accountId) ?? defaultMailAccount;
 const key = 'fcj-mail';
 const deepLink = 'mail';
+const inAllMail = (mail) => !['草稿', '垃圾邮件', '废纸篓', scheduledFolder].includes(mail.folder);
 const scheduleDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 function localMailTime(date) {
   return { date: dayKey(date), clock: mailClock(date) };
-}
-function messageUrl(id) {
-  const url = new URL(location.pathname, location.origin);
-  url.searchParams.set(deepLink, id);
-  return url;
 }
 async function copyText(text) {
   if (navigator.clipboard?.writeText) {
@@ -149,17 +164,27 @@ export function MailWorkspace({
 }) {
   const load = example ? loadExample : loadEmpty;
   const [items, setItems] = useState(load),
-    [folder, setFolder] = useState('收件箱'),
+    [folder, setFolder] = useState(() => readMailFolderFromUrl()),
     [q, setQ] = useState('');
-  const [active, setActive] = useState(() => new URLSearchParams(location.search).get(deepLink)),
+  const [active, setActive] = useState(null),
     [draft, setDraft] = useState(null),
     [status, setStatus] = useState('');
+  const [threadRouteId, setThreadRouteId] = useState(readMailThreadRoute);
+  const [blockedSenders, setBlockedSenders] = useState([]);
+  useEffect(() => {
+    const sync = () => {
+      setFolder(readMailFolderFromUrl());
+      setThreadRouteId(readMailThreadRoute());
+      setActive(new URLSearchParams(location.search).get(deepLink));
+    };
+    sync();
+    return subscribeToPath(sync);
+  }, []);
   const [now, setNow] = useState(Date.now);
   const [picked, setPicked] = useState(() => new Set());
   const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
   const workspace = useRef(null);
   const deliveryLock = useRef(false);
-  const detail = useRef(null);
   const previousView = useRef(view);
   const attachments = view === '附件';
   const workflowView = isMailWorkflowView(view);
@@ -217,11 +242,15 @@ export function MailWorkspace({
     const timer = setTimeout(() => setNow(Date.now()), Math.min(2147483647, next - current));
     return () => clearTimeout(timer);
   }, [items, now]);
-  useEffect(() => {
-    if (active) detail.current?.focus({ preventScroll: true });
-  }, [active]);
   const recipientDirectory = useMemo(() => mailRecipientDirectory(items, address), [items]);
-  const read = items.find((x) => x.id === active);
+  const activeMessage = items.find((x) => x.id === active);
+  const read = useMemo(() => {
+    if (!threadRouteId) return activeMessage;
+    if (activeMessage && demoThreadRouteId(activeMessage) === threadRouteId) return activeMessage;
+    return items.filter((item) => demoThreadRouteId(item) === threadRouteId)
+      .sort((a, b) => Number(b.folder === folder) - Number(a.folder === folder) || (mailTimestamp(b) ?? 0) - (mailTimestamp(a) ?? 0))[0];
+  }, [threadRouteId, activeMessage, items, folder]);
+  const navigation = useMailNavigationKeys(threadRouteId ?? active, closeDetail);
   const threads = indexMailThreads(items);
   const thread = read ? readMailThread(threads, read) : [];
   useEffect(() => {
@@ -252,16 +281,13 @@ export function MailWorkspace({
     commit(load().map((x) => (x.id === id ? { ...x, ...fields } : x)));
   }
   function closeDetail() {
-    const url = new URL(location.href);
-    if (url.searchParams.has(deepLink)) {
-      url.searchParams.delete(deepLink);
-      history.replaceState(history.state, '', url);
-    }
+    navigateTo(mailLocation(null), { replace: true });
     setActive(null);
   }
   function changeFolder(name) {
     setFolder(name);
     closeDetail();
+    writeMailFolderToUrl(name);
     setQ('');
     setStatus('');
     clearSelection();
@@ -269,6 +295,7 @@ export function MailWorkspace({
   }
   function open(x) {
     clearSelection();
+    enterMailThread(demoThreadRouteId(x));
     setActive(x.id);
     setStatus('');
     if (x.unread) patch(x.id, { unread: false });
@@ -335,15 +362,9 @@ export function MailWorkspace({
         );
         break;
       case 'popout': {
-        const url = messageUrl(id);
-        const popup = window.open('about:blank', '_blank', 'popup,width=1120,height=780');
-        if (!popup) {
+        if (!openMailWindow(demoThreadRouteId(x))) {
           setStatus('浏览器拦截了新窗口，请允许此站点弹出窗口。');
-          break;
         }
-        // Same-origin demo session is copied on opening; sever the opener before navigating.
-        popup.opener = null;
-        popup.location.replace(url);
         break;
       }
       case 'star':
@@ -362,9 +383,10 @@ export function MailWorkspace({
       case 'copyId':
       case 'copyLink': {
         const link = action === 'copyLink';
-        void copyText(link ? messageUrl(id).href : id).then((ok) =>
+        const threadId = demoThreadRouteId(x);
+        void copyText(link ? new URL(mailLocation(threadId), location.origin).href : threadId).then((ok) =>
           setStatus(
-            ok ? (link ? '已复制本地预览链接。' : '已复制邮件 ID。') : '浏览器未允许复制。',
+            ok ? (link ? '已复制线程链接。' : '已复制线程 ID。') : '浏览器未允许复制。',
           ),
         );
         break;
@@ -379,23 +401,6 @@ export function MailWorkspace({
         if (value) setDraft({ to: value, name: '', body: '' });
         break;
     }
-  }
-  function onDetailKey(event) {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.repeat ||
-      event.altKey ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.target.closest('input,textarea,select,[contenteditable],[role="menu"]')
-    )
-      return;
-    const action = MAIL_DETAIL_SHORTCUTS[event.key];
-    const button = action && event.currentTarget.querySelector(`[data-mail-action="${action}"]`);
-    if (!button || button.disabled) return;
-    event.preventDefault();
-    button.click();
   }
   function toggleLabel(tag, x = read) {
     if (isMailWorkflowView(tag)) {
@@ -552,7 +557,7 @@ export function MailWorkspace({
           : folder === '未读'
             ? inInbox(x) && x.unread
             : folder === '所有邮件'
-              ? !['草稿', '垃圾邮件', '废纸篓', scheduledFolder].includes(x.folder)
+              ? inAllMail(x)
               : folder === '收藏'
                 ? x.star && x.folder !== '废纸篓'
                 : folder === '收件箱'
@@ -591,45 +596,33 @@ export function MailWorkspace({
     setStatus(count ? `已对 ${count} 封邮件执行「${label}」。` : '所选邮件没有需要变更的项目。');
   }
   useEffect(() => {
-    if (read || attachments || connect || draft) return;
+    if (attachments || connect || draft || read) return;
     function onListKey(event) {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        event.altKey ||
-        event.shiftKey
-      )
-        return;
       const target = event.target;
       if (
         !(target instanceof Element) ||
         (target !== document.body && !workspace.current?.contains(target)) ||
-        target.closest(
-          'input:not([type=checkbox]),textarea,select,[contenteditable],[role=dialog],[role=menu]',
-        ) ||
-        document.querySelector('[role=dialog],[role=menu]')
+        hasOpenKeyboardLayer()
       )
         return;
-      const key = event.key.toLowerCase();
-      if ((event.ctrlKey || event.metaKey) && key === 'a' && rows.length) {
+      const action = matchShortcut(event, mailListBindings, { allowCheckbox: true });
+      if (action === 'selectAll' && rows.length) {
         event.preventDefault();
         setPicked(new Set(visibleThreads.map(({ mail }) => mail.id)));
         setBulkMenuOpen(false);
-      } else if ((event.ctrlKey || event.metaKey) && key === 'k' && selecting) {
+      } else if (action === 'bulkMenu' && selecting) {
         event.preventDefault();
         setBulkMenuOpen(true);
-      } else if (key === 'escape' && selecting) {
+      } else if (action === 'clear' && selecting) {
         event.preventDefault();
         clearSelection();
       }
     }
-    document.addEventListener('keydown', onListKey, true);
-    return () => document.removeEventListener('keydown', onListKey, true);
+    // Selected-mail actions claim Ctrl+K before the window-level global search.
+    return listenForShortcuts(document, onListKey, { capture: true });
   });
   const dateViewTime = new Date();
   const group = dateGroup(dateViewTime);
-  const bucket = dateBuckets(dateViewTime);
   const groups = visibleThreads.reduce((m, entry) => {
     const x = entry.mail;
     const key = group(
@@ -677,12 +670,18 @@ export function MailWorkspace({
         note={example ? '当前演示账号 · 未连接邮箱服务' : undefined}
         status={example ? '演示邮箱 · 未连接 Nylas' : undefined}
         unreadCount={count}
+        totalCount={items.filter(inAllMail).length}
       />
-      <WorkspaceSplitMain className="mx-main" aria-label={listTitle}>
+      <WorkspaceSplitMain className="mx-main" ref={navigation.detail} aria-label={listTitle}>
         {read ? (
           <header className="mx-toolbar workspace-split-toolbar">
             <div className="mx-heading">
-              <WorkspaceAction className="mx-back" onClick={closeDetail} aria-label="返回列表">
+              <WorkspaceAction
+                className="mx-back"
+                onClick={closeDetail}
+                aria-label="返回列表"
+                aria-keyshortcuts={ariaShortcut(mailNavigationBindings.back)}
+              >
                 <ArrowLeft className="size-4.25" />
               </WorkspaceAction>
               <h1>邮件详情</h1>
@@ -701,15 +700,11 @@ export function MailWorkspace({
           className={`mx-scroll workspace-split-scroll glide-list${!read && !attachments ? ' mx-message-list workspace-pane-inset workspace-scroll-no-gutter' : ''}${selecting ? ' mx-selecting' : ''}`}
           {...bindings}
           key={read?.id ?? listTitle}
+          ref={!read && !attachments ? navigation.list : undefined}
         >
           <ListGlide hover={hover} />
           {read ? (
-            <article
-              className="mx-letter mx-thread-letter workspace-reading-width"
-              tabIndex={-1}
-              ref={detail}
-              onKeyDown={onDetailKey}
-            >
+            <article className="mx-letter mx-thread-letter workspace-content-width" data-content-width="reading">
               <MailDetailActions
                 message={withMailWorkflowLabels(threads, read)}
                 onAction={runAction}
@@ -717,7 +712,33 @@ export function MailWorkspace({
                 onLabel={toggleLabel}
                 onSnooze={snooze}
               />
-              <h2>{read.name}</h2>
+              <MailThreadHeader
+                title={read.name}
+                message={withMailWorkflowLabels(threads, read)}
+                messages={thread}
+                ownAddress={mailAccount(read.accountId)?.email ?? address}
+                labels={labels}
+                onLabel={toggleLabel}
+                onAction={runAction}
+                onContactCopy={(value) => runAction('contactCopy', read, value)}
+                onContactDraft={(value) => runAction('contactDraft', read, value)}
+                blockedSenders={blockedSenders}
+                blockSender={demoBlockSender(thread, mailAccount(read.accountId)?.email ?? address)}
+                onBlockSender={({ sender, moveToSpam }) => {
+                  const normalizedEmail = sender.email.trim().toLowerCase();
+                  setBlockedSenders((prev) => [
+                    { email: normalizedEmail, name: sender.name || normalizedEmail, blockedAt: new Date().toISOString() },
+                    ...prev.filter((item) => item.email !== normalizedEmail),
+                  ]);
+                  if (moveToSpam) patch(read.id, { folder: '垃圾邮件' });
+                  setStatus(moveToSpam ? '已屏蔽该发件人并将当前邮件移入垃圾邮件。' : '已屏蔽该发件人。');
+                }}
+                onUnblockSender={(email) => {
+                  const normalizedEmail = email.trim().toLowerCase();
+                  setBlockedSenders((prev) => prev.filter((item) => item.email !== normalizedEmail));
+                  setStatus('已取消屏蔽。');
+                }}
+              />
               <MailThreadReader
                 messages={thread}
                 focusId={read.id}
@@ -743,6 +764,11 @@ export function MailWorkspace({
                 </div>
               )}
             </article>
+          ) : threadRouteId ? (
+            <div className="mx-attach-note">
+              <p>当前数据来源中找不到这封邮件。</p>
+              <Button type="button" variant="outline" onClick={closeDetail}>返回邮件列表</Button>
+            </div>
           ) : attachments ? (
             <>
               <div className="mx-attach-note">
@@ -780,17 +806,39 @@ export function MailWorkspace({
                     <MailListRow
                       key={x.id}
                       message={withMailWorkflowLabels(threads, x)}
-                      labels={labels}
                       unread={unread}
+                      showUnreadDot={showUnreadCount}
                       count={threadCount}
                       hasAttachments={x.files?.length > 0}
-                      bucket={bucket(dateOf(x))}
                       hovered={isHovered(x.id)}
                       picked={picked.has(x.id)}
                       selecting={selecting}
+                      blockedSenders={blockedSenders}
+                      blockSender={demoBlockSender(readMailThread(threads, x), mailAccount(x.accountId)?.email ?? address)}
+                      onBlockSender={({ sender, moveToSpam }) => {
+                        const normalizedEmail = sender.email.trim().toLowerCase();
+                        setBlockedSenders((prev) => [
+                          { email: normalizedEmail, name: sender.name || normalizedEmail, blockedAt: new Date().toISOString() },
+                          ...prev.filter((item) => item.email !== normalizedEmail),
+                        ]);
+                        if (moveToSpam) patch(x.id, { folder: '垃圾邮件' });
+                        setStatus(moveToSpam ? '已屏蔽该发件人并将当前邮件移入垃圾邮件。' : '已屏蔽该发件人。');
+                      }}
+                      onUnblockSender={(email) => {
+                        const normalizedEmail = email.trim().toLowerCase();
+                        setBlockedSenders((prev) => prev.filter((item) => item.email !== normalizedEmail));
+                        setStatus('已取消屏蔽。');
+                      }}
                       onToggle={() => toggleSelection(x.id)}
                       onOpen={() => open(x)}
-                      onAction={runAction}
+                      onAction={(action, target, value) => {
+                        if (action === 'copySubject') {
+                          void copyText(target?.name ?? '');
+                          setStatus('已复制邮件标题。');
+                          return;
+                        }
+                        runAction(action, target, value);
+                      }}
                     />
                   ))}
                 </section>
@@ -856,8 +904,9 @@ export function MailWorkspace({
             if (!draft.saving) setDraft(null);
           }}
           width="wide"
+          dismissDisabled={draft.saving}
           contentClassName="mx-mail-compose-dialog"
-          compactHeader
+          headerVariant="gradient"
         >
           <MailComposeForm
             draft={draft}

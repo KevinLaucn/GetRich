@@ -1,0 +1,441 @@
+import { z } from 'zod';
+
+const s = z.string();
+const b = z.boolean();
+const positive = z.number().int().nonnegative();
+const count = positive.nullable();
+const empty = z.strictObject({});
+const ok = (key) => z.strictObject({ [key]: z.literal(true) });
+const nullableText = s.nullable();
+const optBool = b.optional();
+const opaqueId = s.regex(/^[a-f0-9]{64}$/);
+const uuid = s.regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
+const threadId = z.union([opaqueId, uuid]);
+const time = s.regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
+const preferenceText = s.max(128).refine((v) => v.trim().length > 0);
+const sender = z.strictObject({
+  email: s.max(254).refine((v) => v.trim().includes('@')),
+  name: s.max(128).optional(),
+  blockedAt: s.max(64).optional(),
+});
+const maxBlockedSenders = 500;
+// Allow the maximum list even when every UTF-16 unit is JSON-escaped (six bytes per unit).
+export const preferencesPatchBodyLimit = maxBlockedSenders * (6 * (254 + 128 + 64) + 64) + 8192;
+const preferences = z.strictObject({
+  mailRemoteImagesEnabled: b,
+  mailRemoteImagesMode: z.enum(['manual', 'always', 'never']),
+  mailOpenTrackingEnabled: b,
+  mailBlockTrackersEnabled: b,
+  mailNotificationsEnabled: b,
+  mailNotificationScope: preferenceText,
+  mailNotificationPreview: b,
+  mailNotificationSound: b,
+  quietHoursEnabled: b,
+  quietHoursStart: time,
+  quietHoursEnd: time,
+  browserNotificationsEnabled: b,
+  mailDefaultSendAccount: preferenceText,
+  mailDefaultReplyMode: z.enum(['reply', 'replyAll']),
+  mailUndoSendSeconds: z.literal([0, 3, 5, 10]),
+  mailAutoArchiveOnSend: b,
+  mailBlockedSenders: z.array(sender).max(maxBlockedSenders),
+});
+const preferencesPatch = preferences.partial().refine((v) => Object.keys(v).length > 0);
+const session = z.strictObject({ email: s, isSuperAdmin: b });
+const subscription = z.strictObject({
+  endpoint: s.max(2048),
+  expirationTime: z.number().nullable().optional(),
+  keys: z.strictObject({ p256dh: s, auth: s }),
+});
+export const foregroundMail = z.strictObject({
+  receipt: uuid,
+  id: s,
+  title: s,
+  subtitle: s,
+  description: s,
+  account: s,
+  path: s.regex(/^\/app\/mail(?:[?/#]|$)/),
+});
+export const apiError = z.strictObject({ error: s.min(1), retryAfter: positive.optional() });
+export const apiFailureMatches = (route, data) =>
+  apiError.safeParse(data).success || Boolean(route?.failure?.safeParse(data).success);
+
+const make = (
+  method,
+  path,
+  { query = empty, body, response, transport = 'json', bodyError, failure } = {},
+) => Object.freeze({ method, path, query, body, response, transport, bodyError, failure });
+const accountRoot = '/api/account';
+const nylasRoot = '/api/integrations/nylas';
+const a = (method, path, opts) => make(method, accountRoot + path, opts);
+const n = (method, path, opts) => make(method, nylasRoot + path, opts);
+const response = (schema) => ({ response: schema });
+const account = z.strictObject({ account: opaqueId });
+const mailbox = z.strictObject({
+  id: opaqueId,
+  email: s,
+  provider: s,
+  canWrite: optBool,
+  canDisconnect: optBool,
+  canSetSenderName: optBool,
+  senderName: s.optional(),
+  signatureHtml: s.optional(),
+  canSetSignature: optBool,
+  replyTo: s.optional(),
+  aliases: z.array(s).optional(),
+  defaultNewSignature: optBool,
+  defaultReplySignature: optBool,
+  canSetSenderDefaults: optBool,
+  canTrack: optBool,
+});
+const contact = z.strictObject({ name: s, email: s });
+const baseThread = z.strictObject({ id: threadId, subject: s, unread: b, starred: b });
+const tracking = z.enum(['opened', 'pending']);
+const thread = baseThread.extend({
+  snippet: s,
+  participants: z.array(contact).max(8),
+  hasAttachments: b,
+  timestamp: count,
+  count,
+  tracking: tracking.optional(),
+});
+const message = z.strictObject({
+  id: opaqueId,
+  from: z.array(contact),
+  to: z.array(contact),
+  cc: z.array(contact),
+  replyTo: z.array(contact),
+  subject: s,
+  timestamp: count,
+  snippet: s,
+  body: s,
+  bodyMissing: b,
+  truncated: b,
+  tracking: tracking.optional(),
+  inlineIds: z.array(s),
+  attachments: z.array(
+    z.strictObject({ id: opaqueId, filename: s, contentType: s, byteSize: count }),
+  ),
+  files: z.array(s),
+});
+const preview = z.strictObject({
+  id: s,
+  timestamp: positive,
+  sender: s,
+  senderEmail: s,
+  subject: s,
+  snippet: s,
+  threadId: threadId.optional(),
+});
+const source = z.literal('archive').optional();
+const page = { nextCursor: s.nullable(), source };
+const messageQuery = account.extend({ thread: threadId, message: opaqueId });
+const sync = z.strictObject({
+  enabled: b,
+  state: s,
+  syncedCount: positive,
+  totalCount: count,
+  lastCompletedAt: nullableText,
+  lastManualCompletedAt: nullableText.optional(),
+  lastSyncedAt: nullableText.optional(),
+  error: nullableText.optional(),
+  finishedAt: nullableText.optional(),
+  requested: optBool,
+});
+const health = { state: z.enum(['connected', 'reauthorize', 'unknown']), checkedAt: s };
+const publicConfig = z.strictObject({
+  name: s,
+  applicationId: s,
+  region: z.enum(['us', 'eu']),
+  environment: nullableText.optional(),
+  callback: nullableText.optional(),
+  accounts: z.array(z.strictObject({ email: nullableText, provider: nullableText })),
+});
+const senderDefaults = z.strictObject({
+  replyTo: s,
+  aliases: z.array(s).max(10),
+  defaultNewSignature: b,
+  defaultReplySignature: b,
+});
+const mailRecipient = z.strictObject({ email: s.max(320), name: s.max(400).nullish() });
+const send = z.strictObject({
+  kind: z.enum(['new', 'reply', 'forward']),
+  subject: s.max(998),
+  body: s.min(1),
+  requestKey: s,
+  to: z.array(mailRecipient).min(1).max(50),
+  cc: z.array(mailRecipient).max(50).nullish(),
+  bcc: z.array(mailRecipient).max(50).nullish(),
+  fromEmail: s.max(320).optional(),
+  thread: threadId.optional(),
+  message: opaqueId.optional(),
+  tracking: optBool,
+  files: z
+    .array(
+      z.strictObject({
+        filename: s.max(255),
+        content: s,
+        content_type: s.optional(),
+        content_id: s.nullish(),
+      }),
+    )
+    .max(40)
+    .optional(),
+});
+const view = z.enum(['inbox', 'unread', 'starred', 'sent', 'all', 'archive', 'junk', 'trash']);
+const mailRead = (path, result, query = account) =>
+  n('GET', '/mail/' + path, { query, response: result });
+const mailWrite = (path, body, result, bodyError = 'invalid_mail_input') =>
+  n('POST', '/mail/' + path, { query: account, body, response: result, bodyError });
+
+const frankfurterSettings = z.strictObject({
+  enabled: z.boolean(),
+  baseCurrency: z.string().regex(/^[A-Z0-9]{2,10}$/),
+  enabledAssets: z.array(z.string().regex(/^[A-Z0-9]{2,10}$/)).max(32),
+  // Stored for compatibility; currently not a background schedule.
+  syncFrequency: z.enum(['15m', 'hourly', '6h', 'daily']),
+  lastStatus: z.enum(['healthy', 'error', 'unverified']),
+  lastCheckedAt: nullableText,
+});
+
+export const routes = Object.freeze({
+  accountSession: a('GET', '/session', response(session)),
+  accountLogin: a('POST', '/login', {
+    body: z.strictObject({
+      email: s
+        .trim()
+        .toLowerCase()
+        .max(254)
+        .regex(/^[^@\s]+@[^@\s]+$/),
+      password: s.min(1).max(128),
+    }),
+    response: session,
+  }),
+  accountLogout: a('POST', '/logout', response(empty)),
+  preferencesRead: a('GET', '/mail-preferences', response(preferences)),
+  preferencesUpdate: a('PATCH', '/mail-preferences', {
+    body: preferencesPatch,
+    response: preferences,
+  }),
+  zernioStatus: a(
+    'GET',
+    '/integrations/zernio/status',
+    response(
+      z.discriminatedUnion('state', [
+        z.strictObject({
+          state: z.literal('verified'),
+          accountCount: positive,
+          connectedCount: positive,
+          reconnectCount: positive,
+          parkedCount: positive,
+        }),
+        z.strictObject({
+          state: z.enum([
+            'not_configured',
+            'unavailable',
+            'invalid_key',
+            'insufficient_access',
+            'billing_required',
+            'rate_limited',
+          ]),
+        }),
+      ]),
+    ),
+  ),
+  frankfurterRead: a('GET', '/integrations/frankfurter', response(frankfurterSettings)),
+  frankfurterUpdate: a('PATCH', '/integrations/frankfurter', {
+    body: frankfurterSettings.pick({
+      enabled: true, baseCurrency: true, enabledAssets: true, syncFrequency: true,
+    }).partial(),
+    response: frankfurterSettings,
+  }),
+  frankfurterTest: a('POST', '/integrations/frankfurter/test', {
+    body: z.strictObject({
+      baseCurrency: z.string().regex(/^[A-Z0-9]{2,10}$/).optional(),
+      enabledAssets: z.array(z.string().regex(/^[A-Z0-9]{2,10}$/)).max(32).optional(),
+    }),
+    response: z.strictObject({
+      state: z.enum(['healthy', 'error']),
+      checkedAt: s,
+      sampleDate: s,
+      sampleRates: z
+        .array(
+          z.strictObject({
+            quote: z.string().regex(/^[A-Z0-9]{2,10}$/),
+            rate: z.number().finite(),
+          }),
+        )
+        .max(10),
+      message: s,
+    }),
+  }),
+  pushStatus: a(
+    'GET',
+    '/mail-push',
+    response(z.strictObject({ publicKey: s, endpointHash: nullableText })),
+  ),
+  pushSubscribe: a('POST', '/mail-push', {
+    body: z.strictObject({ subscription, timeZone: s.max(128).optional() }),
+    response: empty,
+  }),
+  pushDelete: a('DELETE', '/mail-push', response(empty)),
+  pushTest: a('POST', '/mail-push/test', {
+    body: z.strictObject({ testId: uuid }),
+    response: z.strictObject({ result: z.enum(['sent', 'quiet', 'empty']) }),
+    failure: z.strictObject({ result: z.enum(['gone', 'retry', 'failed', 'disabled']) }),
+  }),
+  pushAck: a('POST', '/mail-push/foreground/ack', {
+    body: z.strictObject({ receipt: uuid }),
+    response: z.strictObject({ accepted: z.literal(true) }),
+    failure: z.strictObject({ accepted: z.literal(false) }),
+  }),
+  pushForeground: a('GET', '/mail-push/foreground', { transport: 'sse' }),
+  nylasStatus: n(
+    'GET',
+    '/status',
+    response(
+      z.strictObject({
+        managed: optBool,
+        trackingAvailable: b,
+        configured: publicConfig.nullable(),
+        callbackUrl: s,
+      }),
+    ),
+  ),
+  nylasTest: n('POST', '/test', {
+    body: z.strictObject({
+      name: s.max(120).refine((v) => v.trim().length > 0),
+      region: z.enum(['us', 'eu']),
+      apiKey: s.trim().regex(/^[\x21-\x7e]{1,4096}$/),
+    }),
+    response: z.strictObject({ testId: s, result: publicConfig }),
+  }),
+  nylasSave: n('POST', '/save', {
+    body: z.strictObject({ testId: s }),
+    response: z.strictObject({ configured: publicConfig, callbackUrl: s }),
+    bodyError: 'stale_test',
+  }),
+  nylasAuthorize: n('POST', '/authorize', {
+    body: z.strictObject({
+      returnTo: z.literal('mail').optional(),
+      provider: z.enum(['google', 'microsoft', 'imap', 'yahoo', 'icloud']).optional(),
+      reauthorizeEmail: s.max(320).optional(),
+    }),
+    response: z.strictObject({ url: s }),
+  }),
+  nylasCallback: n('GET', '/callback', { transport: 'redirect' }),
+  mailAccounts: mailRead('accounts', z.strictObject({ accounts: z.array(mailbox) }), empty),
+  mailContactPicture: mailRead(
+    'contact-picture',
+    z.strictObject({ url: nullableText, source: s.optional() }),
+    account.extend({ email: s.max(320).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/) }),
+  ),
+  mailInbox: mailRead(
+    'inbox',
+    z.strictObject({ threads: z.array(thread), ...page }),
+    account.extend({ cursor: opaqueId.optional(), view: view.optional() }),
+  ),
+  mailThread: mailRead(
+    'thread',
+    z.strictObject({ messages: z.array(message), ...page, refreshing: optBool }),
+    account.extend({ thread: threadId, cursor: opaqueId.optional() }),
+  ),
+  mailThreadRoute: mailRead(
+    'thread-route',
+    z.strictObject({ account: opaqueId, thread: baseThread }),
+    z.strictObject({ thread: uuid }),
+  ),
+  mailMessage: mailRead('message', z.strictObject({ message }), messageQuery),
+  mailInlineImage: mailRead(
+    'inline-image',
+    z.strictObject({ url: s }),
+    messageQuery.extend({ cid: s.regex(/^[\w.@+-]{1,256}$/) }),
+  ),
+  mailRawMessage: n('GET', '/mail/raw-message', { query: messageQuery, transport: 'binary' }),
+  mailAttachment: n('GET', '/mail/attachment', {
+    query: messageQuery.extend({ attachment: opaqueId }),
+    transport: 'binary',
+  }),
+  mailUnreadCount: mailRead('unread-count', z.strictObject({ unreadCount: count })),
+  mailTotalCount: mailRead('total-count', z.strictObject({ totalCount: count })),
+  mailNotificationPreview: mailRead(
+    'notification-preview',
+    z.strictObject({ messages: z.array(preview) }),
+  ),
+  mailSync: mailRead('sync-status', sync),
+  mailSyncRetry: n('POST', '/mail/sync-retry', {
+    query: account,
+    body: empty.optional(),
+    response: sync,
+  }),
+  mailResync: n('POST', '/mail/resync', { query: account, body: empty.optional(), response: sync }),
+  mailConnectionCheck: mailRead('connection-check', z.strictObject(health)),
+  mailConnectionDetails: mailRead(
+    'connection-details',
+    z.strictObject({
+      ...health,
+      scopes: z.array(s).nullable(),
+      createdAt: nullableText,
+      updatedAt: nullableText,
+    }),
+  ),
+  mailConnectionTest: mailRead('connection-test', z.strictObject({ ...health, readable: b })),
+  mailWebhookStatus: mailRead(
+    'webhook-status',
+    z.strictObject({ state: s, messageEvents: z.array(s) }),
+  ),
+  mailAliases: mailRead(
+    'aliases',
+    z.strictObject({ aliases: z.array(s), providerSenderName: nullableText }),
+  ),
+  mailUnread: mailWrite(
+    'unread',
+    z.strictObject({ thread: threadId, unread: b }),
+    z.strictObject({ unread: b }),
+  ),
+  mailArchive: mailWrite('archive', z.strictObject({ thread: threadId }), ok('archived')),
+  mailSpam: mailWrite('spam', z.strictObject({ thread: threadId }), ok('spammed')),
+  mailTrash: mailWrite(
+    'trash',
+    z.strictObject({ thread: threadId, restore: optBool }),
+    z.union([ok('restored'), ok('trashed')]),
+  ),
+  mailSend: mailWrite('send', send, ok('sent')),
+  mailSenderName: mailWrite(
+    'sender-name',
+    z.strictObject({ name: s }),
+    z.strictObject({ senderName: s }),
+    'invalid_sender_name',
+  ),
+  mailSignature: mailWrite(
+    'signature',
+    z.strictObject({ signatureHtml: s }),
+    z.strictObject({ signatureHtml: s }),
+    'invalid_mail_signature',
+  ),
+  mailSenderDefaults: mailWrite(
+    'sender-defaults',
+    senderDefaults.partial(),
+    senderDefaults,
+    'invalid_input',
+  ),
+  mailDisconnect: mailWrite(
+    'disconnect',
+    z.strictObject({ confirmEmail: s }),
+    ok('disconnected'),
+    'mail_confirmation_mismatch',
+  ),
+});
+
+const byTransport = new Map(
+  Object.values(routes).map((route) => [route.method + ' ' + route.path, route]),
+);
+export const findRoute = (method, path) => byTransport.get(method + ' ' + path);
+
+export function parseQuery(route, entries) {
+  const pairs = [...entries];
+  if (new Set(pairs.map(([key]) => key)).size !== pairs.length) return { success: false };
+  return route.query.safeParse(Object.fromEntries(pairs));
+}
+
+export const knownPath = (path) => Object.values(routes).some((route) => route.path === path);

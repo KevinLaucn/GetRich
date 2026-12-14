@@ -18,22 +18,13 @@ import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { Button } from '@/components/ui/button';
 import { MailAccountMenu } from './MailAccountMenu';
-import { scheduledFolder } from './mail-schedule';
+import { mailFolderRoutes } from './mail-location';
 
-export const mailFolders = [
-  ['收件箱', Inbox, 'inbox'],
-  ['未读', Mail, 'unread'],
-  ['收藏', Star, 'starred'],
-  ['草稿', FileText],
-  ['已发送', Send, 'sent'],
-  [scheduledFolder, Clock],
-  ['提醒', Bell],
-  ['所有邮件', Mail, 'all'],
-  ['已归档', Archive, 'archive'],
-  ['共享', UsersRound],
-  ['垃圾邮件', ShieldBan, 'junk'],
-  ['废纸篓', Trash2, 'trash'],
-];
+const folderIcons = {
+  inbox: Inbox, unread: Mail, starred: Star, drafts: FileText, sent: Send, scheduled: Clock,
+  reminders: Bell, all: Mail, archive: Archive, shared: UsersRound, junk: ShieldBan, trash: Trash2,
+};
+const mailFolders = mailFolderRoutes.map(([name, view, slug]) => [name, folderIcons[slug], view]);
 
 export function MailSidebar({
   folder,
@@ -49,9 +40,13 @@ export function MailSidebar({
   note,
   status,
   unreadCount = 0,
+  totalCount = null,
   readOnly = false,
+  canCompose = !readOnly,
   composeDisabled = false,
 }) {
+  const totalLabel = totalCount === null ? '' : String(totalCount);
+  const countLength = Math.max(String(unreadCount).length, totalLabel.length);
   return (
     <WorkspaceSplitSidebar className="mx-nav workspace-split-scroll" aria-label="邮件文件夹">
       <Button
@@ -60,13 +55,14 @@ export function MailSidebar({
         size="lg"
         className="mx-write justify-start px-3"
         onClick={onCompose}
-        disabled={readOnly || composeDisabled}
-        title={readOnly ? '真实邮箱暂不支持发信' : composeDisabled ? '暂无可用发件账号' : undefined}
+        disabled={!canCompose || composeDisabled}
+        title={!canCompose ? '未启用真实邮箱发信' : composeDisabled ? '暂无可用发件账号' : undefined}
       >
         <Plus aria-hidden="true" /> 写邮件
       </Button>
       <WorkspaceSearch
-        className="mx-search workspace-split-search"
+        appearance="surface"
+        className="mx-search"
         aria-label={searchLabel}
         placeholder={searchLabel}
         value={query}
@@ -104,10 +100,15 @@ export function MailSidebar({
           disabled: readOnly && !liveView,
           title: readOnly && !liveView ? '真实邮箱暂未接入此功能' : undefined,
           before: name === '所有邮件' ? <small className="mx-nav-section">资料库</small> : null,
-          trailing:
-            ['收件箱', '未读'].includes(name) && unreadCount > 0 ? (
-              <small>{unreadCount}</small>
-            ) : null,
+          trailing: (name === '收件箱' && unreadCount > 0) || (name === '所有邮件' && totalLabel) ? (
+            <span className="mx-folder-count" style={{ '--mail-count-length': countLength }}>
+              {name === '收件箱' ? (
+                <small className="workspace-nav-badge">{unreadCount}</small>
+              ) : (
+                <span className="text-muted-foreground">{totalLabel}</span>
+              )}
+            </span>
+          ) : null,
         }))}
       />
       {status && <small className="mx-demo">{status}</small>}

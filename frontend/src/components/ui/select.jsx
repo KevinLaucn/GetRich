@@ -74,6 +74,7 @@ function SelectContent({
             className,
           )}
           {...props}
+          finalFocus={false}
         >
           <SelectScrollUpButton />
           <SelectPrimitive.List>{children}</SelectPrimitive.List>

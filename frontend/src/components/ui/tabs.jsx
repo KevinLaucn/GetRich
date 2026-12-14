@@ -59,7 +59,8 @@ function TabsContent({ className, ...props }) {
   return (
     <TabsPrimitive.Panel
       data-slot="tabs-content"
-      className={cn('flex-1 text-sm outline-none', className)}
+      tabIndex={undefined}
+      className={cn('flex-1 text-sm', className)}
       {...props}
     />
   );

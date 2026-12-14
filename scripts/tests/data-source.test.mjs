@@ -16,7 +16,7 @@ import {
 } from '../../frontend/src/pages/settings/settings-sections.js';
 
 test('data source settings have a direct route and can be found by the prior wording', () => {
-  assert.equal(settingsSectionFromPath('/settings/data-source'), 'data-source');
+  assert.equal(settingsSectionFromPath('/app/settings/data-source'), 'data-source');
   const matches = filterSettingsGroups('模拟 生产');
   assert.equal(matches[0]?.title, '开发者');
   assert.deepEqual(
@@ -62,7 +62,7 @@ test('mail source survives reload without touching sample mail or other accounts
 });
 
 test('real CRM starts empty, stores separate records and does not inherit sample options', async () => {
-  const { crmStorageKey, readCRM, saveCRM } = await import('../../frontend/src/services/crm.js');
+  const { crmStorageKey, readCRM, saveCRM } = await import('../../frontend/src/services/crm-browser-store.js');
   const email = 'ops@example.test';
   const example = crmStorageKey({ dataSource: 'sample' }, email);
   const real = crmStorageKey({ dataSource: 'live' }, email);

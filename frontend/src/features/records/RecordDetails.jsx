@@ -1,6 +1,6 @@
 import { usd } from '@/lib/format';
 import { Modal } from '@/components/common/Modal';
-import { Pill } from '@/components/common/Pill';
+import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 
 export function RecordDetails({ detail, close }) {
   return (
@@ -8,7 +8,7 @@ export function RecordDetails({ detail, close }) {
       <div className="detail">
         <div className="detail-tags">
           <code>{detail.id}</code>
-          <Pill>{detail.status}</Pill>
+          <RecordStatusBadge>{detail.status}</RecordStatusBadge>
         </div>
         <p>{detail.note ?? detail.spec}</p>
         <dl>

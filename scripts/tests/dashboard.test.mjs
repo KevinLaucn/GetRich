@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assistantPlan } from '../../frontend/src/services/assistant.js';
+import { assistantPlan } from '../../frontend/src/services/assistant-demo.js';
 import {
   dashboardSummary,
   dashboardWindow,

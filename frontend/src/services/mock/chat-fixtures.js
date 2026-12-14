@@ -1,4 +1,4 @@
-import { chats } from './fixtures.js';
+import { chats } from '../demo-records.js';
 
 const additional = [
   [

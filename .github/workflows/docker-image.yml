@@ -6,6 +6,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish_image:
+        description: Publish validated main image to GHCR (also enables CIS sync)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +35,10 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
-      - run: npm run build
+      - name: Validate release Compose with optional profiles
+        run: node scripts/check-release-compose.mjs
+      - name: Validate migrations in an empty PostgreSQL database
+        run: bash scripts/check-db-migrations.sh
       - uses: docker/setup-buildx-action@v4
       - name: Build production image for smoke test
         uses: docker/build-push-action@v7
@@ -42,45 +50,15 @@ jobs:
           tags: getrich:ci
           cache-from: type=gha,scope=image-amd64
           cache-to: type=gha,mode=max,scope=image-amd64
-      - name: Check homepage and built assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          trap 'docker logs getrich-ci; docker rm -f getrich-ci' EXIT
-          key=$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))")
-          docker run -d --name getrich-ci \
-            -p 127.0.0.1:4180:4180 \
-            -e FACAI_RUNTIME=docker -e FACAI_MAIL_PROVIDER=none \
-            -e FACAI_MASTER_KEY="$key" -e PORT=4180 \
-            -e FACAI_PUBLIC_PORT=4180 getrich:ci
-          curl --fail --silent --show-error --retry 15 --retry-all-errors \
-            --retry-delay 2 --retry-max-time 45 http://localhost:4180/ -o /tmp/getrich-index.html
-          node --input-type=module <<'NODE'
-          import { readFileSync } from 'node:fs';
-          const html = readFileSync('/tmp/getrich-index.html', 'utf8');
-          if (!html.includes('<html')) throw new Error('Homepage is not HTML');
-          const paths = [...html.matchAll(/(?:src|href)="(\/assets\/[^"\s]+\.(?:js|css))"/g)].map(match => match[1]);
-          if (!paths.some(path => path.endsWith('.js'))) throw new Error('Missing built JavaScript');
-          for (const path of paths) {
-            const response = await fetch(`http://localhost:4180${path}`);
-            if (!response.ok || !/javascript|text\/css/.test(response.headers.get('content-type') ?? '')) {
-              throw new Error(`Invalid built asset: ${path}`);
-            }
-          }
-          NODE
-      - uses: actions/upload-artifact@v4
-        with:
-          name: frontend-dist
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
+      - name: Smoke-test production pages, optional modules and API isolation
+        run: node scripts/check-release-image.mjs getrich:ci
 
   publish:
     needs: validate
     if: >-
-      github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/main' ||
-       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+      (github.event_name == 'push' &&
+       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_image)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -90,10 +68,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontend-dist
-          path: dist/
       - name: Prepare image tags
         id: image
         shell: bash

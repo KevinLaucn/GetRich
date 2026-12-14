@@ -9,3 +9,5 @@ dist/
 !.env.example
 /docker-compose.yml
 /docker-compose.override.yml
+# Claude Code 项目 MCP 配置只留本机。
+/.mcp.json

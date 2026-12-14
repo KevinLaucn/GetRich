@@ -1,4 +1,6 @@
+import { Skeleton } from '@/components/ui/skeleton';
 import React, { lazy, Suspense, useId, useLayoutEffect, useRef, useState } from 'react';
+import { ariaShortcut, composerBindings, shortcutHint } from '@/lib/shortcuts/bindings';
 import { Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { WorkspaceTabs, WorkspaceTabPanel, WorkspaceTabList, WorkspaceTab } from '@/components/common/WorkspaceTabs';
@@ -14,7 +16,6 @@ export function ChatComposer({
 }) {
   const formatId = useId();
   const [formatting, setFormatting] = useState(false);
-  const [focusOnOpen, setFocusOnOpen] = useState(false);
   const [pasteReveal, setPasteReveal] = useState([]);
   const attachmentTray = useRef(null);
   useLayoutEffect(() => {
@@ -44,15 +45,14 @@ export function ChatComposer({
         </WorkspaceTabList>
         <WorkspaceTabPanel value={mode} className="cx-compose-editor">
           <Suspense fallback={
-            <div className="mx-compose-edit-surface" onPointerDown={() => setFocusOnOpen(true)}>
-              <span className="mx-compose-placeholder" aria-hidden="true">{placeholder}</span>
+            <div className="mx-compose-edit-surface" role="status" aria-busy="true" aria-label="正在加载聊天编辑器">
+              <Skeleton className="mx-compose-placeholder h-3.5 w-1/3 motion-reduce:animate-none" aria-hidden="true" />
             </div>
           }>
             <ComposeEditor
               key={mode + ':' + (draft.version ?? 0)}
               namespace="facai-chat"
               editable={!busy}
-              autoFocus={focusOnOpen}
               initialText={draft.body}
               initialState={draft.editorState}
               onChange={onChange}
@@ -82,7 +82,7 @@ export function ChatComposer({
       <div className="cx-composer-actions">
         <div className="flex min-w-0 shrink-0 items-center gap-1">
           <ActionTooltip label={note ? '仅内部可见' : '发送回复'} disabled={!canSend} trigger={
-            <Button type="submit" className="rounded-full" disabled={!canSend} aria-label={note ? '保存私人便签' : '发送回复'}>
+            <Button type="submit" className="rounded-full" disabled={!canSend} aria-label={note ? '保存私人便签' : '发送回复'} aria-keyshortcuts={canSend ? ariaShortcut(composerBindings.submit) : undefined}>
               <Send aria-hidden="true" /> {note ? '保存便签' : '发送'}
             </Button>
           } />
@@ -97,7 +97,7 @@ export function ChatComposer({
             formattingLabel="富文本工具"
           />
         </div>
-        <small className="min-w-0 truncate">{note ? '仅内部可见 · ' : ''}Shift + Enter 换行</small>
+        <small className="min-w-0 truncate">{note ? '仅内部可见 · ' : ''}{shortcutHint(composerBindings.submit)} {note ? '保存' : '发送'} · {shortcutHint(composerBindings.newline)} 换行</small>
       </div>
     </form>
   );

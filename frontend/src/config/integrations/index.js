@@ -1,23 +1,119 @@
-import etsy from './providers/etsy.js';
-import amazon from './providers/amazon.js';
-import nylas from './providers/nylas.js';
-import siteAnalytics from './providers/site-analytics.js';
-import fedex from './providers/fedex.js';
-import ups from './providers/ups.js';
+import { frankfurterProvider } from './frankfurter.js';
 
-// One descriptor per provider. Registration controls the catalog order.
-export const integrationProviders = [etsy, amazon, nylas, siteAnalytics, fedex, ups];
+// 目录声明只描述服务，不代表已授权或已连通。接入边界见 contracts/integrations.md。
+const openaiCodex = {
+  id: 'openai-codex',
+  category: 'ai',
+  name: 'ChatGPT',
+  purpose: 'OpenAI 生成式 AI 助手，支持对话与内容创作。',
+};
+
+const customAiApi = {
+  id: 'custom-ai-api',
+  category: 'ai',
+  name: '自定义 API',
+  purpose: '通过自定义 API 地址与密钥接入外部服务。',
+};
+
+const googleTranslate = {
+  id: 'google-translate',
+  category: 'tools',
+  name: 'Google Translate',
+  purpose: 'Google 多语言文本、文档与网页机器翻译。',
+};
+
+const wechatBot = {
+  id: 'wechat-bot',
+  category: 'social',
+  name: '微信 Bot',
+  purpose: '微信生态机器人，支持消息推送与智能对话。',
+};
+
+const medusa = {
+  id: 'medusa',
+  category: 'commerce',
+  name: 'Medusa',
+  purpose: '开源模块化无头电子商务与数字商务平台。',
+  homepage: 'https://medusajs.com',
+};
+
+const etsy = {
+  id: 'etsy',
+  category: 'commerce',
+  name: 'Etsy',
+  purpose: '全球手工艺品、复古商品与创意设计电商平台。',
+  homepage: 'https://www.etsy.com/',
+};
+
+const amazon = {
+  id: 'amazon',
+  category: 'commerce',
+  name: 'Amazon',
+  purpose: '全球综合性电子商务与在线零售交易平台。',
+  homepage: 'https://sell.amazon.com/',
+};
+
+const siteAnalytics = {
+  id: 'site-analytics',
+  category: 'social',
+  name: '独立站访客统计',
+  purpose: '独立站访客流量、来源与转化数据分析。',
+};
+
+const fedex = {
+  id: 'fedex',
+  category: 'shipping',
+  name: 'FedEx',
+  purpose: '全球国际快递、货运配送与供应链物流服务。',
+  homepage: 'https://www.fedex.com/',
+};
+
+const ups = {
+  id: 'ups',
+  category: 'shipping',
+  name: 'UPS',
+  purpose: '全球包裹递送、国际货运与物流追踪服务。',
+  homepage: 'https://www.ups.com/',
+};
+
+const zernio = {
+  id: 'zernio',
+  category: 'social',
+  name: 'Zernio',
+  purpose: '统一社交媒体 API，支持发布、消息与分析。',
+  homepage: 'https://zernio.com',
+};
+
+export const integrationProviders = [
+  etsy,
+  amazon,
+  medusa,
+  siteAnalytics,
+  fedex,
+  ups,
+  zernio,
+  wechatBot,
+  openaiCodex,
+  customAiApi,
+  googleTranslate,
+  frankfurterProvider,
+];
 
 export const integrationCategories = [
   { id: 'all', label: '全部' },
-  { id: 'mail', label: '邮箱连接' },
   { id: 'commerce', label: '电商' },
   { id: 'shipping', label: '物流' },
-  { id: 'website', label: '独立站' },
+  { id: 'social', label: '通信跟社媒' },
+  { id: 'ai', label: 'AI' },
+  { id: 'tools', label: '工具' },
 ];
 
-const byId = new Map(integrationProviders.map((provider) => [provider.id, provider]));
+export function integrationCategoryFromLocation(section, search) {
+  if (section === 'shipping') return 'shipping';
+  const category = new URLSearchParams(search).get('category');
+  return integrationCategories.some(({ id }) => category === id) ? category : 'all';
+}
 
-export const getIntegrationSetup = (id) => byId.get(id)?.setup ?? null;
-
-export const integrationAuthLabels = { key: '应用凭据', oauth: 'OAuth 授权', pending: '待配置' };
+export function listIntegrationCatalog(category = 'all') {
+  return integrationProviders.filter((app) => category === 'all' || app.category === category);
+}

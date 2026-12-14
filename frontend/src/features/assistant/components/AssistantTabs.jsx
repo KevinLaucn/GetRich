@@ -13,7 +13,7 @@ export function AssistantTabs({ value, onChange }) {
   });
   const options = [
     { value: 'contact', label: '联系人信息', icon: ContactRound },
-    { value: 'chat', label: '对话', icon: MessagesSquare },
+    { value: 'chat', label: '招财 AI', icon: MessagesSquare },
   ];
   return (
     <RadioGroup {...rail.props} value={value} onValueChange={onChange} aria-label="助手视图">
@@ -25,7 +25,7 @@ export function AssistantTabs({ value, onChange }) {
           value={key}
           data-glide-row={key}
           className={cn(
-            'relative flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-(--shell-ink)/40',
+            'relative flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-(--shell-ink)/40',
             value === key
               ? 'text-(--shell-ink)'
               : 'text-(--shell-ink-soft) hover:text-(--shell-ink)',

@@ -1,44 +1,104 @@
-import { BarChart3, PlugZap } from 'lucide-react';
+import { BarChart3, Braces, PlugZap } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { cn } from 'cn';
-import amazonLogo from '@/assets/brands/integrations/amazon.png?inline';
-import amazonDarkLogo from '@/assets/brands/integrations/amazon-dark.svg?inline';
+import { chatChannelIcons } from '@/components/common/ChatChannelIcons';
+import amazonLogo from '@/assets/brands/integrations/amazon-a.svg';
 import etsyLogo from '@/assets/brands/integrations/etsy.png?inline';
+import facebookLogo from '@/assets/brands/integrations/facebook.png?inline';
 import fedexLogo from '@/assets/brands/integrations/fedex.png?inline';
+import frankfurterLogo from '@/assets/brands/integrations/frankfurter.svg';
+import googleTranslateLogo from '@/assets/brands/integrations/google-translate.png?inline';
+import instagramLogo from '@/assets/brands/integrations/instagram.png?inline';
+import medusaLogo from '@/assets/brands/integrations/medusa.svg';
 import nylasLogo from '@/assets/brands/integrations/nylas.png?inline';
+import openaiLogo from '@/assets/brands/integrations/openai.png?inline';
 import upsLogo from '@/assets/brands/integrations/ups.svg';
+import wechatLogo from '@/assets/brands/integrations/wechat.svg';
+import zernioLogo from '@/assets/brands/integrations/zernio.png?inline';
 
 const serviceDisplay = {
   etsy: { logo: etsyLogo, logoClass: 'rounded-full' },
-  amazon: {
-    logo: amazonLogo,
-    darkLogo: amazonDarkLogo,
-    logoClass: 'max-w-14',
-  },
-  nylas: { logo: nylasLogo },
-  fedex: { logo: fedexLogo, logoClass: 'max-w-10' },
+  amazon: { logo: amazonLogo },
+  medusa: { logo: medusaLogo },
+  fedex: { logo: fedexLogo },
   ups: { logo: upsLogo },
-  'site-analytics': { icon: BarChart3 },
+  zernio: { logo: zernioLogo, logoClass: 'rounded-lg' },
+  nylas: { logo: nylasLogo, logoClass: 'rounded-full' },
+  'site-analytics': { icon: BarChart3, rainbow: true },
+  'openai-codex': { logo: openaiLogo },
+  'custom-ai-api': { icon: Braces, rainbow: true },
+  'google-translate': { logo: googleTranslateLogo },
+  frankfurter: { logo: frankfurterLogo },
+  'wechat-bot': { logo: wechatLogo },
+  web: { icon: chatChannelIcons.web, rainbow: true },
+  instagram: { logo: instagramLogo, logoClass: 'rounded-lg' },
+  facebook: { logo: facebookLogo },
+  wechat: { logo: wechatLogo },
 };
 
-export function IntegrationBrand({ id, compact = false }) {
-  const { logo, darkLogo, logoClass, icon: Icon = PlugZap } = serviceDisplay[id] ?? {};
+export function IntegrationBrand({ id, compact = false, className }) {
+  const {
+    logo,
+    darkLogo,
+    logoClass,
+    icon: Icon = PlugZap,
+    rainbow = false,
+  } = serviceDisplay[id] ?? {};
   const { resolvedTheme } = useTheme();
-  return logo ? (
-    <img
-      src={resolvedTheme === 'dark' && darkLogo ? darkLogo : logo}
-      alt=""
+  const src = logo ? (resolvedTheme === 'dark' && darkLogo ? darkLogo : logo) : null;
+
+  if (compact) {
+    if (rainbow) {
+      return (
+        <span
+          className={cn(
+            'inline-flex size-5 shrink-0 items-center justify-center rounded-md text-foreground/80',
+            className,
+          )}
+          style={{ background: 'var(--surface-unread-badge)' }}
+        >
+          {src ? (
+            <img src={src} alt="" className={cn('size-full object-contain', logoClass)} />
+          ) : (
+            <Icon className="size-3.5" aria-hidden="true" />
+          )}
+        </span>
+      );
+    }
+    return src ? (
+      <img
+        src={src}
+        alt=""
+        className={cn('w-auto max-h-5 max-w-6 shrink-0 object-contain', className)}
+      />
+    ) : (
+      <Icon className={cn('size-5 shrink-0 text-muted-foreground', className)} aria-hidden="true" />
+    );
+  }
+
+  return (
+    <span
       className={cn(
-        'w-auto shrink-0 object-contain object-left',
-        compact ? 'max-h-5 max-w-6' : 'h-7',
-        logoClass,
-        compact && 'max-w-6',
+        'inline-flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border bg-muted/30 p-2 text-muted-foreground',
+        className,
       )}
-    />
-  ) : (
-    <Icon
-      className={cn('shrink-0 text-muted-foreground', compact ? 'size-5' : 'size-7')}
-      aria-hidden="true"
-    />
+    >
+      {rainbow ? (
+        <span
+          className="inline-flex size-full items-center justify-center rounded-lg text-foreground/80"
+          style={{ background: 'var(--surface-unread-badge)' }}
+        >
+          <Icon className="size-4.5" aria-hidden="true" />
+        </span>
+      ) : src ? (
+        <img
+          src={src}
+          alt=""
+          className={cn('size-full object-contain', logoClass)}
+        />
+      ) : (
+        <Icon className="size-6" aria-hidden="true" />
+      )}
+    </span>
   );
 }

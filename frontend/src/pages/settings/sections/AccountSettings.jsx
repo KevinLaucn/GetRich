@@ -2,26 +2,31 @@ import { useEffect, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { Mail, Upload, UserRound } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
-import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { WorkspaceFileInput, WorkspaceInput } from '@/components/common/WorkspaceField';
 import { nav } from '@/config/navigation';
+import { workspaceFontOptions } from '@/config/workspace-fonts';
 import { avatarMimeTypes, prepareAvatar, profileNameLimit } from '@/services/auth/local-profile';
 import harmonyLicense from '@/assets/fonts/HarmonyOS-Sans-LICENSE.txt?url';
+import notoSansLicense from '@/assets/fonts/NotoSansSC-OFL.txt?url';
+import notoSerifLicense from '@/assets/fonts/NotoSerifSC-OFL.txt?url';
+import wenkaiLicense from '@/assets/fonts/LXGWWenKai-OFL.txt?url';
 import { AccountChoice } from '../components/AccountChoice';
+import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 
 const nameSaveDelay = 400;
-const row = 'flex flex-wrap items-center justify-between gap-2 py-3 first:pt-0 last:pb-0';
 const themes = [
   { value: 'light', label: '浅色' },
   { value: 'dark', label: '深色' },
   { value: 'system', label: '跟随系统' },
 ];
-const fonts = [
-  { value: 'harmony', label: '鸿蒙字体' },
-  { value: 'system', label: '跟随设备' },
-];
+const fontLicenses = new Map([
+  ['harmony', harmonyLicense],
+  ['noto-sans-sc', notoSansLicense],
+  ['noto-serif-sc', notoSerifLicense],
+  ['lxgw-wenkai', wenkaiLicense],
+]);
 const landingPages = nav
   .filter(([route]) => route !== 'settings')
   .map(([value, label]) => ({ value, label }));
@@ -52,6 +57,7 @@ function timeZoneOptions() {
 
 export function AccountSettings({ email, profile, updateProfile, assistant, setAssistant }) {
   const { theme, setTheme } = useTheme();
+  const fontLicense = fontLicenses.get(profile.font);
   const [fullName, setFullName] = useState(profile.fullName);
   const [feedback, setFeedback] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -107,204 +113,143 @@ export function AccountSettings({ email, profile, updateProfile, assistant, setA
 
   return (
     <div className="grid gap-4">
-      <section aria-labelledby="account-profile-heading">
-        <Frame spacing="sm">
-          <FrameHeader>
-            <FrameTitle>
-              <h2 id="account-profile-heading">个人资料</h2>
-            </FrameTitle>
-          </FrameHeader>
-          <FramePanel fit>
-            <dl className="divide-y divide-border">
-              <div className={row}>
-                <dt>
-                  头像照片<small className="block">PNG、JPG 或 WebP，不超过 5 MB。</small>
-                </dt>
-                <dd className="flex flex-wrap items-center gap-2">
-                  <WorkspaceFileInput
-                    ref={picker}
-                    accept={avatarMimeTypes.join(',')}
-                    onFiles={upload}
-                  />
-                  <Button
-                    type="button"
-                    size="icon-lg"
-                    variant="ghost"
-                    className="size-10 rounded-full p-0"
-                    aria-label="上传头像"
-                    disabled={uploading}
-                    onClick={() => picker.current?.click()}
-                  >
-                    <Avatar size="lg">
-                      {profile.avatar && <AvatarImage src={profile.avatar} alt="" />}
-                      <AvatarFallback>
-                        {initials || <UserRound aria-hidden="true" />}
-                      </AvatarFallback>
-                    </Avatar>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={uploading}
-                    onClick={() => picker.current?.click()}
-                  >
-                    <Upload aria-hidden="true" /> {uploading ? '正在处理' : '上传照片'}
-                  </Button>
-                  {profile.avatar && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={uploading}
-                      onClick={() => persist({ avatar: '' }, '已移除头像')}
-                    >
-                      移除
-                    </Button>
-                  )}
-                </dd>
-              </div>
-              <div className={row}>
-                <dt>
-                  <label htmlFor="account-display-name">全名</label>
-                </dt>
-                <dd className="min-w-0">
-                  <WorkspaceInput
-                    id="account-display-name"
-                    autoComplete="name"
-                    maxLength={profileNameLimit}
-                    placeholder="输入全名"
-                    value={fullName}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setFullName(value);
-                      if (!composing.current) scheduleName(value);
-                    }}
-                    onCompositionStart={() => {
-                      composing.current = true;
-                      nameSave.current?.cancel();
-                    }}
-                    onCompositionEnd={(event) => {
-                      composing.current = false;
-                      scheduleName(event.currentTarget.value);
-                    }}
-                    onBlur={() => {
-                      nameSave.current?.();
-                      setFullName(fullName.trim() || profile.fullName);
-                    }}
-                  />
-                </dd>
-              </div>
-              <div className={row}>
-                <dt>电子邮件</dt>
-                <dd className="flex min-w-0 items-center gap-2 text-muted-foreground">
-                  <span className="min-w-0 truncate" title={email}>
-                    {email}
-                  </span>
-                  <Badge variant="outline" size="sm" role="img" aria-label="登录邮箱">
-                    <Mail aria-hidden="true" />
-                  </Badge>
-                </dd>
-              </div>
-              <div className={row}>
-                <dt>时区</dt>
-                <dd>
-                  <AccountChoice
-                    label="时区"
-                    options={timeZoneOptions()}
-                    value={profile.timeZone}
-                    onChange={(timeZone) => persist({ timeZone })}
-                  />
-                </dd>
-              </div>
-            </dl>
-            {feedback && (
-              <small className="mt-3 block text-end" role="status">
-                {feedback}
-              </small>
+      <SettingsGroup id="account-profile-heading" title="个人资料">
+        <SettingsRow title="头像照片" description="PNG、JPG 或 WebP，不超过 5 MB。">
+          <div className="flex flex-wrap items-center gap-2 @sm:justify-end">
+            <WorkspaceFileInput ref={picker} accept={avatarMimeTypes.join(',')} onFiles={upload} />
+            <Button
+              type="button"
+              size="icon-lg"
+              variant="ghost"
+              className="size-10 rounded-full p-0"
+              aria-label="上传头像"
+              disabled={uploading}
+              onClick={() => picker.current?.click()}
+            >
+              <Avatar size="lg">
+                {profile.avatar && <AvatarImage src={profile.avatar} alt="" />}
+                <AvatarFallback>{initials || <UserRound aria-hidden="true" />}</AvatarFallback>
+              </Avatar>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={uploading}
+              onClick={() => picker.current?.click()}
+            >
+              <Upload aria-hidden="true" /> {uploading ? '正在处理' : '上传照片'}
+            </Button>
+            {profile.avatar && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={uploading}
+                onClick={() => persist({ avatar: '' }, '已移除头像')}
+              >
+                移除
+              </Button>
             )}
-          </FramePanel>
-        </Frame>
-      </section>
-      <section aria-labelledby="account-preferences-heading">
-        <Frame spacing="sm">
-          <FrameHeader>
-            <FrameTitle>
-              <h2 id="account-preferences-heading">个人资料偏好</h2>
-            </FrameTitle>
-          </FrameHeader>
-          <FramePanel fit>
-            <dl className="divide-y divide-border">
-              <div className={row}>
-                <dt>语言</dt>
-                <dd className="text-muted-foreground">简体中文</dd>
-              </div>
-              <div className={row}>
-                <dt>
-                  字体
-                  <small className="block">
-                    仅影响工作台界面。
-                    <a
-                      className="font-credit underline"
-                      href={harmonyLicense}
-                      target="_blank"
-                      rel="noopener"
-                    >
-                      字体许可
-                    </a>
-                  </small>
-                </dt>
-                <dd>
-                  <AccountChoice
-                    label="字体"
-                    options={fonts}
-                    value={profile.font}
-                    onChange={(font) => persist({ font })}
-                  />
-                </dd>
-              </div>
-              <div className={row}>
-                <dt>
-                  着陆页<small className="block">从根地址打开工作台时进入的页面。</small>
-                </dt>
-                <dd>
-                  <AccountChoice
-                    label="着陆页"
-                    options={landingPages}
-                    value={profile.landing}
-                    onChange={(landing) => persist({ landing })}
-                  />
-                </dd>
-              </div>
-              <div className={row}>
-                <dt>光暗模式</dt>
-                <dd>
-                  <AccountChoice
-                    label="光暗模式"
-                    options={themes}
-                    value={theme}
-                    onChange={setTheme}
-                  />
-                </dd>
-              </div>
-              <div className={row}>
-                <dt>掌柜助手</dt>
-                <dd>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    aria-label={assistant ? '收起掌柜助手' : '展开掌柜助手'}
-                    onClick={() => setAssistant(!assistant)}
-                  >
-                    {assistant ? '收起' : '展开'}
-                  </Button>
-                </dd>
-              </div>
-            </dl>
-          </FramePanel>
-        </Frame>
-      </section>
+          </div>
+        </SettingsRow>
+        <SettingsRow title="全名" labelFor="account-display-name">
+          <WorkspaceInput
+            id="account-display-name"
+            autoComplete="name"
+            maxLength={profileNameLimit}
+            placeholder="输入全名"
+            value={fullName}
+            onChange={(event) => {
+              const value = event.target.value;
+              setFullName(value);
+              if (!composing.current) scheduleName(value);
+            }}
+            onCompositionStart={() => {
+              composing.current = true;
+              nameSave.current?.cancel();
+            }}
+            onCompositionEnd={(event) => {
+              composing.current = false;
+              scheduleName(event.currentTarget.value);
+            }}
+            onBlur={() => {
+              nameSave.current?.();
+              setFullName(fullName.trim() || profile.fullName);
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow title="电子邮件">
+          <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+            <span className="min-w-0 break-all" title={email}>
+              {email}
+            </span>
+            <Badge variant="outline" size="sm" role="img" aria-label="登录邮箱">
+              <Mail aria-hidden="true" />
+            </Badge>
+          </div>
+        </SettingsRow>
+        <SettingsRow title="时区">
+          <AccountChoice
+            label="时区"
+            options={timeZoneOptions()}
+            value={profile.timeZone}
+            onChange={(timeZone) => persist({ timeZone })}
+          />
+        </SettingsRow>
+      </SettingsGroup>
+      {feedback && (
+        <small className="block text-end" role="status">
+          {feedback}
+        </small>
+      )}
+      <SettingsGroup id="account-preferences-heading" title="个人资料偏好">
+        <SettingsRow title="语言">
+          <span className="text-muted-foreground">简体中文</span>
+        </SettingsRow>
+        <SettingsRow
+          title="字体"
+          description={
+            <>
+              仅影响工作台。设备未安装苹方或微软雅黑时，会使用默认字体。{' '}
+              {fontLicense && (
+                <a className="font-credit underline" href={fontLicense} target="_blank" rel="noopener">
+                  字体许可
+                </a>
+              )}
+            </>
+          }
+        >
+          <AccountChoice
+            label="字体"
+            options={workspaceFontOptions}
+            value={profile.font}
+            onChange={(font) => persist({ font })}
+          />
+        </SettingsRow>
+        <SettingsRow title="着陆页" description="从根地址打开工作台时进入的页面。">
+          <AccountChoice
+            label="着陆页"
+            options={landingPages}
+            value={profile.landing}
+            onChange={(landing) => persist({ landing })}
+          />
+        </SettingsRow>
+        <SettingsRow title="光暗模式">
+          <AccountChoice label="光暗模式" options={themes} value={theme} onChange={setTheme} />
+        </SettingsRow>
+        <SettingsRow title="招财 AI">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={assistant ? '收起招财 AI' : '展开招财 AI'}
+            onClick={() => setAssistant(!assistant)}
+          >
+            {assistant ? '收起' : '展开'}
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
     </div>
   );
 }

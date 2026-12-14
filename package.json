@@ -10,13 +10,22 @@
     "dev": "npm run dev --workspace @getrich/frontend",
     "build": "npm run build --workspace @getrich/frontend",
     "preview": "npm run preview --workspace @getrich/frontend",
-    "check": "node scripts/check-architecture.mjs && node scripts/check-tokens.mjs",
+    "check": "node scripts/check-architecture.mjs && node scripts/check-tokens.mjs && node scripts/check-api-contracts.mjs",
     "test": "node --test scripts/tests/*.test.mjs",
     "serve": "node preview.mjs",
     "format": "prettier --write frontend/src frontend/*.json frontend/*.js frontend/index.html scripts docs backend contracts README.md AGENTS.md package.json",
     "format:check": "prettier --check frontend/src frontend/*.json frontend/*.js frontend/index.html scripts docs backend contracts README.md AGENTS.md package.json"
   },
   "devDependencies": {
+    "@babel/parser": "7.29.19",
     "prettier": "^3.10.2"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "@zernio/node": "^0.4.87",
+    "pg": "8.23.1",
+    "tldts": "7.6.8",
+    "web-push": "4.0.0",
+    "zod": "4.6.7"
   }
 }

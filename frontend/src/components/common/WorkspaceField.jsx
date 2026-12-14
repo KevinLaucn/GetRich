@@ -6,33 +6,55 @@ import { cn } from '@/lib/utils';
 const CONTROL =
   'w-full min-w-0 border border-(--shell-line) bg-transparent text-(--shell-ink) transition-colors outline-none placeholder:text-(--shell-ink-soft) hover:border-(--shell-field-hover) focus-visible:border-(--shell-field-focus) focus-visible:ring-2 focus-visible:ring-(--shell-field-ring) data-invalid:border-(--shell-field-invalid) aria-invalid:border-(--shell-field-invalid) disabled:opacity-50';
 
-export function WorkspaceInput({ className, ...props }) {
-  return (
+export function WorkspaceInput({
+  className,
+  leadingIcon: LeadingIcon,
+  rootClassName,
+  expanded = false,
+  appearance,
+  ...props
+}) {
+  const input = (
     <InputPrimitive
       data-slot="workspace-input"
-      className={cn(CONTROL, 'h-9 rounded-full px-3.5 text-xs', className)}
+      className={cn(
+        CONTROL,
+        'h-9 rounded-full px-3.5 text-xs',
+        expanded ? 'h-16 pl-14 pr-6 text-lg' : LeadingIcon && 'pl-8',
+        appearance === 'surface' &&
+          'rounded-(--radius-control) bg-(--color-surface) text-(length:--font-size-ui)',
+        className,
+      )}
       {...props}
     />
   );
-}
 
-export function WorkspaceSearch({ className, expanded = false, ...props }) {
+  if (!LeadingIcon) return input;
+
   return (
-    <label className={cn('relative block min-w-0', className)}>
-      <Search
+    <label className={cn('relative block min-w-0', rootClassName)}>
+      <LeadingIcon
         aria-hidden="true"
         className={cn(
           'pointer-events-none absolute top-1/2 -translate-y-1/2 text-(--shell-ink-icon)',
           expanded ? 'left-6 size-5' : 'left-3 size-3.5',
         )}
       />
-      <WorkspaceInput
-        type="search"
-        autoComplete="off"
-        className={expanded ? 'h-16 pl-14 pr-6 text-lg' : 'pl-8'}
-        {...props}
-      />
+      {input}
     </label>
+  );
+}
+
+export function WorkspaceSearch({ className, expanded = false, ...props }) {
+  return (
+    <WorkspaceInput
+      leadingIcon={Search}
+      rootClassName={className}
+      expanded={expanded}
+      type="search"
+      autoComplete="off"
+      {...props}
+    />
   );
 }
 

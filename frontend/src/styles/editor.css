@@ -49,6 +49,16 @@
   position: relative;
   min-block-size: 10lh;
 }
+.mx-signature-editor .mx-compose-edit-surface {
+  min-block-size: 5lh;
+}
+.mx-signature-editor .mx-compose-formatting {
+  padding-inline: calc(var(--spacing) * 5);
+}
+.mx-signature-editor .mx-compose-content {
+  padding-inline: calc(var(--spacing) * 5);
+  padding-block: calc(var(--spacing) * 3);
+}
 .mx-compose-formatting {
   display: flex;
   flex-wrap: wrap;
@@ -94,16 +104,16 @@
 .mx-compose-content .mx-compose-strike {
   text-decoration: line-through;
 }
-:is(.mx-compose-content, .mx-rich-message) code {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) code {
   background: var(--color-fill-soft);
   border-radius: var(--radius-tip);
   padding-inline: 0.125em;
 }
-:is(.mx-compose-content, .mx-rich-message) mark {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) mark {
   background: var(--color-warning-bg);
   color: inherit;
 }
-:is(.mx-compose-content, .mx-rich-message) pre,
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) pre,
 .mx-compose-content .mx-compose-code-block {
   display: block;
   background: var(--color-fill-soft);
@@ -111,31 +121,31 @@
   padding: calc(var(--spacing) * 2);
   white-space: pre-wrap;
 }
-:is(.mx-compose-content, .mx-rich-message) h1 {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) h1 {
   font-size: var(--font-size-title);
   font-weight: var(--font-weight-bold);
 }
-:is(.mx-compose-content, .mx-rich-message) h2 {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) h2 {
   font-size: var(--font-size-heading);
   font-weight: var(--font-weight-bold);
 }
-:is(.mx-compose-content, .mx-rich-message) h3 {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) h3 {
   font-size: var(--font-size-section);
   font-weight: var(--font-weight-bold);
 }
-:is(.mx-compose-content, .mx-rich-message) blockquote {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) blockquote {
   border-inline-start: 2px solid var(--color-divider);
   padding-inline-start: 0.75em;
 }
-:is(.mx-compose-content, .mx-rich-message) a {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) a {
   color: var(--color-unread);
   text-decoration: underline;
 }
-:is(.mx-compose-content, .mx-rich-message) ul {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) ul {
   list-style: disc;
   padding-inline-start: 1.5em;
 }
-:is(.mx-compose-content, .mx-rich-message) ol {
+:is(.mx-compose-content, .mx-rich-message, .mx-compose-signature-preview) ol {
   list-style: decimal;
   padding-inline-start: 1.5em;
 }

@@ -1,39 +1,50 @@
 # 仓库模板：复制为 docker-compose.yml。实际配置请写入已忽略的 .env。
-# 搞钱办 · 单一 Docker Compose 编排
+# 搞钱办 · 生产目标的私有 Compose 编排；不包含开发热更新和本机测试写入。
 # 默认读项目根目录 .env；密钥内容不进入此文件或镜像。
 name: getrich
+# 应用和邮件子进程必须使用同一镜像。服务器应在 .env 固定发布 digest。
+# 启动不自动从仓库拉镜像；部署时显式拉取，避免误从 Docker Hub 获取本机标签。
+x-getrich-release: &getrich-release
+  image: '${GETRICH_IMAGE:-getrich:local}'
+  pull_policy: never
 services:
   # 应用容器：前端页面和同源 API 由同一个服务提供。
   app:
-    build:
-      context: "${FACAI_BUILD_CONTEXT:-.}"
-    image: getrich:local
-    # 4180 只绑定本机；Win7 继续使用原来的 PuTTY 隧道。
+    <<: *getrich-release
+    # 4178 只绑定本机；Win7 通过 PuTTY 隧道访问。
     ports:
-      - '127.0.0.1:${FACAI_PUBLIC_PORT:-4180}:4180'
+      - '127.0.0.1:${FACAI_PUBLIC_PORT:-4178}:4180'
     environment:
       # 应用运行方式与邮件开关独立。关闭邮件不会关闭总局。
       FACAI_RUNTIME: docker
       FACAI_APP_DATA_DIR: /data/app
-      FACAI_PUBLIC_PORT: '${FACAI_PUBLIC_PORT:-4180}'
+      FACAI_PUBLIC_PORT: '${FACAI_PUBLIC_PORT:-4178}'
       PORT: '4180'
-      # 总局安装级管理员预留，仅传给后端，不作为登录凭据。
-      FACAI_SUPER_ADMIN_EMAIL: '${FACAI_SUPER_ADMIN_EMAIL:-}'
       # 邮件是可选模块：none 或 nylas；仅启用时校验邮件服务配置。
       FACAI_MAIL_PROVIDER: '${FACAI_MAIL_PROVIDER:-none}'
+      FACAI_MAIL_PIXEL_ORIGIN: '${FACAI_MAIL_PIXEL_ORIGIN:-}'
       NYLAS_CLIENT_ID: '${NYLAS_CLIENT_ID:-}'
       NYLAS_REGION: '${NYLAS_REGION:-}'
+      NYLAS_WEBHOOK_DESTINATION_ID: '${NYLAS_WEBHOOK_DESTINATION_ID:-}'
       NYLAS_API_KEY_FILE: /run/secrets/nylas_api_key
+      # 数据库专用角色只能读写本地工作区的邮箱绑定。
+      FACAI_MAIL_DB_PASSWORD_FILE: /run/secrets/mail_db_password
       # 总局自己的主加密密钥，不与 Nylas Key 共用。
       FACAI_MASTER_KEY_FILE: /run/secrets/facai_master_key
     secrets:
       - nylas_api_key
       - facai_master_key
-    # 应用私有数据目录；保留邮箱授权等现有文件。
+      - mail_db_password
+    networks:
+      default:
+        gw_priority: 1
+      database: {}
+    # 旧授权文件只供显式迁移读取；应用运行时不读写它。
     volumes:
       - type: bind
         source: '${FACAI_APP_DATA_SOURCE:?Private app data directory is required}'
         target: /data/app
+        read_only: true
         bind:
           create_host_path: false
     user: '${FACAI_UID:?Host UID is required}:${FACAI_GID:?Host GID is required}'
@@ -52,7 +63,66 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
-  # PostgreSQL：不发布 5432。应用接库前，数据库继续独立隔离。
+  # 只接受跟踪图片请求；应用和数据库依然不对公网开放。
+  mail-pixel:
+    profiles: [mail-tracking]
+    <<: *getrich-release
+    command: ['node', 'scripts/mail-open-pixel.mjs']
+    ports:
+      - '127.0.0.1:4181:4181'
+    environment:
+      PORT: '4181'
+      FACAI_PIXEL_DB_PASSWORD_FILE: /run/secrets/pixel_db_password
+    secrets: [pixel_db_password]
+    networks: [default, database]
+    user: '${FACAI_UID:?Host UID is required}:${FACAI_GID:?Host GID is required}'
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    restart: unless-stopped
+  # 启用 profile 前先读 docs/nylas-webhook.md（迁移、角色、HTTPS、签名与真实投递验收）。
+  # Webhook 入口只负责验签和入队，不挂载 Nylas API Key，也不能读取邮件。
+  mail-webhook:
+    profiles: [mail-webhook]
+    <<: *getrich-release
+    command: ['node', 'scripts/nylas-webhook.mjs']
+    ports:
+      - '127.0.0.1:4182:4182'
+    environment:
+      PORT: '4182'
+      NYLAS_CLIENT_ID: '${NYLAS_CLIENT_ID:-}'
+      NYLAS_REGION: '${NYLAS_REGION:-}'
+      NYLAS_WEBHOOK_SECRET_FILE: /run/secrets/nylas_webhook_secret
+      FACAI_WEBHOOK_DB_PASSWORD_FILE: /run/secrets/webhook_db_password
+    secrets: [nylas_webhook_secret, webhook_db_password]
+    networks: [default, database]
+    user: '${FACAI_UID:?Host UID is required}:${FACAI_GID:?Host GID is required}'
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    restart: unless-stopped
+  # 后台邮件同步进程不对外监听。Webhook 优先，定时追赶和对账继续保留。
+  mail-worker:
+    profiles: [mail-webhook]
+    <<: *getrich-release
+    command: ['node', 'scripts/nylas-mail-worker.mjs']
+    environment:
+      NYLAS_WEBHOOK_DESTINATION_ID: '${NYLAS_WEBHOOK_DESTINATION_ID:-}'
+      NYLAS_CLIENT_ID: '${NYLAS_CLIENT_ID:-}'
+      NYLAS_REGION: '${NYLAS_REGION:-}'
+      NYLAS_API_KEY_FILE: /run/secrets/nylas_api_key
+      FACAI_SYNC_DB_PASSWORD_FILE: /run/secrets/sync_db_password
+    secrets: [nylas_api_key, sync_db_password]
+    networks:
+      default:
+        gw_priority: 1
+      database: {}
+    user: '${FACAI_UID:?Host UID is required}:${FACAI_GID:?Host GID is required}'
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    restart: unless-stopped
+  # PostgreSQL：只在内部网络提供服务，不发布 5432。
   postgres:
     image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     restart: unless-stopped
@@ -88,3 +158,13 @@ secrets:
     file: '${FACAI_MASTER_KEY_SOURCE:?Path to private application master key file is required}'
   facai_pg_password:
     file: "${FACAI_PG_SECRET_FILE:?Set the private PostgreSQL password file}"
+  mail_db_password:
+    file: '${FACAI_MAIL_DB_PASSWORD_SOURCE:-./backend/config/no-provider-secret}'
+  pixel_db_password:
+    file: '${FACAI_PIXEL_DB_PASSWORD_SOURCE:-./backend/config/no-provider-secret}'
+  nylas_webhook_secret:
+    file: '${NYLAS_WEBHOOK_SECRET_SOURCE:-./backend/config/no-provider-secret}'
+  webhook_db_password:
+    file: '${FACAI_WEBHOOK_DB_PASSWORD_SOURCE:-./backend/config/no-provider-secret}'
+  sync_db_password:
+    file: '${FACAI_SYNC_DB_PASSWORD_SOURCE:-./backend/config/no-provider-secret}'

@@ -17,7 +17,7 @@ function AnimatedCollapsibleContent({ className, ...props }) {
   return (
     <CollapsibleContent
       className={cn(
-        'h-(--collapsible-panel-height) min-w-0 overflow-hidden transition-[height] duration-200 data-ending-style:h-0 data-starting-style:h-0 motion-reduce:transition-none',
+        'h-(--collapsible-panel-height) min-w-0 overflow-hidden opacity-100 transition-[height,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-ending-style:h-0 data-ending-style:opacity-0 data-starting-style:h-0 data-starting-style:opacity-0 motion-reduce:transition-none',
         className,
       )}
       {...props}

@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
-import { WorkspaceDataGridSurface } from '@/components/common/WorkspaceDataGridSurface';
+import { CrmGridSurface } from './CrmGridSurface';
 import { matchesCRMQuery } from '@/lib/crm-filters';
 import { crmGridI18n, crmFilterLabels, crmOperatorLabels } from '@/config/crm-grid';
 import { ContactsSelectionBar } from './contacts-selection-bar';
@@ -186,7 +186,7 @@ export function ContactsGridView({
                 {error}
               </p>
             )}
-            <WorkspaceDataGridSurface
+            <CrmGridSurface
               resetKey={JSON.stringify([
                 filtered.map((row) => row.id),
                 sorting,
@@ -195,7 +195,7 @@ export function ContactsGridView({
               ])}
             >
               <DataGridTable />
-            </WorkspaceDataGridSurface>
+            </CrmGridSurface>
             <Separator />
             <FrameFooter>
               <DataGridPagination sizes={[10, 20, 30]} />

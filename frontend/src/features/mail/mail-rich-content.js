@@ -1,9 +1,9 @@
 import { decodeEditorHtml } from '@/components/editor/rich-text-content';
 import { isImageData } from '@/components/editor/RichTextPaste';
-import { cleanRichHtml } from '@/components/editor/safe-rich-html';
+import { cleanMailSignature } from './mail-signature';
 export { localRichBody } from '@/components/editor/rich-text-content';
 
-export function buildCidContent({ editorState, body, signature, quotedText }, namespace) {
+export function buildCidContent({ editorState, body, signature, quotedText, cleanQuotedHtml }, namespace) {
   const inline = new Map();
   const root = editorState
     ? decodeEditorHtml(editorState, (src) => {
@@ -29,8 +29,8 @@ export function buildCidContent({ editorState, body, signature, quotedText }, na
       });
     root.append(paragraph);
   }
-  const sig = signature ? cleanRichHtml(signature).clean.body : null;
-  if (sig?.childNodes.length) {
+  const sig = signature ? cleanMailSignature(signature) : null;
+  if (sig?.textContent.trim()) {
     const footer = root.ownerDocument.createElement('div');
     footer.append(
       ...Array.from(sig.childNodes, (node) => root.ownerDocument.importNode(node, true)),
@@ -43,6 +43,11 @@ export function buildCidContent({ editorState, body, signature, quotedText }, na
       if (index) quote.append(root.ownerDocument.createElement('br'));
       quote.append(line);
     });
+    root.append(quote);
+  }
+  if (cleanQuotedHtml) {
+    const quote = root.ownerDocument.createElement('blockquote');
+    quote.append(...Array.from(cleanQuotedHtml.childNodes, (node) => root.ownerDocument.importNode(node, true)));
     root.append(quote);
   }
   function extractText(node) {

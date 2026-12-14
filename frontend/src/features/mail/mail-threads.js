@@ -1,9 +1,21 @@
 import { scheduledFolder } from './mail-schedule.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 function threadKey(message) {
   return message.accountId && message.threadId
     ? JSON.stringify([message.accountId, message.threadId])
     : null;
+}
+
+export function demoThreadRouteId(message) {
+  const own = !threadKey(message) || ['草稿', scheduledFolder].includes(message.folder);
+  const key = own ? ['message', message.accountId, message.id] : ['thread', threadKey(message)];
+  const bytes = sha256(utf8ToBytes(JSON.stringify(['getrich-example-mail-v1', ...key]))).slice(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const h = bytesToHex(bytes);
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
 }
 
 function byDate(message) {
@@ -65,4 +77,82 @@ export function splitThreadCards(messages, openedIds) {
     middle: messages.slice(1, middleEnd),
     last: messages.slice(middleEnd),
   };
+}
+
+function contactInitials(name) {
+  return String(name || '')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => Array.from(part)[0] ?? '')
+    .join('')
+    .toUpperCase();
+}
+
+export function extractThreadParticipants(messages = [], ownAddress = '') {
+  const own = String(ownAddress || '').trim().toLowerCase();
+  const seen = new Map();
+  const add = (name, email, isOwn = false) => {
+    const cleanEmail = String(email || '').trim();
+    const cleanName = String(name || '').trim() || cleanEmail;
+    if (!cleanName && !cleanEmail) return;
+    const key = (cleanEmail || cleanName).toLowerCase();
+    const existing = seen.get(key);
+    if (existing) {
+      if (!existing.email && cleanEmail) existing.email = cleanEmail;
+      if (existing.name === existing.email && cleanName && cleanName !== cleanEmail) {
+        existing.name = cleanName;
+        existing.initials = contactInitials(isOwn ? '我' : cleanName);
+      }
+      return;
+    }
+    const ownMatch = isOwn || (own && cleanEmail.toLowerCase() === own);
+    const display = ownMatch ? '我' : cleanName;
+    seen.set(key, {
+      key,
+      name: cleanName || display,
+      display,
+      email: cleanEmail,
+      isOwn: ownMatch,
+      initials: contactInitials(display),
+    });
+  };
+  const addField = (value, fallbackName = '', isOutgoing = false) => {
+    if (Array.isArray(value)) {
+      for (const entry of value) {
+        if (!entry) continue;
+        if (typeof entry === 'string') {
+          const clean = entry.trim();
+          add(fallbackName || clean, clean.includes('@') ? clean : '', isOutgoing);
+        } else if (typeof entry === 'object') {
+          add(entry.name || entry.email, entry.email, isOutgoing);
+        }
+      }
+      return;
+    }
+    if (value && typeof value === 'object') {
+      add(value.name || value.email, value.email, isOutgoing);
+      return;
+    }
+    const list = String(value || '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    list.forEach((entry, index) => {
+      const name = index === 0 && fallbackName ? fallbackName : entry;
+      add(name, entry.includes('@') ? entry : '', isOutgoing && index === 0);
+    });
+  };
+  for (const message of messages) {
+    if (!message) continue;
+    const outgoing = message.direction === 'outgoing';
+    if (Array.isArray(message.from)) {
+      addField(message.from, '', outgoing);
+    } else {
+      add(message.from, message.fromEmail || (outgoing ? ownAddress : ''), outgoing);
+    }
+    addField(message.to, typeof message.toName === 'string' ? message.toName : '', false);
+    addField(message.cc, '', false);
+  }
+  return Array.from(seen.values());
 }

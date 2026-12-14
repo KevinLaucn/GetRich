@@ -1,16 +1,22 @@
+import { useState } from 'react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { Modal } from '@/components/common/Modal';
 import { ArrowUpRight } from 'lucide-react';
 import { useListGlide } from '@/hooks/useListGlide';
 import { ListGlide } from '@/components/common/ListGlide';
-export function GlobalSearch({ qs, setQs, searchResults, go, close }) {
+export function GlobalSearch({ records, go, close }) {
+  const [qs, setQs] = useState('');
+  const query = qs.trim().toLowerCase();
+  const searchResults = records
+    .filter((record) => [record.name, record.id, record.customer, record.contact, record.company]
+      .join(' ').toLowerCase().includes(query))
+    .slice(0, 11);
   const { hover, bindings, isHovered } = useListGlide(qs);
   return (
     <Modal title="全局搜索" close={close}>
       <WorkspaceSearch
         expanded
-        autoFocus
         value={qs}
         onChange={(e) => setQs(e.target.value)}
         placeholder="搜模块、询价或客户…"

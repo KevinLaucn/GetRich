@@ -7,12 +7,13 @@ import {
   MessagesSquare,
   Plug,
   Shield,
+  Sparkles,
   Tags,
-  Truck,
   UserRound,
   UsersRound,
+  Webhook,
 } from 'lucide-react';
-import { workspacePaths } from '../../config/page-paths.js';
+import { workspaceSettingsPath } from '../../config/page-paths.js';
 
 export const defaultSettingsSection = 'account';
 
@@ -25,7 +26,7 @@ export const settingsGroups = [
         name: '账号',
         icon: UserRound,
         keywords:
-          '个人资料 头像 全名 邮箱 时区 语言 字体 鸿蒙 主题 光暗模式 着陆页 外观 界面偏好 掌柜助手',
+          '个人资料 头像 全名 邮箱 时区 语言 字体 鸿蒙 苹方 微软雅黑 霞鹜 Noto PingFang YaHei WenKai 主题 光暗模式 着陆页 外观 界面偏好 招财 AI 掌柜助手',
       },
       {
         id: 'security',
@@ -43,13 +44,19 @@ export const settingsGroups = [
         id: 'mail',
         name: '邮件',
         icon: Mail,
-        keywords: '写信 回复 发件偏好 签名 默认发件人 邮件功能',
+        keywords: '写信 回复 发件偏好 签名 默认发件人 邮箱连接 邮箱授权 Gmail Outlook IMAP Nylas',
       },
       {
         id: 'chat',
-        name: '网站消息',
+        name: '渠道',
         icon: MessagesSquare,
         keywords: '聊天 Chat 渠道 实时聊天 聊天小部件 回复偏好',
+      },
+      {
+        id: 'ai',
+        name: '招财 AI',
+        icon: Sparkles,
+        keywords: '招财 AI 助手 偏好 模型 回复语言 系统指令 知识库 上下文',
       },
     ],
   },
@@ -68,13 +75,17 @@ export const settingsGroups = [
   {
     title: '集成',
     sections: [
-      { id: 'shipping', name: '物流连接', icon: Truck, keywords: '物流 快递 FedEx UPS 运单' },
       {
         id: 'connections',
-        name: '集成目录',
+        name: '服务连接',
         icon: Plug,
-        keywords:
-          '数据连接 邮箱连接 邮件 Gmail Outlook Foxmail IMAP SMTP Nylas Etsy Amazon 独立站 访客 统计',
+        keywords: '数据连接 集成目录 电商 物流 快递 FedEx UPS 运单 Etsy Amazon 独立站 访客 统计 社媒 Zernio',
+      },
+      {
+        id: 'webhook',
+        name: 'Webhook',
+        icon: Webhook,
+        keywords: 'Webhook 回调 事件推送 订阅 签名密钥',
       },
     ],
   },
@@ -95,7 +106,7 @@ export const settingsGroups = [
 
 export const settingsSections = settingsGroups.flatMap(({ sections }) => sections);
 
-export const settingsSectionPath = (id) => `${workspacePaths.settings}/${id}`;
+export const settingsSectionPath = workspaceSettingsPath;
 
 export function movedSettingsPath(path) {
   return path === settingsSectionPath('appearance') ? settingsSectionPath('account') : null;
