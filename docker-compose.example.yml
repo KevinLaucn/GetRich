@@ -30,6 +30,11 @@ services:
       NYLAS_REGION: '${NYLAS_REGION:-}'
       NYLAS_WEBHOOK_DESTINATION_ID: '${NYLAS_WEBHOOK_DESTINATION_ID:-}'
       NYLAS_API_KEY_FILE: /run/secrets/nylas_api_key
+      # Frankfurter 无 API Key；变量只提供未保存账户的初始选项。
+      FACAI_FRANKFURTER_ENABLED: '${FACAI_FRANKFURTER_ENABLED:-0}'
+      FACAI_FRANKFURTER_BASE: '${FACAI_FRANKFURTER_BASE:-}'
+      FACAI_FRANKFURTER_QUOTES: '${FACAI_FRANKFURTER_QUOTES:-}'
+      FACAI_FRANKFURTER_FREQUENCY: '${FACAI_FRANKFURTER_FREQUENCY:-}'
       # 数据库专用角色只能读写本地工作区的邮箱绑定。
       FACAI_MAIL_DB_PASSWORD_FILE: /run/secrets/mail_db_password
       # 总局自己的主加密密钥，不与 Nylas Key 共用。

@@ -62,7 +62,8 @@ async fn main() {
         None
     };
 
-    let need_db = (config.production_admin && config.is_nylas_enabled())
+    let need_db = (config.production_admin
+        && (config.is_nylas_enabled() || config.frankfurter_defaults.is_some()))
         || (config.dev_mode && config.is_docker())
         || std::env::var("FACAI_TEST_DB_URL").is_ok();
 
@@ -110,7 +111,7 @@ async fn main() {
     };
 
     let prefs_store = pool.clone().map(AccountMailPreferencesStore::new);
-    let frankfurter_store = if !config.production_admin {
+    let frankfurter_store = if !config.production_admin || config.frankfurter_defaults.is_some() {
         pool.clone().map(FrankfurterStore::new)
     } else {
         None

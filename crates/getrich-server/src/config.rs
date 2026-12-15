@@ -1,5 +1,9 @@
+use getrich_core::contracts::{
+    FrankfurterSettings, FrankfurterSyncFrequency, FrankfurterUpdateRequest,
+};
 use getrich_core::crypto::is_valid_verifier;
 use getrich_core::validation::normalize_login_email;
+use getrich_db::frankfurter::{default_frankfurter_settings, normalize_assets};
 use std::path::PathBuf;
 use url::Url;
 
@@ -29,6 +33,7 @@ pub struct AppConfig {
     pub production_admin: bool,
     pub write_enabled: bool,
     pub local_mail_sync: bool,
+    pub frankfurter_defaults: Option<FrankfurterSettings>,
     pub web_push_enabled: bool,
     pub web_push_vapid_file: String,
     pub mail_pixel_origin: Option<String>,
@@ -158,6 +163,7 @@ impl AppConfig {
                 && std::env::var("FACAI_LOCAL_MAIL_WRITES").ok().as_deref() == Some("1"),
             local_mail_sync: dev_mode
                 && std::env::var("FACAI_LOCAL_MAIL_SYNC").ok().as_deref() == Some("1"),
+            frankfurter_defaults: frankfurter_defaults_from(|name| std::env::var(name).ok())?,
             web_push_enabled: dev_mode
                 && std::env::var("FACAI_WEB_PUSH").ok().as_deref() == Some("1"),
             web_push_vapid_file: std::env::var("FACAI_WEB_PUSH_VAPID_FILE")
@@ -178,5 +184,88 @@ impl AppConfig {
 
     pub fn is_nylas_enabled(&self) -> bool {
         self.mail_provider == MailProviderMode::Nylas
+    }
+}
+
+fn frankfurter_defaults_from(
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<Option<FrankfurterSettings>, String> {
+    match read("FACAI_FRANKFURTER_ENABLED").as_deref().map(str::trim) {
+        None | Some("" | "0") => return Ok(None),
+        Some("1") => {}
+        _ => return Err("Invalid FACAI_FRANKFURTER_ENABLED; expected 0 or 1.".into()),
+    }
+    let get = |name| {
+        read(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let mut settings = default_frankfurter_settings();
+    settings.enabled = true;
+    if let Some(base) = get("FACAI_FRANKFURTER_BASE") {
+        settings.base_currency = base.to_ascii_uppercase();
+    }
+    if let Some(quotes) = get("FACAI_FRANKFURTER_QUOTES") {
+        let quotes: Vec<_> = quotes
+            .split(',')
+            .map(|code| code.trim().to_ascii_uppercase())
+            .collect();
+        let patch = FrankfurterUpdateRequest {
+            base_currency: Some(settings.base_currency.clone()),
+            enabled_assets: Some(quotes.clone()),
+            ..Default::default()
+        };
+        if !patch.is_valid() {
+            return Err("Invalid FACAI_FRANKFURTER_BASE or FACAI_FRANKFURTER_QUOTES.".into());
+        }
+        settings.enabled_assets = normalize_assets(&quotes);
+    }
+    settings
+        .enabled_assets
+        .retain(|quote| quote != &settings.base_currency);
+    if !getrich_core::validation::is_valid_currency_code(&settings.base_currency)
+        || settings.enabled_assets.is_empty()
+    {
+        return Err("Frankfurter needs a valid base and at least one distinct quote.".into());
+    }
+    if let Some(frequency) = get("FACAI_FRANKFURTER_FREQUENCY") {
+        settings.sync_frequency = match frequency.as_str() {
+            "15m" => FrankfurterSyncFrequency::Every15m,
+            "hourly" => FrankfurterSyncFrequency::Hourly,
+            "6h" => FrankfurterSyncFrequency::Every6h,
+            "daily" => FrankfurterSyncFrequency::Daily,
+            _ => return Err("Invalid FACAI_FRANKFURTER_FREQUENCY.".into()),
+        };
+    }
+    Ok(Some(settings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frankfurter_environment_is_opt_in_and_validated() {
+        assert!(frankfurter_defaults_from(|_| None).unwrap().is_none());
+        let read = |name: &str| match name {
+            "FACAI_FRANKFURTER_ENABLED" => Some("1".into()),
+            "FACAI_FRANKFURTER_BASE" => Some("cny".into()),
+            "FACAI_FRANKFURTER_QUOTES" => Some("USD, eur,USD,CNY".into()),
+            "FACAI_FRANKFURTER_FREQUENCY" => Some("daily".into()),
+            _ => None,
+        };
+        let defaults = frankfurter_defaults_from(read).unwrap().unwrap();
+        assert_eq!(defaults.base_currency, "CNY");
+        assert_eq!(defaults.enabled_assets, ["USD", "EUR"]);
+        assert_eq!(defaults.sync_frequency, FrankfurterSyncFrequency::Daily);
+        assert!(defaults.enabled);
+        assert!(
+            frankfurter_defaults_from(|name| if name == "FACAI_FRANKFURTER_QUOTES" {
+                Some("CNY,invalid!".into())
+            } else {
+                read(name)
+            })
+            .is_err()
+        );
     }
 }

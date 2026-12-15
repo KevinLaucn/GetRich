@@ -30,6 +30,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         production_admin: false,
         write_enabled: true,
         local_mail_sync: false,
+        frankfurter_defaults: None,
         web_push_enabled: false,
         web_push_vapid_file: String::new(),
         mail_pixel_origin: None,

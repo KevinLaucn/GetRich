@@ -331,18 +331,43 @@ pub async fn get_zernio_status(
     json_ok(StatusCode::OK, &res)
 }
 
+fn frankfurter_defaults(state: &AppState) -> FrankfurterSettings {
+    state
+        .config
+        .frankfurter_defaults
+        .clone()
+        .unwrap_or_else(default_frankfurter_settings)
+}
+
+fn frankfurter_subject(state: &AppState, email: &str) -> String {
+    let namespace = if state.config.production_admin {
+        "production-admin"
+    } else {
+        "local-preview"
+    };
+    format!("{namespace}:{email}")
+}
+
 async fn read_frankfurter_state(
     state: &AppState,
     subject: &str,
 ) -> Result<FrankfurterSettings, ()> {
     if let Some(ref store) = state.frankfurter_store {
-        store.read(subject).await.map_err(|_| ())
+        store
+            .read_record(subject)
+            .await
+            .map(|record| {
+                record
+                    .map(|r| r.settings)
+                    .unwrap_or_else(|| frankfurter_defaults(state))
+            })
+            .map_err(|_| ())
     } else {
         let mem = state.frankfurter_mem.lock().await;
         Ok(mem
             .get(subject)
             .cloned()
-            .unwrap_or_else(default_frankfurter_settings))
+            .unwrap_or_else(|| frankfurter_defaults(state)))
     }
 }
 
@@ -362,10 +387,10 @@ pub async fn get_frankfurter(
             Ok(v) => v,
             Err(r) => return r,
         };
-    if state.config.production_admin {
+    if state.config.production_admin && state.config.frankfurter_defaults.is_none() {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     }
-    let subject = format!("local-preview:{}", session.email);
+    let subject = frankfurter_subject(&state, &session.email);
     match read_frankfurter_state(&state, &subject).await {
         Ok(s) => json_ok(StatusCode::OK, &s),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
@@ -390,7 +415,7 @@ pub async fn patch_frankfurter(
             Ok(v) => v,
             Err(r) => return r,
         };
-    if state.config.production_admin {
+    if state.config.production_admin && state.config.frankfurter_defaults.is_none() {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     }
     let Ok(patch) = parse_json_body::<FrankfurterUpdateRequest>(&headers, &body, 4096) else {
@@ -399,13 +424,13 @@ pub async fn patch_frankfurter(
     if !patch.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let subject = format!("local-preview:{}", session.email);
+    let subject = frankfurter_subject(&state, &session.email);
 
     for _attempt in 0..3 {
         let (prev_settings, prev_rev) = if let Some(ref store) = state.frankfurter_store {
             match store.read_record(&subject).await {
                 Ok(Some(rec)) => (rec.settings, rec.revision),
-                Ok(None) => (default_frankfurter_settings(), None),
+                Ok(None) => (frankfurter_defaults(&state), None),
                 Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
             }
         } else {
@@ -413,7 +438,7 @@ pub async fn patch_frankfurter(
             (
                 mem.get(&subject)
                     .cloned()
-                    .unwrap_or_else(default_frankfurter_settings),
+                    .unwrap_or_else(|| frankfurter_defaults(&state)),
                 None,
             )
         };
@@ -491,7 +516,7 @@ pub async fn post_frankfurter_test(
             Ok(v) => v,
             Err(r) => return r,
         };
-    if state.config.production_admin {
+    if state.config.production_admin && state.config.frankfurter_defaults.is_none() {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     }
     let Ok(input) = parse_json_body::<FrankfurterTestRequest>(&headers, &body, 4096) else {
@@ -500,7 +525,7 @@ pub async fn post_frankfurter_test(
     if !input.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let subject = format!("local-preview:{}", session.email);
+    let subject = frankfurter_subject(&state, &session.email);
     let Ok(current) = read_frankfurter_state(&state, &subject).await else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
     };
