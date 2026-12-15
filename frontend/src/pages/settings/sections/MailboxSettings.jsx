@@ -112,16 +112,16 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }) {
   const live = dataSource === 'live';
   const sample = dataSource === 'sample';
   const [examplePreferences, setExamplePreferences] = useState({});
-  const { preferences, ready, pending, error: preferenceError, update: savePreference } = live
+  const { preferences, ready, pending, loading: preferencesLoading, error: preferenceError, update: savePreference } = live
     ? mailPreferences
     : { preferences: examplePreferences, ready: sample, pending: false,
       update: (patch) => setExamplePreferences((current) => ({ ...current, ...patch })) };
-  const preferencesLoading = live && !ready && !preferenceError;
   const [local] = useState(() => live && canUseLocalNylasEndpoint());
   const [outcome] = useState(() => live && readNylasAuthOutcome(window.location.search));
   const [state, setState] = useState(() => sample
     ? { loading: false, configured: {}, mailAccounts: sampleMailboxSettingsAccounts, error: '' }
     : { loading: local, configured: null, error: '' });
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [busyProvider, setBusyProvider] = useState(null);
   const [error, setError] = useState('');
   const [connectionState, setConnectionState] = useState({});
@@ -146,12 +146,12 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }) {
           setState({
             loading: false,
             configured: null,
-            error: '暂时无法读取授权状态，请确认 4178 邮箱服务已启动。',
+            loadFailed: true,
           });
       },
     );
     return () => controller.abort();
-  }, [local, outcome]);
+  }, [local, outcome, loadAttempt]);
 
   async function connect(provider, reauthorizeEmail) {
     if (!state.configured || busyProvider) return;
@@ -204,7 +204,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }) {
     ...current,
     mailAccounts: current.mailAccounts?.map((account) => account.id === id ? { ...account, ...data } : account),
   }));
-  const notice = error || state.error || notices[outcome];
+  const notice = error || notices[outcome];
   const [blockedModalOpen, setBlockedModalOpen] = useState(false);
   const blockedSenders = Array.isArray(preferences.mailBlockedSenders)
     ? preferences.mailBlockedSenders
@@ -287,7 +287,15 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }) {
               </Fragment>
             ))}
           </ItemGroup>
-        ) : !state.error ? (
+        ) : state.loadFailed ? (
+          <Empty>
+            <EmptyHeader><EmptyTitle>邮箱暂不可用</EmptyTitle></EmptyHeader>
+            <Button size="sm" variant="outline" onClick={() => {
+              setState({ loading: true, configured: null });
+              setLoadAttempt((attempt) => attempt + 1);
+            }}>重试</Button>
+          </Empty>
+        ) : (
           <Empty>
             <EmptyHeader>
               <EmptyTitle>{state.configured ? '还没有授权邮箱' : '邮箱授权不可用'}</EmptyTitle>
@@ -295,14 +303,14 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }) {
                 {!live && !sample
                   ? '当前没有邮箱。'
                   : !local && !sample
-                  ? '请通过 localhost:4178 打开搞钱办。'
+                  ? '当前入口不支持邮箱授权。'
                   : state.configured
                     ? '选择下方邮箱服务商，完成授权后自动添加。'
                     : '邮箱服务尚未配置。'}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
-        ) : null}
+        )}
         <Separator />
         <ItemGroup aria-label="添加邮箱" className="gap-0 has-data-[size=sm]:gap-0">
           <AccountRow

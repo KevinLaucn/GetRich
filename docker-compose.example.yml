@@ -20,6 +20,9 @@ services:
       FACAI_APP_DATA_DIR: /data/app
       FACAI_PUBLIC_PORT: '${FACAI_PUBLIC_PORT:-4178}'
       PORT: '4180'
+      # 超级管理员登录配置只读私有 .env；不使用明文密码。
+      FACAI_SUPER_ADMIN_EMAIL: '${FACAI_SUPER_ADMIN_EMAIL:-}'
+      FACAI_SUPER_ADMIN_VERIFIER: '${FACAI_SUPER_ADMIN_VERIFIER:-}'
       # 邮件是可选模块：none 或 nylas；仅启用时校验邮件服务配置。
       FACAI_MAIL_PROVIDER: '${FACAI_MAIL_PROVIDER:-none}'
       FACAI_MAIL_PIXEL_ORIGIN: '${FACAI_MAIL_PIXEL_ORIGIN:-}'
