@@ -165,4 +165,4 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 
 在私有 `.env` 配置 `FACAI_SUPER_ADMIN_EMAIL` 和 `FACAI_SUPER_ADMIN_VERIFIER`。
 用 `node scripts/admin-password-verifier.mjs 管理员邮箱` 从标准输入读取密码并输出哈希（不要把密码放进命令参数、Git 或镜像）。更换邮箱或密码时重新生成哈希并重启应用；重启后旧会话失效。
-生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。此阶段仅回环/SSH 私用，不开放公网，不启用未接入权限的邮件接口；配置管理员时保持 `FACAI_MAIL_PROVIDER=none`。账号登录不需要数据库。
+生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。此阶段仅回环/SSH 私用，不开放公网。账户登录本身不需要数据库；将 `FACAI_MAIL_PROVIDER=nylas` 与正确的数据库及 Nylas 密钥一起配置后，可以读取已绑定邮箱及保存邮件偏好。此模式要求有效管理员会话；授权回调只接受一次性状态，且发起会话必须仍有效。沿用 Nylas 已登记的访问地址（例如 `http://localhost:4178`）。发送、邮件状态写入和开发侧后台同步不因此启用。

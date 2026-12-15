@@ -20,8 +20,6 @@ const readCookie = (req, name) => (req.headers.cookie ?? '').split(';').map((ent
 const attemptWindow = 60_000;
 const attemptLimit = 8;
 const maximumSessions = 64;
-const cookie = (token, maxAge) =>
-  `${cookieName}=${token}; Path=${prefix}; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Strict`;
 const verifierPattern = /^([a-f0-9]{32}):([a-f0-9]{64})$/;
 
 export async function loadLocalAccountVerifier(file) {
@@ -66,7 +64,18 @@ export function createLocalAccountHandler({
   let attempts = [];
   let inFlight = 0;
 
-  return async function accountApi(req, res, path) {
+  const cookie = (token, maxAge) =>
+    `${cookieName}=${token}; Path=${administratorOnly ? '/api' : prefix}; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Strict`;
+  const isAdministratorSession = (token) => {
+    const session = sessions.get(token);
+    return Boolean(session && session.expiry > now() && isSuperAdmin(session.email));
+  };
+  const currentAdministratorSession = (req) => {
+    const token = readCookie(req, cookieName);
+    return isAdministratorSession(token) ? token : undefined;
+  };
+
+  async function accountApi(req, res, path) {
     const route = findRoute(req.method, path);
     const send = contractResponder(route, res);
     const origin = allowedHosts.get(req.headers.host);
@@ -252,5 +261,6 @@ export function createLocalAccountHandler({
     default:
       return send(404, { error: 'not_found' });
     }
-  };
+  }
+  return Object.assign(accountApi, { currentAdministratorSession, isAdministratorSession });
 }

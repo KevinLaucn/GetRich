@@ -26,18 +26,22 @@ const defaults = {
   mailBlockedSenders: [],
 };
 const loginRequired = '请退出后重新登录，再管理账号的邮件偏好。';
-const unavailable = '暂时无法读取账号的邮件偏好。';
 
 export function useAccountMailPreferences(accountEmail) {
   const [preferences, setPreferences] = useState(defaults);
   const [ready, setReady] = useState(false);
+  const [loading, setLoading] = useState(usesLocalAccountApi);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState(usesLocalAccountApi ? '' : '此环境尚未启用账号邮件偏好服务。');
+  const [error, setError] = useState('');
   const saving = useRef(false);
 
   useEffect(() => {
     if (!usesLocalAccountApi) return;
     const controller = new AbortController();
+    setReady(false);
+    setLoading(true);
+    setPreferences(defaults);
+    setError('');
     async function load() {
       try {
         const session = await readAccountSession(controller.signal);
@@ -47,9 +51,10 @@ export function useAccountMailPreferences(accountEmail) {
         if (controller.signal.aborted) return;
         setPreferences(stored);
         setReady(true);
-      } catch (reason) {
-        if (!controller.signal.aborted)
-          setError(reason.status === 401 ? loginRequired : unavailable);
+      } catch {
+        // Leave controls disabled when preferences could not be verified.
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
     void load();
@@ -80,5 +85,5 @@ export function useAccountMailPreferences(accountEmail) {
     }
   }
 
-  return { preferences, ready, pending, error, update };
+  return { preferences, ready, loading, pending, error, update };
 }

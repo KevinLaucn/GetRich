@@ -34,9 +34,8 @@ if (productionAdmin &&
      !/^[a-f0-9]{32}:[a-f0-9]{64}$/.test(adminVerifier))) {
   throw new Error('Invalid production administrator configuration.');
 }
-// Mailbox APIs are not tied to this server-side session yet; keep them out of admin mode.
-if (productionAdmin && enableNylas) {
-  throw new Error('Production administrator mode currently requires FACAI_MAIL_PROVIDER=none.');
+if (dockerRuntime && !devMode && enableNylas && !productionAdmin) {
+  throw new Error('Production Nylas requires the configured administrator session.');
 }
 const accountOrigins = [localOrigin, 'http://127.0.0.1:' + publicPort];
 const expectedPeer = dockerRuntime
@@ -48,11 +47,19 @@ function getWorkspaceDb() {
   return workspaceDb ??= import('../backend/src/core/workspace-postgres.mjs')
     .then(({ openWorkspacePostgres }) => openWorkspacePostgres());
 }
-// Production enables only the standalone administrator session, not development integrations.
+// Production uses an administrator session and stored mail preferences, not development integrations.
 const accountHandler = productionAdmin
-  ? (await import('../backend/src/modules/account/local-account.mjs')).createLocalAccountHandler({
-      origins: accountOrigins, verifier: adminVerifier, superAdminEmail: adminEmail, administratorOnly: true,
-    })
+  ? await (async () => {
+      const { createLocalAccountHandler } = await import('../backend/src/modules/account/local-account.mjs');
+      const store = enableNylas
+        ? (await import('../backend/src/modules/account/mail-preferences.mjs'))
+            .createAccountMailPreferencesStore(await getWorkspaceDb())
+        : null;
+      return createLocalAccountHandler({
+        origins: accountOrigins, verifier: adminVerifier, superAdminEmail: adminEmail,
+        administratorOnly: true, store,
+      });
+    })()
   : devMode && dockerRuntime
   ? await (async () => {
       const { createLocalAccountHandler, loadLocalAccountVerifier } =
@@ -133,10 +140,14 @@ const nylasHandler = enableNylas
       }
       return createNylasLocalHandler({
         origin: localOrigin,
+        sessionGuard: productionAdmin ? {
+          origins: accountOrigins,
+          current: accountHandler.currentAdministratorSession,
+          isActive: accountHandler.isAdministratorSession,
+        } : null,
         store,
         managed: dockerRuntime,
-        // This preview has no server-side identity/session. Never expose
-        // mailbox writes on a deployment or enable them by default.
+        // Keep message mutations in development until separately enabled and verified.
         writeEnabled: devMode && process.env.FACAI_LOCAL_MAIL_WRITES === '1',
         tracking,
         sync,

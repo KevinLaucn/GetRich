@@ -85,7 +85,8 @@ async function readBody(req, limit = maxBody) {
 }
 
 export function createNylasLocalHandler({
-  origin,
+  origin: defaultOrigin,
+  sessionGuard = null,
   store,
   client = createNylasClient(),
   now = Date.now,
@@ -100,7 +101,7 @@ export function createNylasLocalHandler({
   configurePushSource,
   acceptPeer = (peer) => peer === '127.0.0.1',
 }) {
-  const callback = origin + base + '/callback';
+  const originsByHost = new Map((sessionGuard?.origins ?? [defaultOrigin]).map((origin) => [new URL(origin).host, origin]));
   const handleMailRequest = createNylasMailApi({
     store, client, now, writeEnabled, tracking, sync, archive, avatars, webhookDestinationId, accountKey, configurePushSource,
   });
@@ -127,7 +128,9 @@ export function createNylasLocalHandler({
       : null;
 
   return async (req, res) => {
-    const url = new URL(req.url, origin);
+    const origin = originsByHost.get(req.headers.host);
+    const url = new URL(req.url, origin ?? defaultOrigin);
+    const callback = origin + base + '/callback';
     const route = findRoute(req.method, url.pathname);
     const send = contractResponder(route, res, { 'Referrer-Policy': 'no-referrer' });
     const validateBody = async (limit, optional = false) => {
@@ -138,10 +141,15 @@ export function createNylasLocalHandler({
       return parsed.data;
     };
     // Never trust forwarded host/IP data. All routes belong to localhost only.
-    if (!acceptPeer(req.socket.remoteAddress) || req.headers.host !== new URL(origin).host) {
+    if (!acceptPeer(req.socket.remoteAddress) || !origin) {
       return send(403, { error: 'forbidden' });
     }
     if (route?.transport === 'redirect') {
+      // OAuth returns from a third-party site. The one-use state cookie is scoped
+      // to this callback; only a still-active initiating administrator can bind.
+      if (sessionGuard && (!authorization || !sessionGuard.isActive(authorization.sessionId))) {
+        return redirect(res, 'expired', false);
+      }
       const state = url.searchParams.get('state');
       const cookieState = req.headers.cookie
         ?.split(/;\s*/)
@@ -151,6 +159,7 @@ export function createNylasLocalHandler({
         !state ||
         !authorization ||
         state !== authorization.state ||
+        origin !== authorization.origin ||
         state !== cookieState ||
         authorization.expires < now() ||
         running
@@ -176,6 +185,7 @@ export function createNylasLocalHandler({
         if (store.bindAccount) {
           // The database requires a verified address and provider, not a placeholder.
           const account = await client.grant(current, id);
+          if (sessionGuard && !sessionGuard.isActive(attempt.sessionId)) return finish('expired');
           await store.bindAccount(account, attempt.revision);
           if (profile) await saveAvatar(current, account, profile);
         } else {
@@ -194,6 +204,8 @@ export function createNylasLocalHandler({
         running = false;
       }
     }
+    const sessionId = sessionGuard?.current(req);
+    if (sessionGuard && !sessionId) return send(401, { error: 'login_required' });
     const path = url.pathname.slice(base.length);
     if (mailReadPaths.has(path) || mailWritePaths.has(path) || ['/mail/sync-retry','/mail/resync'].includes(path)) {
       const write = mailWritePaths.has(path);
@@ -322,6 +334,8 @@ export function createNylasLocalHandler({
       const state = token();
       authorization = {
         state,
+        origin,
+        sessionId,
         expires: now() + ttl,
         revision: current.revision,
         returnTo: input.returnTo,

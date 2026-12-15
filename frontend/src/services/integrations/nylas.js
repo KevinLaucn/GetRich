@@ -30,7 +30,7 @@ const errorText = {
 };
 
 export function canUseLocalNylasEndpoint() {
-  return window.isSecureContext && window.location.hostname === 'localhost';
+  return window.isSecureContext && ['localhost', '127.0.0.1'].includes(window.location.hostname);
 }
 
 async function requestOnce(id, query, payload, signal) {
