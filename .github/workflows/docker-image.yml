@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_image:
-        description: Publish validated main image to GHCR (also enables CIS sync)
+        description: Publish validated main image to GHCR
         type: boolean
         default: false
 
@@ -131,7 +131,6 @@ jobs:
           node scripts/check-release-image.mjs "$IMAGE"
           node scripts/check-admin-image.mjs "$IMAGE"
 
-  # Keep the final job name for the CIS workflow's upstream publication check.
   publish:
     needs: build-platform
     runs-on: ubuntu-latest
