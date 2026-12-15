@@ -4,7 +4,7 @@ import {
   assistantPlan,
   abortableDelay,
   streamAssistantReply,
-} from '../../frontend/src/services/assistant-demo.ts';
+} from '../../app/frontend/src/services/assistant-demo.ts';
 
 const immediate = async (_, signal) => signal?.throwIfAborted();
 

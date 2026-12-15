@@ -6,8 +6,8 @@ import test from 'node:test';
 import {
   createNylasWebhookHandler,
   nylasWebhookMaxBytes,
-} from '../../backend/src/modules/integrations/nylas-webhook.mjs';
-import { createNylasWebhookWorker } from '../../backend/src/modules/integrations/nylas-webhook-worker.mjs';
+} from '../../app/backend/legacy-node/src/modules/integrations/nylas-webhook.mjs';
+import { createNylasWebhookWorker } from '../../app/backend/legacy-node/src/modules/integrations/nylas-webhook-worker.mjs';
 
 const secret = 'synthetic-webhook-key-for-tests';
 const applicationId = 'fixture-app';

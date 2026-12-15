@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNylasMailApi } from '../../backend/src/modules/integrations/nylas-mail-api.mjs';
+import { createNylasMailApi } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
 
 test('nickname settings are mailbox-specific and send cannot override the authorized address', async () => {
   const now = 1_800_000_000_000;

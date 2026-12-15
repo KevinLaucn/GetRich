@@ -32,7 +32,7 @@ services:
       - zernio_api_key
 secrets:
   zernio_api_key:
-    file: '${ZERNIO_API_KEY_SOURCE:-./backend/config/no-provider-secret}'
+    file: '${ZERNIO_API_KEY_SOURCE:-./app/backend/config/no-provider-secret}'
 ```
 
 ## 边界

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defaultMailAccount } from '../../frontend/src/features/mail/data/mail-accounts.ts';
-import { mailSeed } from '../../frontend/src/features/mail/data/mail-fixtures.ts';
+import { defaultMailAccount } from '../../app/frontend/src/features/mail/data/mail-accounts.ts';
+import { mailSeed } from '../../app/frontend/src/features/mail/data/mail-fixtures.ts';
 
 test('all demo messages provide consistent sender and recipient identities', () => {
   const fixture = mailSeed(new Date(2026, 11, 13, 12));

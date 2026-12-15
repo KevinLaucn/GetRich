@@ -5,7 +5,7 @@ import {
   mailLocation,
   readMailFolderFromUrl,
   writeMailFolderToUrl,
-} from '../../frontend/src/features/mail/mail-location.ts';
+} from '../../app/frontend/src/features/mail/mail-location.ts';
 
 test('mail list folder survives a thread deep-link without entering the shared URL', (t) => {
   const location = new URL('http://localhost:4178/app/mail?tab=starred');

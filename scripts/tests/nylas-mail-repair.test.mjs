@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNylasClient, NylasError } from '../../backend/src/integrations/nylas/client.mjs';
-import { createNylasMailSync } from '../../backend/src/modules/integrations/nylas-mail-sync.mjs';
+import { createNylasClient, NylasError } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
+import { createNylasMailSync } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-sync.mjs';
 
 const hour = 3_600_000;
 const clock = Date.parse('2026-12-14T00:00:00Z');

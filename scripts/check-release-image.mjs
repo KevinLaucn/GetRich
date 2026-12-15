@@ -19,7 +19,7 @@ docker('run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'sh', 
     test -x "$bin"
   done
   test -f /app/dist/index.html
-  for forbidden in /app/frontend /app/backend /app/dev /app/.env /app/frontend/.env.local /app/frontend/.env.demo.local; do
+  for forbidden in /app/app /app/frontend /app/backend /app/dev /app/.env /app/app/frontend/.env.local /app/app/frontend/.env.demo.local; do
     if [ -e "$forbidden" ]; then
       echo "Unexpected local source or secret in release image: $forbidden" >&2
       exit 1

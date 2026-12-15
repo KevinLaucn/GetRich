@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { loadCredentialCrypto } from '../../backend/src/core/credential-crypto.mjs';
+import { loadCredentialCrypto } from '../../app/backend/legacy-node/src/core/credential-crypto.mjs';
 
 const validKey = () => randomBytes(32).toString('base64url');
 const context = { purpose: 'integration-token', workspaceId: 'studio', recordId: 'credential-1' };

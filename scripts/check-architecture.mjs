@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { parse } from '@babel/parser';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const frontendSrc = join(root, 'frontend/src');
-const backendSrc = join(root, 'backend/src');
-const contractsDir = join(root, 'contracts');
+const frontendSrc = join(root, 'app/frontend/src');
+const backendSrc = join(root, 'app/backend/legacy-node/src');
+const contractsDir = join(root, 'app/contracts');
 const scriptsDir = join(root, 'scripts');
 
 const json = (path) => JSON.parse(readFileSync(join(root, path), 'utf8'));
@@ -79,7 +79,7 @@ function collectSpecifiers(file) {
   return { imports, urls };
 }
 
-assert.deepEqual(json('package.json').workspaces, ['frontend']);
+assert.deepEqual(json('package.json').workspaces, ['app/frontend']);
 assert(!existsSync(join(root, 'src')), 'Old root src/ must not remain as a second source tree');
 assert(!existsSync(join(root, 'pnpm-lock.yaml')), 'Use the single npm lockfile');
 assert(existsSync(join(root, 'package-lock.json')));
@@ -100,46 +100,47 @@ for (const dir of [
   assert(existsSync(join(frontendSrc, dir)), 'Missing frontend layer: ' + dir);
 }
 for (const dir of [
-  'backend/src/modules',
-  'backend/src/core',
-  'backend/src/config',
-  'backend/src/integrations',
-  'backend/tests',
-  'backend/migrations',
-  'contracts/http',
-  'contracts/mail',
-  'contracts/navigation',
-  'crates/getrich-core/src',
-  'crates/getrich-db/src',
-  'crates/getrich-integrations/src',
-  'crates/getrich-server/src',
+  'app/backend/legacy-node/src/modules',
+  'app/backend/legacy-node/src/core',
+  'app/backend/config',
+  'app/backend/legacy-node/src/integrations',
+  'app/backend/tests',
+  'app/backend/migrations',
+  'app/contracts/http',
+  'app/contracts/mail',
+  'app/contracts/navigation',
+  'app/backend/crates/getrich-core/src',
+  'app/backend/crates/getrich-db/src',
+  'app/backend/crates/getrich-integrations/src',
+  'app/backend/crates/getrich-server/src',
   'docs',
 ]) {
   assert(existsSync(join(root, dir)), 'Missing project layer: ' + dir);
 }
 assert(
-  !existsSync(join(root, 'backend/package.json')),
+  !existsSync(join(root, 'app/backend/legacy-node/package.json')),
   'Backend shares root dependencies; keep a single root package-lock.json without a nested backend package.json',
 );
 
-const registry = json('frontend/components.json');
+const registry = json('app/frontend/components.json');
 assert.equal(registry.tailwind.css, 'src/styles/theme.css');
 assert.equal(
   registry.registries['@reui'].url,
   'https://registry.collectui.pro/api/r/reui/default/{name}.json',
 );
 assert.equal(registry.registries['@reui'].headers.Authorization, 'Bearer ${REUI_LICENSE_KEY}');
-assert.deepEqual(json('frontend/jsconfig.json').compilerOptions.paths['@/*'], ['./src/*']);
-assert.match(readFileSync(join(root, 'frontend/.env.example'), 'utf8'), /^REUI_LICENSE_KEY=$/m);
+assert.deepEqual(json('app/frontend/jsconfig.json').compilerOptions.paths['@/*'], ['./src/*']);
+assert.match(readFileSync(join(root, 'app/frontend/.env.example'), 'utf8'), /^REUI_LICENSE_KEY=$/m);
 assert.match(readFileSync(join(root, '.gitignore'), 'utf8'), /^\.env\.local$/m);
 
 const runtimeEntries = new Set([
-  'preview.mjs',
   'scripts/preview.mjs',
-  'scripts/docker-network.mjs',
-  'scripts/mail-open-pixel.mjs',
-  'scripts/nylas-webhook.mjs',
-  'scripts/nylas-mail-worker.mjs',
+  'preview.mjs',
+  'app/backend/legacy-node/entries/preview.mjs',
+  'app/backend/legacy-node/entries/docker-network.mjs',
+  'app/backend/legacy-node/entries/mail-open-pixel.mjs',
+  'app/backend/legacy-node/entries/nylas-webhook.mjs',
+  'app/backend/legacy-node/entries/nylas-mail-worker.mjs',
 ]);
 const toolingScripts = new Set([
   'scripts/admin-password-verifier.mjs',
@@ -175,18 +176,18 @@ for (const file of walk(frontendSrc).filter((item) => /\.(?:m?jsx?|tsx?|css)$/.t
       ? join(frontendSrc, spec.slice(2))
       : resolve(dirname(file), spec);
     const found = resolveImport(target);
-    assert(found, `frontend/src/${name}: unresolved import ${specifier}`);
+    assert(found, `app/frontend/src/${name}: unresolved import ${specifier}`);
 
     if (!inside(found, frontendSrc)) {
       assert(
         inside(found, contractsDir),
-        `frontend/src/${name}: frontend imports outside frontend/src and contracts (${relRoot(found)})`,
+        `app/frontend/src/${name}: frontend imports outside app/frontend/src and contracts (${relRoot(found)})`,
       );
       if (inside(found, join(contractsDir, 'http'))) {
         assert.equal(
           name,
           'services/http-client.ts',
-          `frontend/src/${name}: only services/http-client.ts may import contracts/http (${relRoot(found)})`,
+          `app/frontend/src/${name}: only services/http-client.ts may import app/contracts/http (${relRoot(found)})`,
         );
       }
       count++;
@@ -197,38 +198,38 @@ for (const file of walk(frontendSrc).filter((item) => /\.(?:m?jsx?|tsx?|css)$/.t
     if (name.startsWith('components/')) {
       assert(
         !/^(app|pages|features|services)\//.test(destination),
-        `frontend/src/${name}: component depends on upper/service layer ${destination}`,
+        `app/frontend/src/${name}: component depends on upper/service layer ${destination}`,
       );
     }
     if (/^components\/(ui|reui)\//.test(name)) {
       assert(
         !/^components\/(blocks|common|editor)\//.test(destination),
-        `frontend/src/${name}: base UI primitive depends on composite component ${destination}`,
+        `app/frontend/src/${name}: base UI primitive depends on composite component ${destination}`,
       );
     }
     if (name.startsWith('features/')) {
       assert(
         !/^(app|pages)\//.test(destination),
-        `frontend/src/${name}: feature depends on upper layer ${destination}`,
+        `app/frontend/src/${name}: feature depends on upper layer ${destination}`,
       );
     }
     if (name.startsWith('features/') && destination.startsWith('features/')) {
       assert.equal(
         name.split('/')[1],
         destination.split('/')[1],
-        `frontend/src/${name}: move shared behavior out of other feature ${destination}`,
+        `app/frontend/src/${name}: move shared behavior out of other feature ${destination}`,
       );
     }
     if (/^(services|hooks|lib|config)\//.test(name)) {
       assert(
         !/^(app|pages|features|components)\//.test(destination),
-        `frontend/src/${name}: non-UI layer depends on UI ${destination}`,
+        `app/frontend/src/${name}: non-UI layer depends on UI ${destination}`,
       );
     }
     if (/^(lib|config)\//.test(name)) {
       assert(
         !/^(services|hooks)\//.test(destination),
-        `frontend/src/${name}: foundation layer depends on stateful layer ${destination}`,
+        `app/frontend/src/${name}: foundation layer depends on stateful layer ${destination}`,
       );
     }
     count++;
@@ -250,7 +251,7 @@ for (const file of walk(contractsDir).filter((item) => /\.(?:m?js)$/.test(item))
     assert(found, `${label}: unresolved import ${specifier}`);
     assert(
       inside(found, contractsDir),
-      `${label}: shared contract depends outside contracts/ (${relRoot(found)})`,
+      `${label}: shared contract depends outside app/contracts/ (${relRoot(found)})`,
     );
     count++;
   }
@@ -259,7 +260,7 @@ for (const file of walk(contractsDir).filter((item) => /\.(?:m?js)$/.test(item))
     const target = resolve(dirname(file), urlPath);
     assert(
       inside(target, contractsDir),
-      `${label}: shared contract URL escapes contracts/ (${urlPath})`,
+      `${label}: shared contract URL escapes app/contracts/ (${urlPath})`,
     );
   }
 }
@@ -304,7 +305,7 @@ for (const file of walk(backendSrc).filter((item) => /\.(?:m?js)$/.test(item))) 
     const target = resolve(dirname(file), urlPath);
     assert(
       !inside(target, frontendSrc),
-      `${label}: backend must not reference frontend/src via URL (${urlPath})`,
+      `${label}: backend must not reference app/frontend/src via URL (${urlPath})`,
     );
   }
 }
@@ -335,7 +336,7 @@ for (const entry of runtimeEntries) {
     const target = resolve(dirname(file), urlPath);
     assert(
       !inside(target, frontendSrc),
-      `${entry}: runtime entry must not reference frontend/src via URL (${urlPath})`,
+      `${entry}: runtime entry must not reference app/frontend/src via URL (${urlPath})`,
     );
   }
 }
@@ -361,5 +362,5 @@ for (const file of nonRuntimeFiles) {
 }
 
 console.log(
-  `Architecture: workspace, frontend/backend/contracts/runtime boundaries, registry and ${count} local imports verified.`,
+  `Architecture: workspace, app/frontend/backend/contracts/runtime boundaries, registry and ${count} local imports verified.`,
 );

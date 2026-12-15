@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNylasMailApi } from '../../backend/src/modules/integrations/nylas-mail-api.mjs';
+import { createNylasMailApi } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
 
 test('mailbox signatures are separately writable and only exposed to enabled composers', async () => {
   const grants = [

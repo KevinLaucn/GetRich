@@ -7,7 +7,7 @@ import {
   syncCountLabel,
   syncNotification,
   syncProgress,
-} from '../../frontend/src/features/mail/mail-sync-status.ts';
+} from '../../app/frontend/src/features/mail/mail-sync-status.ts';
 
 const dates = ['2026-01-01T12:00:00Z', '2026-01-01T12:01:00Z'];
 const status = (state, overrides) =>

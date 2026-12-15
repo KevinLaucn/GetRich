@@ -155,18 +155,18 @@ volumes:
 secrets:
   nylas_api_key:
     # 未启用邮件时只挂空文件，不需要真实 Nylas Key。
-    file: '${NYLAS_API_KEY_SOURCE:-./backend/config/no-provider-secret}'
+    file: '${NYLAS_API_KEY_SOURCE:-./app/backend/config/no-provider-secret}'
   facai_master_key:
     file: '${FACAI_MASTER_KEY_SOURCE:?Path to private application master key file is required}'
   facai_pg_password:
     file: "${FACAI_PG_SECRET_FILE:?Set the private PostgreSQL password file}"
   mail_db_password:
-    file: '${FACAI_MAIL_DB_PASSWORD_SOURCE:-./backend/config/no-provider-secret}'
+    file: '${FACAI_MAIL_DB_PASSWORD_SOURCE:-./app/backend/config/no-provider-secret}'
   pixel_db_password:
-    file: '${FACAI_PIXEL_DB_PASSWORD_SOURCE:-./backend/config/no-provider-secret}'
+    file: '${FACAI_PIXEL_DB_PASSWORD_SOURCE:-./app/backend/config/no-provider-secret}'
   nylas_webhook_secret:
-    file: '${NYLAS_WEBHOOK_SECRET_SOURCE:-./backend/config/no-provider-secret}'
+    file: '${NYLAS_WEBHOOK_SECRET_SOURCE:-./app/backend/config/no-provider-secret}'
   webhook_db_password:
-    file: '${FACAI_WEBHOOK_DB_PASSWORD_SOURCE:-./backend/config/no-provider-secret}'
+    file: '${FACAI_WEBHOOK_DB_PASSWORD_SOURCE:-./app/backend/config/no-provider-secret}'
   sync_db_password:
-    file: '${FACAI_SYNC_DB_PASSWORD_SOURCE:-./backend/config/no-provider-secret}'
+    file: '${FACAI_SYNC_DB_PASSWORD_SOURCE:-./app/backend/config/no-provider-secret}'

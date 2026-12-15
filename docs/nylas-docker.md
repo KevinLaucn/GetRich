@@ -36,7 +36,7 @@ docker compose up -d --no-build --force-recreate app
 (umask 077; set -C; node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url")+"\n")' > "$HOME/.facai-zongju/facai_master_key")
 ```
 
-在已忽略的 `.env` 用 `FACAI_MASTER_KEY_SOURCE` 指向这个文件的绝对路径。容器启动会校验主密钥；项目中的 `backend/src/core/credential-crypto.mjs` 提供版本化 AES-256-GCM 加解密，每次加密用随机 nonce，并绑定用途、工作区和记录。将来由真正存储凭据的后端模块调用；当前不批量加密旧文件或业务表，Nylas Key 仍由它自己的 secret 文件提供。登录密码不做可逆加密。
+在已忽略的 `.env` 用 `FACAI_MASTER_KEY_SOURCE` 指向这个文件的绝对路径。容器启动会校验主密钥；项目中的 `app/backend/legacy-node/src/core/credential-crypto.mjs` 提供版本化 AES-256-GCM 加解密，每次加密用随机 nonce，并绑定用途、工作区和记录。将来由真正存储凭据的后端模块调用；当前不批量加密旧文件或业务表，Nylas Key 仍由它自己的 secret 文件提供。登录密码不做可逆加密。
 
 把主密钥备份到与数据库备份分开的受保护位置。不要用覆盖文件的方式轮换已有密文的主密钥；需先保留旧密钥，分版本迁移并实测恢复。密钥丢失后无法还原用它加密的数据。
 

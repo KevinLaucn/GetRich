@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import {
   createManagedNylasStore,
   loadManagedNylas,
-} from '../../backend/src/integrations/nylas/server-configured-bindings.mjs';
-import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
+} from '../../app/backend/legacy-node/src/integrations/nylas/server-configured-bindings.mjs';
+import { createNylasLocalHandler } from '../../app/backend/legacy-node/src/modules/integrations/nylas-local.mjs';
 
 test('managed credentials are backend-only, grants persist separately and keys can rotate', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'facai-managed-'));
@@ -208,7 +208,7 @@ test('mailbox health is scoped and reconnect cannot silently replace the bound g
 });
 
 test('grant details expose the actual scope list, not the provider configuration; connection test only reads one ID', async () => {
-  const { createNylasClient } = await import('../../backend/src/integrations/nylas/client.mjs');
+  const { createNylasClient } = await import('../../app/backend/legacy-node/src/integrations/nylas/client.mjs');
   const settings = { region: 'us', apiKey: 'fixture-only' };
   const seen = [];
   const client = createNylasClient(async (address, options) => {
@@ -245,7 +245,7 @@ test('grant details expose the actual scope list, not the provider configuration
 });
 
 test('grant aliases requests expose_aliases=true, normalizes emails, and excludes primary address', async () => {
-  const { createNylasClient } = await import('../../backend/src/integrations/nylas/client.mjs');
+  const { createNylasClient } = await import('../../app/backend/legacy-node/src/integrations/nylas/client.mjs');
   const settings = { region: 'us', apiKey: 'fixture-only' };
   const requested = [];
   const client = createNylasClient(async (address, options) => {

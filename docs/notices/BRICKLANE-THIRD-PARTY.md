@@ -16,7 +16,7 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 ## REUI free components
 
-Official free registry implementations are vendored under `src/components/reui`, from the public `https://reui.io/r/radix-nova/` registry. MIT License, Copyright (c) 2025 Keenthemes Inc. Preserve the full [REUI MIT notice](src/components/reui/REUI-LICENSE.txt), including in downloaded starters. These free primitives are distinct from the paid Pro block source. Component-specific comments and audit records identify local compatibility changes and consumers.
+Official free registry implementations are vendored under `src/components/reui`, from the public `https://reui.io/r/radix-nova/` registry. MIT License, Copyright (c) 2025 Keenthemes Inc. Preserve the full REUI MIT notice (historical source path: `src/components/reui/REUI-LICENSE.txt`), including in downloaded starters. These free primitives are distinct from the paid Pro block source. Component-specific comments and audit records identify local compatibility changes and consumers.
 
 ## Other dependencies
 
@@ -30,7 +30,7 @@ Revenue Map samples the [Natural Earth 1:110m land polygons](https://www.natural
 
 ## ReUI free Sidebar compositions
 
-AppShell navigation and layout adapt the public MIT-licensed `c-sidebar-1`, `c-sidebar-2` and `c-sidebar-3` examples from the ReUI free registry. Their `sidebar` dependency is vendored at `src/components/ui/sidebar.tsx`, with the shadcn MIT terms above. Adaptations and consumers are recorded in [the AppShell migration audit](docs/appshell-sidebar-migration.md). The shared Tabs composition also follows the free `c-tabs-1` example. No paid AppShell source is included.
+AppShell navigation and layout adapt the public MIT-licensed `c-sidebar-1`, `c-sidebar-2` and `c-sidebar-3` examples from the ReUI free registry. Their `sidebar` dependency is vendored at `src/components/ui/sidebar.tsx`, with the shadcn MIT terms above. Adaptations and consumers are recorded in the historical AppShell migration audit (`docs/appshell-sidebar-migration.md`, not present in this checkout). The shared Tabs composition also follows the free `c-tabs-1` example. No paid AppShell source is included.
 
 ## MapLibre GL JS 6.16.0
 

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chatStates, normalizeChat } from '../../frontend/src/lib/chat-record.ts';
-import { chatChannelNames, matchesChat } from '../../frontend/src/features/chat/chat-state.ts';
-import { chatSeed } from '../../frontend/src/services/mock/chat-fixtures.ts';
-import { exampleChatHistory, exampleChatVisitorSession, loadExampleConversations, saveExampleConversations } from '../../frontend/src/services/chat-example-store.ts';
+import { chatStates, normalizeChat } from '../../app/frontend/src/lib/chat-record.ts';
+import { chatChannelNames, matchesChat } from '../../app/frontend/src/features/chat/chat-state.ts';
+import { chatSeed } from '../../app/frontend/src/services/mock/chat-fixtures.ts';
+import { exampleChatHistory, exampleChatVisitorSession, loadExampleConversations, saveExampleConversations } from '../../app/frontend/src/services/chat-example-store.ts';
 
 test('chat example storage preserves saved replies, old state mappings and extra records', () => {
   const original = chatSeed[0];
@@ -38,7 +38,7 @@ test('unavailable or corrupt chat demo storage does not pretend to save updates'
 });
 
 test('avatar geometry is stable by normalized email and varies without changing theme colors', async () => {
-  const { chatAvatarTone, chatAvatarGradient } = await import('../../frontend/src/components/common/chat-avatar.ts');
+  const { chatAvatarTone, chatAvatarGradient } = await import('../../app/frontend/src/components/common/chat-avatar.ts');
   assert.deepEqual(chatAvatarTone(' Person@Example.com '), chatAvatarTone('person@example.com'));
   assert.deepEqual(chatAvatarGradient(' Person@Example.com '), chatAvatarGradient('person@example.com'));
   const shapes = new Set(Array.from({ length: 100 }, (_, index) =>
@@ -61,16 +61,16 @@ test('each demo channel and each sidebar status has matching conversations', () 
 });
 
 test('avatar tone is deterministic across views and uses different fixture identities', async () => {
-  const { chatAvatarTone } = await import('../../frontend/src/components/common/chat-avatar.ts');
-  const { chatIdentity } = await import('../../frontend/src/features/chat/chat-state.ts');
+  const { chatAvatarTone } = await import('../../app/frontend/src/components/common/chat-avatar.ts');
+  const { chatIdentity } = await import('../../app/frontend/src/features/chat/chat-state.ts');
   const rows = chatSeed.map(normalizeChat);
   const tones = rows.map(x => chatAvatarTone(chatIdentity(x)).join('/'));
   assert.equal(new Set(tones).size, rows.length);
   assert.deepEqual(chatAvatarTone(chatIdentity(rows[0])), chatAvatarTone(chatIdentity({ ...rows[0], from: 'New name' })));
 });
 test('demo conversation precedes local replies and preserves legacy replies', async () => {
-  const { chatMessages } = await import('../../frontend/src/features/chat/chat-state.ts');
-  const { demoChatHistory } = await import('../../frontend/src/services/mock/chat-histories.ts');
+  const { chatMessages } = await import('../../app/frontend/src/features/chat/chat-state.ts');
+  const { demoChatHistory } = await import('../../app/frontend/src/services/mock/chat-histories.ts');
   const record = { ...chatSeed[0], replies: ['legacy reply', { text: 'latest reply' }] };
   const rows = chatMessages(record, demoChatHistory(record.id));
   assert.deepEqual([...new Set(rows.map(x => x.day))], ['昨天', '今天', '日期未记录']);
@@ -80,7 +80,7 @@ test('demo conversation precedes local replies and preserves legacy replies', as
 });
 
 test('read receipts require an explicit website recipient-read event', async () => {
-  const { chatReadReceipt } = await import('../../frontend/src/features/chat/chat-state.ts');
+  const { chatReadReceipt } = await import('../../app/frontend/src/features/chat/chat-state.ts');
   const marked = { author: 'operator', mockReadByVisitor: true };
   assert.equal(chatReadReceipt('web', marked), 'read');
   assert.equal(chatReadReceipt('web', { ...marked, mockReadByVisitor: false }), 'unread');
@@ -90,7 +90,7 @@ test('read receipts require an explicit website recipient-read event', async () 
 });
 
 test('detailed chat time has Chinese month, day and 12-hour clock without inventing missing data', async () => {
-  const { chatTime } = await import('../../frontend/src/lib/chat-time.ts');
+  const { chatTime } = await import('../../app/frontend/src/lib/chat-time.ts');
   const now = new Date(2026, 11, 12, 14);
   const sentAt = new Date(2026, 11, 12, 13, 28).toISOString();
   assert.equal(chatTime({ sentAt }, now).label, '12月12日 下午1:28');
@@ -102,14 +102,14 @@ test('detailed chat time has Chinese month, day and 12-hour clock without invent
 });
 
 test('visitor metadata only comes from matching website fixture sessions', async () => {
-  const { websiteVisitorSession } = await import('../../frontend/src/services/mock/chat-visitor-sessions.ts');
+  const { websiteVisitorSession } = await import('../../app/frontend/src/services/mock/chat-visitor-sessions.ts');
   assert(websiteVisitorSession({ id: 'LT-001', channel: 'web' })?.entryPage.endsWith('/handmade-paper'));
   assert.equal(websiteVisitorSession({ id: 'LT-001', channel: 'instagram' }), null);
   assert.equal(websiteVisitorSession({ id: 'LT-004', channel: 'web' }), null);
 });
 
 test('same-minute adjacent chat messages group without merging their content', async () => {
-  const { groupChatMessages } = await import('../../frontend/src/features/chat/chat-grouping.ts');
+  const { groupChatMessages } = await import('../../app/frontend/src/features/chat/chat-grouping.ts');
   const base = { author: 'operator', day: '今天', senderId: 'studio' };
   const one = { ...base, dateTime: '2026-12-12T13:50:02+08:00' };
   const two = { ...base, dateTime: '2026-12-12T13:50:59+08:00' };
@@ -127,7 +127,7 @@ test('same-minute adjacent chat messages group without merging their content', a
 
 test('chat attachments have bounded local limits and only raster types preview', async () => {
   const { chatAttachmentSelection, maxChatFileBytes, maxChatFiles, canPreviewChatImage } =
-    await import('../../frontend/src/features/chat/chat-attachments.ts');
+    await import('../../app/frontend/src/features/chat/chat-attachments.ts');
   const file = { name: 'sample.png', type: 'image/png', size: maxChatFileBytes };
   assert.deepEqual(chatAttachmentSelection([], [file, file, file]), { valid: [file, file], rejected: 1 });
   assert.equal(chatAttachmentSelection([], [{ ...file, size: maxChatFileBytes + 1 }, { ...file, size: 0 }]).rejected, 2);
@@ -137,7 +137,7 @@ test('chat attachments have bounded local limits and only raster types preview',
 });
 
 test('private chat notes stay separate from public replies and never get a read receipt', async () => {
-  const { chatMessages, chatReadReceipt } = await import('../../frontend/src/features/chat/chat-state.ts');
+  const { chatMessages, chatReadReceipt } = await import('../../app/frontend/src/features/chat/chat-state.ts');
   const now = new Date('2026-12-12T14:10:00+08:00');
   const record = {
     time: '12:30', body: '访客咨询',
@@ -152,7 +152,7 @@ test('private chat notes stay separate from public replies and never get a read 
 });
 
 test('today is a date boundary, not a heading for a single-day conversation', async () => {
-  const { chatDayHeadings } = await import('../../frontend/src/features/chat/chat-grouping.ts');
+  const { chatDayHeadings } = await import('../../app/frontend/src/features/chat/chat-grouping.ts');
   const groups = (...days) => days.map(day => [{ day }]);
   assert.deepEqual(chatDayHeadings(groups('今天', '今天')), [null, null]);
   assert.deepEqual(chatDayHeadings(groups('昨天', '今天', '今天')), ['昨天', '今天', null]);
@@ -161,7 +161,7 @@ test('today is a date boundary, not a heading for a single-day conversation', as
 });
 
 test('conversation display numbers pad to four digits without truncation or changing IDs', async () => {
-  const { formatChatConversationNumber } = await import('../../frontend/src/features/chat/chat-state.ts');
+  const { formatChatConversationNumber } = await import('../../app/frontend/src/features/chat/chat-state.ts');
   assert.equal(formatChatConversationNumber(438), '#0438');
   assert.equal(formatChatConversationNumber(10000), '#10000');
   assert.equal(formatChatConversationNumber('10001'), '#10001');

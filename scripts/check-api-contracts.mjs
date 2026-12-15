@@ -3,11 +3,11 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from '@babel/parser';
-import { findRoute, routes } from '../contracts/http/routes.mjs';
+import { findRoute, routes } from '../app/contracts/http/routes.mjs';
 import {
   mailReadPaths,
   mailWritePaths,
-} from '../backend/src/modules/integrations/nylas-mail-api.mjs';
+} from '../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const seen = new Set();
@@ -40,7 +40,7 @@ for (const route of Object.values(routes)) {
 assert.deepEqual([...read, ...write], [], 'Mail API handler missing shared contract');
 
 // Account handlers dispatch by the real operation ID. Read the switch, not a second registry.
-const accountSource = readFileSync(join(root, 'backend/src/modules/account/local-account.mjs'), 'utf8');
+const accountSource = readFileSync(join(root, 'app/backend/legacy-node/src/modules/account/local-account.mjs'), 'utf8');
 const accountBranches = [];
 function findAccountBranches(node) {
   if (!node || typeof node !== 'object') return;
@@ -120,8 +120,8 @@ function walk(dir) {
     else if (/\.[cm]?[jt]sx?$/.test(path)) {
       const file = relative(root, path);
       if (
-        file === 'frontend/src/services/http-client.ts' ||
-        file.startsWith('frontend/src/generated/api/') ||
+        file === 'app/frontend/src/services/http-client.ts' ||
+        file.startsWith('app/frontend/src/generated/api/') ||
         file.endsWith('.d.ts') ||
         file.endsWith('.d.mts')
       )
@@ -136,14 +136,14 @@ function walk(dir) {
     }
   }
 }
-walk(join(root, 'frontend/src'));
-walk(join(root, 'frontend/public'));
+walk(join(root, 'app/frontend/src'));
+walk(join(root, 'app/frontend/public'));
 
-const openapi = JSON.parse(readFileSync(join(root, 'contracts/openapi.json'), 'utf8'));
-const sdkText = readFileSync(join(root, 'frontend/src/generated/api/sdk.gen.ts'), 'utf8');
+const openapi = JSON.parse(readFileSync(join(root, 'app/contracts/openapi.json'), 'utf8'));
+const sdkText = readFileSync(join(root, 'app/frontend/src/generated/api/sdk.gen.ts'), 'utf8');
 for (const [id, route] of Object.entries(routes)) {
   const pathSpec = openapi.paths?.[route.path];
-  assert(pathSpec, `${id}: missing OpenAPI path ${route.path} in contracts/openapi.json`);
+  assert(pathSpec, `${id}: missing OpenAPI path ${route.path} in app/contracts/openapi.json`);
   const methodKey = route.method.toLowerCase();
   const operation = pathSpec[methodKey];
   assert(operation, `${id}: missing OpenAPI method ${route.method} ${route.path}`);
@@ -159,7 +159,7 @@ for (const [id, route] of Object.entries(routes)) {
   }
   assert(
     sdkText.includes(`export const ${id} =`),
-    `${id}: missing generated @hey-api/openapi-ts SDK function in frontend/src/generated/api/sdk.gen.ts`,
+    `${id}: missing generated @hey-api/openapi-ts SDK function in app/frontend/src/generated/api/sdk.gen.ts`,
   );
 }
 console.log(

@@ -14,13 +14,13 @@ npm run serve
 
 ### Mac mini 本机运行入口
 
-Mac mini 的本机测试部署位于源码根目录的 `dev/`（整目录忽略，不提交 Git）。应用和数据库由 `dev/docker-compose.yml` 与 `dev/.env` 管理。运行生产镜像，不挂载源码、不启用热更新。访问 `http://localhost:4178/app`，PostgreSQL 不发布端口，数据放在 `dev/data/postgres`。
+Mac mini 的本机测试部署位于源码根目录的 `dev/`（整目录忽略，不提交 Git）。应用和数据库由 `dev/docker-compose.yml` 与 `dev/.env` 管理。运行生产镜像，不挂载源码、不启用热更新。访问 `http://localhost:4178/app`，PostgreSQL 不发布端口，数据放在 `dev/data/postgres-rust`。
 
 源码根目录只保留生产编排和环境变量的示例文件。不从源码目录启动 4178，也不要重启已停用的旧开发容器。需要改前端时，从源码目录运行 `npm run dev` 并使用 Vite 提示的开发地址；它不替代 4178 的单用户生产镜像。旧的根目录 `preview.mjs` 与 `dist/` 保留供兼容。
 
 `npm run format` 统一前端、脚本和文档格式；编辑器遵循根目录 `.editorconfig` 与 `.prettierrc.json`。
 
-`npm run build` 仍输出根目录 `dist/`。根目录 `preview.mjs` 是兼容入口，实际服务在 `scripts/preview.mjs`。旧的独立静态预览已停用。
+`npm run build` 仍输出根目录 `dist/`。根目录 `preview.mjs` 是兼容入口，实际服务在 `app/backend/legacy-node/entries/preview.mjs`。旧的独立静态预览已停用。
 
 ## GitHub 自动构建镜像
 
@@ -66,9 +66,9 @@ cd frontend
 npx shadcn@latest add @reui/<组件名>
 ```
 
-`frontend/components.json` 保留已验证的 `registry.collectui.pro` 授权地址；`frontend/.env.local` 保存 `REUI_LICENSE_KEY`，不提交或共享。它只给 CLI 使用，不加 `VITE_` 前缀，以免进入浏览器构建。新环境可以从 `.env.example` 复制变量名后自行填入授权。
+`app/frontend/components.json` 保留已验证的 `registry.collectui.pro` 授权地址；`app/frontend/.env.local` 保存 `REUI_LICENSE_KEY`，不提交或共享。它只给 CLI 使用，不加 `VITE_` 前缀，以免进入浏览器构建。新环境可以从 `.env.example` 复制变量名后自行填入授权。
 
-官方组件继续落在 `frontend/src/components/ui` 或 `components/blocks`，与 registry 默认结构一致，便于后续对比更新。不要直接覆盖带有中文事件和插槽的块，先用 CLI `--diff` 检查。
+官方组件继续落在 `app/frontend/src/components/ui` 或 `components/blocks`，与 registry 默认结构一致，便于后续对比更新。不要直接覆盖带有中文事件和插槽的块，先用 CLI `--diff` 检查。
 
 ## 新功能放置
 
@@ -141,13 +141,13 @@ npx shadcn@latest add @reui/<组件名>
 
 DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景，复用 ListGlide。useListGlide 的可选 rowSelector 识别官方表格的 data-row-id，不修改官方渲染器，也不复制一套表格动画。所有原有默认选择器及列表行为保留。
 
-双栏用 `frontend/src/components/common/WorkspaceSplit.jsx`，在 AppShell 的主工作区内部负责左栏宽度、分隔线、独立滚动与窄屏行为。左栏用 `WorkspaceSplitSidebar`，右栏用 `WorkspaceSplitMain`，独立滚动区使用 `workspace-split-scroll`。邮件和设置用默认 `narrow="stack"`；客户会话用 `narrow="switch"`，传当前 `activePane`。页面自己处理选择、筛选、返回焦点及保存，不在布局内写邮箱或会话逻辑。
+双栏用 `app/frontend/src/components/common/WorkspaceSplit.jsx`，在 AppShell 的主工作区内部负责左栏宽度、分隔线、独立滚动与窄屏行为。左栏用 `WorkspaceSplitSidebar`，右栏用 `WorkspaceSplitMain`，独立滚动区使用 `workspace-split-scroll`。邮件和设置用默认 `narrow="stack"`；客户会话用 `narrow="switch"`，传当前 `activePane`。页面自己处理选择、筛选、返回焦点及保存，不在布局内写邮箱或会话逻辑。
 
 桌面双栏由 shadcn `Resizable` 封装驱动。WorkspaceSplitSidebar 默认使用邮箱的 `standard` 宽度，并自动提供 workspace-pane-inset 和 workspace-scroll-no-gutter。邮件、网站消息、设置、客户和询价均不再重复传入这些默认项。初始及最小/最大宽度以 WorkspaceSplit 的命名配置为准，内边距和分隔线尺寸在 theme.css 维护，分隔线颜色使用 color-line；右栏最小空间也会限制实际侧栏宽度。拖动或键盘调整后，当前宽度可偏离初始值。窄屏仍用同一组内容，不展示拖动线，也不重建业务状态；上下堆叠时用相同主题分隔线。
 
 ### 快捷键
 
-工作台和邮件的按键定义、事件匹配统一放在 `frontend/src/lib/shortcuts/`。修改按键改 `bindings.js`，说明弹窗、菜单提示和事件匹配都读取同一份绑定；实际的回复、归档等动作仍留在业务模块。Lexical 编辑器自己的按键只在帮助面板展示，不重复监听。
+工作台和邮件的按键定义、事件匹配统一放在 `app/frontend/src/lib/shortcuts/`。修改按键改 `bindings.js`，说明弹窗、菜单提示和事件匹配都读取同一份绑定；实际的回复、归档等动作仍留在业务模块。Lexical 编辑器自己的按键只在帮助面板展示，不重复监听。
 
 按键只在对应区域生效，输入、中文组字和菜单优先。邮件列表有选中项时，Ctrl+K 打开批量操作，其他情况下由全局搜索接管。
 
@@ -170,7 +170,7 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 ## Rust + TypeScript 常用开发与验证命令
 
 - 重新生成 OpenAPI 规格与 `@hey-api/openapi-ts` 客户端：`npm run api:generate`
-- 前端严格类型检查：`./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit`
+- 前端严格类型检查：`./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit`
 - 架构、Token 与 OpenAPI 契约检查：`npm run check`
 - 前端生产构建：`FACAI_ACCOUNT_API_BUILD=1 npm run build --workspace @getrich/frontend`
 - Node 兼容测试：`npm test`

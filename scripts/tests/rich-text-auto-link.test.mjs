@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   findRichAutoLink,
   wholeRichLink,
-} from '../../frontend/src/components/editor/rich-text-auto-link.ts';
+} from '../../app/frontend/src/components/editor/rich-text-auto-link.ts';
 
 test('compose recognizes an email, absolute URL and bare common domain', () => {
   assert.equal(wholeRichLink(' studio+proof@example.com '), 'mailto:studio+proof@example.com');

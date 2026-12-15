@@ -5,9 +5,9 @@ import { once } from 'node:events';
 import {
   digestPixel,
   loadLocalTracking,
-} from '../../backend/src/integrations/nylas/mail-tracking.mjs';
-import { sendScopedMail } from '../../backend/src/modules/integrations/nylas-mail-send.mjs';
-import { createMailOpenPixel } from '../../backend/src/modules/integrations/mail-open-pixel.mjs';
+} from '../../app/backend/legacy-node/src/integrations/nylas/mail-tracking.mjs';
+import { sendScopedMail } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-send.mjs';
+import { createMailOpenPixel } from '../../app/backend/legacy-node/src/modules/integrations/mail-open-pixel.mjs';
 
 test('tracked send adds a stable pixel, the public GET records only its digest, and untracked sends remain clean', async () => {
   const now = 1_800_000_000_000;

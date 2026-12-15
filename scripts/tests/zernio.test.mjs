@@ -4,13 +4,13 @@ import { createServer } from 'node:http';
 import test from 'node:test';
 import {
   createZernioClient,
-} from '../../backend/src/integrations/zernio/client.mjs';
-import { readZernioKey } from '../../backend/src/modules/integrations/zernio-status.mjs';
-import { createLocalAccountHandler } from '../../backend/src/modules/account/local-account.mjs';
-import { createZernioStatus } from '../../backend/src/modules/integrations/zernio-status.mjs';
+} from '../../app/backend/legacy-node/src/integrations/zernio/client.mjs';
+import { readZernioKey } from '../../app/backend/legacy-node/src/modules/integrations/zernio-status.mjs';
+import { createLocalAccountHandler } from '../../app/backend/legacy-node/src/modules/account/local-account.mjs';
+import { createZernioStatus } from '../../app/backend/legacy-node/src/modules/integrations/zernio-status.mjs';
 
 test('an empty Docker secret falls back to the server environment', async () => {
-  const blankSecret = new URL('../../backend/config/no-provider-secret', import.meta.url);
+  const blankSecret = new URL('../../app/backend/config/no-provider-secret', import.meta.url);
   assert.equal(await readZernioKey({ ZERNIO_API_KEY_FILE: blankSecret }), '');
   assert.equal(
     await readZernioKey({ ZERNIO_API_KEY_FILE: blankSecret, ZERNIO_API_KEY: ' fixture ' }),

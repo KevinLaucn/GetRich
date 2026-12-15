@@ -5,7 +5,7 @@ import {
   notificationQuietDefaults,
   quietHoursActive,
   setMailAccountUnread,
-} from '../../frontend/src/services/notification-preferences.ts';
+} from '../../app/frontend/src/services/notification-preferences.ts';
 
 const at = (hour, minute = 0) => new Date(2026, 11, 12, hour, minute);
 const overnight = { ...notificationQuietDefaults, quietHoursEnabled: true };

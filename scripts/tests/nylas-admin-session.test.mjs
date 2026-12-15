@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import test from 'node:test';
-import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
+import { createNylasLocalHandler } from '../../app/backend/legacy-node/src/modules/integrations/nylas-local.mjs';
 
 test('administrator-gated email reads and OAuth callback are tied to the initiating live session', async () => {
   let handle, active = true, exchangeCalls = 0, binds = 0;

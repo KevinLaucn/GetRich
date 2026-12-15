@@ -7,7 +7,7 @@ import {
   mailScheduleChoices,
   scheduledFolder,
   utcOffsetLabel,
-} from '../../frontend/src/features/mail/mail-schedule.ts';
+} from '../../app/frontend/src/features/mail/mail-schedule.ts';
 
 test('scheduled dates are local and only due, scheduled messages move to sent', () => {
   const now = new Date(2026, 11, 12, 7, 5);

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import test from 'node:test';
-import { createNylasClient } from '../../backend/src/integrations/nylas/client.mjs';
-import { decodeRawMime } from '../../backend/src/integrations/nylas/raw-mime.mjs';
-import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
-import { routes } from '../../contracts/http/routes.mjs';
+import { createNylasClient } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
+import { decodeRawMime } from '../../app/backend/legacy-node/src/integrations/nylas/raw-mime.mjs';
+import { createNylasLocalHandler } from '../../app/backend/legacy-node/src/modules/integrations/nylas-local.mjs';
+import { routes } from '../../app/contracts/http/routes.mjs';
 
 const single = Buffer.concat([
   Buffer.from(

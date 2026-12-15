@@ -1,6 +1,6 @@
 # 搞钱办 · PostgreSQL 初始化
 
-Mac mini 当前从源码根目录的 `dev/docker-compose.yml` 运行（Compose 项目 `getrich-local`），PostgreSQL 挂载宿主机 `dev/data/postgres`，不发布 5432。迁移前的 Docker 数据卷已移除。应用日常启停在 `dev/`，源码及 SQL 迁移仍在仓库。
+Mac mini 当前从源码根目录的 `dev/docker-compose.yml` 运行（Compose 项目 `getrich-local`），PostgreSQL 挂载宿主机 `dev/data/postgres-rust`，不发布 5432。迁移前的 Docker 数据卷已移除。应用日常启停在 `dev/`，源码及 SQL 迁移仍在仓库。
 
 从源码根目录使用数据库脚本。源码根目录没有独立编排时，脚本查找 `dev/`。其他独立部署用 `FACAI_DEPLOY_DIR` 明确指定包含 `docker-compose.yml` 的目录，可选 `FACAI_COMPOSE_ENV_FILE` 指定环境文件。
 
@@ -57,7 +57,7 @@ scripts/facai-db.sh mail-role
 # 仅当旧私有 grants.json 含已有绑定时运行。没有则直接重新授权。
 scripts/facai-db.sh import-mail-bindings
 (cd "$FACAI_DEPLOY_DIR" && docker compose up -d --no-build --no-deps --wait app)
-scripts/facai-db.sh psql < backend/tests/nylas-bindings-smoke.sql
+scripts/facai-db.sh psql < app/backend/tests/nylas-bindings-smoke.sql
 ```
 
 导入只在命令显式执行时发生，按 grant ID 更新或插入，不改旧文件。导入后应用运行时只读写数据库；旧文件留作私有备份即可。

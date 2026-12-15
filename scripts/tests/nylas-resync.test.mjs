@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
-import { createNylasMailSync } from '../../backend/src/modules/integrations/nylas-mail-sync.mjs';
+import { createNylasLocalHandler } from '../../app/backend/legacy-node/src/modules/integrations/nylas-local.mjs';
+import { createNylasMailSync } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-sync.mjs';
 
 test('manual resync is a scoped same-origin POST and never invokes provider mail mutations', async (t) => {
   const accounts = [{ id: 'private-grant', email: 'fixture@example.test', provider: 'google' }];

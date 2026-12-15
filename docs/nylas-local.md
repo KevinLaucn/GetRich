@@ -4,7 +4,7 @@
 
 ```sh
 npm run build
-FACAI_MAIL_PROVIDER=nylas PORT=4180 node scripts/preview.mjs
+FACAI_MAIL_PROVIDER=nylas PORT=4180 node app/backend/legacy-node/entries/preview.mjs
 ```
 
 1. **在 Mac mini 本机**打开 `http://localhost:4180/app/settings/connections?category=mail`，打开 Nylas 配置。

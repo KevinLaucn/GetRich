@@ -3,10 +3,10 @@ import test from 'node:test';
 import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createMailboxAvatars } from '../../backend/src/integrations/nylas/mailbox-avatars.mjs';
-import { avatarDataUrl, fetchPublicImage, publicImageAddress } from '../../backend/src/integrations/nylas/avatar-images.mjs';
-import { createNylasClient } from '../../backend/src/integrations/nylas/client.mjs';
-import { createNylasMailApi } from '../../backend/src/modules/integrations/nylas-mail-api.mjs';
+import { createMailboxAvatars } from '../../app/backend/legacy-node/src/integrations/nylas/mailbox-avatars.mjs';
+import { avatarDataUrl, fetchPublicImage, publicImageAddress } from '../../app/backend/legacy-node/src/integrations/nylas/avatar-images.mjs';
+import { createNylasClient } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
+import { createNylasMailApi } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=', 'base64');
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><path fill="red" d="M0 0H1000V1000H0z"/></svg>';
