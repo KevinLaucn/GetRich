@@ -5,15 +5,15 @@ import {
   usesEmptyData,
   usesExampleData,
   usesLiveData,
-} from '../../frontend/src/config/data-source.js';
+} from '../../frontend/src/config/data-source.ts';
 import {
   readLocalProfile,
   saveLocalProfile,
-} from '../../frontend/src/services/auth/local-profile.js';
+} from '../../frontend/src/services/auth/local-profile.ts';
 import {
   filterSettingsGroups,
   settingsSectionFromPath,
-} from '../../frontend/src/pages/settings/settings-sections.js';
+} from '../../frontend/src/pages/settings/settings-sections.ts';
 
 test('data source settings have a direct route and can be found by the prior wording', () => {
   assert.equal(settingsSectionFromPath('/app/settings/data-source'), 'data-source');
@@ -62,7 +62,7 @@ test('mail source survives reload without touching sample mail or other accounts
 });
 
 test('real CRM starts empty, stores separate records and does not inherit sample options', async () => {
-  const { crmStorageKey, readCRM, saveCRM } = await import('../../frontend/src/services/crm-browser-store.js');
+  const { crmStorageKey, readCRM, saveCRM } = await import('../../frontend/src/features/crm/crm-browser-store.ts');
   const email = 'ops@example.test';
   const example = crmStorageKey({ dataSource: 'sample' }, email);
   const real = crmStorageKey({ dataSource: 'live' }, email);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearNylasAuthOutcome, readNylasAuthOutcome } from '../../frontend/src/features/mail/mailbox-auth-outcome.js';
+import { clearNylasAuthOutcome, readNylasAuthOutcome } from '../../frontend/src/features/mail/mailbox-auth-outcome.ts';
 
 test('OAuth result is transient and preserves other URL parameters', () => {
   const redirected = new URL(

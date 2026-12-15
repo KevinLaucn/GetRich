@@ -82,7 +82,14 @@ function scan(node, file, parent) {
       !parent.shorthand
     )
   )
-    throw new Error(here + ': use services/http-client.js instead of ' + node.name);
+    throw new Error(here + ': use services/http-client.ts instead of ' + node.name);
+  if (node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' ||
+      node.type === 'ExportAllDeclaration' || node.type === 'ImportExpression') {
+    const from = node.source?.value;
+    assert(!/(^|\/)generated\/api(?:\/|$)/.test(from ?? '') ||
+      node.importKind === 'type' || node.exportKind === 'type',
+      here + ': generated SDK requests belong in the shared HTTP client');
+  }
   if (node.type === 'StringLiteral' || node.type === 'TemplateElement') {
     const value = node.type === 'StringLiteral' ? node.value : node.value.cooked;
     if (
@@ -112,7 +119,13 @@ function walk(dir) {
     if (entry.isDirectory()) walk(path);
     else if (/\.[cm]?[jt]sx?$/.test(path)) {
       const file = relative(root, path);
-      if (file === 'frontend/src/services/http-client.js') continue;
+      if (
+        file === 'frontend/src/services/http-client.ts' ||
+        file.startsWith('frontend/src/generated/api/') ||
+        file.endsWith('.d.ts') ||
+        file.endsWith('.d.mts')
+      )
+        continue;
       scan(
         parse(readFileSync(path, 'utf8'), {
           sourceType: 'unambiguous',
@@ -125,4 +138,32 @@ function walk(dir) {
 }
 walk(join(root, 'frontend/src'));
 walk(join(root, 'frontend/public'));
-console.log('Checked ' + seen.size + ' API contracts and frontend network boundaries.');
+
+const openapi = JSON.parse(readFileSync(join(root, 'contracts/openapi.json'), 'utf8'));
+const sdkText = readFileSync(join(root, 'frontend/src/generated/api/sdk.gen.ts'), 'utf8');
+for (const [id, route] of Object.entries(routes)) {
+  const pathSpec = openapi.paths?.[route.path];
+  assert(pathSpec, `${id}: missing OpenAPI path ${route.path} in contracts/openapi.json`);
+  const methodKey = route.method.toLowerCase();
+  const operation = pathSpec[methodKey];
+  assert(operation, `${id}: missing OpenAPI method ${route.method} ${route.path}`);
+  assert.equal(operation.operationId, id, `${id}: operation ID drift`);
+  // The OAuth redirect is external; its provider parameters were not in the
+  // historical browser contract. All first-party callers still need parity.
+  if (route.transport !== 'redirect') {
+    const expected = Object.entries(route.query.shape)
+      .map(([name, schema]) => [name, !schema.safeParse(undefined).success]).sort();
+    const actual = (operation.parameters ?? []).filter((p) => p.in === 'query')
+      .map((p) => [p.name, p.required === true]).sort();
+    assert.deepEqual(actual, expected, `${id}: Rust OpenAPI query fields differ from the legacy API`);
+  }
+  assert(
+    sdkText.includes(`export const ${id} =`),
+    `${id}: missing generated @hey-api/openapi-ts SDK function in frontend/src/generated/api/sdk.gen.ts`,
+  );
+}
+console.log(
+  'Checked ' +
+    seen.size +
+    ' API contracts, utoipa-axum OpenAPI parity, @hey-api/openapi-ts SDK parity, and frontend network boundaries.',
+);

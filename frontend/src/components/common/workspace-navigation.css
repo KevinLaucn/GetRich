@@ -29,9 +29,6 @@
 .workspace-nav-row[data-nav-compact] {
   padding-block: calc(var(--spacing) * 1.5);
 }
-.workspace-nav-row[aria-current='page'] {
-  font-weight: var(--font-weight-medium);
-}
 .workspace-nav-row > small,
 .workspace-nav-badge {
   display: inline-flex;

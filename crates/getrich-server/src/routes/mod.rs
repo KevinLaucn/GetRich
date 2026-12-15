@@ -1,0 +1,150 @@
+pub mod account;
+pub mod mail;
+pub mod nylas;
+pub mod static_spa;
+
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use getrich_core::contracts::ApiErrorResponse;
+use std::sync::Arc;
+use utoipa::OpenApi;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::openapi::GetRichApiDoc;
+use crate::state::AppState;
+
+pub fn json_ok<T: serde::Serialize>(status: StatusCode, payload: &T) -> Response {
+    let mut res = (status, Json(payload)).into_response();
+    apply_api_headers(res.headers_mut());
+    res
+}
+
+pub fn json_error(status: StatusCode, error: &str) -> Response {
+    let mut res = (status, Json(ApiErrorResponse::new(error))).into_response();
+    apply_api_headers(res.headers_mut());
+    res
+}
+
+pub fn json_error_retry_after(status: StatusCode, error: &str, retry_after: u64) -> Response {
+    let mut res = (
+        status,
+        Json(ApiErrorResponse::with_retry_after(error, retry_after)),
+    )
+        .into_response();
+    apply_api_headers(res.headers_mut());
+    if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+        res.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    res
+}
+
+pub fn apply_api_headers(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+}
+
+pub fn is_json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            s.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+        .unwrap_or(false)
+}
+
+pub fn build_openapi_router(
+    account_enabled: bool,
+    nylas_enabled: bool,
+) -> OpenApiRouter<Arc<AppState>> {
+    let mut router = OpenApiRouter::with_openapi(GetRichApiDoc::openapi());
+
+    if account_enabled {
+        router = router
+            .routes(routes!(account::get_session))
+            .routes(routes!(account::post_login))
+            .routes(routes!(account::post_logout))
+            .routes(routes!(
+                account::get_preferences,
+                account::patch_preferences
+            ))
+            .routes(routes!(account::get_zernio_status))
+            .routes(routes!(
+                account::get_frankfurter,
+                account::patch_frankfurter
+            ))
+            .routes(routes!(account::post_frankfurter_test))
+            .routes(routes!(
+                account::get_push_status,
+                account::post_push_subscribe,
+                account::delete_push
+            ))
+            .routes(routes!(account::post_push_test))
+            .routes(routes!(account::post_push_ack))
+            .routes(routes!(account::get_push_foreground));
+    }
+
+    if nylas_enabled {
+        router = router
+            .routes(routes!(nylas::get_status))
+            .routes(routes!(nylas::post_test))
+            .routes(routes!(nylas::post_save))
+            .routes(routes!(nylas::post_authorize))
+            .routes(routes!(nylas::get_callback))
+            .routes(routes!(mail::get_accounts))
+            .routes(routes!(mail::get_contact_picture))
+            .routes(routes!(mail::get_inbox))
+            .routes(routes!(mail::get_thread))
+            .routes(routes!(mail::get_thread_route))
+            .routes(routes!(mail::get_message))
+            .routes(routes!(mail::get_inline_image))
+            .routes(routes!(mail::get_raw_message))
+            .routes(routes!(mail::get_attachment))
+            .routes(routes!(mail::get_unread_count))
+            .routes(routes!(mail::get_total_count))
+            .routes(routes!(mail::get_notification_preview))
+            .routes(routes!(mail::get_sync_status))
+            .routes(routes!(mail::post_sync_retry))
+            .routes(routes!(mail::post_resync))
+            .routes(routes!(mail::get_connection_check))
+            .routes(routes!(mail::get_connection_details))
+            .routes(routes!(mail::get_connection_test))
+            .routes(routes!(mail::get_webhook_status))
+            .routes(routes!(mail::get_aliases))
+            .routes(routes!(mail::post_unread))
+            .routes(routes!(mail::post_archive))
+            .routes(routes!(mail::post_spam))
+            .routes(routes!(mail::post_trash))
+            .routes(routes!(mail::post_send))
+            .routes(routes!(mail::post_sender_name))
+            .routes(routes!(mail::post_signature))
+            .routes(routes!(mail::post_sender_defaults))
+            .routes(routes!(mail::post_disconnect));
+    }
+
+    router
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let account_enabled = state.sessions.as_ref().is_some_and(|s| s.is_configured());
+    let nylas_enabled = state.config.is_nylas_enabled() || state.nylas.is_some();
+    let (router, _openapi) = build_openapi_router(account_enabled, nylas_enabled).split_for_parts();
+
+    router
+        // Fallback: API 404 or SPA/Static
+        .fallback(static_spa::handle_request)
+        .with_state(state)
+}

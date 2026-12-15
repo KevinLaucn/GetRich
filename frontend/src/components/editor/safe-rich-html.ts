@@ -1,0 +1,140 @@
+export type RichHtmlImageSource = (src: string) => string | null | undefined;
+
+export interface RichHtmlLayout {
+  allowedTags: ReadonlySet<string>;
+  skipImage: (source: Element) => boolean;
+  decorateImage: (source: Element, image: HTMLImageElement, src: string) => void;
+  mapTag: (tagName: string) => string;
+  decorateElement: (source: Element, element: HTMLElement) => void;
+}
+
+export interface CleanRichHtmlOptions {
+  imageSource?: RichHtmlImageSource;
+  keepChecklist?: boolean;
+  layout?: RichHtmlLayout;
+}
+
+export interface CleanRichHtmlResult {
+  clean: Document;
+  omittedImage: boolean;
+  source: DocumentFragment;
+}
+
+const richTags = new Set([
+  'A',
+  'B',
+  'BLOCKQUOTE',
+  'BR',
+  'CODE',
+  'DEL',
+  'DIV',
+  'EM',
+  'H1',
+  'H2',
+  'H3',
+  'I',
+  'LI',
+  'MARK',
+  'OL',
+  'P',
+  'PRE',
+  'S',
+  'SPAN',
+  'STRIKE',
+  'STRONG',
+  'U',
+  'UL',
+]);
+const skipTags = new Set(['HEAD', 'IFRAME', 'NOSCRIPT', 'OBJECT', 'SCRIPT', 'STYLE', 'SVG', 'TEMPLATE', 'TITLE']);
+
+export function safeRichLink(value: string): string | null {
+  try {
+    const url = new URL(value.trim());
+    return ['https:', 'http:', 'mailto:'].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export function cleanRichHtml(
+  html: string,
+  { imageSource, keepChecklist = false, layout }: CleanRichHtmlOptions = {},
+): CleanRichHtmlResult {
+  // Parse into an inert fragment; only pass freshly created, allowed elements
+  // and validated links downstream. Pasted markup cannot load external assets.
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const clean = document.implementation.createHTMLDocument('');
+  let omittedImage = false;
+  function append(parent: ParentNode, source: Node) {
+    if (source.nodeType === Node.TEXT_NODE) {
+      parent.append(clean.createTextNode(source.textContent ?? ''));
+      return;
+    }
+    if (source.nodeType !== Node.ELEMENT_NODE) return;
+    const sourceEl = source as Element;
+    if (skipTags.has(sourceEl.tagName)) return;
+    if (sourceEl.tagName === 'IMG') {
+      if (layout?.skipImage(sourceEl)) return;
+      const src = imageSource?.(sourceEl.getAttribute('src') || '');
+      if (src) {
+        const image = clean.createElement('img');
+        if (layout) layout.decorateImage(sourceEl, image, src);
+        else {
+          image.setAttribute('alt', '内嵌图片');
+          image.setAttribute('src', src);
+        }
+        parent.append(image);
+      } else omittedImage = true;
+      return;
+    }
+    const link = sourceEl.tagName === 'A' ? safeRichLink(sourceEl.getAttribute('href') || '') : null;
+    const tag =
+      sourceEl.tagName === 'A' && !link
+        ? 'SPAN'
+        : (layout?.mapTag(sourceEl.tagName) ?? sourceEl.tagName);
+    const element =
+      richTags.has(tag) || layout?.allowedTags.has(tag) ? clean.createElement(tag) : parent;
+    if (element !== parent && element instanceof HTMLElement) {
+      parent.append(element);
+      layout?.decorateElement(sourceEl, element);
+    }
+    if (link && element instanceof HTMLElement) element.setAttribute('href', link);
+    if (layout) {
+      if (tag !== 'HR') sourceEl.childNodes.forEach((child) => append(element, child));
+      return;
+    }
+    if (
+      keepChecklist &&
+      tag === 'LI' &&
+      element instanceof HTMLElement &&
+      sourceEl.getAttribute('role') === 'checkbox'
+    ) {
+      element.style.listStyleType = 'none';
+      element.append(sourceEl.getAttribute('aria-checked') === 'true' ? '☑ ' : '☐ ');
+    }
+    let target: ParentNode = element;
+    const style = sourceEl.getAttribute('style') || '';
+    const readStyle = (name: string) =>
+      style
+        .match(new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([^;!]+)`, 'i'))?.[1]
+        .trim()
+        .toLowerCase() || '';
+    const weight = readStyle('font-weight');
+    const decoration = readStyle('text-decoration-line') || readStyle('text-decoration');
+    const styleWrappers: Array<[boolean, 'strong' | 'em' | 'u']> = [
+      [weight === 'bold' || Number(weight) >= 600, 'strong'],
+      [readStyle('font-style') === 'italic', 'em'],
+      [decoration.includes('underline'), 'u'],
+    ];
+    for (const [enabled, name] of styleWrappers) {
+      if (!enabled) continue;
+      const wrapper = clean.createElement(name);
+      target.append(wrapper);
+      target = wrapper;
+    }
+    sourceEl.childNodes.forEach((child) => append(target, child));
+  }
+  template.content.childNodes.forEach((child) => append(clean.body, child));
+  return { clean, omittedImage, source: template.content };
+}

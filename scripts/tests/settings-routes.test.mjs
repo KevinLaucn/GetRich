@@ -6,12 +6,12 @@ import {
   workspacePaths,
   workspaceRoot,
   workspaceRedirectPath,
-  workspaceRouteKey,
   mailThreadIdFromPath,
   mailThreadPath,
   mailThreadIdFromLocation,
   mailDetailRedirect,
-} from '../../frontend/src/config/page-paths.js';
+} from '../../contracts/navigation/page-paths.mjs';
+import { workspaceRouteKey } from '../../frontend/src/config/page-paths.ts';
 import {
   defaultSettingsSection,
   filterSettingsGroups,
@@ -19,7 +19,7 @@ import {
   settingsSectionFromPath,
   settingsSectionPath,
   settingsSections,
-} from '../../frontend/src/pages/settings/settings-sections.js';
+} from '../../frontend/src/pages/settings/settings-sections.ts';
 
 test('every settings entry has a unique direct URL', () => {
   const paths = settingsSections.map(({ id }) => settingsSectionPath(id));

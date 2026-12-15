@@ -1,0 +1,3792 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "GetRich API",
+    "description": "Generated OpenAPI contract for GetRich Rust + TypeScript",
+    "license": {
+      "name": ""
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/account/integrations/frankfurter": {
+      "get": {
+        "operationId": "frankfurterRead",
+        "responses": {
+          "200": {
+            "description": "frankfurterRead",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrankfurterSettings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "frankfurterUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FrankfurterUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "frankfurterUpdate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrankfurterSettings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/frankfurter/test": {
+      "post": {
+        "operationId": "frankfurterTest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FrankfurterTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "frankfurterTest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrankfurterTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/zernio/status": {
+      "get": {
+        "operationId": "zernioStatus",
+        "responses": {
+          "200": {
+            "description": "zernioStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZernioStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/login": {
+      "post": {
+        "operationId": "accountLogin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "accountLogin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/logout": {
+      "post": {
+        "operationId": "accountLogout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "accountLogout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/mail-preferences": {
+      "get": {
+        "operationId": "preferencesRead",
+        "responses": {
+          "200": {
+            "description": "preferencesRead",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailPreferences"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "preferencesUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailPreferencesPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "preferencesUpdate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailPreferences"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/mail-push": {
+      "get": {
+        "operationId": "pushStatus",
+        "responses": {
+          "200": {
+            "description": "pushStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "pushSubscribe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscribeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Subscription saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyObject"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "pushDelete",
+        "responses": {
+          "200": {
+            "description": "Subscription removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyObject"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/mail-push/foreground": {
+      "get": {
+        "operationId": "pushForeground",
+        "responses": {
+          "200": {
+            "description": "pushForeground",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForegroundMailEvent"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/mail-push/foreground/ack": {
+      "post": {
+        "operationId": "pushAck",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushAckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Foreground receipt accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushAckResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Foreground receipt not accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushAckResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/mail-push/test": {
+      "post": {
+        "operationId": "pushTest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Diagnostic outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushTestResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Subscription unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushTestResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Diagnostic not delivered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/session": {
+      "get": {
+        "operationId": "accountSession",
+        "responses": {
+          "200": {
+            "description": "accountSession",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/authorize": {
+      "post": {
+        "operationId": "nylasAuthorize",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NylasAuthorizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "nylasAuthorize",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NylasAuthorizeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/callback": {
+      "get": {
+        "operationId": "nylasCallback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Authorization attempt state",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "Authorization code on approval",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Provider error on denial",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "nylasCallback"
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/accounts": {
+      "get": {
+        "operationId": "mailAccounts",
+        "responses": {
+          "200": {
+            "description": "mailAccounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailAccountsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/aliases": {
+      "get": {
+        "operationId": "mailAliases",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailAliases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailAliasesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/archive": {
+      "post": {
+        "operationId": "mailArchive",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailThreadActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailArchive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailArchivedResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/attachment": {
+      "get": {
+        "operationId": "mailAttachment",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attachment",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailAttachment",
+            "content": {
+              "application/octet-stream": {}
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/connection-check": {
+      "get": {
+        "operationId": "mailConnectionCheck",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailConnectionCheck",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConnectionCheckResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/connection-details": {
+      "get": {
+        "operationId": "mailConnectionDetails",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailConnectionDetails",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConnectionDetailsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/connection-test": {
+      "get": {
+        "operationId": "mailConnectionTest",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailConnectionTest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConnectionTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/contact-picture": {
+      "get": {
+        "operationId": "mailContactPicture",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailContactPicture",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailContactPictureResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/disconnect": {
+      "post": {
+        "operationId": "mailDisconnect",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailDisconnectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailDisconnect",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDisconnectedResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/inbox": {
+      "get": {
+        "operationId": "mailInbox",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/MailView"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailInbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailInboxResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/inline-image": {
+      "get": {
+        "operationId": "mailInlineImage",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cid",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailInlineImage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailInlineImageResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/message": {
+      "get": {
+        "operationId": "mailMessage",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailMessage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailMessageResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/notification-preview": {
+      "get": {
+        "operationId": "mailNotificationPreview",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailNotificationPreview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailNotificationPreviewResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/raw-message": {
+      "get": {
+        "operationId": "mailRawMessage",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailRawMessage",
+            "content": {
+              "message/rfc822": {}
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/resync": {
+      "post": {
+        "operationId": "mailResync",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailResync",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSyncStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/send": {
+      "post": {
+        "operationId": "mailSend",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailSendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailSend",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSentResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/sender-defaults": {
+      "post": {
+        "operationId": "mailSenderDefaults",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailSenderDefaultsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailSenderDefaults",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSenderDefaults"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/sender-name": {
+      "post": {
+        "operationId": "mailSenderName",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailSenderNameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailSenderName",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSenderNameResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/signature": {
+      "post": {
+        "operationId": "mailSignature",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailSignatureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailSignature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSignatureResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/spam": {
+      "post": {
+        "operationId": "mailSpam",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailThreadActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailSpam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSpammedResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/sync-retry": {
+      "post": {
+        "operationId": "mailSyncRetry",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyObject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailSyncRetry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSyncStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/sync-status": {
+      "get": {
+        "operationId": "mailSync",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailSync",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSyncStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/thread": {
+      "get": {
+        "operationId": "mailThread",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailThread",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailThreadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/thread-route": {
+      "get": {
+        "operationId": "mailThreadRoute",
+        "parameters": [
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailThreadRoute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailThreadRouteResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/total-count": {
+      "get": {
+        "operationId": "mailTotalCount",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailTotalCount",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailTotalCountResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/trash": {
+      "post": {
+        "operationId": "mailTrash",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailTrashRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailTrash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailTrashResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/unread": {
+      "post": {
+        "operationId": "mailUnread",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailUnreadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailUnread",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailUnreadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/unread-count": {
+      "get": {
+        "operationId": "mailUnreadCount",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailUnreadCount",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailUnreadCountResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/webhook-status": {
+      "get": {
+        "operationId": "mailWebhookStatus",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailWebhookStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailWebhookStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/save": {
+      "post": {
+        "operationId": "nylasSave",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NylasSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "nylasSave",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NylasSaveResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/status": {
+      "get": {
+        "operationId": "nylasStatus",
+        "responses": {
+          "200": {
+            "description": "nylasStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NylasStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/test": {
+      "post": {
+        "operationId": "nylasTest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NylasTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "nylasTest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NylasTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccountQuery": {
+        "type": "object",
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiErrorResponse": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "retryAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "BaseThread": {
+        "type": "object",
+        "required": [
+          "id",
+          "subject",
+          "unread",
+          "starred"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "starred": {
+            "type": "boolean"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockedSender": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "blockedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "EmptyObject": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ForegroundMailEvent": {
+        "type": "object",
+        "required": [
+          "receipt",
+          "id",
+          "title",
+          "subtitle",
+          "description",
+          "account",
+          "path"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FrankfurterLastStatus": {
+        "type": "string",
+        "enum": [
+          "healthy",
+          "error",
+          "unverified"
+        ]
+      },
+      "FrankfurterSampleRate": {
+        "type": "object",
+        "required": [
+          "quote",
+          "rate"
+        ],
+        "properties": {
+          "quote": {
+            "type": "string"
+          },
+          "rate": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FrankfurterSettings": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "baseCurrency",
+          "enabledAssets",
+          "syncFrequency",
+          "lastStatus"
+        ],
+        "properties": {
+          "baseCurrency": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "enabledAssets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lastCheckedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastStatus": {
+            "$ref": "#/components/schemas/FrankfurterLastStatus"
+          },
+          "syncFrequency": {
+            "$ref": "#/components/schemas/FrankfurterSyncFrequency"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FrankfurterSyncFrequency": {
+        "type": "string",
+        "enum": [
+          "15m",
+          "hourly",
+          "6h",
+          "daily"
+        ]
+      },
+      "FrankfurterTestRequest": {
+        "type": "object",
+        "properties": {
+          "baseCurrency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabledAssets": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "FrankfurterTestResponse": {
+        "type": "object",
+        "required": [
+          "state",
+          "checkedAt",
+          "sampleDate",
+          "sampleRates",
+          "message"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "sampleDate": {
+            "type": "string"
+          },
+          "sampleRates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FrankfurterSampleRate"
+            }
+          },
+          "state": {
+            "$ref": "#/components/schemas/FrankfurterTestState"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FrankfurterTestState": {
+        "type": "string",
+        "enum": [
+          "healthy",
+          "error"
+        ]
+      },
+      "FrankfurterUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "baseCurrency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "enabledAssets": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "syncFrequency": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FrankfurterSyncFrequency"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailAccountsResponse": {
+        "type": "object",
+        "required": [
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mailbox"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailAliasesResponse": {
+        "type": "object",
+        "required": [
+          "aliases"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "providerSenderName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailArchivedResponse": {
+        "type": "object",
+        "required": [
+          "archived"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailAttachmentMeta": {
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "contentType"
+        ],
+        "properties": {
+          "byteSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailAttachmentQuery": {
+        "type": "object",
+        "required": [
+          "account",
+          "thread",
+          "message",
+          "attachment"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "attachment": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConnectionCheckResponse": {
+        "type": "object",
+        "required": [
+          "state",
+          "checkedAt"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailHealthState"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConnectionDetailsResponse": {
+        "type": "object",
+        "required": [
+          "state",
+          "checkedAt"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailHealthState"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConnectionTestResponse": {
+        "type": "object",
+        "required": [
+          "state",
+          "checkedAt",
+          "readable"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string"
+          },
+          "readable": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailHealthState"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailContact": {
+        "type": "object",
+        "required": [
+          "name",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailContactPictureQuery": {
+        "type": "object",
+        "required": [
+          "account",
+          "email"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailContactPictureResponse": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailDisconnectRequest": {
+        "type": "object",
+        "required": [
+          "confirmEmail"
+        ],
+        "properties": {
+          "confirmEmail": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailDisconnectedResponse": {
+        "type": "object",
+        "required": [
+          "disconnected"
+        ],
+        "properties": {
+          "disconnected": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailHealthState": {
+        "type": "string",
+        "enum": [
+          "connected",
+          "reauthorize",
+          "unknown"
+        ]
+      },
+      "MailInboxQuery": {
+        "type": "object",
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailView"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailInboxResponse": {
+        "type": "object",
+        "required": [
+          "threads"
+        ],
+        "properties": {
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailThread"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailInlineImageQuery": {
+        "type": "object",
+        "required": [
+          "account",
+          "thread",
+          "message",
+          "cid"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "cid": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailInlineImageResponse": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailMessageDetail": {
+        "type": "object",
+        "required": [
+          "id",
+          "from",
+          "to",
+          "cc",
+          "replyTo",
+          "subject",
+          "snippet",
+          "body",
+          "bodyMissing",
+          "truncated",
+          "inlineIds",
+          "attachments",
+          "files"
+        ],
+        "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAttachmentMeta"
+            }
+          },
+          "body": {
+            "type": "string"
+          },
+          "bodyMissing": {
+            "type": "boolean"
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "inlineIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "replyTo": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "tracking": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailTrackingState"
+              }
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailMessageQuery": {
+        "type": "object",
+        "required": [
+          "account",
+          "thread",
+          "message"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailMessageResponse": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/MailMessageDetail"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailNotificationPreviewResponse": {
+        "type": "object",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailPreviewItem"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailPreferences": {
+        "type": "object",
+        "required": [
+          "mailRemoteImagesEnabled",
+          "mailRemoteImagesMode",
+          "mailOpenTrackingEnabled",
+          "mailBlockTrackersEnabled",
+          "mailNotificationsEnabled",
+          "mailNotificationScope",
+          "mailNotificationPreview",
+          "mailNotificationSound",
+          "quietHoursEnabled",
+          "quietHoursStart",
+          "quietHoursEnd",
+          "browserNotificationsEnabled",
+          "mailDefaultSendAccount",
+          "mailDefaultReplyMode",
+          "mailUndoSendSeconds",
+          "mailAutoArchiveOnSend",
+          "mailBlockedSenders"
+        ],
+        "properties": {
+          "browserNotificationsEnabled": {
+            "type": "boolean"
+          },
+          "mailAutoArchiveOnSend": {
+            "type": "boolean"
+          },
+          "mailBlockTrackersEnabled": {
+            "type": "boolean"
+          },
+          "mailBlockedSenders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockedSender"
+            }
+          },
+          "mailDefaultReplyMode": {
+            "$ref": "#/components/schemas/ReplyMode"
+          },
+          "mailDefaultSendAccount": {
+            "type": "string"
+          },
+          "mailNotificationPreview": {
+            "type": "boolean"
+          },
+          "mailNotificationScope": {
+            "type": "string"
+          },
+          "mailNotificationSound": {
+            "type": "boolean"
+          },
+          "mailNotificationsEnabled": {
+            "type": "boolean"
+          },
+          "mailOpenTrackingEnabled": {
+            "type": "boolean"
+          },
+          "mailRemoteImagesEnabled": {
+            "type": "boolean"
+          },
+          "mailRemoteImagesMode": {
+            "$ref": "#/components/schemas/RemoteImagesMode"
+          },
+          "mailUndoSendSeconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "quietHoursEnabled": {
+            "type": "boolean"
+          },
+          "quietHoursEnd": {
+            "type": "string"
+          },
+          "quietHoursStart": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailPreferencesPatch": {
+        "type": "object",
+        "properties": {
+          "browserNotificationsEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mailAutoArchiveOnSend": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mailBlockTrackersEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mailBlockedSenders": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/BlockedSender"
+            }
+          },
+          "mailDefaultReplyMode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReplyMode"
+              }
+            ]
+          },
+          "mailDefaultSendAccount": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mailNotificationPreview": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mailNotificationScope": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mailNotificationSound": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mailNotificationsEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mailOpenTrackingEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mailRemoteImagesEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mailRemoteImagesMode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteImagesMode"
+              }
+            ]
+          },
+          "mailUndoSendSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "quietHoursEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "quietHoursEnd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quietHoursStart": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailPreviewItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "timestamp",
+          "sender",
+          "senderEmail",
+          "subject",
+          "snippet"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "senderEmail": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendFile": {
+        "type": "object",
+        "required": [
+          "filename",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "content_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendKind": {
+        "type": "string",
+        "enum": [
+          "new",
+          "reply",
+          "forward"
+        ]
+      },
+      "MailSendRecipient": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "subject",
+          "body",
+          "requestKey",
+          "to"
+        ],
+        "properties": {
+          "bcc": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MailSendRecipient"
+            }
+          },
+          "body": {
+            "type": "string"
+          },
+          "cc": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MailSendRecipient"
+            }
+          },
+          "files": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MailSendFile"
+            }
+          },
+          "fromEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MailSendKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requestKey": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailSendRecipient"
+            }
+          },
+          "tracking": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSenderDefaults": {
+        "type": "object",
+        "required": [
+          "replyTo",
+          "aliases",
+          "defaultNewSignature",
+          "defaultReplySignature"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultNewSignature": {
+            "type": "boolean"
+          },
+          "defaultReplySignature": {
+            "type": "boolean"
+          },
+          "replyTo": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSenderDefaultsPatch": {
+        "type": "object",
+        "properties": {
+          "aliases": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultNewSignature": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "defaultReplySignature": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "replyTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSenderNameRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSenderNameResponse": {
+        "type": "object",
+        "required": [
+          "senderName"
+        ],
+        "properties": {
+          "senderName": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSentResponse": {
+        "type": "object",
+        "required": [
+          "sent"
+        ],
+        "properties": {
+          "sent": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSignatureRequest": {
+        "type": "object",
+        "required": [
+          "signatureHtml"
+        ],
+        "properties": {
+          "signatureHtml": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSignatureResponse": {
+        "type": "object",
+        "required": [
+          "signatureHtml"
+        ],
+        "properties": {
+          "signatureHtml": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSpammedResponse": {
+        "type": "object",
+        "required": [
+          "spammed"
+        ],
+        "properties": {
+          "spammed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSyncStatus": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "state",
+          "syncedCount"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastCompletedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastManualCompletedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastSyncedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requested": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "syncedCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailThread": {
+        "type": "object",
+        "required": [
+          "id",
+          "subject",
+          "unread",
+          "starred",
+          "snippet",
+          "participants",
+          "hasAttachments"
+        ],
+        "properties": {
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "hasAttachments": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "starred": {
+            "type": "boolean"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "tracking": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailTrackingState"
+              }
+            ]
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailThreadActionRequest": {
+        "type": "object",
+        "required": [
+          "thread"
+        ],
+        "properties": {
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailThreadQuery": {
+        "type": "object",
+        "required": [
+          "account",
+          "thread"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailThreadResponse": {
+        "type": "object",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailMessageDetail"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refreshing": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailThreadRouteQuery": {
+        "type": "object",
+        "required": [
+          "thread"
+        ],
+        "properties": {
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailThreadRouteResponse": {
+        "type": "object",
+        "required": [
+          "account",
+          "thread"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "thread": {
+            "$ref": "#/components/schemas/BaseThread"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailTotalCountResponse": {
+        "type": "object",
+        "properties": {
+          "totalCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailTrackingState": {
+        "type": "string",
+        "enum": [
+          "opened",
+          "pending"
+        ]
+      },
+      "MailTrashRequest": {
+        "type": "object",
+        "required": [
+          "thread"
+        ],
+        "properties": {
+          "restore": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailTrashResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "restored"
+            ],
+            "properties": {
+              "restored": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "trashed"
+            ],
+            "properties": {
+              "trashed": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
+      },
+      "MailUnreadCountResponse": {
+        "type": "object",
+        "properties": {
+          "unreadCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailUnreadRequest": {
+        "type": "object",
+        "required": [
+          "thread",
+          "unread"
+        ],
+        "properties": {
+          "thread": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailUnreadResponse": {
+        "type": "object",
+        "required": [
+          "unread"
+        ],
+        "properties": {
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailView": {
+        "type": "string",
+        "enum": [
+          "inbox",
+          "unread",
+          "starred",
+          "sent",
+          "all",
+          "archive",
+          "junk",
+          "trash"
+        ]
+      },
+      "MailWebhookStatusResponse": {
+        "type": "object",
+        "required": [
+          "state",
+          "messageEvents"
+        ],
+        "properties": {
+          "messageEvents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Mailbox": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "provider"
+        ],
+        "properties": {
+          "aliases": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "canDisconnect": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "canSetSenderDefaults": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "canSetSenderName": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "canSetSignature": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "canTrack": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "canWrite": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "defaultNewSignature": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "defaultReplySignature": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "replyTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "senderName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signatureHtml": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasAuthProvider": {
+        "type": "string",
+        "enum": [
+          "google",
+          "microsoft",
+          "imap",
+          "yahoo",
+          "icloud"
+        ]
+      },
+      "NylasAuthorizeRequest": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NylasAuthProvider"
+              }
+            ]
+          },
+          "reauthorizeEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "returnTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasAuthorizeResponse": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasPublicAccount": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasPublicConfig": {
+        "type": "object",
+        "required": [
+          "name",
+          "applicationId",
+          "region",
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NylasPublicAccount"
+            }
+          },
+          "applicationId": {
+            "type": "string"
+          },
+          "callback": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "region": {
+            "$ref": "#/components/schemas/NylasRegion"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasRegion": {
+        "type": "string",
+        "enum": [
+          "us",
+          "eu"
+        ]
+      },
+      "NylasSaveRequest": {
+        "type": "object",
+        "required": [
+          "testId"
+        ],
+        "properties": {
+          "testId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasSaveResponse": {
+        "type": "object",
+        "required": [
+          "configured",
+          "callbackUrl"
+        ],
+        "properties": {
+          "callbackUrl": {
+            "type": "string"
+          },
+          "configured": {
+            "$ref": "#/components/schemas/NylasPublicConfig"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasStatusResponse": {
+        "type": "object",
+        "required": [
+          "trackingAvailable",
+          "callbackUrl"
+        ],
+        "properties": {
+          "callbackUrl": {
+            "type": "string"
+          },
+          "configured": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NylasPublicConfig"
+              }
+            ]
+          },
+          "managed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "trackingAvailable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasTestRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "region",
+          "apiKey"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "region": {
+            "$ref": "#/components/schemas/NylasRegion"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NylasTestResponse": {
+        "type": "object",
+        "required": [
+          "testId",
+          "result"
+        ],
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/NylasPublicConfig"
+          },
+          "testId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushAckRequest": {
+        "type": "object",
+        "required": [
+          "receipt"
+        ],
+        "properties": {
+          "receipt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushAckResponse": {
+        "type": "object",
+        "required": [
+          "accepted"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushStatusResponse": {
+        "type": "object",
+        "required": [
+          "publicKey"
+        ],
+        "properties": {
+          "endpointHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publicKey": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushSubscribeRequest": {
+        "type": "object",
+        "required": [
+          "subscription"
+        ],
+        "properties": {
+          "subscription": {
+            "$ref": "#/components/schemas/PushSubscription"
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushSubscription": {
+        "type": "object",
+        "required": [
+          "endpoint",
+          "keys"
+        ],
+        "properties": {
+          "endpoint": {
+            "type": "string"
+          },
+          "expirationTime": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "keys": {
+            "$ref": "#/components/schemas/PushSubscriptionKeys"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushSubscriptionKeys": {
+        "type": "object",
+        "required": [
+          "p256dh",
+          "auth"
+        ],
+        "properties": {
+          "auth": {
+            "type": "string"
+          },
+          "p256dh": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushTestRequest": {
+        "type": "object",
+        "required": [
+          "testId"
+        ],
+        "properties": {
+          "testId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushTestResponse": {
+        "type": "object",
+        "required": [
+          "result"
+        ],
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RemoteImagesMode": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "always",
+          "never"
+        ]
+      },
+      "ReplyMode": {
+        "type": "string",
+        "enum": [
+          "reply",
+          "replyAll"
+        ]
+      },
+      "SessionResponse": {
+        "type": "object",
+        "required": [
+          "email",
+          "isSuperAdmin"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "isSuperAdmin": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ZernioStatusResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "accountCount",
+              "connectedCount",
+              "reconnectCount",
+              "parkedCount",
+              "state"
+            ],
+            "properties": {
+              "accountCount": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "connectedCount": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "parkedCount": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "reconnectCount": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "verified"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "not_configured"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "unavailable"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "invalid_key"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "insufficient_access"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "billing_required"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "rate_limited"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

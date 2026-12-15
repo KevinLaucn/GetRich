@@ -4,7 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, sep } from 'node:path';
 import { homedir, networkInterfaces } from 'node:os';
-import { isAppPagePath, mailDetailRedirect, workspaceRedirectPath } from '../frontend/src/config/page-paths.js';
+import {
+  isAppPagePath,
+  mailDetailRedirect,
+  workspaceRedirectPath,
+} from '../contracts/navigation/page-paths.mjs';
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const runtime = process.env.FACAI_RUNTIME || 'host';
 const mailProvider = process.env.FACAI_MAIL_PROVIDER || 'none';
@@ -26,6 +30,18 @@ const publicPort = Number(dockerRuntime ? (process.env.FACAI_PUBLIC_PORT ?? port
 if (![port, publicPort].every((value) => Number.isInteger(value) && value > 1023 && value < 65536))
   throw new Error('Invalid preview port.');
 const localOrigin = 'http://localhost:' + publicPort;
+const adminEmail = process.env.FACAI_SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+const adminVerifier = process.env.FACAI_SUPER_ADMIN_VERIFIER?.trim();
+const productionAdmin = dockerRuntime && !devMode && Boolean(adminVerifier);
+if (productionAdmin &&
+    (!adminEmail || adminEmail.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(adminEmail) ||
+     !/^[a-f0-9]{32}:[a-f0-9]{64}$/.test(adminVerifier))) {
+  throw new Error('Invalid production administrator configuration.');
+}
+if (dockerRuntime && !devMode && enableNylas && !productionAdmin) {
+  throw new Error('Production Nylas requires the configured administrator session.');
+}
+const accountOrigins = [localOrigin, 'http://127.0.0.1:' + publicPort];
 const expectedPeer = dockerRuntime
   ? await (await import('./docker-network.mjs')).dockerGatewayPeer()
   : '127.0.0.1';
@@ -35,8 +51,20 @@ function getWorkspaceDb() {
   return workspaceDb ??= import('../backend/src/core/workspace-postgres.mjs')
     .then(({ openWorkspacePostgres }) => openWorkspacePostgres());
 }
-// The account settings preview is not enabled for production or LAN bindings.
-const accountHandler = devMode && dockerRuntime
+// Production uses an administrator session and stored mail preferences, not development integrations.
+const accountHandler = productionAdmin
+  ? await (async () => {
+      const { createLocalAccountHandler } = await import('../backend/src/modules/account/local-account.mjs');
+      const store = enableNylas
+        ? (await import('../backend/src/modules/account/mail-preferences.mjs'))
+            .createAccountMailPreferencesStore(await getWorkspaceDb())
+        : null;
+      return createLocalAccountHandler({
+        origins: accountOrigins, verifier: adminVerifier, superAdminEmail: adminEmail,
+        administratorOnly: true, store,
+      });
+    })()
+  : devMode && dockerRuntime
   ? await (async () => {
       const { createLocalAccountHandler, loadLocalAccountVerifier } =
         await import('../backend/src/modules/account/local-account.mjs');
@@ -116,10 +144,14 @@ const nylasHandler = enableNylas
       }
       return createNylasLocalHandler({
         origin: localOrigin,
+        sessionGuard: productionAdmin ? {
+          origins: accountOrigins,
+          current: accountHandler.currentAdministratorSession,
+          isActive: accountHandler.isAdministratorSession,
+        } : null,
         store,
         managed: dockerRuntime,
-        // This preview has no server-side identity/session. Never expose
-        // mailbox writes on a deployment or enable them by default.
+        // Keep message mutations in development until separately enabled and verified.
         writeEnabled: devMode && process.env.FACAI_LOCAL_MAIL_WRITES === '1',
         tracking,
         sync,
@@ -235,7 +267,15 @@ async function start(bind, accept, allowed) {
         /^\/(?:src\/|assets\/|@id\/|@fs\/(?:app\/(?:frontend|node_modules)\/|tmp\/getrich-vite\/))/.test(
           p,
         ) ||
-        ['/index.html', '/@vite/client', '/@react-refresh', '/@fs/app/contracts/http/routes.mjs'].includes(p)
+        [
+          '/index.html',
+          '/@vite/client',
+          '/@react-refresh',
+          // Only expose shared modules imported by the browser, not all of contracts/.
+          '/@fs/app/contracts/http/routes.mjs',
+          '/@fs/app/contracts/navigation/page-paths.mjs',
+          '/@fs/app/contracts/mail/notification-content.mjs',
+        ].includes(p)
       ) {
         vite.middlewares(req, res, () => res.writeHead(404).end());
       } else {
@@ -307,7 +347,7 @@ async function start(bind, accept, allowed) {
         middlewareMode: true,
         cors: false,
         hmr: { server, path: hmrPath, clientPort: publicPort },
-        fs: { allow: [root, resolve(root, '../node_modules'), resolve(root, '../contracts/http'), cacheDir] },
+        fs: { allow: [root, resolve(root, '../node_modules'), resolve(root, '../contracts'), cacheDir] },
         watch: { usePolling: true, interval: 300 },
       },
     });

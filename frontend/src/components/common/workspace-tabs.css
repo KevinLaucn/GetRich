@@ -12,7 +12,6 @@
 .workspace-tab-rail > .workspace-tab-hover {
   z-index: -2;
   border-radius: var(--tab-rail-radius);
-  background: var(--color-fill-hover);
 }
 
 /* Robot Fleet v1.0.0, components/widget/pill-tabs.tsx: the selected pill
@@ -35,10 +34,11 @@
 
 /* One pill rail for both true tabs and single-select list filters. */
 .workspace-tab-rail[data-tab-appearance='pill'] {
+  --surface-frame-tint: var(--surface-pill-rail-tint);
   padding: calc(var(--spacing) * 0.75);
   gap: var(--spacing);
   border-radius: var(--radius-lg);
-  background-color: var(--muted);
+  background-color: var(--surface-pill-rail-base);
   background-image: var(--surface-frame-wash);
 }
 

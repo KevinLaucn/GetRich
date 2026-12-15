@@ -20,6 +20,9 @@ services:
       FACAI_APP_DATA_DIR: /data/app
       FACAI_PUBLIC_PORT: '${FACAI_PUBLIC_PORT:-4178}'
       PORT: '4180'
+      # 超级管理员登录配置只读私有 .env；不使用明文密码。
+      FACAI_SUPER_ADMIN_EMAIL: '${FACAI_SUPER_ADMIN_EMAIL:-}'
+      FACAI_SUPER_ADMIN_VERIFIER: '${FACAI_SUPER_ADMIN_VERIFIER:-}'
       # 邮件是可选模块：none 或 nylas；仅启用时校验邮件服务配置。
       FACAI_MAIL_PROVIDER: '${FACAI_MAIL_PROVIDER:-none}'
       FACAI_MAIL_PIXEL_ORIGIN: '${FACAI_MAIL_PIXEL_ORIGIN:-}'
@@ -27,6 +30,11 @@ services:
       NYLAS_REGION: '${NYLAS_REGION:-}'
       NYLAS_WEBHOOK_DESTINATION_ID: '${NYLAS_WEBHOOK_DESTINATION_ID:-}'
       NYLAS_API_KEY_FILE: /run/secrets/nylas_api_key
+      # Frankfurter 无 API Key；变量只提供未保存账户的初始选项。
+      FACAI_FRANKFURTER_ENABLED: '${FACAI_FRANKFURTER_ENABLED:-0}'
+      FACAI_FRANKFURTER_BASE: '${FACAI_FRANKFURTER_BASE:-}'
+      FACAI_FRANKFURTER_QUOTES: '${FACAI_FRANKFURTER_QUOTES:-}'
+      FACAI_FRANKFURTER_FREQUENCY: '${FACAI_FRANKFURTER_FREQUENCY:-}'
       # 数据库专用角色只能读写本地工作区的邮箱绑定。
       FACAI_MAIL_DB_PASSWORD_FILE: /run/secrets/mail_db_password
       # 总局自己的主加密密钥，不与 Nylas Key 共用。
@@ -53,13 +61,7 @@ services:
     read_only: true
     restart: unless-stopped
     healthcheck:
-      test:
-        [
-          'CMD',
-          'node',
-          '-e',
-          "const s=require('node:net').connect(4180,'127.0.0.1');s.on('connect',()=>s.end());s.on('error',()=>process.exit(1));",
-        ]
+      test: ['CMD', '/usr/local/bin/getrich-app', '--healthcheck']
       interval: 10s
       timeout: 3s
       retries: 3
@@ -67,7 +69,7 @@ services:
   mail-pixel:
     profiles: [mail-tracking]
     <<: *getrich-release
-    command: ['node', 'scripts/mail-open-pixel.mjs']
+    command: ['/usr/local/bin/getrich-mail-pixel']
     ports:
       - '127.0.0.1:4181:4181'
     environment:
@@ -85,7 +87,7 @@ services:
   mail-webhook:
     profiles: [mail-webhook]
     <<: *getrich-release
-    command: ['node', 'scripts/nylas-webhook.mjs']
+    command: ['/usr/local/bin/getrich-mail-webhook']
     ports:
       - '127.0.0.1:4182:4182'
     environment:
@@ -105,7 +107,7 @@ services:
   mail-worker:
     profiles: [mail-webhook]
     <<: *getrich-release
-    command: ['node', 'scripts/nylas-mail-worker.mjs']
+    command: ['/usr/local/bin/getrich-mail-worker']
     environment:
       NYLAS_WEBHOOK_DESTINATION_ID: '${NYLAS_WEBHOOK_DESTINATION_ID:-}'
       NYLAS_CLIENT_ID: '${NYLAS_CLIENT_ID:-}'

@@ -11,3 +11,7 @@ dist/
 /docker-compose.override.yml
 # Claude Code 项目 MCP 配置只留本机。
 /.mcp.json
+
+target/
+# 本机测试部署、私有配置和数据，不进 Git。
+/dev/

@@ -77,8 +77,8 @@
     opacity: 0;
     pointer-events: none;
     border-radius: var(--radius-row);
-    background-color: var(--color-fill-hover);
-    background-image: var(--surface-frame-wash);
+    --surface-frame-tint: var(--surface-hover-tint);
+    background: var(--surface-frame-wash) var(--color-surface);
     transition: opacity var(--motion-glide-fade-duration) var(--motion-glide-ease);
   }
   .list-glide[data-visible='true'] {
@@ -101,6 +101,10 @@
   .glide-navigation [data-glide-row][aria-pressed='true'] {
     background-color: var(--color-fill-soft);
     background-image: var(--surface-frame-wash);
+  }
+  .workspace-nav [data-glide-row][aria-current='page'],
+  .workspace-nav [data-glide-row][aria-pressed='true'] {
+    color: var(--workspace-nav-active-ink);
   }
   .glide-navigation [data-glide-row]:focus-visible {
     outline: 2px solid var(--ring);

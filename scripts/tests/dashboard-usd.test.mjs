@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dashboardUsdOrders } from '../../frontend/src/services/dashboard.js';
+import { dashboardUsdOrders } from '../../frontend/src/services/dashboard.ts';
 
 test('USD order overview excludes foreign currencies and compares equal-length windows', () => {
   const now = new Date(2026, 11, 12, 12);

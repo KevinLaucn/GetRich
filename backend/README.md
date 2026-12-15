@@ -13,4 +13,4 @@
 
 数据库使用 PostgreSQL，暂不因预留目录安装服务依赖。开发顺序见 [架构说明](../docs/architecture.md)。后端凭据不进入前端，也不使用 `VITE_` 前缀。
 
-聊天后端接入前参照 [线程标识与在线状态契约](../contracts/chat-conversations.md)。
+聊天后端接入前参照 [线程标识与在线状态契约](../docs/contracts/chat-conversations.md)。

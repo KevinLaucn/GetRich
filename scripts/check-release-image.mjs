@@ -9,25 +9,23 @@ if (!image || image.startsWith('-')) throw new Error('Usage: node scripts/check-
 const name = `getrich-release-${randomBytes(8).toString('hex')}`;
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
 
-// Resolve the optional services' source graph without running a worker or contacting providers.
-docker('run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'node', image,
-  '--input-type=module', '-e', `
-    import { access } from 'node:fs/promises';
-    import { spawnSync } from 'node:child_process';
-    for (const file of ['scripts/nylas-webhook.mjs','scripts/nylas-mail-worker.mjs','scripts/mail-open-pixel.mjs']) {
-      await access(file);
-      const result = spawnSync(process.execPath, ['--check', file], { stdio: 'inherit' });
-      if (result.status !== 0) process.exit(1);
-    }
-    await import('./backend/src/core/workspace-postgres.mjs');
-    await import('./backend/src/modules/integrations/nylas-local.mjs');
-    await import('./backend/src/modules/integrations/nylas-webhook.mjs');
-    await import('./backend/src/modules/integrations/nylas-webhook-worker.mjs');
-    await import('./backend/src/modules/integrations/mail-open-pixel.mjs');
-    for (const forbidden of ['/app/frontend/.env.local','/app/frontend/.env.demo.local','/app/frontend/src/main.jsx']) {
-      if (await access(forbidden).then(() => true, () => false)) throw new Error('Unexpected local source in release image: ' + forbidden);
-    }
-  `);
+// Verify the production image has only the four Rust binaries + dist/, and zero Node/source/secret files.
+docker('run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'sh', image, '-eu', '-c', `
+  if command -v node >/dev/null 2>&1; then
+    echo "Unexpected Node.js runtime in Rust production image" >&2
+    exit 1
+  fi
+  for bin in /usr/local/bin/getrich-app /usr/local/bin/getrich-mail-webhook /usr/local/bin/getrich-mail-worker /usr/local/bin/getrich-mail-pixel; do
+    test -x "$bin"
+  done
+  test -f /app/dist/index.html
+  for forbidden in /app/frontend /app/backend /app/dev /app/.env /app/frontend/.env.local /app/frontend/.env.demo.local; do
+    if [ -e "$forbidden" ]; then
+      echo "Unexpected local source or secret in release image: $forbidden" >&2
+      exit 1
+    fi
+  done
+`);
 
 try {
   docker('run', '-d', '--name', name, '--read-only', '--cap-drop', 'ALL', '-p', '127.0.0.1::4180',

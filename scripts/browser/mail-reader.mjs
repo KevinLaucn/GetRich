@@ -77,6 +77,10 @@ regression: try {
   )
     ? '<blockquote id="editorial-quote">Current editorial quote</blockquote><div class="gmail_quote"><blockquote type="cite">Historical quote fixture<script>throw Error("Unsafe fixture")</script><a href="javascript:alert(1)">Unsafe link</a></blockquote></div>'
     : '';
+  const accountId = 'a'.repeat(64);
+  const threadId = '00000000-0000-4000-8000-000000000001';
+  const messageId = 'c'.repeat(64);
+  const attachmentId = 'd'.repeat(64);
   const markup = `<html><head><title>Fixture document title only</title><style>
  .hero > td {background-color: #f1ede5; font-size:24px; padding: 17px}
  .hero td {background-image:url(https://cdn.getrich-check.com/css-probe.png)}
@@ -86,6 +90,10 @@ regression: try {
   await call('Page.addScriptToEvaluateOnNewDocument', {
     source: `{
  const email='unread-qa@example.test';
+ const account=${JSON.stringify(accountId)};
+ const thread=${JSON.stringify(threadId)};
+ const message=${JSON.stringify(messageId)};
+ const attachment=${JSON.stringify(attachmentId)};
  sessionStorage.setItem('fcj-demo-session-v1',JSON.stringify({email}));
  const key='fcj-account-profile:'+email;
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
@@ -98,43 +106,48 @@ regression: try {
  };
  const native=window.fetch;
  window.fetch=(uri,init) => {
-   const u=new URL(uri,location.origin);
-   if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email}));
-   if(u.pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({configured:{region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
+   const u=new URL(uri instanceof Request ? uri.url : uri,location.origin);
+   if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:false}));
+   if(u.pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
    if(u.pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({
      mailRemoteImagesEnabled: sessionStorage.getItem('reader-images')==='on',
-     mailOpenTrackingEnabled: false
+     mailRemoteImagesMode:sessionStorage.getItem('reader-images')==='on'?'always':'manual',mailOpenTrackingEnabled:false,mailBlockTrackersEnabled:true,
+     mailNotificationsEnabled:false,mailNotificationScope:'all',mailNotificationPreview:true,mailNotificationSound:false,
+     quietHoursEnabled:false,quietHoursStart:'22:00',quietHoursEnd:'08:00',browserNotificationsEnabled:false,
+     mailDefaultSendAccount:'primary',mailDefaultReplyMode:'reply',mailUndoSendSeconds:0,mailAutoArchiveOnSend:false,mailBlockedSenders:[]
    }));
    if(u.pathname.endsWith('/mail/accounts'))
-     return Promise.resolve(Response.json({accounts:[{id:'a',email:'first@example.test',canWrite:true,signatureHtml:'<p><strong>Signature fixture</strong></p>',defaultNewSignature:sessionStorage.getItem('signature-mode')!=='reply',defaultReplySignature:sessionStorage.getItem('signature-mode')==='reply'},{id:'b',email:'second@example.test'}],nextCursor:null}));
+     return Promise.resolve(Response.json({accounts:[{id:account,email:'first@example.test',provider:'google',canWrite:true,signatureHtml:'<p><strong>Signature fixture</strong></p>',defaultNewSignature:sessionStorage.getItem('signature-mode')!=='reply',defaultReplySignature:sessionStorage.getItem('signature-mode')==='reply'},{id:'b'.repeat(64),email:'second@example.test',provider:'google'}]}));
    if(u.pathname.endsWith('/mail/send')) {
-     if(init?.method!=='POST'||u.searchParams.get('account')!=='a') throw Error('Unscoped test send');
+     if(init?.method!=='POST'||u.searchParams.get('account')!==account) throw Error('Unscoped test send');
      window.signatureSends.push(JSON.parse(init.body));
      return Promise.resolve(Response.json({sent:true}));
    }
    if(u.pathname.endsWith('/mail/inbox')) {
-     const row={id:'fixture',subject:'Fixture',unread:true,snippet:'One thread only',timestamp:1800000000,participants:[{name:'Fixture',email:'fixture@example.test'}],count:1};
+     const row={id:thread,subject:'Fixture',unread:true,starred:false,hasAttachments:true,snippet:'One thread only',timestamp:1800000000,participants:[{name:'Fixture',email:'fixture@example.test'}],count:1};
      const today = new Date();
      today.setHours(9, 7, 0, 0);
      const yesterday = new Date(today);
      yesterday.setDate(yesterday.getDate() - 1);
      const threads = ${process.argv.includes('--list-date-only')} ? [
-       {...row, id:'today', subject:'Today fixture', timestamp:today.getTime()/1000},
-       {...row, subject:'Yesterday fixture', timestamp:yesterday.getTime()/1000},
+       {...row, id:'00000000-0000-4000-8000-000000000002', subject:'Today fixture', timestamp:Math.floor(today.getTime()/1000)},
+       {...row, subject:'Yesterday fixture', timestamp:Math.floor(yesterday.getTime()/1000)},
      ] : [row];
      return Promise.resolve(Response.json({threads,nextCursor:null}));
    }
-   if(u.pathname.endsWith('/mail/total-count')) return Promise.resolve(Response.json({totalCount:1,lowerBound:false}));
+   if(u.pathname.endsWith('/mail/total-count')) return Promise.resolve(Response.json({totalCount:1}));
    if(u.pathname.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:1}));
    if(u.pathname.endsWith('/mail/contact-picture')) return Promise.resolve(Response.json({url:
      sessionStorage.getItem('avatar-fallback')!=='on' && ['sender@example.test','first@example.test'].includes(u.searchParams.get('email'))
        ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
        : null}));
-   const original={id:'msg',from:[{email:'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test'}],cc:[],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:['logo@example.test'],body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:'proof-ref',filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
-   if(u.pathname.endsWith('/mail/thread'))return Promise.resolve(Response.json({messages:[{...original,body:undefined,bodyMissing:true}],nextCursor:null}));
+   const original={id:message,bodyMissing:false,truncated:false,from:[{email:'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test',name:''}],cc:[],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:['logo@example.test'],body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
+   if(u.pathname.endsWith('/mail/thread-route'))return Promise.resolve(Response.json({account,thread:{id:thread,subject:'Fixture',unread:true,starred:false}}));
+   if(u.pathname.endsWith('/mail/sync-status'))return Promise.resolve(Response.json({enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null}));
+   if(u.pathname.endsWith('/mail/thread'))return Promise.resolve(Response.json({messages:[{...original,body:'',bodyMissing:true}],nextCursor:null}));
    if(u.pathname.endsWith('/mail/inline-image'))return Promise.resolve(Response.json({url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='}));
    if(u.pathname.endsWith('/mail/attachment')){
-     if (u.searchParams.get('account')!=='a' || u.searchParams.get('thread')!=='fixture' || u.searchParams.get('message')!=='msg' || u.searchParams.get('attachment')!=='proof-ref') throw Error('Attachment scope mismatch');
+     if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message || u.searchParams.get('attachment')!==attachment) throw Error('Attachment scope mismatch');
      window.attachmentRequests++;
      return Promise.resolve(new Response('test',{headers:{'content-type':'application/octet-stream'}}));
    }
@@ -169,6 +182,40 @@ regression: try {
     await click('.mx-thread-trigger');
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
+
+  if (process.argv.includes('--editor-compat-only')) {
+    await openPath('/app/mail');
+    await check('!!document.querySelector(".mx-row")');
+    const evidence = await evaluate(`(async () => {
+      const { localRichBody } = await import('/src/components/editor/rich-text-content.js');
+      const { cleanRichHtml } = await import('/src/components/editor/safe-rich-html.js');
+      const { cleanMailHtml } = await import('/src/features/mail/clean-mail-html.js');
+      const image = 'data:image/png;base64,AAAA';
+      const paragraph = { type: 'paragraph', version: 1, children: [
+        { type: 'mail-image', version: 1, src: image },
+      ] };
+      const body = localRichBody({ root: { type: 'root', version: 1, children: [paragraph] } });
+      const dirty = '<center><table><tr><td colspan="2">Proof</td></tr></table></center>' +
+        '<img src="https://example.test/beacon/" width="1" height="1">' +
+        '<img src="/mail-open/' + 'a'.repeat(43) + '.png"><script>untrusted()</script>';
+      const basic = cleanRichHtml(dirty);
+      const mail = cleanMailHtml(dirty, { imageSource: (src) => src });
+      return {
+        oldDraftImage: body.querySelector('img')?.getAttribute('src') === image,
+        basic: basic.clean.body.textContent,
+        basicKeptLayout: Boolean(basic.clean.body.querySelector('table, script, img')),
+        mailKeptLayout: mail.clean.body.querySelector('td')?.getAttribute('colspan'),
+        mailKeptImage: Boolean(mail.clean.body.querySelector('img, script')),
+        blockedTrackers: mail.blockedTrackers,
+      };
+    })()`);
+    assert.deepEqual(evidence, {
+      oldDraftImage: true, basic: 'Proof', basicKeptLayout: false, mailKeptLayout: '2',
+      mailKeptImage: false, blockedTrackers: 1,
+    });
+    console.log('Verified legacy draft images and independent shared/editor vs mail HTML rules.');
+    break regression;
+  }
 
   if (process.argv.includes('--list-date-only')) {
     const rowTime = '.mx-row time';
@@ -332,8 +379,8 @@ regression: try {
     await setBody();
     const standardReply = await send(1, 'reply', 0);
     assert.equal(standardReply.body.includes('<blockquote'), false);
-    assert.equal(standardReply.thread, 'fixture');
-    assert.equal(standardReply.message, 'msg');
+    assert.equal(standardReply.thread, threadId);
+    assert.equal(standardReply.message, messageId);
     await click('[data-mail-action=reply]:not(:disabled)');
     await setBody();
     await byText('添加签名');

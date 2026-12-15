@@ -5,10 +5,9 @@ description: 新增、修改或验收搞钱办的 HTTP 接口、前端数据访�
 
 # 搞钱办 · API 契约
 
-站内前后端 **JSON API 必须走共享 Zod 契约**，不是可选建议。先读 [接口约定](../../../contracts/README.md)，契约唯一入口是 [路由目录](../../../contracts/http/routes.mjs)。不要在页面、服务适配器或后端另写一份同形规则，不得以空 schema 放行所有对象。
+站内 JSON API 以实际 Rust/Axum 路由和 Serde DTO 为准，由 utoipa-axum 输出 OpenAPI，再由 @hey-api/openapi-ts 生成类型及 SDK。读 [接口约定](../../../docs/contracts/README.md)，不新建同形的手写 Zod 或 TypeScript 契约，也不手改生成文件。
 
-1. 在路由目录登记操作 ID、方法、路径、查询参数、请求体及成功响应。明确必填、可空和省略的区别、分页方式与限制；保证请求体字节上限和字段规则一致。PATCH 未传的字段不能写入。
-2. 后端在业务读写前校验请求，响应用统一封装校验。认证、账号或工作区归属、业务状态及第三方签名另查，不能用「通过 Zod」代替。错误日志不记录密钥、原始邮件或表单值。
-3. 前端用 `frontend/src/services/http-client.js` 按操作 ID 调用。禁止绕过请求层直接 `fetch` 或拼接 `/api/` 路径。第三方凭据和接口只在后端连接器处理。
-4. OAuth 回调、附件、单封原文及 SSE 等按实际传输方式登记，不套 JSON。校验适用的参数、文件大小和所属邮件；结构化流事件也要校验。独立第三方 Webhook 按对应接入技能验签，验签后校验事件结构。
-5. 必须运行 `npm run check`、`npm test`。为新或改动的接口加实际 HTTP 集成用例，验证路由确实挂载、错误请求拒绝、响应兼容，以及数据权限和边界。不能只测 schema 或只看注册数量。生产才启用的路径应另做对应运行模式验收。
+1. 在同一次路由注册中声明操作、查询、请求与响应。明确缺省、可空、分页、错误和字节上限；PATCH 不写入未传字段。Rust 必须在业务读写前验证输入。生成规范不能代替鉴权及资源归属判断。
+2. 前端从 `frontend/src/services/http-client.ts` 经共享请求层调用生成的 JSON 操作。不要在业务组件里直接调用 SDK、`fetch` 或拼接 API URL。旧 Zod 仅校验对迁移前调用方的兼容，不是新接口的定义入口。
+3. OAuth 回调、附件、MIME、SSE 按实际传输保留，不强制套 JSON。第三方凭据只在后端处理，日志不记录敏感信息。
+4. 运行 `npm run api:generate`、`npm run check`、`npm test` 及 Rust 测试。到实际 HTTP 入口验证请求拒绝、响应兼容与权限，不能只看定义或数量。

@@ -1,7 +1,5 @@
-// The page sits on six blurred colour fields rather than a flat surface, which
-// is what makes the floating rail and the cut panel read as glass. Dark keeps
-// them faint: stronger, the six hues mix to mud over a dark ground.
-// customize: swap the hues, or drop this layer for a flat background.
+// Preserve the original six blurred fields in dark mode. The shared theme
+// paints the pastel light-mode background directly on the page.
 const BLOBS = [
   { x: '720px', y: '700px', color: '--wash-cyan' },
   { x: '1240px', y: '700px', color: '--wash-red' },
@@ -46,7 +44,7 @@ export function PageWash() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 top-0 h-[900px] opacity-(--shell-wash-opacity)"
+      className="pointer-events-none absolute inset-x-0 top-0 hidden h-[900px] opacity-(--shell-wash-opacity) dark:block"
     >
       {BLOBS.map((blob) => (
         <span

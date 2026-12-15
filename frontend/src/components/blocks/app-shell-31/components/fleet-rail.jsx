@@ -19,9 +19,9 @@ export const RAIL_WELL =
 export const RAIL_SURFACE_RIM = `pointer-events-none absolute inset-0 rounded-full shadow-(--shell-rim) ${GLASS_LEAN}`;
 // The brand well, the current item and hover all take the shell's lit rim.
 const RIM = 'shadow-(--shell-rim)';
-// Hover lands on the current-item values, so the target reads before the click.
+// Hover previews the same tint at a lower strength than the current item.
 const RAISE =
-  'hover:rounded-full hover:bg-(--shell-rail-active) hover:text-(--shell-ink) hover:shadow-(--shell-rim) hover:[&_svg]:opacity-100';
+  'workspace-rail-item hover:rounded-full hover:bg-transparent dark:hover:bg-transparent hover:text-(--shell-ink) hover:shadow-(--shell-rim) hover:[&_svg]:opacity-100';
 
 function Pill({ tint, children }) {
   return (
@@ -81,7 +81,7 @@ export function FleetRail({
               onClick={() => onActiveChange(item.id)}
               className={
                 current
-                  ? `rounded-full bg-(--shell-rail-active) text-(--shell-ink) ${RIM}`
+                  ? `workspace-rail-item rounded-full hover:bg-transparent dark:hover:bg-transparent text-(--shell-ink) ${RIM}`
                   : `rounded-lg text-(--shell-ink-icon) [&_svg]:opacity-80 ${RAISE}`
               }
             >

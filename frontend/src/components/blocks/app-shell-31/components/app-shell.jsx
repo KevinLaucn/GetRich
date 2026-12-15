@@ -34,7 +34,7 @@ export function AppShell({
 
   return (
     <div
-      className={`workspace-shell bg-background relative flex h-svh min-h-0 w-full overflow-clip ${SHELL_TOKENS}`}
+      className={`workspace-shell shell-page-background relative flex h-svh min-h-0 w-full overflow-clip ${SHELL_TOKENS}`}
     >
       <PageWash />
       {/* The rail holds the side from lg up; below it the header opens it. */}

@@ -1,0 +1,343 @@
+import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
+import { useTheme } from 'next-themes';
+import { AppShell } from '@/components/blocks/app-shell-31/components/app-shell';
+import { Toaster } from '@/components/ui/sonner';
+import { RecordContactPanel } from '@/features/records/RecordContactPanel';
+import { WorkbenchAssistant } from '@/features/assistant/WorkbenchAssistant';
+import { useWorkbenchAssistant } from '@/features/assistant/useWorkbenchAssistant';
+import { WorkspacePage } from '@/pages/WorkspacePage';
+import { GlobalSearch } from '@/features/search/GlobalSearch';
+import { RecordDetails } from '@/features/records/RecordDetails';
+import { quotes } from '@/services/demo-records';
+import { useCRM } from '@/features/crm/useCRM';
+import { crmRows, crmStorageKey } from '@/features/crm/crm-browser-store';
+import { nav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
+import { defaultWorkspaceFont } from '@/config/workspace-fonts';
+import { workspacePaths } from '@/config/page-paths';
+import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
+import { navigateTo } from '@/lib/browser-navigation';
+import { workspaceBindings } from '@/lib/shortcuts/bindings';
+import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
+import { enterOpenMenuOnArrow, enterOpenModalOnTab, hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
+import { WorkspaceShortcuts } from './WorkspaceShortcuts';
+import { readLocalProfile, saveLocalProfile } from '@/services/auth/local-profile';
+import { useAccountMailPreferences } from '@/features/mail/useAccountMailPreferences';
+import { useMailSendQueue } from '@/features/mail/MailSyncProvider';
+import { toast } from 'sonner';
+import { useQuietHours } from './useQuietHours';
+import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
+import { useMailNotifications } from '@/features/mail/useMailNotifications';
+import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
+import { canUseLocalNylasEndpoint } from '@/services/integrations/nylas';
+import { usesLocalAccountApi } from '@/services/auth/account-session';
+
+export interface WorkspaceRecord {
+  id: string;
+  name?: string;
+  title?: string;
+  email?: string;
+  status?: string;
+  page?: WorkspaceRoute;
+  [key: string]: unknown;
+}
+
+export interface LocalProfile {
+  fullName: string;
+  avatar: string;
+  timeZone: string;
+  font: string;
+  landing: string;
+  browserNotificationsEnabled: boolean;
+  dataSource: string;
+  quietHoursEnabled: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  mailRemoteImagesEnabled?: boolean;
+  mailRemoteImagesMode?: string;
+  mailOpenTrackingEnabled?: boolean;
+  mailBlockTrackersEnabled?: boolean;
+  mailNotificationsEnabled?: boolean;
+  mailNotificationScope?: string;
+  mailNotificationPreview?: boolean;
+  mailNotificationSound?: boolean;
+  mailDefaultSendAccount?: string;
+  mailDefaultReplyMode?: string;
+  mailUndoSendSeconds?: number;
+  mailAutoArchiveOnSend?: boolean;
+  mailBlockedSenders?: readonly { email?: string; name?: string }[];
+  [key: string]: unknown;
+}
+
+export interface AccountMailPreferencesState {
+  ready: boolean;
+  preferences: Record<string, unknown>;
+  update: (patch: Partial<LocalProfile>) => Promise<boolean> | boolean;
+  [key: string]: unknown;
+}
+
+interface AlertTarget {
+  id: string;
+  page: string;
+}
+
+export interface AppProps {
+  route: WorkspaceRoute;
+  accountEmail: string;
+  isSuperAdmin: boolean;
+  onSignOut: () => Promise<void> | void;
+}
+
+const noLiveMailboxes: never[] = [];
+const dbNotificationKeys: readonly string[] = [
+  'mailNotificationsEnabled',
+  'mailNotificationScope',
+  'mailNotificationPreview',
+  'mailNotificationSound',
+  'quietHoursEnabled',
+  'quietHoursStart',
+  'quietHoursEnd',
+  'browserNotificationsEnabled',
+  'mailDefaultSendAccount',
+  'mailDefaultReplyMode',
+  'mailUndoSendSeconds',
+  'mailAutoArchiveOnSend',
+];
+
+export function App({ route, accountEmail, isSuperAdmin, onSignOut: endSession }: AppProps) {
+  const sendQueue = useMailSendQueue();
+  function onSignOut(): Promise<void> | void {
+    if (sendQueue.hasPending()) {
+      toast.warning('还有邮件正在等待或发送，请完成后再退出。', { id: 'mail-send-before-sign-out' });
+      return;
+    }
+    return endSession();
+  }
+  const [selections, setSelections] = useState<Partial<Record<WorkspaceRoute, string>>>({});
+  const { resolvedTheme } = useTheme();
+  const theme = resolvedTheme ?? 'light';
+  const [localProfile, setLocalProfile] = useState<LocalProfile>(() =>
+    readLocalProfile(accountEmail) as LocalProfile,
+  );
+  const accountMailPreferences = useAccountMailPreferences(
+    accountEmail,
+  ) as AccountMailPreferencesState;
+  const profile: LocalProfile = accountMailPreferences.ready
+    ? {
+        ...localProfile,
+        ...Object.fromEntries(
+          dbNotificationKeys.flatMap((key) => {
+            const value = accountMailPreferences.preferences[key];
+            return value === undefined ? [] : [[key, value]];
+          }),
+        ),
+      }
+    : localProfile;
+  useWatchMailSyncAccounts(usesLiveData(profile) ? undefined : noLiveMailboxes);
+  const example = usesExampleData(profile);
+  const crm = useCRM(crmStorageKey(profile, accountEmail));
+  const customers: WorkspaceRecord[] = [
+    ...(crmRows(crm, 'contact') as WorkspaceRecord[]),
+    ...(crmRows(crm, 'company') as WorkspaceRecord[]),
+  ];
+  const visibleQuotes: WorkspaceRecord[] = example ? (quotes as unknown as WorkspaceRecord[]) : [];
+  const suppressUnreadHints = useQuietHours(profile);
+  const lastProfile = useRef<LocalProfile>(localProfile);
+  const updateProfile = (patch: Partial<LocalProfile>): boolean => {
+    const next: LocalProfile = { ...lastProfile.current, ...patch };
+    if (!saveLocalProfile(accountEmail, next)) return false;
+    if (
+      normalizeDataSource(lastProfile.current.dataSource) !== normalizeDataSource(next.dataSource)
+    ) {
+      setContactsByRoute({});
+      setDetail(null);
+      setSearch(false);
+      setFocusId(null);
+    }
+    lastProfile.current = next;
+    setLocalProfile(next);
+    return true;
+  };
+  const updateNotificationPreferences = (patch: Partial<LocalProfile>): Promise<boolean> | boolean =>
+    usesLocalAccountApi ? accountMailPreferences.update(patch) : updateProfile(patch);
+  useMailNotifications(
+    usesLiveData(profile) && canUseLocalNylasEndpoint() && accountMailPreferences.ready,
+    profile,
+  );
+  useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesLocalAccountApi, isSuperAdmin, accountEmail });
+  useLayoutEffect(() => {
+    if (profile.font !== defaultWorkspaceFont) document.documentElement.dataset.workspaceFont = profile.font;
+    return () => {
+      delete document.documentElement.dataset.workspaceFont;
+    };
+  }, [profile.font]);
+  const [assistant, setAssistant] = useState<boolean>(false);
+  const [search, setSearch] = useState<boolean>(false);
+  const [detail, setDetail] = useState<WorkspaceRecord | null>(null);
+  const assistantModel = useWorkbenchAssistant(route, example);
+  const [contactsByRoute, setContactsByRoute] = useState<
+    Partial<Record<WorkspaceRoute, WorkspaceRecord | null>>
+  >({});
+  const activeContact = contactsByRoute[route] ?? null;
+  const hasContactPanel = route === 'mail' || route === 'chat';
+  const onContactChange = useCallback(
+    (contact: WorkspaceRecord | null) => {
+      setContactsByRoute((previous) =>
+        previous[route] === contact ? previous : { ...previous, [route]: contact },
+      );
+    },
+    [route],
+  );
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  useEffect(
+    () =>
+      listenForShortcuts(
+        window,
+        (event: KeyboardEvent) => {
+          if (hasOpenKeyboardLayer()) return;
+          const action = matchShortcut(event, workspaceBindings, undefined);
+          if (!action) return;
+          event.preventDefault();
+          if (action === 'help') setShortcutsOpen(true);
+          if (action === 'search') setSearch((open) => !open);
+        },
+        undefined,
+      ),
+    [],
+  );
+  // Modals do not autofocus; only a deliberate Tab enters the top modal.
+  useEffect(
+    () =>
+      listenForShortcuts(
+        document,
+        (event: KeyboardEvent) => {
+          enterOpenModalOnTab(event);
+          enterOpenMenuOnArrow(event);
+        },
+        { capture: true },
+      ),
+    [],
+  );
+  const visibleTabs = views[route];
+  const selectedTab = selections[route];
+  const tab = selectedTab && visibleTabs.includes(selectedTab) ? selectedTab : visibleTabs[0];
+  const selectTab = (view: string): void => setSelections((prev) => ({ ...prev, [route]: view }));
+  const go = (requestedPage: string, record?: WorkspaceRecord | null): void => {
+    const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) ? requestedPage : 'home';
+    setSearch(false);
+    if (page !== route || location.pathname !== workspacePaths[page]) {
+      navigateTo(workspacePaths[page]);
+    }
+    if (record) {
+      setSelections((x) => ({ ...x, [page]: views[page][0] }));
+      setFocusId(record.id);
+      setDetail(page === 'contacts' ? null : record);
+    } else {
+      setFocusId(null);
+      setDetail(null);
+    }
+  };
+  const all = [
+    ...nav.map(([page, name]) => ({ name, page })),
+    ...visibleQuotes.map((x) => ({ ...x, page: 'quotes' as const })),
+    ...customers.map((x) => ({ ...x, page: 'contacts' as const })),
+  ];
+  const d: WorkspaceRecord[] = [...visibleQuotes, ...customers];
+  const openAlert = (alert: AlertTarget): void =>
+    go(
+      alert.page,
+      d.find((x) => x.id === alert.id),
+    );
+  return (
+    <div className="reui-app">
+      <AppShell
+        active={route}
+        onActiveChange={go}
+        tabs={visibleTabs.map((label) => ({ id: label, label }))}
+        balancedTabCount={
+          route === 'mail' || route === 'chat'
+            ? Math.max(views.mail.length, views.chat.length)
+            : undefined
+        }
+        value={tab}
+        onValueChange={selectTab}
+        onSearch={() => setSearch(true)}
+        onSettings={() => go('settings')}
+        renderFooterAction={(className: string) => (
+          <WorkspaceShortcuts
+            className={className}
+            open={shortcutsOpen}
+            onOpenChange={setShortcutsOpen}
+            readOnlyMail={usesLiveData(profile)}
+          />
+        )}
+        accountEmail={accountEmail}
+        operatorProfile={profile}
+        onSignOut={onSignOut}
+        toolbar={hasContactPanel ? <RecordContactPanel key={route} route={route} source={activeContact} compact /> : null}
+        assistant={hasContactPanel ? <RecordContactPanel route={route} source={activeContact} compact={false} /> : null}
+      >
+        <WorkspacePage
+          {...{
+            route,
+            tab,
+            selectTab,
+            go,
+            assistant,
+            setAssistant,
+            accountEmail,
+            isSuperAdmin,
+            onSignOut,
+            profile,
+            accountMailPreferences,
+            suppressUnreadHints,
+            updateProfile,
+            updateNotificationPreferences,
+            focusId,
+            onContactChange,
+          }}
+          onFocusHandled={setFocusId}
+          open={(record: WorkspaceRecord) => {
+            setDetail(record);
+            onContactChange(record);
+          }}
+        />
+      </AppShell>
+      <WorkbenchAssistant
+        open={assistant}
+        setOpen={setAssistant}
+        model={assistantModel}
+        available={example}
+        openAlert={(target) => {
+          if ('id' in target && target.id) openAlert({ id: target.id, page: target.page });
+          setAssistant(false);
+        }}
+      />
+      <Toaster
+        position="bottom-right"
+        closeButton
+        containerAriaLabel="工作台通知"
+        offset={{
+          right: 'var(--workspace-corner-right)',
+          bottom: 'var(--workspace-toast-bottom)',
+        }}
+        mobileOffset={{
+          left: 'var(--workspace-corner-edge)',
+          right: 'var(--workspace-corner-right)',
+          bottom: 'var(--workspace-toast-bottom)',
+        }}
+      />
+      {search && (
+        <GlobalSearch
+          records={all}
+          go={(requestedPage, record) => go(requestedPage, record as WorkspaceRecord | undefined)}
+          close={() => setSearch(false)}
+        />
+      )}
+      {detail && <RecordDetails detail={{ ...detail, status: detail.status ?? '' }} close={() => setDetail(null)} />}
+    </div>
+  );
+}

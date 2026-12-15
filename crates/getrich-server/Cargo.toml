@@ -1,0 +1,60 @@
+[package]
+name = "getrich-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-stream.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+futures.workspace = true
+getrich-core = { path = "../getrich-core" }
+getrich-db = { path = "../getrich-db" }
+getrich-integrations = { path = "../getrich-integrations" }
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+mime_guess.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+uuid.workspace = true
+
+[[bin]]
+name = "getrich-app"
+path = "src/bin/app.rs"
+
+[[bin]]
+name = "getrich-mail-webhook"
+path = "src/bin/mail_webhook.rs"
+
+[[bin]]
+name = "getrich-mail-worker"
+path = "src/bin/mail_worker.rs"
+
+[[bin]]
+name = "getrich-mail-pixel"
+path = "src/bin/mail_pixel.rs"
+
+[[bin]]
+name = "getrich-openapi"
+path = "src/bin/openapi.rs"

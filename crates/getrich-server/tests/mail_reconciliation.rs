@@ -1,0 +1,256 @@
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::get,
+};
+use getrich_core::contracts::NylasRegion;
+use getrich_db::{mail_archive::MailArchiveStore, nylas_bindings::PostgresNylasStore};
+use getrich_integrations::nylas::{NylasClient, NylasSettings};
+use getrich_server::mail_reconciliation::MailReconciliation;
+use serde_json::json;
+use sqlx::PgPool;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+const APP: &str = "fixture-rust-history-app";
+const GRANT: &str = "fixture-rust-history-grant";
+const REGION: &str = "us";
+
+#[derive(Default)]
+struct Calls {
+    first_page: AtomicUsize,
+    second_page: AtomicUsize,
+    first_body: AtomicUsize,
+    second_body: AtomicUsize,
+    webhook_body: AtomicUsize,
+}
+
+async fn pages(
+    State(calls): State<Arc<Calls>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if query.get("select").is_some_and(|s| s == "id") {
+        return Json(json!({"data":[{"id":"one"},{"id":"two"}]})).into_response();
+    }
+    if query.get("page_token").is_some_and(|s| s == "second") {
+        if calls.second_page.fetch_add(1, Ordering::SeqCst) == 0 {
+            return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")], "").into_response();
+        }
+        Json(json!({"data":[{"id":"two","thread_id":"thread"}]})).into_response()
+    } else {
+        calls.first_page.fetch_add(1, Ordering::SeqCst);
+        Json(json!({"data":[{"id":"one","thread_id":"thread"},{"id":"one","thread_id":"thread"}], "next_cursor":"second"})).into_response()
+    }
+}
+
+async fn detail(State(calls): State<Arc<Calls>>, Path(id): Path<String>) -> impl IntoResponse {
+    let counter = match id.as_str() {
+        "one" => &calls.first_body,
+        "two" => &calls.second_body,
+        "three" => &calls.webhook_body,
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":{"type":"message.not_found"}})),
+            )
+                .into_response();
+        }
+    };
+    counter.fetch_add(1, Ordering::SeqCst);
+    Json(
+        json!({"data":{"id":id,"thread_id":"thread","body":"fixture full body","date":1700000000}}),
+    )
+    .into_response()
+}
+
+fn worker(pool: &PgPool, base: &str) -> MailReconciliation {
+    let fake_key = "synthetic-history-key";
+    MailReconciliation {
+        archive: MailArchiveStore::new(pool.clone()),
+        accounts: PostgresNylasStore::new(pool.clone(), APP, REGION, fake_key, false),
+        client: NylasClient::new(),
+        settings: NylasSettings {
+            application_id: APP.into(),
+            region: NylasRegion::Us,
+            api_key: fake_key.into(),
+            base_url_override: Some(base.into()),
+        },
+        webhook_destination: None,
+        webhook_health: None,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable local PostgreSQL fixture provisioned by tests/run-mail-reconciliation.sh"]
+async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
+    let pg =
+        std::env::var("GETRICH_RECONCILE_FIXTURE_OWNER").expect("run disposable fixture harness");
+    let sync =
+        std::env::var("GETRICH_RECONCILE_FIXTURE_SYNC").expect("run disposable fixture harness");
+    for dsn in [&pg, &sync] {
+        let url = url::Url::parse(dsn).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        assert_eq!(url.path(), "/reconciliation_fixture");
+    }
+    let owner = PgPool::connect(&pg).await.unwrap();
+    let sync = PgPool::connect(&sync).await.unwrap();
+    sqlx::query(
+        "SELECT facai.upsert_local_nylas_binding($1,$2,$3,'fixture@example.test','google')",
+    )
+    .bind(APP)
+    .bind(REGION)
+    .bind(GRANT)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let control = MailArchiveStore::new(owner.clone());
+    let status = || control.status(APP, REGION, GRANT);
+
+    let calls = Arc::new(Calls::default());
+    let mock = Router::new()
+        .route(
+            "/v3/grants/fixture-rust-history-grant/folders",
+            get(|| async { Json(json!({"data":[{"id":"inbox","attributes":["\\Inbox"]}]})) }),
+        )
+        .route("/v3/grants/fixture-rust-history-grant/messages", get(pages))
+        .route(
+            "/v3/grants/fixture-rust-history-grant/messages/{id}",
+            get(detail),
+        )
+        .with_state(calls.clone());
+    let bind = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", bind.local_addr().unwrap());
+    let server = tokio::spawn(async { axum::serve(bind, mock).await.unwrap() });
+    let mut a = worker(&sync, &base);
+    let mut b = worker(&sync, &base);
+
+    assert!(
+        control
+            .claim(APP, REGION, GRANT, "held-fixture")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    a.tick().await.unwrap();
+    assert_eq!(calls.first_page.load(Ordering::SeqCst), 0);
+    assert!(
+        control
+            .commit(APP, REGION, GRANT, "held-fixture", &json!({}))
+            .await
+            .unwrap()
+    );
+
+    let (first, overlap) = tokio::join!(a.tick(), b.tick());
+    first.unwrap();
+    overlap.unwrap();
+    // If the other worker's checkout is scheduled after the first page, it can
+    // advance the cursor, but may not download the same page/body.
+    assert_eq!(calls.first_page.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.first_body.load(Ordering::SeqCst), 1);
+    assert_eq!(status().await.unwrap()["cursor"], "second");
+
+    drop(a);
+    b.tick().await.unwrap();
+    let cp = status().await.unwrap();
+    assert_eq!(cp["error"], "provider_limit");
+    assert_eq!(cp["cursor"], "second");
+    assert_eq!(cp["syncedCount"], 1);
+    let n = calls.second_page.load(Ordering::SeqCst);
+    b.tick().await.unwrap();
+    assert_eq!(calls.second_page.load(Ordering::SeqCst), n);
+
+    // Simulate passage of the Retry-After interval without sleeping.
+    sqlx::query("UPDATE facai.mail_sync_state SET checkpoint=checkpoint-'nextAt' WHERE sync_scope='nylas-archive-v1'")
+        .execute(&owner).await.unwrap();
+    for _ in 0..3 {
+        b.tick().await.unwrap();
+    }
+    let cp = status().await.unwrap();
+    assert_eq!(cp["state"], "complete");
+    assert_eq!(cp["syncedCount"], 2);
+    assert!(cp["lastFullAt"].is_string());
+    assert_eq!(calls.first_page.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.second_body.load(Ordering::SeqCst), 1);
+    let stored = control
+        .read_message(APP, REGION, GRANT, "thread", "two")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored["body"], "fixture full body");
+
+    sqlx::query("DELETE FROM facai.mail_message_bodies b USING facai.mail_messages m, facai.mail_accounts a WHERE a.provider_application_id=$1 AND m.account_id=a.id AND b.message_id=m.id AND m.external_id='two'")
+        .bind(APP).execute(&owner).await.unwrap();
+    assert!(control.request_repair(APP, REGION, GRANT).await.unwrap());
+    assert!(!control.request_repair(APP, REGION, GRANT).await.unwrap());
+    drop(b);
+    let worker_connection =
+        url::Url::parse(&std::env::var("GETRICH_RECONCILE_FIXTURE_SYNC").unwrap()).unwrap();
+    let private = std::env::temp_dir().join(format!("getrich-history-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&private).unwrap();
+    let worker_secret = private.join("worker-password");
+    // This password was generated exclusively for the disposable database.
+    std::fs::write(&worker_secret, worker_connection.password().unwrap()).unwrap();
+    let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_getrich-mail-worker"))
+        .env_clear()
+        .env("FACAI_MAIL_DB_HOST", "127.0.0.1")
+        .env(
+            "FACAI_MAIL_DB_PORT",
+            worker_connection.port().unwrap().to_string(),
+        )
+        .env("FACAI_MAIL_DB_NAME", "reconciliation_fixture")
+        .env("FACAI_SYNC_DB_PASSWORD_FILE", &worker_secret)
+        .env("NYLAS_API_KEY", "synthetic-history-key")
+        .env("NYLAS_CLIENT_ID", APP)
+        .env("NYLAS_REGION", REGION)
+        .env("NYLAS_API_ORIGIN_OVERRIDE", &base)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let cp = status().await.unwrap();
+            if cp["lastManualCompletedAt"].is_string() {
+                break cp;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let cp = completed.expect("production worker executable should consume the manual repair");
+    assert_eq!(cp["state"], "complete");
+    assert_eq!(cp["syncedCount"], 2);
+    assert_eq!(calls.first_body.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.second_body.load(Ordering::SeqCst), 2);
+    for _ in 0..2 {
+        sqlx::query("SELECT facai.enqueue_nylas_webhook($1,$2,$3,$4,'three','message.created')")
+            .bind(APP)
+            .bind(REGION)
+            .bind(GRANT)
+            .bind("a".repeat(64))
+            .execute(&owner)
+            .await
+            .unwrap();
+    }
+    let webhook = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let finished = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.nylas_webhook_jobs WHERE message_ref='three' AND finished_at IS NOT NULL AND last_error IS NULL")
+                .fetch_one(&owner).await.unwrap();
+            if finished == 1 { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }).await;
+    let _ = process.kill().await;
+    std::fs::remove_file(worker_secret).unwrap();
+    std::fs::remove_dir(private).unwrap();
+    webhook.expect("worker must claim and finish webhook job using the SQL UUID lease");
+    assert_eq!(calls.webhook_body.load(Ordering::SeqCst), 1);
+    assert_eq!(status().await.unwrap()["syncedCount"], 3);
+    server.abort();
+}

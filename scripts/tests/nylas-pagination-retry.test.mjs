@@ -4,11 +4,11 @@ import {
   retryAfterSeconds,
   retryMailRead,
   waitForMailRetry,
-} from '../../frontend/src/services/integrations/nylas-retry.js';
+} from '../../frontend/src/services/integrations/nylas-retry.ts';
 import {
   readNylasInbox,
   sendNylasMessage,
-} from '../../frontend/src/services/integrations/nylas.js';
+} from '../../frontend/src/services/integrations/nylas.ts';
 
 const account = 'a'.repeat(64);
 const cursor = 'b'.repeat(64);
@@ -23,8 +23,8 @@ const limited = (retryAfter = 0) =>
 test('mail reads wait for Retry-After and retry the same page without prefetching', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    calls.push({ url, options });
+  t.mock.method(globalThis, 'fetch', async (request) => {
+    calls.push({ url: request.url, request });
     return calls.length === 1
       ? Response.json({ error: 'provider_limit' }, { status: 429, headers: { 'Retry-After': '3' } })
       : Response.json({ threads: [], nextCursor });

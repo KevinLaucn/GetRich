@@ -6,7 +6,7 @@ import {
   mailDetailedTimestamp,
   mailListTimestamp,
   mailTimestamp,
-} from '../../frontend/src/features/mail/mail-time.js';
+} from '../../frontend/src/features/mail/mail-time.ts';
 
 test('mail timestamps use the Chinese date, weekday and 24-hour time', () => {
   assert.deepEqual(mailTimestamp({ date: '2026-12-12', clock: '04:07' }), {

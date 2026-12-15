@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyMailBatch } from '../../frontend/src/features/mail/mail-action-state.js';
+import { applyMailBatch } from '../../frontend/src/features/mail/mail-action-state.ts';
 
 const fixture = [
   { id: 'a', folder: '收件箱', unread: true },

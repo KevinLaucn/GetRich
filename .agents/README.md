@@ -9,7 +9,7 @@
 | `facai-ui`              | 修改搞钱办 UI、修复样式、引入组件或验收交互 | [SKILL.md](skills/facai-ui/SKILL.md) → [UI.md](../UI.md) |
 | `shadcn`                | 查找、安装、组合或更新 shadcn/ReUI 组件       | [SKILL.md](skills/shadcn/SKILL.md)                       |
 | `migrate-radix-to-base` | 只有明确需要把 Radix 组件改为 Base UI 时      | [SKILL.md](skills/migrate-radix-to-base/SKILL.md)        |
-| `facai-api-contracts` | 新增、修改或验收 API、数据访问和接口兼容性 | [SKILL.md](skills/facai-api-contracts/SKILL.md) → [共享契约](../contracts/README.md) |
+| `facai-api-contracts` | 新增、修改或验收 API、数据访问和接口兼容性 | [SKILL.md](skills/facai-api-contracts/SKILL.md) → [共享契约](../docs/contracts/README.md) |
 | `nylas-api` | 开发 Nylas v3 邮件集成：OAuth、收发、线程、附件、同步与通知 | [SKILL.md](skills/nylas-api/SKILL.md) |
 | `facai-mail-deploy` | 部署邮件服务、配置 Webhook、验收增量同步或对账 | [SKILL.md](skills/facai-mail-deploy/SKILL.md) → [部署说明](../docs/nylas-webhook.md) |
 | `nylas-cli` | 仅在任务明确涉及 Nylas CLI 时，查阅命令和诊断说明 | [SKILL.md](skills/nylas-cli/SKILL.md) |

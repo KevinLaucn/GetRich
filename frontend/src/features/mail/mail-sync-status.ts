@@ -1,0 +1,129 @@
+export type MailSyncState = 'idle' | 'running' | 'retrying' | 'complete' | 'failed';
+
+export interface MailSyncStatusInput {
+  enabled?: boolean;
+  state?: string;
+  syncedCount?: number | null;
+  totalCount?: number | null;
+  finishedAt?: string | null;
+  lastCompletedAt?: string | null;
+  lastManualCompletedAt?: string | null;
+  lastSyncedAt?: string | null;
+  error?: string | null;
+}
+
+export type NormalizedMailSyncStatus =
+  | { enabled: false }
+  | {
+      enabled: true;
+      state: MailSyncState;
+      syncedCount: number | null;
+      totalCount: number | null;
+      finishedAt: string | null;
+      lastCompletedAt: string | null;
+      lastManualCompletedAt: string | null;
+      lastSyncedAt: string | null;
+      error: string | null;
+    };
+
+const states = new Set<string>(['idle', 'running', 'retrying', 'complete', 'failed']);
+const errorHints: Record<string, string> = {
+  provider_auth: '请重新授权邮箱后再重试。',
+  provider_limit: '邮箱服务暂时限流，请稍后重试。',
+  provider_rejected: '邮箱服务拒绝了同步请求，请检查授权后重试。',
+};
+const timestamp = (value: unknown): string | null =>
+  typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
+const count = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+export function normalizeMailSyncStatus(
+  value: MailSyncStatusInput | null | undefined,
+): NormalizedMailSyncStatus | null {
+  if (value?.enabled === false) return { enabled: false };
+  if (!value?.state || !states.has(value.state)) return null;
+  return {
+    enabled: true,
+    state: value.state as MailSyncState,
+    syncedCount: count(value.syncedCount),
+    totalCount: count(value.totalCount),
+    finishedAt: timestamp(value.finishedAt),
+    lastCompletedAt: timestamp(value.lastCompletedAt),
+    lastManualCompletedAt: timestamp(value.lastManualCompletedAt),
+    lastSyncedAt: timestamp(value.lastSyncedAt),
+    error:
+      typeof value.error === 'string' && Object.hasOwn(errorHints, value.error)
+        ? value.error
+        : null,
+  };
+}
+
+export const isSyncInProgress = ({ state }: { state?: string } = {}): boolean =>
+  state === 'running' || state === 'retrying';
+
+export const syncFailureHint = ({ error }: { error?: string | null } = {}): string =>
+  (error ? errorHints[error] : undefined) ?? '可在邮件设置中重试。';
+
+export function lastSyncTimestamp(status: MailSyncStatusInput | null | undefined): string | null {
+  if (!status || typeof status !== 'object') return null;
+  return (
+    [status.lastSyncedAt, status.lastManualCompletedAt, status.lastCompletedAt]
+      .filter((value): value is string => Boolean(timestamp(value)))
+      .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null
+  );
+}
+
+export function syncCountLabel({ syncedCount }: { syncedCount?: number | null } = {}): string {
+  return syncedCount == null ? '' : `已同步 ${syncedCount.toLocaleString('zh-CN')} 封邮件`;
+}
+
+export function syncProgress({
+  syncedCount,
+  totalCount,
+}: {
+  syncedCount?: number | null;
+  totalCount?: number | null;
+} = {}): { value: number; max: number } | null {
+  // A changing provider count isn't a denominator until it covers saved rows.
+  return typeof totalCount === 'number' &&
+    totalCount > 0 &&
+    syncedCount != null &&
+    syncedCount <= totalCount
+    ? { value: syncedCount, max: totalCount }
+    : null;
+}
+
+export function syncRatioLabel({
+  syncedCount,
+  totalCount,
+}: {
+  syncedCount?: number | null;
+  totalCount?: number | null;
+} = {}): string {
+  if (syncedCount == null) return '';
+  const total =
+    totalCount != null && totalCount >= syncedCount ? totalCount.toLocaleString('zh-CN') : '—';
+  return `${syncedCount.toLocaleString('zh-CN')} / ${total} 封`;
+}
+
+export function syncNotification(
+  previous: NormalizedMailSyncStatus | null | undefined,
+  current: NormalizedMailSyncStatus | null | undefined,
+): 'complete' | 'failed' | null {
+  if (!previous?.enabled || !current?.enabled) return null;
+  if (
+    current.state === 'complete' &&
+    ((current.lastCompletedAt && current.lastCompletedAt !== previous.lastCompletedAt) ||
+      (current.lastManualCompletedAt &&
+        current.lastManualCompletedAt !== previous.lastManualCompletedAt))
+  ) {
+    return 'complete';
+  }
+  if (
+    current.state === 'failed' &&
+    (current.finishedAt ? current.finishedAt !== previous.finishedAt : isSyncInProgress(previous))
+  ) {
+    return 'failed';
+  }
+  return null;
+}

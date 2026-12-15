@@ -1,8 +1,28 @@
 /* ReUI owns the frame; the existing business views fill its content slots. */
 @layer components {
-  /* Supplement the official wash behind the desktop contact/assistant column only. */
+  .shell-page-background {
+    background: var(--shell-page-background);
+  }
+
+  .workspace-rail-item:hover {
+    --surface-frame-tint: var(--surface-hover-tint);
+    background-image: var(--surface-frame-wash);
+  }
+  .workspace-rail-item[aria-current='page'] {
+    --surface-frame-tint: var(--nav-wash-active);
+    background-image: var(--surface-frame-wash);
+  }
+
+  [data-slot='sign-in-glass'] {
+    background: var(--shell-auth-glass);
+    -webkit-backdrop-filter: var(--shell-auth-filter);
+    backdrop-filter: var(--shell-auth-filter);
+    border: var(--shell-auth-border);
+  }
+
+  /* Only the legacy dark wash needs a supplement behind the desktop side column. */
   @media (min-width: 1200px) {
-    .workspace-shell:has(aside#workspace-assistant)::before {
+    .dark .workspace-shell:has(aside#workspace-assistant)::before {
       content: '';
       position: absolute;
       inset-block: 0;
@@ -16,7 +36,7 @@
     }
   }
   @media (min-width: 1280px) {
-    .workspace-shell:has(aside#workspace-assistant)::before {
+    .dark .workspace-shell:has(aside#workspace-assistant)::before {
       width: 27rem;
     }
   }
@@ -90,5 +110,21 @@
       var(--border-rainbow-soft);
     background-origin: border-box;
     background-clip: padding-box, border-box;
+  }
+}
+
+/* Standard pointer hover; leave focus, pressed state and danger styling to the control. */
+@media (hover: hover) {
+  .surface-hover-control:not(.workspace-rail-item):not(:disabled):not([aria-disabled='true']):not([aria-pressed='true']):not([aria-expanded='true']):hover,
+  :is(
+    [data-slot='dropdown-menu-item'],
+    [data-slot='dropdown-menu-sub-trigger'],
+    [data-slot='dropdown-menu-checkbox-item'],
+    [data-slot='dropdown-menu-radio-item'],
+    [data-slot='select-item'],
+    [data-slot='combobox-item']
+  ):not(.workspace-menu-item):not([data-variant='destructive']):not([data-disabled]):not([aria-disabled='true']):hover {
+    --surface-frame-tint: var(--surface-hover-tint);
+    background: var(--surface-frame-wash) var(--color-surface);
   }
 }

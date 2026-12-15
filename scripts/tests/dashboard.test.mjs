@@ -1,17 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assistantPlan } from '../../frontend/src/services/assistant-demo.js';
+import { assistantPlan } from '../../frontend/src/services/assistant-demo.ts';
 import {
   dashboardSummary,
+  dashboardWorkspace,
   dashboardWindow,
   dashboardFixtures,
   HOME_RANGES,
-} from '../../frontend/src/services/dashboard.js';
+} from '../../frontend/src/services/dashboard.ts';
+import {
+  dashboardModules,
+  defaultDashboardModules,
+  normalizeDashboardModules,
+} from '../../frontend/src/pages/dashboard/dashboard-layout.ts';
 const now = new Date('2026-12-12T04:00:00Z');
 test('home assistant keeps form counts but no longer reports synthetic order counts', () => {
   const summary = dashboardSummary('近 7 天');
   const plan = assistantPlan({ route: 'home', question: '汇总近 7 天经营数据' });
-  assert.match(plan.text, /订单数据尚未接入/);
+  assert.match(plan.text, /真实订单数据尚未接入/);
   assert(plan.text.includes(`${summary.formCount} 份表单`));
   assert(!plan.text.includes('低库存'));
 });
@@ -122,4 +128,61 @@ test('empty sales data yields zero rows without invalid shares or revenue totals
   assert.deepEqual(summary.countries, []);
   assert.equal(summary.visitors, 0);
   assert.equal(summary.formCount, 0);
+});
+
+test('homepage cards and sales chart use the same period and sample input', () => {
+  const endOfMonth = new Date('2026-03-31T04:00:00Z');
+  const [day, week, month] = HOME_RANGES.map((range) =>
+    dashboardWorkspace(range, { dataSource: 'sample' }, endOfMonth),
+  );
+  assert.ok(
+    day.orders.orders > 0 &&
+      day.orders.orders < week.orders.orders &&
+      week.orders.orders < month.orders.orders,
+  );
+  for (const view of [day, week, month]) {
+    const { orders, metrics, trend } = view;
+    assert.equal(metrics.orders.current, orders.orders);
+    assert.equal(metrics.sales.current, orders.cents);
+    assert.equal(metrics.sales.previous, orders.previousCents);
+    assert.equal(metrics.orders.previous, orders.previousOrders);
+    assert.ok(orders.previousCents > 0 && orders.previousOrders > 0);
+    assert.equal(trend.length, orders.window.length);
+    assert.equal(
+      orders.cents,
+      trend.reduce((sum, point) => sum + point.value, 0),
+    );
+    assert.equal(
+      orders.previousCents,
+      trend.reduce((sum, point) => sum + point.previous, 0),
+    );
+    assert.equal(
+      orders.orders,
+      orders.channels.reduce((sum, row) => sum + row.orders, 0),
+    );
+    assert.deepEqual(
+      orders.channels.map(({ channel }) => channel),
+      ['Etsy', '亚马逊', '独立站'],
+    );
+    assert.ok(orders.channels.every(({ orders, cents }) => orders > 0 && cents > 0));
+    assert.deepEqual(view.backlogs, day.backlogs);
+  }
+  assert.ok(week.metrics.inquiries.current > day.metrics.inquiries.current);
+  assert.ok(month.metrics.newCustomers.current > week.metrics.newCustomers.current);
+  for (const dataSource of ['empty', 'live']) {
+    for (const range of HOME_RANGES) {
+      assert.equal(dashboardWorkspace(range, { dataSource }, endOfMonth), null);
+    }
+  }
+});
+
+test('homepage module preferences preserve an intentionally empty layout and discard unknown ids', () => {
+  assert.equal(dashboardModules.length, 15);
+  assert.equal(defaultDashboardModules.length, 10);
+  assert.deepEqual(normalizeDashboardModules(undefined), defaultDashboardModules);
+  assert.deepEqual(normalizeDashboardModules([]), []);
+  assert.deepEqual(normalizeDashboardModules(['rates', 'sales', 'rates', 'unknown']), [
+    'sales',
+    'rates',
+  ]);
 });

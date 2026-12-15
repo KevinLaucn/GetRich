@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMailSendQueue } from '../../frontend/src/features/mail/mail-send-queue.js';
-import { defaultMailSignature } from '../../frontend/src/features/mail/mail-send-identity.js';
+import { createMailSendQueue } from '../../frontend/src/features/mail/mail-send-queue.ts';
+import { defaultMailSignature } from '../../frontend/src/features/mail/mail-send-identity.ts';
 
 function fixture() {
   const timers = new Map();

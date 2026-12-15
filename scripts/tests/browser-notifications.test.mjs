@@ -5,7 +5,7 @@ import {
   requestBrowserNotifications,
   showBrowserNotification,
   notifyNewMail,
-} from '../../frontend/src/services/browser-notifications.js';
+} from '../../frontend/src/services/browser-notifications.ts';
 
 test('permission request only occurs on a supported secure origin with undecided permission', async () => {
   let requests = 0;
