@@ -160,3 +160,9 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 弹窗、侧栏及确认框沿用 Base UI 的 Esc 关闭机制，关闭按钮与帮助共用按键配置。工作台禁止在打开、关闭、切页或异步加载后自动移动焦点，搜索和新建表单同样不自动聚焦。用户点击、Tab 和方向键导航仍提供正常焦点；未聚焦的弹窗只在用户按 Tab 时进入最上层，Esc 仍只关闭最上层。
 
 焦点审查、实测落点及浏览器回归入口见 [焦点审查与回归](focus-audit.md)。
+
+### 生产镜像的单管理员登录
+
+在私有 `.env` 配置 `FACAI_SUPER_ADMIN_EMAIL` 和 `FACAI_SUPER_ADMIN_VERIFIER`。
+用 `node scripts/admin-password-verifier.mjs 管理员邮箱` 从标准输入读取密码并输出哈希（不要把密码放进命令参数、Git 或镜像）。更换邮箱或密码时重新生成哈希并重启应用；重启后旧会话失效。
+生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。此阶段仅回环/SSH 私用，不开放公网，不启用未接入权限的邮件接口；配置管理员时保持 `FACAI_MAIL_PROVIDER=none`。账号登录不需要数据库。

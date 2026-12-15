@@ -26,6 +26,19 @@ const publicPort = Number(dockerRuntime ? (process.env.FACAI_PUBLIC_PORT ?? port
 if (![port, publicPort].every((value) => Number.isInteger(value) && value > 1023 && value < 65536))
   throw new Error('Invalid preview port.');
 const localOrigin = 'http://localhost:' + publicPort;
+const adminEmail = process.env.FACAI_SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+const adminVerifier = process.env.FACAI_SUPER_ADMIN_VERIFIER?.trim();
+const productionAdmin = dockerRuntime && !devMode && Boolean(adminVerifier);
+if (productionAdmin &&
+    (!adminEmail || adminEmail.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(adminEmail) ||
+     !/^[a-f0-9]{32}:[a-f0-9]{64}$/.test(adminVerifier))) {
+  throw new Error('Invalid production administrator configuration.');
+}
+// Mailbox APIs are not tied to this server-side session yet; keep them out of admin mode.
+if (productionAdmin && enableNylas) {
+  throw new Error('Production administrator mode currently requires FACAI_MAIL_PROVIDER=none.');
+}
+const accountOrigins = [localOrigin, 'http://127.0.0.1:' + publicPort];
 const expectedPeer = dockerRuntime
   ? await (await import('./docker-network.mjs')).dockerGatewayPeer()
   : '127.0.0.1';
@@ -35,8 +48,12 @@ function getWorkspaceDb() {
   return workspaceDb ??= import('../backend/src/core/workspace-postgres.mjs')
     .then(({ openWorkspacePostgres }) => openWorkspacePostgres());
 }
-// The account settings preview is not enabled for production or LAN bindings.
-const accountHandler = devMode && dockerRuntime
+// Production enables only the standalone administrator session, not development integrations.
+const accountHandler = productionAdmin
+  ? (await import('../backend/src/modules/account/local-account.mjs')).createLocalAccountHandler({
+      origins: accountOrigins, verifier: adminVerifier, superAdminEmail: adminEmail, administratorOnly: true,
+    })
+  : devMode && dockerRuntime
   ? await (async () => {
       const { createLocalAccountHandler, loadLocalAccountVerifier } =
         await import('../backend/src/modules/account/local-account.mjs');

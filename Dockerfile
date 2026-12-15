@@ -46,8 +46,9 @@ COPY frontend/index.html frontend/vite.config.js ./frontend/
 COPY frontend/src ./frontend/src
 COPY frontend/public ./frontend/public
 COPY contracts/http ./contracts/http
-RUN npm run build --workspace @getrich/frontend
+RUN FACAI_ACCOUNT_API_BUILD=1 npm run build --workspace @getrich/frontend
 
 # Default target for normal deployments. Build tools and source stay out of the runtime.
 FROM runtime AS production
+COPY backend/src/modules/account/local-account.mjs ./backend/src/modules/account/
 COPY --from=frontend-build /app/dist ./dist

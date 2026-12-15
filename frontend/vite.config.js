@@ -7,7 +7,8 @@ const root = fileURLToPath(new URL('./', import.meta.url));
 
 export default defineConfig(() => {
   const useAccountApi =
-    process.env.FACAI_RUNTIME === 'docker' && process.env.FACAI_PREVIEW_MODE === 'development';
+    process.env.FACAI_ACCOUNT_API_BUILD === '1' ||
+    (process.env.FACAI_RUNTIME === 'docker' && process.env.FACAI_PREVIEW_MODE === 'development');
   return {
     root,
     define: {

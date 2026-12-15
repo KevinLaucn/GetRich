@@ -1,6 +1,6 @@
 import { findRoute, knownPath, preferencesPatchBodyLimit, routes } from '../../../../contracts/http/routes.mjs';
 import { contractResponder, queryMatches } from '../../core/http-contract.mjs';
-// Loopback Docker development only. This is not production authentication.
+// Shared single-instance account session; production explicitly restricts login to the configured administrator.
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
@@ -55,7 +55,7 @@ async function readObject(req, limit = 4096) {
 }
 
 export function createLocalAccountHandler({
-  origins, verifier, store, now = Date.now, superAdminEmail, checkZernioStatus, mailPush, frankfurter,
+  origins, verifier, store, now = Date.now, superAdminEmail, checkZernioStatus, mailPush, frankfurter, administratorOnly = false,
 }) {
   const credential = verifierPattern.exec(verifier ?? '');
   const allowedHosts = new Map(origins.map((origin) => [new URL(origin).host, origin]));
@@ -79,7 +79,7 @@ export function createLocalAccountHandler({
     )
       return send(403, { error: 'request_not_allowed' });
 
-    if (!credential || !store) return send(503, { error: 'account_api_unavailable' });
+    if (!credential || (!administratorOnly && !store)) return send(503, { error: 'account_api_unavailable' });
     if (!route) return knownPath(path)
       ? send(405, { error: 'method_not_allowed' })
       : send(404, { error: 'not_found' });
@@ -222,7 +222,7 @@ export function createLocalAccountHandler({
       } finally {
         inFlight--;
       }
-      if (!match) return send(401, { error: 'invalid_credentials' });
+      if (!match || (administratorOnly && !isSuperAdmin(email))) return send(401, { error: 'invalid_credentials' });
       sessions.delete(token);
       const time = now();
       for (const [id, value] of sessions) if (value.expiry <= time) sessions.delete(id);
@@ -235,6 +235,7 @@ export function createLocalAccountHandler({
     case 'preferencesRead':
     case 'preferencesUpdate': {
       if (!authorized) return send(401, { error: 'login_required' });
+      if (!store) return send(503, { error: 'not_available' });
       if (route && !queryOK()) return send(400, { error: 'invalid_request' });
       const subject = 'local-preview:' + session.email;
       if (operation === 'preferencesRead') return send(200, await store.read(subject));
