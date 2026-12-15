@@ -87,6 +87,12 @@ try {
       window.zernioChecks=0;
       window.zernioStatus={state:'not_configured'};
       window.integrationRequests=[];
+      window.revealCalls=[];
+      window.inboxBound=false;
+      window.inboxToken='fixture:0';
+      window.replyRequests=[];
+      window.inboxReplyAccepted=false;
+      const socialAccount={id:'fixture-wa',channel:'whatsapp',label:'Studio Business'};
       window.frankfurter={apiUrl:'https://api.frankfurter.dev/v2',enabled:false,baseCurrency:'CNY',enabledAssets:['USD','EUR'],syncFrequency:'hourly',lastStatus:'unverified',lastCheckedAt:null};
       window.nylas={configured:false,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookState:'disabled',callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
       window.zernio={configured:false,revision:null,hasApiKey:false};
@@ -99,6 +105,50 @@ try {
         if(pathname==='/api/account/session') return Promise.resolve(sessionStorage.getItem('fixture-session-expired')
           ? Response.json({error:'login_required'},{status:401}) : Response.json({email,isSuperAdmin:true}));
         if(pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({}));
+        if(pathname==='/api/account/chat/inbox/configuration'){
+          if(method==='PUT'){
+            const input=await readBody();
+            if(input.revision!=='inbox-revision' || input.accountIds.some(x=>x!==socialAccount.id)) throw Error('Wrong inbox scope');
+            window.inboxBound=input.accountIds.includes(socialAccount.id);
+          }
+          return Response.json({configured:true,revision:'inbox-revision',accounts:[socialAccount],selectedAccountIds:window.inboxBound?[socialAccount.id]:[]});
+        }
+        if(pathname==='/api/account/chat/inbox'){
+          return Response.json({accounts:window.inboxBound?[socialAccount]:[],failedAccountIds:[],truncated:false,webhookChangeToken:window.inboxToken,
+            conversations:window.inboxBound?[{id:'fixture-thread',accountId:'fixture-wa',channel:'whatsapp',name:'Live customer fixture',
+              preview:'Live inbox preview',updatedAt:'2026-12-15T20:00:00Z',archived:false,unread:true}]:[]});
+        }
+        if(pathname==='/api/account/chat/inbox/messages'){
+          const input=await readBody();
+          if(!window.inboxBound||input.accountId!=='fixture-wa'||input.conversationId!=='fixture-thread') throw Error('Unbound message source');
+          const messages=[{id:input.cursor?'old':'new',text:input.cursor?'Earlier inbox text':'Current inbox text <img src=no>',
+            sentAt:input.cursor?'2026-12-14T20:00:00Z':'2026-12-15T20:00:00Z',outgoing:false}];
+          if (!input.cursor && window.inboxReplyAccepted) messages.push({id:'reply',text:'Scoped reply',sentAt:'2026-12-15T20:05:00Z',outgoing:true,deliveryStatus:'delivered'});
+          if (!input.cursor && window.inboxToken==='fixture:1') messages.push({id:'event',text:'Webhook wake-up fixture',sentAt:'2026-12-15T20:10:00Z',outgoing:false});
+          return Response.json({messages,nextCursor:input.cursor?null:'older'});
+        }
+        if(pathname==='/api/account/chat/inbox/webhook-status'){
+          return Response.json({configured:true,changeToken:window.inboxToken,lastEventAt:null,lastTestAt:null});
+        }
+        if(pathname==='/api/account/chat/inbox/reply'){
+          if(method!=='POST') throw Error('Reply must be POST');
+          const input=await readBody();
+          if(!window.inboxBound||input.accountId!=='fixture-wa'||input.conversationId!=='fixture-thread'||!['Scoped reply','Different draft'].includes(input.text)) throw Error('Unbound reply source');
+          window.replyRequests.push(input.idempotencyKey);
+          if(input.text==='Different draft') return Response.json({error:'inbox_reply_refused'},{status:422});
+          if(window.replyRequests.length===1) return Response.json({error:'inbox_reply_unconfirmed'},{status:502});
+          window.inboxReplyAccepted=true;
+          return Response.json({conversationId:'fixture-thread',messageId:'reply'});
+        }
+        if(pathname==='/api/account/integrations/credentials/reveal'){
+          if(method!=='POST' || req.cache!=='no-store') throw Error('Unsafe reveal request');
+          const {credential,revision}=await readBody();
+          window.revealCalls.push(credential);
+          const keys={nylas_api_key:'fixture-nylas-key',nylas_webhook_secret:'fixture-nylas-webhook-key',zernio_api_key:'fixture-zernio-key'};
+          const expected=credential==='zernio_api_key'?window.zernio.revision:window.nylas.revision;
+          if(revision!==expected || !(credential in keys)) return Response.json({error:'integration_changed'},{status:409});
+          return Response.json({value:keys[credential]});
+        }
         if(pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({
           callbackUrl:window.nylas.callbackUrl, trackingAvailable:false,
           configured:window.nylas.configured ? {name:'Nylas',applicationId:window.nylas.applicationId,region:'us',callback:'missing',accounts:[]} : null
@@ -108,7 +158,7 @@ try {
           if(method==='PUT'){
             const {applicationId,apiKey}=await readBody();
             if(applicationId!=='fixture-app'||apiKey!=='fixture-nylas-key') throw Error('Wrong Nylas draft');
-            window.nylas={...window.nylas,applicationId,region:'us',configured:true,revision:'rev-1',hasApiKey:true,callbackState:'not_registered'};
+            window.nylas={...window.nylas,applicationId,region:'us',configured:true,revision:'rev-1',hasApiKey:true,hasWebhookSecret:true,callbackState:'not_registered'};
           }
           return Promise.resolve(Response.json(window.nylas));
         }
@@ -118,7 +168,9 @@ try {
           if(method==='PUT'){
             if((await readBody()).apiKey!=='fixture-zernio-key') throw Error('Wrong Zernio draft');
             window.zernio={configured:true,revision:'rev-z1',hasApiKey:true};
-            window.zernioStatus={state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0};
+            window.zernioStatus={state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,
+              authorizedAccounts:[{platform:'whatsapp',label:'Studio Business'},{platform:'facebook',label:'Studio FB page'}],
+              channels:{whatsapp:{connectedCount:1,reconnectCount:0,parkedCount:0},facebook:{connectedCount:1,reconnectCount:0,parkedCount:0},instagram:{connectedCount:0,reconnectCount:1,parkedCount:0}}};
           }
           return Promise.resolve(Response.json(window.zernio));
         }
@@ -151,8 +203,8 @@ try {
       };
     }`,
   });
-  const check = async (expression) => {
-    for (let n = 0; n < 100; n++) {
+  const check = async (expression, attempts = 100) => {
+    for (let n = 0; n < attempts; n++) {
       if (await evaluate(expression).catch(() => false)) return;
       await wait(80);
     }
@@ -181,6 +233,22 @@ try {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});
     input.dispatchEvent(new Event('input',{bubbles:true}));
   })()`);
+  const revealSaved = async (label, id, expectedValue, hideWhenBackgrounded = false) => {
+    const input = `document.getElementById(${JSON.stringify(id)})`;
+    const show = `document.querySelector(${JSON.stringify('[role=dialog] button[aria-label="显示' + label + '"]')})`;
+    const hide = `document.querySelector(${JSON.stringify('[role=dialog] button[aria-label="隐藏' + label + '"]')})`;
+    await check(input + "?.type==='password' && " + input + ".value==='' && " + show + " && !" + show + ".disabled");
+    await evaluate(show + '.click()');
+    await check(input + "?.type==='text' && " + input + ".readOnly && " + input + ".value===" + JSON.stringify(expectedValue));
+    assert.equal(await evaluate(`[JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(x=>x.includes(${JSON.stringify(expectedValue)}))`), false);
+    if (hideWhenBackgrounded) {
+      await evaluate(`Object.defineProperty(document, 'hidden', {configurable:true, value:true});
+        document.dispatchEvent(new Event('visibilitychange')); delete document.hidden;`);
+    } else {
+      await evaluate(hide + '.click()');
+    }
+    await check(input + "?.type==='password' && " + input + ".value===''");
+  };
   await call('Page.navigate', { url: base + '/app/settings/mail' });
   await check("window.isSecureContext && document.body.textContent.includes('先连接 Nylas')");
   assert.equal(
@@ -202,9 +270,16 @@ try {
     '',
   );
   assert.equal(await evaluate("JSON.stringify(localStorage).includes('fixture-nylas-key')"), false);
+  assert.deepEqual(await evaluate('window.revealCalls'), []);
+  await revealSaved('API Key', 'nylas_api_key', 'fixture-nylas-key');
+  await revealSaved('Webhook 签名密钥', 'nylas_webhook_secret', 'fixture-nylas-webhook-key', true);
+  assert.deepEqual(await evaluate('window.revealCalls'), ['nylas_api_key', 'nylas_webhook_secret']);
   await call('Page.navigate', { url: base + '/app/settings/chat' });
-  await check(`!!document.querySelector('a[href*="service=zernio"]')`);
-  await evaluate(`document.querySelector('a[href*="service=zernio"]').click()`);
+  const zernioGuide = 'section[aria-labelledby="zernio-channel-connection"]';
+  const zernioGuideLink = zernioGuide + ' a[href*="service=zernio"]';
+  await check(`!!document.querySelector('${zernioGuideLink}')`);
+  await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('配置 Zernio')");
+  await evaluate(`document.querySelector('${zernioGuideLink}').click()`);
   await check("!!document.querySelector('[role=dialog] input[type=password]')");
   await enter('[role=dialog] input[type=password]', 'fixture-zernio-key');
   await evaluate(testButton + '.click()');
@@ -214,8 +289,59 @@ try {
   await check(
     "document.querySelector('[role=article][aria-label=Zernio]').textContent.includes('授权过期')",
   );
+  await revealSaved('API Key', 'zernio_api_key', 'fixture-zernio-key');
+  await check("document.querySelector('[role=dialog]').textContent.includes('Studio Business')");
+  await check("document.querySelector('[role=dialog]').textContent.includes('Studio FB page')");
+  assert.equal(await evaluate("!!document.querySelector('[role=dialog] footer.workspace-card-surface')"), true);
   await evaluate("document.querySelector('[role=dialog] [aria-label=关闭]').click()");
   await check("!document.querySelector('[role=dialog][data-open]')");
+  const connectionsUrl = await evaluate('location.pathname + location.search');
+  const goTo = (path) => evaluate(`history.pushState(null, '', ${JSON.stringify(path)}); dispatchEvent(new PopStateEvent('popstate'))`);
+  await goTo('/app/settings/chat');
+  await check("!!document.querySelector('[role=article][aria-label=Instagram] a[href^=\"https://zernio.com\"]')");
+  await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('1 个授权账号')");
+  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=WhatsApp]').textContent.includes('管理授权')"), true);
+  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=Instagram]').textContent.includes('需处理')"), true);
+  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=Facebook]').textContent.includes('已授权')"), true);
+  assert.equal(await evaluate(`!!document.querySelector('${zernioGuide}')`), false);
+  await goTo('/app/chat');
+  await check("!!document.querySelector('.cx-detail')");
+  assert.deepEqual(await evaluate("[...document.querySelector('[role=tablist]').querySelectorAll('[role=tab]')].map(tab => tab.textContent.trim())"), ['全部渠道']);
+  await check("document.body.textContent.includes('配置聊天收件账号')");
+  await goTo('/app/settings/chat');
+  await check("!!document.querySelector('[aria-label=\"接收 Studio Business 的会话\"]')");
+  await evaluate("document.querySelector('[aria-label=\"接收 Studio Business 的会话\"]').click()");
+  const saveInbox = "[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='保存收件账号')";
+  await check(saveInbox + ' && !' + saveInbox + '.disabled');
+  await evaluate(saveInbox + '.click()');
+  await check('window.inboxBound');
+  await goTo('/app/chat');
+  await check("!!document.querySelector('.cx-entry') && document.body.textContent.includes('Current inbox text <img src=no>')");
+  assert.deepEqual(await evaluate("[...document.querySelector('[role=tablist]').querySelectorAll('[role=tab]')].map(tab => tab.textContent.trim())"), ['全部渠道', 'WhatsApp']);
+  assert.equal(await evaluate("!!document.querySelector('[aria-label=聊天记录] img[src=no]')"), false);
+  await evaluate("[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='加载更早消息').click()");
+  await check("document.body.textContent.includes('Earlier inbox text')");
+  assert.equal(await evaluate("document.body.textContent.includes('Current inbox text')"), true);
+  const setReply = (value) => evaluate(`(() => { const field=document.querySelector('textarea[aria-label=输入回复]');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(value)});
+    field.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await setReply('Scoped reply');
+  const send = "document.querySelector('[aria-label=发送回复]')";
+  await check(send + ' && !' + send + '.disabled');
+  await evaluate(send + '.click()');
+  await check("document.body.textContent.includes('发送结果未确认')");
+  await setReply('Different draft');
+  await evaluate(send + '.click()');
+  await check("document.body.textContent.includes('平台未接受这条回复')");
+  await setReply('Scoped reply');
+  await evaluate(send + '.click()');
+  await check("document.querySelector('[aria-label=聊天记录]').textContent.includes('Scoped reply')");
+  assert.equal(await evaluate("replyRequests.length===3 && replyRequests[0]===replyRequests[2] && replyRequests[0]!==replyRequests[1]"), true);
+  await check("document.querySelector('[aria-label=聊天记录]').textContent.includes('已送达')");
+  await evaluate("window.inboxToken='fixture:1'");
+  await check("document.querySelector('[aria-label=聊天记录]').textContent.includes('Webhook wake-up fixture')", 160);
+  await goTo(connectionsUrl);
+  await check("!!document.querySelector('[role=article][aria-label=Zernio]')");
   await evaluate(
     "[...document.querySelectorAll('[role=tab]')].find(x=>x.textContent==='工具').click()",
   );
@@ -321,7 +447,7 @@ try {
     "location.pathname === '/sign-in' && !!document.querySelector('input[type=password]')",
   );
   console.log(
-    'Verified Nylas and Zernio guides, write-only credential forms, Frankfurter toggle/test/save, and separate sample mode.',
+    'Verified channel tabs, explicit credential reveal, Nylas and Zernio guides, Frankfurter, and sample mode.',
   );
 } finally {
   ws?.close();

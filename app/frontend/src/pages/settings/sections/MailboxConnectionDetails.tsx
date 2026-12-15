@@ -487,7 +487,7 @@ function ConnectionReport({
                 label="实时同步（Webhook）"
                 description={
                   webhook?.state === 'receiver_enabled'
-                    ? '未填写通知目标 ID，无法核对 Nylas 投递状态'
+                    ? ''
                     : events || (!webhook ? '' : undefined)
                 }
                 states={webhookStates}

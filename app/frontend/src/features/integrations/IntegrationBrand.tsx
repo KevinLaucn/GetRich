@@ -14,6 +14,7 @@ import nylasLogo from '@/assets/brands/integrations/nylas.png?inline';
 import openaiLogo from '@/assets/brands/integrations/openai.png?inline';
 import upsLogo from '@/assets/brands/integrations/ups.svg';
 import wechatLogo from '@/assets/brands/integrations/wechat.svg';
+import whatsappLogo from '@/assets/brands/integrations/whatsapp.svg';
 import zernioLogo from '@/assets/brands/integrations/zernio.png?inline';
 
 interface ServiceBrandDisplay {
@@ -42,6 +43,7 @@ const serviceDisplay: Record<string, ServiceBrandDisplay> = {
   instagram: { logo: instagramLogo, logoClass: 'rounded-lg' },
   facebook: { logo: facebookLogo },
   wechat: { logo: wechatLogo },
+  whatsapp: { logo: whatsappLogo },
 };
 
 export interface IntegrationBrandProps {

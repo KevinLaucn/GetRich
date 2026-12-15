@@ -223,7 +223,8 @@ export const routes = Object.freeze({
     '/integrations/zernio/status',
     response(
       z.discriminatedUnion('state', [
-        z.strictObject({
+        // Keep checking legacy fields; new authorization metadata is owned by OpenAPI.
+        z.object({
           state: z.literal('verified'),
           accountCount: positive,
           connectedCount: positive,

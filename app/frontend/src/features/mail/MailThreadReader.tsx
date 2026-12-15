@@ -257,7 +257,7 @@ function MailThreadCard({
       onKeyDown={onMessageKey}
     >
       <div ref={contentRef} className="flow-root">
-        <div className="mx-thread-header" data-glide-row={message.id} onClick={onHeaderClick}>
+        <div className="mx-thread-header workspace-card-surface" data-glide-row={message.id} onClick={onHeaderClick}>
           <div className="mx-thread-heading">
             <CollapsibleTrigger
               ref={disclosureRef}

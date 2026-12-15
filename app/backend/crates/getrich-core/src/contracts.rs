@@ -461,6 +461,9 @@ pub struct IntegrationZernioUpdateRequest {
     pub revision: Option<Option<String>>,
     #[schema(write_only = true)]
     pub api_key: Option<String>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true, write_only = true)]
+    pub webhook_secret: Option<Option<String>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -469,6 +472,149 @@ pub struct ZernioIntegrationConfigurationResponse {
     pub configured: bool,
     pub revision: Option<String>,
     pub has_api_key: bool,
+    pub has_webhook_secret: bool,
+    pub webhook_url: String,
+}
+
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationCredential {
+    NylasApiKey,
+    NylasWebhookSecret,
+    ZernioApiKey,
+    ZernioWebhookSecret,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrationCredentialRevealRequest {
+    pub credential: IntegrationCredential,
+    pub revision: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct IntegrationCredentialRevealResponse {
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ZernioChannelAuthorization {
+    pub connected_count: u64,
+    pub reconnect_count: u64,
+    pub parked_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ZernioAuthorizedAccount {
+    pub platform: String,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SocialInboxChannel {
+    Instagram,
+    Facebook,
+    Whatsapp,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxAccount {
+    pub id: String,
+    pub channel: SocialInboxChannel,
+    pub label: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxConfiguration {
+    pub configured: bool,
+    pub accounts_unavailable: bool,
+    pub revision: Option<String>,
+    pub accounts: Vec<SocialInboxAccount>,
+    pub selected_account_ids: Vec<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SocialInboxConfigurationUpdate {
+    pub revision: String,
+    pub account_ids: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxConversation {
+    pub id: String,
+    pub account_id: String,
+    pub channel: SocialInboxChannel,
+    pub name: String,
+    pub preview: String,
+    pub updated_at: String,
+    pub archived: bool,
+    pub unread: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxList {
+    pub accounts: Vec<SocialInboxAccount>,
+    pub conversations: Vec<SocialInboxConversation>,
+    pub failed_account_ids: Vec<String>,
+    pub truncated: bool,
+    pub webhook_change_token: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SocialInboxMessageQuery {
+    pub account_id: String,
+    pub conversation_id: String,
+    pub cursor: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxMessage {
+    pub id: String,
+    pub text: String,
+    pub sent_at: Option<String>,
+    pub outgoing: bool,
+    pub delivery_status: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxMessages {
+    pub messages: Vec<SocialInboxMessage>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SocialInboxReplyRequest {
+    pub account_id: String,
+    pub conversation_id: String,
+    pub idempotency_key: String,
+    pub text: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxReplyResponse {
+    pub conversation_id: String,
+    pub message_id: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxWebhookStatus {
+    pub configured: bool,
+    pub change_token: String,
+    pub last_event_at: Option<String>,
+    pub last_test_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -483,6 +629,9 @@ pub enum ZernioStatusResponse {
         reconnect_count: u64,
         #[serde(rename = "parkedCount")]
         parked_count: u64,
+        channels: std::collections::BTreeMap<String, ZernioChannelAuthorization>,
+        #[serde(rename = "authorizedAccounts")]
+        authorized_accounts: Vec<ZernioAuthorizedAccount>,
     },
     NotConfigured,
     Unavailable,

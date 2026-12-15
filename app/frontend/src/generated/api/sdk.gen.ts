@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { AccountLoginData, AccountLoginErrors, AccountLoginResponses, AccountLogoutData, AccountLogoutResponses, AccountSessionData, AccountSessionErrors, AccountSessionResponses, FrankfurterReadData, FrankfurterReadResponses, FrankfurterTestData, FrankfurterTestResponses, FrankfurterUpdateData, FrankfurterUpdateResponses, MailAccountsData, MailAccountsResponses, MailAliasesData, MailAliasesResponses, MailArchiveData, MailArchiveResponses, MailAttachmentData, MailAttachmentResponses, MailConnectionCheckData, MailConnectionCheckResponses, MailConnectionDetailsData, MailConnectionDetailsResponses, MailConnectionTestData, MailConnectionTestResponses, MailContactPictureData, MailContactPictureResponses, MailDisconnectData, MailDisconnectResponses, MailInboxData, MailInboxResponses, MailInlineImageData, MailInlineImageResponses, MailMessageData, MailMessageResponses, MailNotificationPreviewData, MailNotificationPreviewResponses, MailRawMessageData, MailRawMessageResponses, MailResyncData, MailResyncResponses, MailSendData, MailSenderDefaultsData, MailSenderDefaultsResponses, MailSenderNameData, MailSenderNameResponses, MailSendResponses, MailSignatureData, MailSignatureResponses, MailSpamData, MailSpamResponses, MailSyncData, MailSyncResponses, MailSyncRetryData, MailSyncRetryResponses, MailThreadData, MailThreadResponses, MailThreadRouteData, MailThreadRouteResponses, MailTotalCountData, MailTotalCountResponses, MailTrashData, MailTrashResponses, MailUnreadCountData, MailUnreadCountResponses, MailUnreadData, MailUnreadResponses, MailWebhookStatusData, MailWebhookStatusResponses, NylasAuthorizeData, NylasAuthorizeResponses, NylasCallbackData, NylasConfigurationDisableData, NylasConfigurationDisableErrors, NylasConfigurationDisableResponses, NylasConfigurationReadData, NylasConfigurationReadErrors, NylasConfigurationReadResponses, NylasConfigurationTestData, NylasConfigurationTestErrors, NylasConfigurationTestResponses, NylasConfigurationUpdateData, NylasConfigurationUpdateErrors, NylasConfigurationUpdateResponses, NylasSaveData, NylasSaveResponses, NylasStatusData, NylasStatusResponses, NylasTestData, NylasTestResponses, PreferencesReadData, PreferencesReadResponses, PreferencesUpdateData, PreferencesUpdateResponses, PushAckData, PushAckErrors, PushAckResponses, PushDeleteData, PushDeleteResponses, PushForegroundData, PushForegroundResponse, PushForegroundResponses, PushStatusData, PushStatusResponses, PushSubscribeData, PushSubscribeResponses, PushTestData, PushTestErrors, PushTestResponses, ZernioConfigurationReadData, ZernioConfigurationReadResponses, ZernioConfigurationTestData, ZernioConfigurationTestErrors, ZernioConfigurationTestResponses, ZernioConfigurationUpdateData, ZernioConfigurationUpdateErrors, ZernioConfigurationUpdateResponses, ZernioStatusData, ZernioStatusResponses } from './types.gen.ts';
+import type { AccountLoginData, AccountLoginErrors, AccountLoginResponses, AccountLogoutData, AccountLogoutResponses, AccountSessionData, AccountSessionErrors, AccountSessionResponses, FrankfurterReadData, FrankfurterReadResponses, FrankfurterTestData, FrankfurterTestResponses, FrankfurterUpdateData, FrankfurterUpdateResponses, IntegrationCredentialRevealData, IntegrationCredentialRevealErrors, IntegrationCredentialRevealResponses, MailAccountsData, MailAccountsResponses, MailAliasesData, MailAliasesResponses, MailArchiveData, MailArchiveResponses, MailAttachmentData, MailAttachmentResponses, MailConnectionCheckData, MailConnectionCheckResponses, MailConnectionDetailsData, MailConnectionDetailsResponses, MailConnectionTestData, MailConnectionTestResponses, MailContactPictureData, MailContactPictureResponses, MailDisconnectData, MailDisconnectResponses, MailInboxData, MailInboxResponses, MailInlineImageData, MailInlineImageResponses, MailMessageData, MailMessageResponses, MailNotificationPreviewData, MailNotificationPreviewResponses, MailRawMessageData, MailRawMessageResponses, MailResyncData, MailResyncResponses, MailSendData, MailSenderDefaultsData, MailSenderDefaultsResponses, MailSenderNameData, MailSenderNameResponses, MailSendResponses, MailSignatureData, MailSignatureResponses, MailSpamData, MailSpamResponses, MailSyncData, MailSyncResponses, MailSyncRetryData, MailSyncRetryResponses, MailThreadData, MailThreadResponses, MailThreadRouteData, MailThreadRouteResponses, MailTotalCountData, MailTotalCountResponses, MailTrashData, MailTrashResponses, MailUnreadCountData, MailUnreadCountResponses, MailUnreadData, MailUnreadResponses, MailWebhookStatusData, MailWebhookStatusResponses, NylasAuthorizeData, NylasAuthorizeResponses, NylasCallbackData, NylasConfigurationDisableData, NylasConfigurationDisableErrors, NylasConfigurationDisableResponses, NylasConfigurationReadData, NylasConfigurationReadErrors, NylasConfigurationReadResponses, NylasConfigurationTestData, NylasConfigurationTestErrors, NylasConfigurationTestResponses, NylasConfigurationUpdateData, NylasConfigurationUpdateErrors, NylasConfigurationUpdateResponses, NylasSaveData, NylasSaveResponses, NylasStatusData, NylasStatusResponses, NylasTestData, NylasTestResponses, PreferencesReadData, PreferencesReadResponses, PreferencesUpdateData, PreferencesUpdateResponses, PushAckData, PushAckErrors, PushAckResponses, PushDeleteData, PushDeleteResponses, PushForegroundData, PushForegroundResponse, PushForegroundResponses, PushStatusData, PushStatusResponses, PushSubscribeData, PushSubscribeResponses, PushTestData, PushTestErrors, PushTestResponses, SocialInboxConfigurationReadData, SocialInboxConfigurationReadErrors, SocialInboxConfigurationReadResponses, SocialInboxConfigurationUpdateData, SocialInboxConfigurationUpdateErrors, SocialInboxConfigurationUpdateResponses, SocialInboxMessagesReadData, SocialInboxMessagesReadErrors, SocialInboxMessagesReadResponses, SocialInboxReadData, SocialInboxReadErrors, SocialInboxReadResponses, SocialInboxReplyData, SocialInboxReplyErrors, SocialInboxReplyResponses, SocialInboxWebhookStatusReadData, SocialInboxWebhookStatusReadErrors, SocialInboxWebhookStatusReadResponses, ZernioConfigurationReadData, ZernioConfigurationReadResponses, ZernioConfigurationTestData, ZernioConfigurationTestErrors, ZernioConfigurationTestResponses, ZernioConfigurationUpdateData, ZernioConfigurationUpdateErrors, ZernioConfigurationUpdateResponses, ZernioStatusData, ZernioStatusResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,48 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+export const socialInboxRead = <ThrowOnError extends boolean = false>(options?: Options<SocialInboxReadData, ThrowOnError>): RequestResult<SocialInboxReadResponses, SocialInboxReadErrors, ThrowOnError> => (options?.client ?? client).get<SocialInboxReadResponses, SocialInboxReadErrors, ThrowOnError>({ url: '/api/account/chat/inbox', ...options });
+
+export const socialInboxConfigurationRead = <ThrowOnError extends boolean = false>(options?: Options<SocialInboxConfigurationReadData, ThrowOnError>): RequestResult<SocialInboxConfigurationReadResponses, SocialInboxConfigurationReadErrors, ThrowOnError> => (options?.client ?? client).get<SocialInboxConfigurationReadResponses, SocialInboxConfigurationReadErrors, ThrowOnError>({ url: '/api/account/chat/inbox/configuration', ...options });
+
+export const socialInboxConfigurationUpdate = <ThrowOnError extends boolean = false>(options: Options<SocialInboxConfigurationUpdateData, ThrowOnError>): RequestResult<SocialInboxConfigurationUpdateResponses, SocialInboxConfigurationUpdateErrors, ThrowOnError> => (options.client ?? client).put<SocialInboxConfigurationUpdateResponses, SocialInboxConfigurationUpdateErrors, ThrowOnError>({
+    url: '/api/account/chat/inbox/configuration',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const socialInboxMessagesRead = <ThrowOnError extends boolean = false>(options: Options<SocialInboxMessagesReadData, ThrowOnError>): RequestResult<SocialInboxMessagesReadResponses, SocialInboxMessagesReadErrors, ThrowOnError> => (options.client ?? client).post<SocialInboxMessagesReadResponses, SocialInboxMessagesReadErrors, ThrowOnError>({
+    url: '/api/account/chat/inbox/messages',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const socialInboxReply = <ThrowOnError extends boolean = false>(options: Options<SocialInboxReplyData, ThrowOnError>): RequestResult<SocialInboxReplyResponses, SocialInboxReplyErrors, ThrowOnError> => (options.client ?? client).post<SocialInboxReplyResponses, SocialInboxReplyErrors, ThrowOnError>({
+    url: '/api/account/chat/inbox/reply',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const socialInboxWebhookStatusRead = <ThrowOnError extends boolean = false>(options?: Options<SocialInboxWebhookStatusReadData, ThrowOnError>): RequestResult<SocialInboxWebhookStatusReadResponses, SocialInboxWebhookStatusReadErrors, ThrowOnError> => (options?.client ?? client).get<SocialInboxWebhookStatusReadResponses, SocialInboxWebhookStatusReadErrors, ThrowOnError>({ url: '/api/account/chat/inbox/webhook-status', ...options });
+
+export const integrationCredentialReveal = <ThrowOnError extends boolean = false>(options: Options<IntegrationCredentialRevealData, ThrowOnError>): RequestResult<IntegrationCredentialRevealResponses, IntegrationCredentialRevealErrors, ThrowOnError> => (options.client ?? client).post<IntegrationCredentialRevealResponses, IntegrationCredentialRevealErrors, ThrowOnError>({
+    url: '/api/account/integrations/credentials/reveal',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 export const frankfurterRead = <ThrowOnError extends boolean = false>(options?: Options<FrankfurterReadData, ThrowOnError>): RequestResult<FrankfurterReadResponses, unknown, ThrowOnError> => (options?.client ?? client).get<FrankfurterReadResponses, unknown, ThrowOnError>({ url: '/api/account/integrations/frankfurter', ...options });
 

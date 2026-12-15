@@ -16,6 +16,7 @@ export interface IntegrationCardApp {
 export interface IntegrationCardProps {
   app: IntegrationCardApp;
   statusDetail?: string;
+  statusLabel?: string;
   connectionControls?: ReactNode;
 }
 
@@ -72,7 +73,7 @@ const integrationStatusMeta: Record<string, IntegrationStatusMeta> = {
   },
 };
 
-export function IntegrationCard({ app, statusDetail, connectionControls }: IntegrationCardProps) {
+export function IntegrationCard({ app, statusDetail, statusLabel, connectionControls }: IntegrationCardProps) {
   const { id, name, purpose, homepage: url, connectionStatus = 'not_connected' } = app;
   const meta = integrationStatusMeta[connectionStatus] ?? integrationStatusMeta.not_connected;
 
@@ -113,7 +114,7 @@ export function IntegrationCard({ app, statusDetail, connectionControls }: Integ
             className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${meta.textClass}`}
           >
             <span className={`size-1.5 rounded-full ${meta.dotClass}`} aria-hidden="true" />
-            {meta.label}
+            {statusLabel ?? meta.label}
           </span>
           <small
             className="truncate text-right text-muted-foreground"

@@ -42,7 +42,7 @@ Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证
 
 ### 邮箱授权的存储边界
 
-「设置 → 邮件」选择 Google Workspace 或 IMAP。两者都走 Nylas 托管授权，回调校验成功后回到邮件设置。IMAP 要求在 Nylas 授权页配置 SMTP。密码不经搞钱办前端或后端，Nylas 管理邮箱服务商的访问及刷新令牌。Nylas 应用 API Key 由服务器私有配置传入，不进入浏览器或镜像。一次性授权码不持久化。
+「设置 → 邮件」选择 Google Workspace 或 IMAP。两者都走 Nylas 托管授权，回调校验成功后回到邮件设置。IMAP 要求在 Nylas 授权页配置 SMTP。邮箱密码不经搞钱办前端或后端，Nylas 管理邮箱服务商的访问及刷新令牌。Nylas 应用 API Key 加密保存，不进入镜像；浏览器仅在管理员主动查看时临时收到该字段。一次性授权码不持久化。
 
 Rust Docker 应用将授权绑定写入 `facai.mail_accounts`。数据按工作区 `studio`、Nylas 应用与区域隔离；`getrich_mail_app` 只获得此模块必要的函数执行权和指定配置表权限，不是数据库所有者。当前生产登录仍为单管理员，不把该角色当作多租户授权方案。
 

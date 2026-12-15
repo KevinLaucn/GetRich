@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { chatChannelTabs } from './chat-channels';
+import { chatTabsForConnectedChannels } from './chat-channels';
 import { workspacePaths, workspaceRouteKey } from './page-paths';
 import { mailViews } from './mail-views';
 import {
@@ -37,7 +37,8 @@ export const views: Record<WorkspaceRoute, readonly string[]> = {
   home: ['运营总览'],
   quotes: ['询价与报价'],
   mail: mailViews,
-  chat: chatChannelTabs,
+  // No live inbox adapter yet. Example threads and Zernio authorization are not inbox connections.
+  chat: chatTabsForConnectedChannels([]),
   contacts: ['客户'],
   settings: ['设置'],
 };

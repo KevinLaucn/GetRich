@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatStates, normalizeChat } from '../../app/frontend/src/lib/chat-record.ts';
-import { chatChannelNames, matchesChat } from '../../app/frontend/src/features/chat/chat-state.ts';
+import { matchesChat } from '../../app/frontend/src/features/chat/chat-state.ts';
+import { chatChannelForTab, chatTabsForConnectedChannels } from '../../app/frontend/src/config/chat-channels.ts';
 import { chatSeed } from '../../app/frontend/src/services/mock/chat-fixtures.ts';
 import { exampleChatHistory, exampleChatVisitorSession, loadExampleConversations, saveExampleConversations } from '../../app/frontend/src/services/chat-example-store.ts';
 
@@ -54,10 +55,22 @@ test('legacy chat statuses migrate without losing replies', () => {
 });
 test('each demo channel and each sidebar status has matching conversations', () => {
   const records = chatSeed.map(normalizeChat);
-  for (const id of Object.keys(chatChannelNames)) assert(records.some(x => x.channel === id));
+  for (const id of ['web', 'instagram', 'facebook', 'wechat']) assert(records.some(x => x.channel === id));
   for (const state of Object.keys(chatStates)) assert(records.some(x => matchesChat(x, 'all', state, '')));
   assert.deepEqual(records.filter(x => matchesChat(x, 'instagram', 'pending', ' MAYA ')).map(x => x.id), ['LT-IG-02']);
   assert(!records.some(x => matchesChat(x, 'facebook', 'pending', 'Maya')));
+});
+
+test('chat tabs only reflect connected inbox channels and always contain All', () => {
+  assert.deepEqual(chatTabsForConnectedChannels([]), ['全部渠道']);
+  assert.deepEqual(chatTabsForConnectedChannels(['whatsapp', 'whatsapp', 'not-a-channel']), [
+    '全部渠道', 'WhatsApp',
+  ]);
+  assert.deepEqual(chatTabsForConnectedChannels(['facebook', 'web']), [
+    '全部渠道', '实时聊天', 'Facebook',
+  ]);
+  assert.equal(chatChannelForTab('WhatsApp'), 'whatsapp');
+  assert.equal(chatChannelForTab('全部渠道'), 'all');
 });
 
 test('avatar tone is deterministic across views and uses different fixture identities', async () => {

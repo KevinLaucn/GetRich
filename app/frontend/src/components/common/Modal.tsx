@@ -62,6 +62,7 @@ export interface ModalProps {
   title: ReactNode;
   close: () => void;
   children: ReactNode;
+  footer?: ReactNode;
   contentClassName?: string;
   width?: WorkspaceDialogWidth | (string & {});
   dismissDisabled?: boolean;
@@ -73,6 +74,7 @@ export function Modal({
   title,
   close,
   children,
+  footer,
   contentClassName,
   width,
   dismissDisabled,
@@ -91,7 +93,7 @@ export function Modal({
         width={width}
         showCloseButton={false}
         className={cn(
-          'max-h-[80svh] overflow-y-auto',
+          footer ? 'flex max-h-[80svh] flex-col overflow-hidden' : 'max-h-[80svh] overflow-y-auto',
           gradientHeader && 'gap-0 p-0',
           contentClassName,
         )}
@@ -99,7 +101,7 @@ export function Modal({
         <TypedDialogHeader
           className={
             gradientHeader
-              ? cn(panelGradientHeader, 'relative px-4 py-2.5 pe-12 text-start')
+              ? cn(panelGradientHeader, 'relative shrink-0 px-4 py-2.5 pe-12 text-start')
               : undefined
           }
         >
@@ -114,7 +116,8 @@ export function Modal({
           {gradientHeader && <ModalClose disabled={dismissDisabled} centered />}
         </TypedDialogHeader>
         {!gradientHeader && <ModalClose disabled={dismissDisabled} />}
-        <div className="business-dialog">{children}</div>
+        <div className={cn('business-dialog', footer && 'min-h-0 flex-1 overflow-y-auto overscroll-contain')}>{children}</div>
+        {footer}
       </WorkspaceDialogContent>
     </TypedDialog>
   );

@@ -85,6 +85,17 @@ export type FrankfurterUpdateRequest = {
 
 export type IntegrationCallbackState = 'unknown' | 'registered' | 'not_registered';
 
+export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret';
+
+export type IntegrationCredentialRevealRequest = {
+    credential: IntegrationCredential;
+    revision: string;
+};
+
+export type IntegrationCredentialRevealResponse = {
+    value: string;
+};
+
 export type IntegrationNylasDisableRequest = {
     disableSync?: boolean | null;
     disableTracking?: boolean | null;
@@ -606,14 +617,109 @@ export type SessionResponse = {
     isSuperAdmin: boolean;
 };
 
+export type SocialInboxAccount = {
+    channel: SocialInboxChannel;
+    id: string;
+    label: string;
+};
+
+export type SocialInboxChannel = 'instagram' | 'facebook' | 'whatsapp';
+
+export type SocialInboxConfiguration = {
+    accounts: Array<SocialInboxAccount>;
+    accountsUnavailable: boolean;
+    configured: boolean;
+    revision?: string | null;
+    selectedAccountIds: Array<string>;
+};
+
+export type SocialInboxConfigurationUpdate = {
+    accountIds: Array<string>;
+    revision: string;
+};
+
+export type SocialInboxConversation = {
+    accountId: string;
+    archived: boolean;
+    channel: SocialInboxChannel;
+    id: string;
+    name: string;
+    preview: string;
+    unread: boolean;
+    updatedAt: string;
+};
+
+export type SocialInboxList = {
+    accounts: Array<SocialInboxAccount>;
+    conversations: Array<SocialInboxConversation>;
+    failedAccountIds: Array<string>;
+    truncated: boolean;
+    webhookChangeToken?: string | null;
+};
+
+export type SocialInboxMessage = {
+    deliveryStatus?: string | null;
+    id: string;
+    outgoing: boolean;
+    sentAt?: string | null;
+    text: string;
+};
+
+export type SocialInboxMessageQuery = {
+    accountId: string;
+    conversationId: string;
+    cursor?: string | null;
+};
+
+export type SocialInboxMessages = {
+    messages: Array<SocialInboxMessage>;
+    nextCursor?: string | null;
+};
+
+export type SocialInboxReplyRequest = {
+    accountId: string;
+    conversationId: string;
+    idempotencyKey: string;
+    text: string;
+};
+
+export type SocialInboxReplyResponse = {
+    conversationId: string;
+    messageId?: string | null;
+};
+
+export type SocialInboxWebhookStatus = {
+    changeToken: string;
+    configured: boolean;
+    lastEventAt?: string | null;
+    lastTestAt?: string | null;
+};
+
+export type ZernioAuthorizedAccount = {
+    label: string;
+    platform: string;
+};
+
+export type ZernioChannelAuthorization = {
+    connectedCount: number;
+    parkedCount: number;
+    reconnectCount: number;
+};
+
 export type ZernioIntegrationConfigurationResponse = {
     configured: boolean;
     hasApiKey: boolean;
+    hasWebhookSecret: boolean;
     revision?: string | null;
+    webhookUrl: string;
 };
 
 export type ZernioStatusResponse = {
     accountCount: number;
+    authorizedAccounts: Array<ZernioAuthorizedAccount>;
+    channels: {
+        [key: string]: ZernioChannelAuthorization;
+    };
     connectedCount: number;
     parkedCount: number;
     reconnectCount: number;
@@ -660,7 +766,231 @@ export type IntegrationNylasUpdateRequestWritable = {
 export type IntegrationZernioUpdateRequestWritable = {
     apiKey?: string | null;
     revision: string | null;
+    webhookSecret?: string | null;
 };
+
+export type SocialInboxReadData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/inbox';
+};
+
+export type SocialInboxReadErrors = {
+    /**
+     * Administrator required
+     */
+    403: ApiErrorResponse;
+};
+
+export type SocialInboxReadError = SocialInboxReadErrors[keyof SocialInboxReadErrors];
+
+export type SocialInboxReadResponses = {
+    /**
+     * Latest conversations for bound accounts
+     */
+    200: SocialInboxList;
+};
+
+export type SocialInboxReadResponse = SocialInboxReadResponses[keyof SocialInboxReadResponses];
+
+export type SocialInboxConfigurationReadData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/inbox/configuration';
+};
+
+export type SocialInboxConfigurationReadErrors = {
+    /**
+     * Administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Provider unavailable
+     */
+    502: ApiErrorResponse;
+};
+
+export type SocialInboxConfigurationReadError = SocialInboxConfigurationReadErrors[keyof SocialInboxConfigurationReadErrors];
+
+export type SocialInboxConfigurationReadResponses = {
+    /**
+     * Available social accounts and explicit binding
+     */
+    200: SocialInboxConfiguration;
+};
+
+export type SocialInboxConfigurationReadResponse = SocialInboxConfigurationReadResponses[keyof SocialInboxConfigurationReadResponses];
+
+export type SocialInboxConfigurationUpdateData = {
+    body: SocialInboxConfigurationUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/inbox/configuration';
+};
+
+export type SocialInboxConfigurationUpdateErrors = {
+    /**
+     * Invalid account selection
+     */
+    400: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Account no longer available
+     */
+    422: ApiErrorResponse;
+};
+
+export type SocialInboxConfigurationUpdateError = SocialInboxConfigurationUpdateErrors[keyof SocialInboxConfigurationUpdateErrors];
+
+export type SocialInboxConfigurationUpdateResponses = {
+    /**
+     * Saved explicit account binding
+     */
+    200: SocialInboxConfiguration;
+};
+
+export type SocialInboxConfigurationUpdateResponse = SocialInboxConfigurationUpdateResponses[keyof SocialInboxConfigurationUpdateResponses];
+
+export type SocialInboxMessagesReadData = {
+    body: SocialInboxMessageQuery;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/inbox/messages';
+};
+
+export type SocialInboxMessagesReadErrors = {
+    /**
+     * Administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Conversation or account unavailable
+     */
+    404: ApiErrorResponse;
+};
+
+export type SocialInboxMessagesReadError = SocialInboxMessagesReadErrors[keyof SocialInboxMessagesReadErrors];
+
+export type SocialInboxMessagesReadResponses = {
+    /**
+     * Read-only messages for an explicitly bound account
+     */
+    200: SocialInboxMessages;
+};
+
+export type SocialInboxMessagesReadResponse = SocialInboxMessagesReadResponses[keyof SocialInboxMessagesReadResponses];
+
+export type SocialInboxReplyData = {
+    body: SocialInboxReplyRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/inbox/reply';
+};
+
+export type SocialInboxReplyErrors = {
+    /**
+     * Administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Conversation not in the bound account
+     */
+    404: ApiErrorResponse;
+    /**
+     * Reply refused
+     */
+    422: ApiErrorResponse;
+    /**
+     * Send not confirmed
+     */
+    502: ApiErrorResponse;
+};
+
+export type SocialInboxReplyError = SocialInboxReplyErrors[keyof SocialInboxReplyErrors];
+
+export type SocialInboxReplyResponses = {
+    /**
+     * Accepted text reply
+     */
+    200: SocialInboxReplyResponse;
+};
+
+export type SocialInboxReplyResponse2 = SocialInboxReplyResponses[keyof SocialInboxReplyResponses];
+
+export type SocialInboxWebhookStatusReadData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/inbox/webhook-status';
+};
+
+export type SocialInboxWebhookStatusReadErrors = {
+    /**
+     * Administrator required
+     */
+    403: ApiErrorResponse;
+};
+
+export type SocialInboxWebhookStatusReadError = SocialInboxWebhookStatusReadErrors[keyof SocialInboxWebhookStatusReadErrors];
+
+export type SocialInboxWebhookStatusReadResponses = {
+    /**
+     * Signed delivery status and inbox revision
+     */
+    200: SocialInboxWebhookStatus;
+};
+
+export type SocialInboxWebhookStatusReadResponse = SocialInboxWebhookStatusReadResponses[keyof SocialInboxWebhookStatusReadResponses];
+
+export type IntegrationCredentialRevealData = {
+    body: IntegrationCredentialRevealRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/credentials/reveal';
+};
+
+export type IntegrationCredentialRevealErrors = {
+    /**
+     * Invalid credential or revision
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Credential missing
+     */
+    404: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type IntegrationCredentialRevealError = IntegrationCredentialRevealErrors[keyof IntegrationCredentialRevealErrors];
+
+export type IntegrationCredentialRevealResponses = {
+    /**
+     * One explicitly requested saved credential
+     */
+    200: IntegrationCredentialRevealResponse;
+};
+
+export type IntegrationCredentialRevealResponse2 = IntegrationCredentialRevealResponses[keyof IntegrationCredentialRevealResponses];
 
 export type FrankfurterReadData = {
     body?: never;

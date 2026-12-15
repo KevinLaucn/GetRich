@@ -16,6 +16,7 @@
 | `nylas-cli` | 仅在任务明确涉及 Nylas CLI 时，查阅命令和诊断说明 | [SKILL.md](skills/nylas-cli/SKILL.md) |
 | `nylas-email-templates` | 开发和测试 Nylas 邮件模板与工作流 | [SKILL.md](skills/nylas-email-templates/SKILL.md) |
 | `zernio-api` | 开发 Zernio 集成：账号、社媒收件箱、发布与 Webhook，按需查阅 | [SKILL.md](skills/zernio-api/SKILL.md) → [项目接入说明](../docs/zernio.md) |
+| `getrich-zernio-inbox` | 搞钱办 Zernio 私信、回复、Webhook 和验收 | [SKILL.md](skills/getrich-zernio-inbox/SKILL.md) |
 
 **Nylas 来源：** [官方技能仓库固定版本](https://github.com/nylas/skills/tree/59f2c3616cf0fdc077d04b4ead7b04fb9d3a1993/skills)。技能文件是开发参考，不是访问真实邮箱的授权。默认使用模拟数据；安装技能不安装 Nylas CLI、不配置密钥，也不运行技能里的示例命令。连接邮箱、访问真实数据或实发邮件须在相应任务中另行授权。
 

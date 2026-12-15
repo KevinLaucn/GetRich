@@ -3,6 +3,7 @@ import React, { lazy, Suspense, useId, useLayoutEffect, useRef, useState, type F
 import { ariaShortcut, composerBindings, shortcutHint } from '@/lib/shortcuts/bindings';
 import { Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
 import { WorkspaceTabs, WorkspaceTabPanel, WorkspaceTabList, WorkspaceTab } from '@/components/common/WorkspaceTabs';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { AttachmentGroup } from '@/components/ui/attachment';
@@ -33,6 +34,7 @@ export interface ChatComposerProps {
   mode: ChatComposerMode;
   onMode: (mode: ChatComposerMode) => void;
   canReply: boolean;
+  plainText?: boolean;
 }
 
 export function ChatComposer({
@@ -47,6 +49,7 @@ export function ChatComposer({
   mode,
   onMode,
   canReply,
+  plainText = false,
 }: ChatComposerProps) {
   const formatId = useId();
   const [formatting, setFormatting] = useState(false);
@@ -68,6 +71,22 @@ export function ChatComposer({
   function submit(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
     if (canSend) onSubmit();
+  }
+
+  if (plainText) {
+    return (
+      <form className="cx-composer" onSubmit={submit}>
+        <Textarea aria-label="输入回复" placeholder={placeholder} maxLength={4000}
+          value={draft.body ?? ''} disabled={busy}
+          onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) => onChange({ body: event.target.value })}
+        />
+        <div className="flex justify-end">
+          <Button type="submit" size="sm" aria-label="发送回复" disabled={!canSend || !canReply}>
+            <Send aria-hidden="true" /> 发送
+          </Button>
+        </div>
+      </form>
+    );
   }
 
   return (

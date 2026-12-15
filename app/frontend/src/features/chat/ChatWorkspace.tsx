@@ -7,8 +7,9 @@ import {
 } from '@/components/common/WorkspaceSplit';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
-import React, { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { ArrowLeft, Check, Inbox, MessageCircle, Star } from 'lucide-react';
+import { Skeleton } from '@/components/ui/skeleton';
+import React, { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { ArrowLeft, Check, Inbox, MessageCircle, RefreshCw, Star } from 'lucide-react';
 import {
   exampleChatHistory,
   exampleChatVisitorSession,
@@ -46,6 +47,12 @@ import type { ChatStateKey } from '@/lib/chat-record';
 import { useMessageListGlide } from '@/hooks/useListGlide';
 import { ListGlide } from '@/components/common/ListGlide';
 import { ChatStatusMenu } from './ChatStatusMenu';
+import { useSocialInboxMessages, type SocialInboxState } from './useSocialInbox';
+import { chatTime } from '@/lib/chat-time';
+import { chatChannelNames, type ChatChannelKey } from '@/config/chat-channels';
+import { workspacePaths } from '@/config/page-paths';
+import { requestAccountOperation } from '@/services/http-client';
+import { socialReplyFailure } from './useSocialInbox';
 import './chat-workspace.css';
 
 export interface ChatWorkspaceProps {
@@ -53,6 +60,7 @@ export interface ChatWorkspaceProps {
   onContactChange?: (contact: ChatConversationRecord | null) => void;
   showUnreadDot?: boolean;
   example?: boolean;
+  inbox?: SocialInboxState;
 }
 
 export function ChatWorkspace({
@@ -60,10 +68,24 @@ export function ChatWorkspace({
   onContactChange,
   showUnreadDot = true,
   example = true,
+  inbox,
 }: ChatWorkspaceProps) {
   const [items, setItems] = useState<ChatConversationRecord[]>(() =>
     example ? loadExampleConversations() : [],
   );
+  const liveItems = useMemo(() => (inbox?.data?.conversations ?? []).map((row) => ({
+    row,
+    id: `${row.accountId}:${row.id}`,
+    from: row.name,
+    name: inbox?.data?.accounts.find((account) => account.id === row.accountId)?.label
+      ?? chatChannelNames[row.channel as ChatChannelKey],
+    channel: row.channel,
+    body: row.preview,
+    time: chatTime({ sentAt: row.updatedAt }).time,
+    topic: '',
+    unread: row.unread,
+    status: row.archived ? 'resolved' : 'open',
+  })), [inbox?.data]);
   const [selection, setSelection] = useState<string | null>(null);
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<ChatStateKey>('open');
@@ -75,14 +97,24 @@ export function ChatWorkspace({
   const [fileNotices, setFileNotices] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
+  const replyAttempts = useRef(new Map<string, Map<string, string>>());
   const itemsRef = useRef<ChatConversationRecord[]>(items);
   const scroll = useRef<HTMLDivElement | null>(null);
   const { hover, bindings, isHovered } = useMessageListGlide(
     JSON.stringify([channel, status, q, selection]),
   );
-  const visible = items.filter((x) => matchesChat(x, channel, status, q));
+  const visible: ChatConversationRecord[] = (example ? items : liveItems).filter((x) => matchesChat(x, channel, status, q));
   const current = visible.find((x) => x.id === selection) ?? visible[0];
-  const messages = chatMessages(current, example ? exampleChatHistory(current) : []);
+  const liveRow = example ? undefined : liveItems.find((item) => item.id === current?.id)?.row;
+  const history = useSocialInboxMessages(liveRow?.accountId, liveRow?.id, inbox?.revision ?? 0);
+  const messages = example ? chatMessages(current, exampleChatHistory(current)) : history.messages.map((message) => ({
+    id: message.id,
+    text: message.text,
+    sentAt: message.sentAt ?? undefined,
+    author: message.outgoing ? 'operator' : 'visitor',
+    status: message.deliveryStatus ?? undefined,
+    ...chatTime({ sentAt: message.sentAt }),
+  }));
   const displayNumber = formatChatConversationNumber(current?.displayNumber);
   // 后端接入约定（docs/contracts/chat-conversations.md）：在线状态只用于独立站实时聊天，
   // 由网站访客会话的心跳/连接状态提供；未提供就不显示，不能把未知当离线。
@@ -95,7 +127,7 @@ export function ChatWorkspace({
     current && Object.hasOwn(chatStates, current.status)
       ? (current.status as ChatStateKey)
       : 'open';
-  const canReply = !!(current && chatStates[currentStatus]?.replyable);
+  const canReply = !!(current && chatStates[currentStatus]?.replyable && (example || globalThis.isSecureContext));
   const currentId = current?.id ?? '';
   const composeMode: ChatComposerMode = canReply ? (composeModes[currentId] ?? 'reply') : 'note';
   const draftKey = currentId + ':' + composeMode;
@@ -176,6 +208,38 @@ export function ChatWorkspace({
     )
       return;
     const id = current.id;
+    if (!example) {
+      if (!liveRow || liveRow.archived || !value || !globalThis.isSecureContext) return;
+      const attempts = replyAttempts.current.get(id) ?? new Map<string, string>();
+      const existingKey = attempts.get(value);
+      const key = existingKey ?? crypto.randomUUID();
+      attempts.set(value, key);
+      replyAttempts.current.set(id, attempts);
+      function settle() {
+        attempts.delete(value);
+        if (!attempts.size) replyAttempts.current.delete(id);
+      }
+      sending.current = true;
+      setBusy(true);
+      setFileNotice(id, '');
+      try {
+        await requestAccountOperation('socialInboxReply', {
+          body: { accountId: liveRow.accountId, conversationId: liveRow.id, text: value, idempotencyKey: key },
+        });
+        settle();
+        setDrafts((previous) => ({ ...previous, [draftKey]: {} }));
+        setFileNotice(id, '已提交，送达状态以平台回执为准。');
+        inbox?.refresh();
+      } catch (error: unknown) {
+        const failure = socialReplyFailure(error);
+        if (!existingKey && failure.definitelyNotSent) settle();
+        setFileNotice(id, failure.message);
+      } finally {
+        sending.current = false;
+        setBusy(false);
+      }
+      return;
+    }
     const note = composeMode === 'note';
     const logKey = note ? 'internalNotes' : 'replies';
     const sentAt = new Date().toISOString();
@@ -238,6 +302,15 @@ export function ChatWorkspace({
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [current?.id, repliesLength, internalNotesLength, mobileThread]);
+  const firstLiveMessage = history.messages[0]?.id;
+  const previousLive = useRef<{ conversation?: string; first?: string }>({});
+  useEffect(() => {
+    if (liveRow && firstLiveMessage && scroll.current &&
+        (previousLive.current.conversation !== current?.id || !previousLive.current.first)) {
+      scroll.current.scrollTop = scroll.current.scrollHeight;
+    }
+    previousLive.current = { conversation: current?.id, first: firstLiveMessage };
+  }, [liveRow, current?.id, firstLiveMessage]);
   function changeFilter<T>(setter: (value: T) => void, value: T) {
     setter(value);
     setSelection(null);
@@ -261,8 +334,8 @@ export function ChatWorkspace({
           <WorkspaceSearch
             appearance="surface"
             className="cx-search"
-            aria-label="搜索访客会话"
-            placeholder="搜访客、主题或消息"
+            aria-label={example ? '搜索访客会话' : '搜索会话'}
+            placeholder={example ? '搜访客、主题或消息' : '搜已加载的会话'}
             value={q}
             onChange={(e: ChangeEvent<HTMLInputElement>) => {
               setQ(e.target.value);
@@ -271,16 +344,22 @@ export function ChatWorkspace({
               setNotice('');
             }}
           />
+          {inbox && (
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="刷新会话" disabled={inbox.loading} onClick={inbox.refresh}>
+              <RefreshCw aria-hidden="true" />
+            </Button>
+          )}
         </div>
         <div className="cx-status-filter">
           <SegmentedControl
             label="会话状态"
-            className="grid w-full grid-cols-3"
+            className={example ? 'grid w-full grid-cols-3' : 'grid w-full grid-cols-2'}
             appearance="pill"
             density="compact"
             active={status}
             select={(next: string) => changeFilter(setStatus, next as ChatStateKey)}
-            items={Object.entries(chatStates).map(([value, { name }]) => ({ value, label: name }))}
+            items={example ? Object.entries(chatStates).map(([value, { name }]) => ({ value, label: name }))
+              : [{ value: 'open', label: '会话' }, { value: 'resolved', label: '已归档' }]}
           />
         </div>
         <div
@@ -289,7 +368,7 @@ export function ChatWorkspace({
         >
           <ListGlide hover={hover} />
           {visible.map((x) => {
-            const latest = chatMessages(x, example ? exampleChatHistory(x) : [], undefined, false).at(-1);
+            const latest = example ? chatMessages(x, exampleChatHistory(x), undefined, false).at(-1) : undefined;
             return (
               <WorkspaceAction
                 type="button"
@@ -308,21 +387,33 @@ export function ChatWorkspace({
                       <Star fill="currentColor" className="size-3.25 cx-star" aria-label="已星标" />
                     )}
                     {showUnreadDot && Boolean(x.unread) && <span className="cx-dot" aria-label="未读" />}
-                    <small>{latest?.time}</small>
+                    <small>{latest?.time ?? x.time}</small>
                   </span>
                   <b>{x.name}</b>
                 <span className="cx-preview">
                     {latest?.author === 'operator' ? '我：' : ''}
-                    {latest?.text || chatAttachmentSummary(latest?.attachments)}
+                    {example ? latest?.text || chatAttachmentSummary(latest?.attachments) : x.body}
                   </span>
                 </span>
               </WorkspaceAction>
             );
           })}
-          {!visible.length && (
+          {inbox?.error && <p className="cx-empty" role="alert">{inbox.error}</p>}
+          {Boolean(inbox?.data?.failedAccountIds.length) && (
+            <p className="cx-empty" role="status">有账号的会话未能读取，请检查 Zernio 私信权限后刷新。</p>
+          )}
+          {inbox?.data?.truncated && <p className="cx-empty">仅显示每个账号各状态的最新 50 个会话</p>}
+          {!visible.length && inbox?.loading && !inbox.data && (
+            <Skeleton className="h-16" aria-label="正在加载会话" />
+          )}
+          {!visible.length && !inbox?.loading && !inbox?.error && (
             <p className="cx-empty">
               <Inbox className="size-5.25" />
-              暂无匹配会话
+              {inbox?.data?.accounts.length === 0 ? (
+                <Button variant="outline" size="sm" nativeButton={false} render={<a href={workspacePaths.settings + '/chat'} />}>
+                  配置聊天收件账号
+                </Button>
+              ) : '暂无匹配会话'}
             </p>
           )}
         </div>
@@ -360,7 +451,7 @@ export function ChatWorkspace({
                   {current.name}
                 </small>
               </div>
-              <Button
+              {example && <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
@@ -373,8 +464,8 @@ export function ChatWorkspace({
                 }}
               >
                 <Star aria-hidden="true" fill={current.starred ? 'currentColor' : 'none'} />
-              </Button>
-              <ChatStatusMenu value={currentStatus} onChange={move} />
+              </Button>}
+              {example && <ChatStatusMenu value={currentStatus} onChange={move} />}
             </header>
             <ResizablePanelGroup
               orientation="vertical"
@@ -390,11 +481,20 @@ export function ChatWorkspace({
                     >
                       <MessageScrollerContent className={undefined}>
                         <div className="cx-thread">
+                          {history.more && (
+                            <Button type="button" size="sm" variant="outline" disabled={history.loading} onClick={history.loadMore}>加载更早消息</Button>
+                          )}
+                          {liveRow && history.loading && !messages.length && <Skeleton className="h-12" aria-label="正在读取消息" />}
+                          {liveRow && history.error && (
+                            <div role="alert"><span>{history.error}</span><Button size="sm" variant="ghost" onClick={history.retry}>重试</Button></div>
+                          )}
+                          {liveRow && !history.loading && !history.error && !messages.length && <p>暂无可读取的消息</p>}
                           <ChatMessageHistory
                             messages={messages}
                             contact={current.from}
                             identity={chatIdentity(current)}
                             channel={current.channel}
+                            example={example}
                           />
                         </div>
                       </MessageScrollerContent>
@@ -411,7 +511,7 @@ export function ChatWorkspace({
                   </MessageScroller>
                 </MessageScrollerProvider>
               </ResizablePanel>
-              <ResizableHandle
+              {(example || (liveRow && !liveRow.archived)) && <><ResizableHandle
                 withHandle
                 className="cx-composer-grip"
                 aria-label="调整回复框高度"
@@ -429,6 +529,7 @@ export function ChatWorkspace({
                     recipient={current.from}
                     mode={composeMode}
                     canReply={canReply}
+                    plainText={!example}
                     onMode={(mode) => {
                       if (busy || (mode === 'reply' && !canReply)) return;
                       setNotice('');
@@ -450,7 +551,7 @@ export function ChatWorkspace({
                     </p>
                   )}
                 </div>
-              </ResizablePanel>
+              </ResizablePanel></>}
             </ResizablePanelGroup>
           </>
         ) : (

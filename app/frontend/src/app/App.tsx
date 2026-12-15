@@ -12,6 +12,8 @@ import { quotes } from '@/services/demo-records';
 import { useCRM } from '@/features/crm/useCRM';
 import { crmRows, crmStorageKey } from '@/features/crm/crm-browser-store';
 import { nav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
+import { chatTabsForConnectedChannels } from '@/config/chat-channels';
+import { useSocialInbox } from '@/features/chat/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
@@ -228,7 +230,13 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       ),
     [],
   );
-  const visibleTabs = views[route];
+  const socialInbox = useSocialInbox(
+    route === 'chat' && usesLiveData(profile) && usesLocalAccountApi && isSuperAdmin
+      ? accountEmail : null,
+  );
+  const visibleTabs = route === 'chat'
+    ? chatTabsForConnectedChannels(socialInbox.data?.accounts.map((account) => account.channel) ?? [])
+    : views[route];
   const selectedTab = selections[route];
   const tab = selectedTab && visibleTabs.includes(selectedTab) ? selectedTab : visibleTabs[0];
   const selectTab = (view: string): void => setSelections((prev) => ({ ...prev, [route]: view }));
@@ -266,7 +274,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         tabs={visibleTabs.map((label) => ({ id: label, label }))}
         balancedTabCount={
           route === 'mail' || route === 'chat'
-            ? Math.max(views.mail.length, views.chat.length)
+            ? Math.max(views.mail.length, visibleTabs.length)
             : undefined
         }
         value={tab}
@@ -305,6 +313,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
             updateNotificationPreferences,
             focusId,
             onContactChange,
+            socialInbox,
           }}
           onFocusHandled={setFocusId}
           open={(record: WorkspaceRecord) => {

@@ -44,11 +44,17 @@ function ChatReadReceipt({ state }: { state: 'read' | 'unread' | null }) {
 
 function ChatMessageMeta({ message, channel }: { message: ChatDisplayMessage; channel: string }) {
   const receipt = chatReadReceipt(channel, message);
-  if (!message.label && !receipt) return null;
+  const labels: Record<string, string> = {
+    queued: '待发送', pending: '待发送', sent: '已发送', delivered: '已送达',
+    read: '已读', played: '已播放', failed: '发送失败', deleted: '已删除',
+  };
+  const delivery = message.author === 'operator' && message.status ? labels[message.status] : undefined;
+  if (!message.label && !receipt && !delivery) return null;
   return (
     <div className="cx-bubble-meta">
       {message.label && <time dateTime={message.dateTime}>{message.label}</time>}
       <ChatReadReceipt state={receipt} />
+      {delivery && <span>{delivery}</span>}
     </div>
   );
 }
@@ -58,6 +64,7 @@ export interface ChatMessageHistoryProps {
   contact: string;
   identity: string;
   channel: string;
+  example?: boolean;
 }
 
 // 访客小部件：不要复用后台的本地文件/便签数据。只渲染访客 API 返回的公开消息附件，
@@ -67,6 +74,7 @@ export function ChatMessageHistory({
   contact,
   identity,
   channel,
+  example = true,
 }: ChatMessageHistoryProps) {
   const groups = groupChatMessages(messages);
   const headings = chatDayHeadings(groups);
@@ -89,7 +97,7 @@ export function ChatMessageHistory({
                 <MessageAvatar className={own ? 'justify-end bg-transparent' : 'justify-start bg-transparent'}>
                   {last && <ChatAvatar
                     identity={own ? operatorIdentity : identity}
-                    avatarSrc={own ? demoOperatorAvatar : undefined}
+                    avatarSrc={own && example ? demoOperatorAvatar : undefined}
                     size="sm"
                   />}
                 </MessageAvatar>

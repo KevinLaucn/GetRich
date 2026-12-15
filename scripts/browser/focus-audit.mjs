@@ -654,6 +654,8 @@ audit: try {
     }]));`);
     await openPath('/app/chat');
     await check("document.querySelector('[aria-label=聊天记录]')?.textContent.includes('浏览器旧版本留言')");
+    const channelLabels = "[...document.querySelector('[role=tablist]').querySelectorAll('[role=tab]')].map(tab => tab.textContent.trim())";
+    assert.deepEqual(await evaluate(channelLabels), ['全部渠道']);
     await click('[aria-label=标记星标]');
     await check("JSON.parse(localStorage.getItem('fcj-chat')).find(x=>x.id==='LT-001')?.starred");
     await openPath('/app/chat');
@@ -684,6 +686,7 @@ audit: try {
     await openPath('/app/chat');
     await check("!!document.querySelector('.cx-detail') && !document.querySelector('.cx-entry')");
     assert.ok(await evaluate("!document.body.textContent.includes('浏览器旧版本留言')"));
+    assert.deepEqual(await evaluate(channelLabels), ['全部渠道']);
     console.log('Chat example legacy data, reload persistence, lightbox and live-mode isolation verified.');
     break audit;
   }

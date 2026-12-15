@@ -58,6 +58,12 @@ impl SavedNylasSettings {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedZernioSettings {
     pub api_key: String,
+    #[serde(default)]
+    pub webhook_secret: Option<String>,
+    #[serde(default)]
+    pub webhook_generation: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub inbox_accounts: Vec<getrich_core::contracts::SocialInboxAccount>,
 }
 
 /// The stored record is authoritative. A watch snapshot fans committed changes
@@ -66,6 +72,7 @@ pub struct IntegrationAdministration {
     pub store: IntegrationSettingsStore,
     pub nylas: watch::Sender<Option<SavedNylasSettings>>,
     pub nylas_write: Mutex<()>,
+    pub zernio_write: Mutex<()>,
     pub nylas_origin_override: Option<String>,
     pub zernio_origin_override: Option<String>,
     pub tracking_available: bool,
@@ -98,6 +105,7 @@ impl IntegrationAdministration {
             store,
             nylas: watch::channel(nylas).0,
             nylas_write: Mutex::new(()),
+            zernio_write: Mutex::new(()),
             nylas_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.
             zernio_origin_override: std::env::var("FACAI_TEST_DB_URL")
@@ -199,7 +207,16 @@ pub async fn import_legacy_environment(
             return Err("Invalid legacy Zernio key.");
         }
         if store
-            .write(Provider::Zernio, None, &SavedZernioSettings { api_key })
+            .write(
+                Provider::Zernio,
+                None,
+                &SavedZernioSettings {
+                    api_key,
+                    webhook_secret: None,
+                    webhook_generation: None,
+                    inbox_accounts: Vec::new(),
+                },
+            )
             .await
             .map_err(|_| "Could not import Zernio settings.")?
             .is_some()

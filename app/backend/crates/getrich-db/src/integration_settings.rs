@@ -39,6 +39,50 @@ impl IntegrationSettingsStore {
         Self { pool, crypto }
     }
 
+    pub async fn record_social_inbox_receipt(
+        &self,
+        revision: Uuid,
+        generation: Uuid,
+        event_id: &str,
+        account_id: Option<&str>,
+    ) -> Result<(), IntegrationSettingsError> {
+        sqlx::query(
+            "INSERT INTO facai.social_inbox_webhook_receipts (hook_generation, event_id, account_id)
+             SELECT $2, $3, $4 FROM facai.integration_settings
+             WHERE provider = 'zernio' AND revision = $1
+             ON CONFLICT (hook_generation, event_id) DO NOTHING",
+        )
+        .bind(revision)
+        .bind(generation)
+        .bind(event_id)
+        .bind(account_id)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(|_| IntegrationSettingsError::Unavailable)
+    }
+
+    pub async fn social_inbox_receipts(
+        &self,
+        generation: Uuid,
+        account_ids: &[String],
+    ) -> Result<(i64, Option<String>, Option<String>), IntegrationSettingsError> {
+        sqlx::query_as(
+            r#"SELECT count(*) FILTER (WHERE account_id IS NOT NULL),
+                    to_char(max(received_at) FILTER (WHERE account_id IS NOT NULL) AT TIME ZONE 'UTC',
+                            'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+                    to_char(max(received_at) FILTER (WHERE account_id IS NULL) AT TIME ZONE 'UTC',
+                            'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
+             FROM facai.social_inbox_webhook_receipts
+             WHERE hook_generation = $1 AND (account_id = ANY($2) OR account_id IS NULL)"#,
+        )
+        .bind(generation)
+        .bind(account_ids)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| IntegrationSettingsError::Unavailable)
+    }
+
     pub async fn read<T: DeserializeOwned>(
         &self,
         provider: Provider,

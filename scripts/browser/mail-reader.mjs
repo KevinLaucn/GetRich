@@ -194,6 +194,36 @@ regression: try {
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
 
+  if (process.argv.includes('--thread-surface-only')) {
+    await openPath('/app/mail');
+    await click('.mx-row');
+    const header = "document.querySelector('.mx-thread-header')";
+    await check(`${header} && getComputedStyle(${header}).backgroundImage === 'none'`);
+    await click('.mx-thread-trigger');
+    await check("!!document.querySelector('.mx-thread-card[data-open] .mx-thread-header')");
+    for (const dark of [false, true]) {
+      const sameSurface = `(() => {
+        document.documentElement.classList.toggle('dark', ${dark});
+        const frame = document.createElement('div');
+        frame.dataset.slot = 'frame';
+        document.body.append(frame);
+        const card = getComputedStyle(frame);
+        const title = getComputedStyle(${header});
+        const same = card.backgroundImage !== 'none' &&
+          card.backgroundImage === title.backgroundImage &&
+          card.backgroundColor === title.backgroundColor &&
+          card.backgroundClip === title.backgroundClip;
+        frame.remove();
+        return same;
+      })()`;
+      await check(sameSurface);
+    }
+    await click('.mx-thread-trigger');
+    await check(`getComputedStyle(${header}).backgroundImage === 'none'`);
+    console.log('Expanded mail header shares Frame gradient and base color in both themes; collapsed remains clear.');
+    break regression;
+  }
+
   if (process.argv.includes('--attachments-only')) {
     await openLetter();
     await evaluate(`(() => {

@@ -769,7 +769,9 @@ regression: try {
         };
         return Math.abs(center(icon) - center(label)) < 1 &&
           Math.abs(center(status) - center(label)) < 1 &&
-          note.textContent.includes(${JSON.stringify(width === 390 ? '未填写通知目标 ID' : '新邮件')});
+          (${width === 390}
+            ? note.getAttribute('aria-hidden') === 'true' && note.textContent.trim() === '' && !note.title
+            : note.textContent.includes('新邮件'));
       })()`), true, 'Webhook icon, label, and status align independently of the note');
       points.push(await measure());
       await check("!document.querySelector('[role=dialog] dl [data-slot=skeleton]')");

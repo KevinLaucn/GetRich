@@ -1,23 +1,30 @@
-import { useEffect, useState } from 'react';
-import { CircleAlert, CircleCheck } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
-import { Frame, FramePanel } from '@/components/reui/frame';
+import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import {
   requestAccountOperation,
   type ApiContractError,
+  type IntegrationCredential,
+  type SocialInboxWebhookStatus,
   type IntegrationWebhookState,
   type NylasIntegrationConfigurationResponse,
   type ZernioIntegrationConfigurationResponse,
 } from '@/services/http-client';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { IntegrationCard, type IntegrationCardApp } from './IntegrationCard';
+import { IntegrationBrand } from './IntegrationBrand';
+import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
+import { chatChannelNames } from '@/config/chat-channels';
 
 type Provider = 'nylas' | 'zernio';
+const credentialVisibilityMs = 30_000;
 
 const callbackLabels = {
   registered: '已登记',
@@ -95,6 +102,7 @@ export function ProviderConnectionCard({
         <ProviderConnectionDialog
           provider={provider}
           name={app.name ?? provider}
+          purpose={app.purpose}
           close={() => setOpen(false)}
         />
       )}
@@ -105,10 +113,12 @@ export function ProviderConnectionCard({
 function ProviderConnectionDialog({
   provider,
   name,
+  purpose,
   close,
 }: {
   provider: Provider;
   name: string;
+  purpose?: string;
   close: () => void;
 }) {
   const isNylas = provider === 'nylas';
@@ -119,6 +129,36 @@ function ProviderConnectionDialog({
   const [applicationId, setApplicationId] = useState('');
   const [region, setRegion] = useState<'us' | 'eu'>('us');
   const [webhookSecret, setWebhookSecret] = useState('');
+  const [removeZernioWebhook, setRemoveZernioWebhook] = useState(false);
+  const [deliveryAttempt, setDeliveryAttempt] = useState(0);
+  const [delivery, setDelivery] = useState<SocialInboxWebhookStatus | null>();
+  const [revealed, setRevealed] = useState<{
+    credential: IntegrationCredential;
+    value?: string;
+    pending?: boolean;
+  }>();
+  const revealRequest = useRef<AbortController | null>(null);
+  const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearReveal = useCallback(() => {
+    revealRequest.current?.abort();
+    revealRequest.current = null;
+    if (timeout.current !== null) clearTimeout(timeout.current);
+    timeout.current = null;
+  }, []);
+  const hideCredential = useCallback(() => {
+    clearReveal();
+    setRevealed(undefined);
+  }, [clearReveal]);
+  useEffect(() => {
+    function onVisibilityChange() {
+      if (document.hidden) hideCredential();
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearReveal();
+    };
+  }, [clearReveal, hideCredential]);
   const [webhookDestinationId, setWebhookDestinationId] = useState('');
   const [flags, setFlags] = useState({
     webhookEnabled: false,
@@ -135,7 +175,24 @@ function ProviderConnectionDialog({
     callback?: keyof typeof callbackLabels;
   }>();
   const nylas = config && 'callbackUrl' in config ? config : undefined;
+  const zernio = !isNylas ? config as ZernioIntegrationConfigurationResponse | undefined : undefined;
+  const snapshot = useSyncExternalStore(integrationStatuses.subscribe, integrationStatuses.getSnapshot);
+  const zernioStatus = snapshot.zernio?.data;
+  const authorizedAccounts = !isNylas && zernioStatus?.state === 'verified' ? zernioStatus.authorizedAccounts ?? [] : [];
   const secure = globalThis.isSecureContext === true;
+  useEffect(() => {
+    if (!zernio?.hasWebhookSecret) {
+      setDelivery(undefined);
+      return;
+    }
+    const request = new AbortController();
+    setDelivery(undefined);
+    void requestAccountOperation('socialInboxWebhookStatusRead', { signal: request.signal }).then(
+      (value) => { if (!request.signal.aborted) setDelivery(value); },
+      () => { if (!request.signal.aborted) setDelivery(null); },
+    );
+    return () => request.abort();
+  }, [zernio?.hasWebhookSecret, zernio?.revision, deliveryAttempt]);
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
@@ -181,6 +238,7 @@ function ProviderConnectionDialog({
     (!isNylas || !!applicationId.trim());
 
   function updateScope(nextAppId: string, nextRegion: 'us' | 'eu') {
+    hideCredential();
     const wasSameScope =
       Boolean(nylas?.configured) &&
       applicationId.trim() === (nylas?.applicationId ?? '') &&
@@ -228,8 +286,84 @@ function ProviderConnectionDialog({
     setResult({ ok: false, message: mapped ?? fallbackMessage });
   }
 
+  async function toggleCredential(credential: IntegrationCredential, draft: string) {
+    if (revealed?.credential === credential) {
+      hideCredential();
+      return;
+    }
+    hideCredential();
+    if (draft) {
+      setRevealed({ credential });
+      timeout.current = setTimeout(hideCredential, credentialVisibilityMs);
+      return;
+    }
+    if (!secure || !sameScope || conflictStale || !config?.revision) return;
+    const controller = new AbortController();
+    revealRequest.current = controller;
+    setRevealed({ credential, pending: true });
+    try {
+      const data = await requestAccountOperation('integrationCredentialReveal', {
+        body: { credential, revision: config.revision },
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setRevealed({ credential, value: data.value });
+      timeout.current = setTimeout(hideCredential, credentialVisibilityMs);
+    } catch (reason: unknown) {
+      if (controller.signal.aborted) return;
+      hideCredential();
+      applyFailure(reason, '无法显示已保存的密钥，请重新加载配置后重试。');
+    }
+  }
+
+  function credentialField(
+    credential: IntegrationCredential,
+    label: string,
+    draft: string,
+    saved: boolean,
+    placeholder: string,
+    update: (value: string) => void,
+  ) {
+    const active = revealed?.credential === credential ? revealed : undefined;
+    const visible = Boolean(active && !active.pending);
+    return (
+      <div className="grid gap-1">
+        <label htmlFor={credential}>{label}</label>
+        <InputGroup>
+          <InputGroupInput
+            id={credential}
+            type={visible ? 'text' : 'password'}
+            autoComplete="new-password"
+            spellCheck={false}
+            value={active?.value ?? draft}
+            readOnly={active?.value !== undefined}
+            placeholder={placeholder}
+            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+              if (active?.pending) hideCredential();
+              update(event.target.value);
+              setResult(undefined);
+            }}
+          />
+          <InputGroupAddon align="inline-end">
+            <InputGroupButton
+              size="icon-xs"
+              aria-label={active ? `隐藏${label}` : `显示${label}`}
+              aria-pressed={visible}
+              aria-busy={active?.pending}
+              disabled={!active && !draft && (!saved || conflictStale)}
+              onClick={() => void toggleCredential(credential, draft)}
+            >
+              {active ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+            </InputGroupButton>
+          </InputGroupAddon>
+        </InputGroup>
+      </div>
+    );
+  }
+
   async function submit(mode: 'test' | 'save') {
     if (!canSubmit || !config) return;
+    hideCredential();
     const generation = integrationStatuses.getGeneration();
     setBusy(mode);
     setResult(undefined);
@@ -291,12 +425,16 @@ function ProviderConnectionDialog({
           });
         } else {
           const next = await requestAccountOperation('zernioConfigurationUpdate', {
-            body: { ...key, revision },
+            body: {
+              ...key, revision,
+              webhookSecret: removeZernioWebhook ? null : trimmedSecret || undefined,
+            },
           });
           setConfig(next);
         }
         setApiKey('');
         setWebhookSecret('');
+        setRemoveZernioWebhook(false);
         setResult({ ok: true, message: '已保存配置。' });
         if (generation === integrationStatuses.getGeneration()) {
           void integrationStatuses.refresh(provider, { force: true });
@@ -314,6 +452,7 @@ function ProviderConnectionDialog({
 
   async function disableRuntimeSwitches() {
     if (!canDisableRuntime || !nylas?.revision) return;
+    hideCredential();
     const generation = integrationStatuses.getGeneration();
     setBusy('disable');
     setResult(undefined);
@@ -343,9 +482,46 @@ function ProviderConnectionDialog({
     }
   }
 
+  const footer = (
+    <footer className={integrationDialogFooter}>
+      <small className="text-muted-foreground">测试不会改动已保存的配置。</small>
+        <div className="flex flex-wrap justify-end gap-2">
+          {conflictStale ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!!busy}
+              onClick={() => {
+                setResult(undefined);
+                setConflictStale(false);
+                setConfig(undefined);
+                setAttempt((current) => current + 1);
+              }}
+            >
+              重新加载配置
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canSubmit}
+            onClick={() => void submit('test')}
+          >
+            {busy === 'test' ? '正在检测…' : '测试连接'}
+          </Button>
+          <Button type="button" size="sm" disabled={!canSubmit} onClick={() => void submit('save')}>
+            {busy === 'save' ? '正在保存…' : '保存配置'}
+          </Button>
+        </div>
+    </footer>
+  );
+
   return (
-    <Modal title={`配置 ${name}`} close={close} headerVariant="gradient" width="wide">
-      <div className="grid gap-4 p-4">
+    <Modal title={`配置 ${name}`} close={close} headerVariant="gradient" width="wide" footer={footer}>
+      <div className="grid gap-4 px-5 py-4">
+        <IntegrationDialogIdentity id={provider} name={name} purpose={purpose} />
         {!secure ? (
           <Alert variant="warning">
             <CircleAlert aria-hidden="true" />
@@ -408,25 +584,18 @@ function ProviderConnectionDialog({
                     </div>
                   </>
                 ) : null}
-                <label className="grid gap-1">
-                  API Key
-                  <Input
-                    type="password"
-                    autoComplete="new-password"
-                    value={apiKey}
-                    placeholder={
-                      config.hasApiKey && sameScope
-                        ? '已保存，留空则保留'
-                        : isNylas && nylas?.configured && !sameScope
-                          ? '切换应用或区域后请填写新 API Key'
-                          : '输入 API Key'
-                    }
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                      setApiKey(event.target.value);
-                      setResult(undefined);
-                    }}
-                  />
-                </label>
+                {credentialField(
+                  isNylas ? 'nylas_api_key' : 'zernio_api_key',
+                  'API Key',
+                  apiKey,
+                  config.hasApiKey && sameScope,
+                  config.hasApiKey && sameScope
+                    ? '已保存，留空则保留'
+                    : isNylas && nylas?.configured && !sameScope
+                      ? '切换应用或区域后请填写新 API Key'
+                      : '输入 API Key',
+                  setApiKey,
+                )}
                 {nylas ? (
                   <>
                     <label className="grid gap-1">
@@ -443,23 +612,16 @@ function ProviderConnectionDialog({
                     <small className="text-muted-foreground" role="status">
                       Webhook 状态：{webhookStateLabels[nylas.webhookState]}
                     </small>
-                    <label className="grid gap-1">
-                      Webhook 签名密钥
-                      <Input
-                        type="password"
-                        autoComplete="new-password"
-                        value={webhookSecret}
-                        placeholder={
-                          nylas.hasWebhookSecret && sameScope
-                            ? '已保存，留空则保留'
-                            : '不启用 Webhook 时可留空'
-                        }
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                          setWebhookSecret(event.target.value);
-                          setResult(undefined);
-                        }}
-                      />
-                    </label>
+                    {credentialField(
+                      'nylas_webhook_secret',
+                      'Webhook 签名密钥',
+                      webhookSecret,
+                      nylas.hasWebhookSecret && sameScope,
+                      nylas.hasWebhookSecret && sameScope
+                        ? '已保存，留空则保留'
+                        : '不启用 Webhook 时可留空',
+                      setWebhookSecret,
+                    )}
                     {flags.webhookEnabled &&
                     !(nylas.hasWebhookSecret && sameScope) &&
                     !webhookSecret.trim() ? (
@@ -516,11 +678,59 @@ function ProviderConnectionDialog({
                       </div>
                     ) : null}
                   </>
+                ) : zernio ? (
+                  <>
+                    <label className="grid gap-1">
+                      Webhook 地址
+                      <Input type="url" readOnly value={zernio.webhookUrl ?? ''} />
+                    </label>
+                    {credentialField('zernio_webhook_secret', 'Webhook 签名密钥', webhookSecret,
+                      zernio.hasWebhookSecret && !apiKey.trim() && !removeZernioWebhook,
+                      zernio.hasWebhookSecret ? '已保存，留空则保留' : '填写 Zernio v2 Webhook 密钥',
+                      setWebhookSecret,
+                    )}
+                    {zernio.hasWebhookSecret && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <small role="status" className="text-muted-foreground">
+                          {delivery === null ? '暂时无法核实投递'
+                            : delivery?.lastEventAt ? '已收到真实消息事件'
+                              : delivery?.lastTestAt ? '测试投递已通过'
+                                : delivery ? '密钥已保存，等待首次投递' : '正在读取投递状态'}
+                        </small>
+                        <Button type="button" size="sm" variant="outline" onClick={() => setDeliveryAttempt((n) => n + 1)}>
+                          刷新投递状态
+                        </Button>
+                      </div>
+                    )}
+                    {zernio.hasWebhookSecret && (
+                      <label className="flex items-center justify-between gap-2">
+                        保存时停用 Webhook
+                        <Switch checked={removeZernioWebhook} aria-label="保存时停用 Zernio Webhook" onCheckedChange={(value: boolean) => {
+                          hideCredential();
+                          setRemoveZernioWebhook(value);
+                        }} />
+                      </label>
+                    )}
+                  </>
                 ) : null}
               </fieldset>
             )}
           </FramePanel>
         </Frame>
+        {!isNylas && authorizedAccounts.length > 0 && (
+          <Frame>
+            <FrameHeader><FrameTitle>已授权账号</FrameTitle></FrameHeader>
+            <FramePanel className="divide-y divide-border">
+              {authorizedAccounts.map(({ platform, label }, index) => (
+                <div key={`${platform}:${label}:${index}`} className="flex min-w-0 items-center gap-2 py-2">
+                  <IntegrationBrand id={platform} compact />
+                  <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
+                  <small className="text-muted-foreground">{chatChannelNames[platform as keyof typeof chatChannelNames] ?? platform}</small>
+                </div>
+              ))}
+            </FramePanel>
+          </Frame>
+        )}
         {result && (
           <Alert
             variant={result.ok ? 'success' : 'destructive'}
@@ -530,36 +740,7 @@ function ProviderConnectionDialog({
             <AlertDescription>{result.message}</AlertDescription>
           </Alert>
         )}
-        <div className="flex flex-wrap justify-end gap-2">
-          {conflictStale ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!!busy}
-              onClick={() => {
-                setResult(undefined);
-                setConflictStale(false);
-                setConfig(undefined);
-                setAttempt((current) => current + 1);
-              }}
-            >
-              重新加载配置
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!canSubmit}
-            onClick={() => void submit('test')}
-          >
-            {busy === 'test' ? '正在检测…' : '测试连接'}
-          </Button>
-          <Button type="button" size="sm" disabled={!canSubmit} onClick={() => void submit('save')}>
-            {busy === 'save' ? '正在保存…' : '保存配置'}
-          </Button>
-        </div>
+
       </div>
     </Modal>
   );

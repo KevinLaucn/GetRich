@@ -2,6 +2,8 @@ pub mod account;
 pub mod integration_settings;
 pub mod mail;
 pub mod nylas;
+mod social_inbox;
+mod social_webhook;
 pub mod static_spa;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -94,6 +96,15 @@ pub fn build_openapi_router(
                 integration_settings::put_zernio
             ))
             .routes(routes!(integration_settings::test_zernio))
+            .routes(routes!(integration_settings::reveal_credential))
+            .routes(routes!(
+                social_inbox::get_configuration,
+                social_inbox::put_configuration
+            ))
+            .routes(routes!(social_inbox::get_inbox))
+            .routes(routes!(social_inbox::post_messages))
+            .routes(routes!(social_inbox::post_reply))
+            .routes(routes!(social_inbox::get_webhook_status))
             .routes(routes!(
                 account::get_frankfurter,
                 account::patch_frankfurter
@@ -156,6 +167,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let (router, _openapi) = build_openapi_router(account_enabled, nylas_enabled).split_for_parts();
 
     router
+        .merge(social_webhook::router())
         // Fallback: API 404 or SPA/Static
         .fallback(static_spa::handle_request)
         .with_state(state)

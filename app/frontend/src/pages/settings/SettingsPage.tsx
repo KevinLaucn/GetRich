@@ -28,6 +28,7 @@ import { CRMSettings } from './sections/CRMSettings';
 import { DataSourceSettings } from './sections/DataSourceSettings';
 import { LabelSettings } from './sections/LabelSettings';
 import { MailboxSettings } from './sections/MailboxSettings';
+import { SocialInboxSettings } from './sections/SocialInboxSettings';
 import {
   defaultSettingsSection,
   filterSettingsGroups,
@@ -63,69 +64,124 @@ const channelDirectory = [
     purpose: '连接 Facebook 主页，同步 Messenger 会话。',
   },
   {
+    id: 'whatsapp',
+    name: 'WhatsApp',
+    purpose: '通过 Zernio 连接 WhatsApp Business。',
+  },
+  {
     id: 'wechat',
     name: chatChannelNames.wechat,
     purpose: '连接微信客服或公众号，统一接待消息咨询。',
   },
 ];
 
+const zernioChannels = new Set(['instagram', 'facebook', 'whatsapp']);
+
 function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: boolean }) {
   const managed = live && isSuperAdmin && usesLocalAccountApi;
-  const snapshot = useSyncExternalStore(integrationStatuses.subscribe, integrationStatuses.getSnapshot);
+  const snapshot = useSyncExternalStore(
+    integrationStatuses.subscribe,
+    integrationStatuses.getSnapshot,
+  );
   const status = managed ? snapshot.zernio : undefined;
   useEffect(() => {
     if (managed) void integrationStatuses.refresh('zernio');
   }, [managed]);
-  const verified = status?.data?.state === 'verified';
+  const verified = status?.data?.state === 'verified' ? status.data : null;
+  const needsZernioSetup = status?.data?.state === 'not_configured';
   const settingsHref = integrationSettingsPath('zernio');
   return (
     <div className="@container grid min-w-0 gap-4">
-      {live && (
+      {needsZernioSetup && (
         <SettingsGroup id="zernio-channel-connection" title="社媒渠道" icon={PlugZap}>
-          <SettingsRow title="Zernio"
-            loading={managed && !status}
-            description={managed
-              ? verified
-                ? '在 Zernio 授权社交账号。搞钱办暂未接入社媒消息同步。'
-                : status?.data?.state === 'not_configured'
-                  ? '先连接 Zernio，再授权社交渠道。'
-                  : '查看凭据与社交账号的授权状态。'
-              : '联系管理员配置 Zernio 后，可在服务商处授权社交账号。'}>
-            {managed ? <Button type="button" size="sm" variant="outline" nativeButton={false}
-              render={<a href={settingsHref} onClick={(event) => {
-                event.preventDefault();
-                navigateTo(settingsHref);
-              }} />}>{verified ? 'Zernio 配置' : '配置 Zernio'}</Button> : null}
+          <SettingsRow title="Zernio" description="先连接 Zernio，再授权社交渠道。">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              nativeButton={false}
+              render={
+                <a
+                  href={settingsHref}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    navigateTo(settingsHref);
+                  }}
+                />
+              }
+            >
+              配置 Zernio
+            </Button>
           </SettingsRow>
         </SettingsGroup>
       )}
       <div className="grid grid-cols-1 gap-5 @sm:grid-cols-2 @2xl:grid-cols-3">
-        {channelDirectory.map((channel) => (
-          <IntegrationCard
-            key={channel.id}
-            app={channel}
-            connectionControls={
-              managed && ['instagram', 'facebook'].includes(channel.id) ? (
-                <Button size="sm" variant="outline" nativeButton={false}
-                  render={verified
-                    ? <a href="https://zernio.com" target="_blank" rel="noopener noreferrer" />
-                    : <a href={settingsHref} onClick={(event) => {
-                        event.preventDefault();
-                        navigateTo(settingsHref);
-                      }} />}>
-                  {verified ? '前往 Zernio 授权' : '配置 Zernio'}
-                </Button>
-              ) : <>
-                <Button size="sm" type="button" disabled>
-                  <PlugZap aria-hidden="true" data-icon="inline-start" />
-                  连接
-                </Button>
-                <Switch disabled checked={false} aria-label={`启用 ${channel.name}`} />
-              </>
-            }
-          />
-        ))}
+        {channelDirectory.map((channel) => {
+          const isZernio = zernioChannels.has(channel.id);
+          const authorization = verified?.channels?.[channel.id];
+          const count = authorization?.connectedCount ?? 0;
+          const reconnect =
+            (authorization?.reconnectCount ?? 0) + (authorization?.parkedCount ?? 0);
+          return (
+            <IntegrationCard
+              key={channel.id}
+              app={{
+                ...channel,
+                connectionStatus: !isZernio
+                  ? 'not_connected'
+                  : count > 0
+                    ? 'healthy'
+                    : reconnect > 0
+                      ? 'auth_expired'
+                      : verified?.channels || needsZernioSetup
+                        ? 'not_connected'
+                        : 'unverified',
+              }}
+              statusLabel={count > 0 ? '已授权' : reconnect > 0 ? '需处理' : undefined}
+              statusDetail={
+                count > 0
+                  ? `${count} 个授权账号`
+                  : reconnect > 0
+                    ? '前往 Zernio 检查账号状态'
+                    : undefined
+              }
+              connectionControls={
+                managed && isZernio ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    nativeButton={false}
+                    render={
+                      verified ? (
+                        <a href="https://zernio.com" target="_blank" rel="noopener noreferrer" />
+                      ) : (
+                        <a
+                          href={settingsHref}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            navigateTo(settingsHref);
+                          }}
+                        />
+                      )
+                    }
+                  >
+                    {verified ? (count > 0 ? '管理授权' : '前往 Zernio 授权') : '配置 Zernio'}
+                  </Button>
+                ) : (
+                  <>
+                    <Button size="sm" type="button" disabled>
+                      <PlugZap aria-hidden="true" data-icon="inline-start" />
+                      连接
+                    </Button>
+                    <Switch disabled checked={false} aria-label={`启用 ${channel.name}`} />
+                  </>
+                )
+              }
+            />
+          );
+        })}
       </div>
+      {managed && status?.data && !needsZernioSetup ? <SocialInboxSettings /> : null}
     </div>
   );
 }

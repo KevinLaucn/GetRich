@@ -3,8 +3,9 @@ use axum::{
     body::{Body, to_bytes},
     extract::{Path, Query},
     http::{HeaderMap, Request, StatusCode, header},
-    routing::get,
+    routing::{get, post},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::{
     integration_settings::IntegrationSettingsStore, mail_archive::MailArchiveStore,
@@ -18,7 +19,9 @@ use getrich_server::{
     routes::build_router,
     state::{AppState, NylasRuntime, PersistedNylasRuntime},
 };
+use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::{
     Arc,
@@ -34,9 +37,47 @@ const NYLAS_CONFIG: &str = "/api/account/integrations/nylas/configuration";
 const ZERNIO_CONFIG: &str = "/api/account/integrations/zernio/configuration";
 const NYLAS_TEST: &str = "/api/account/integrations/nylas/test";
 const ZERNIO_TEST: &str = "/api/account/integrations/zernio/test";
+const REVEAL_CREDENTIAL: &str = "/api/account/integrations/credentials/reveal";
+const SOCIAL_INBOX: &str = "/api/account/chat/inbox";
+const SOCIAL_CONFIG: &str = "/api/account/chat/inbox/configuration";
+const SOCIAL_MESSAGES: &str = "/api/account/chat/inbox/messages";
 const NYLAS_KEY: &str = "fixture-nylas-only-1c";
 const ZERNIO_KEY: &str = "fixture-zernio-only-2c";
 const WEBHOOK_KEY: &str = "fixture-webhook-only-3c";
+const SOCIAL_REPLY: &str = "/api/account/chat/inbox/reply";
+const SOCIAL_HOOK_STATUS: &str = "/api/account/chat/inbox/webhook-status";
+const SOCIAL_HOOK_SECRET: &str = "whsec_AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+
+async fn deliver_social(
+    app: &Router,
+    id: &str,
+    event: Value,
+    skew: i64,
+    tamper: bool,
+) -> StatusCode {
+    let mut body = event.to_string();
+    let timestamp = chrono::Utc::now().timestamp() + skew;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&[1; 32]).unwrap();
+    mac.update(format!("{id}.{timestamp}.{body}").as_bytes());
+    let signature = STANDARD.encode(mac.finalize().into_bytes());
+    if tamper {
+        body.push(' ');
+    }
+    app.clone()
+        .oneshot(
+            Request::post("/webhooks/zernio")
+                .header("host", HOST)
+                .header("content-type", "application/json")
+                .header("webhook-id", id)
+                .header("webhook-timestamp", timestamp)
+                .header("webhook-signature", format!("v1,{signature}"))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
 
 fn bearer(headers: &HeaderMap, expected: &str) -> bool {
     headers
@@ -102,6 +143,8 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     let nylas_down_app = Arc::clone(&nylas_down);
     let nylas_down_redir = Arc::clone(&nylas_down);
 
+    let sent_replies = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+    let fixture_sends = sent_replies.clone();
     let fixture = Router::new()
         .route(
             "/v3/applications",
@@ -179,11 +222,77 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                 if bearer(&headers, ZERNIO_KEY) {
                     (
                         StatusCode::OK,
-                        Json(json!({"data": [], "pagination":{"hasMore":false}})),
+                        Json(json!({"data": [
+                            {"id":"wa-1","platform":"whatsapp","status":"connected"},
+                            {"id":"ig-1","platform":"instagram","status":"connected","needsReconnection":true},
+                            {"id":"other-1","platform":"linkedin","status":"connected"}
+                        ], "pagination":{"hasMore":false}})),
                     )
                 } else {
                     (StatusCode::UNAUTHORIZED, Json(json!({})))
                 }
+            }),
+        )
+        .route(
+            "/v2/conversations",
+            get(|headers: HeaderMap, Query(query): Query<HashMap<String, String>>| async move {
+                assert!(bearer(&headers, ZERNIO_KEY));
+                assert_eq!(query["accountId"], "wa-1");
+                assert_eq!(query["platform"], "whatsapp");
+                let data = if query["status"] == "active" {
+                    json!([{"id":"wa-thread","accountId":"wa-1","platform":"whatsapp","status":"active",
+                      "participantName":"Fixture customer","updatedTime":"2026-12-15T20:00:00Z","lastMessage":"Real fixture preview","unreadCount":1}])
+                } else {
+                    assert_eq!(query["status"], "archived");
+                    json!([])
+                };
+                Json(json!({"data":data,"pagination":{"hasMore":false},"meta":{"accountsFailed":0}}))
+            }),
+        )
+        .route(
+            "/v2/conversations/{id}",
+            get(|headers: HeaderMap, Path(id): Path<String>, Query(query): Query<HashMap<String, String>>| async move {
+                assert!(bearer(&headers, ZERNIO_KEY));
+                assert_eq!(query["accountId"], "wa-1");
+                Json(json!({"id":id,"accountId":if id=="wrong-scope-thread" {"unbound"} else {"wa-1"},
+                    "platform":"whatsapp","status":"active"}))
+            }),
+        )
+        .route(
+            "/v2/messages",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let recorded = fixture_sends.clone();
+                async move {
+                    assert!(bearer(&headers, ZERNIO_KEY));
+                    assert_eq!(body["accountId"], "wa-1");
+                    assert_eq!(body["conversationId"], "wa-thread");
+                    let idempotency = headers["idempotency-key"].to_str().unwrap().to_owned();
+                    assert_eq!(idempotency.len(), 64);
+                    if body["message"] == "window closed" {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"template_required"}})));
+                    }
+                    assert_eq!(body["message"], "private fixture reply");
+                    let id = recorded.lock().await.entry(idempotency).or_insert("wa-reply-fixture".to_owned()).clone();
+                    (StatusCode::OK, Json(json!({"conversationId":"wa-thread","messageId":id})))
+                }
+            }),
+        )
+        .route(
+            "/v2/conversations/{id}/messages",
+            get(|headers: HeaderMap, Path(id): Path<String>, Query(query): Query<HashMap<String, String>>| async move {
+                assert!(bearer(&headers, ZERNIO_KEY));
+                assert_eq!(query["accountId"], "wa-1");
+                assert_eq!(query["sort"], "sent-desc");
+                let deliberately_wrong = id == "wrong-scope-thread";
+                let older = query.contains_key("cursor");
+                let data = json!([{
+                    "id": if older { "wa-old" } else { "wa-new" },
+                    "accountId": if deliberately_wrong { "unbound" } else { "wa-1" },
+                    "conversationId":id,"platform":"whatsapp","direction":"incoming",
+                    "message": if older { "Older fixture message" } else { "Actual fixture text" },
+                    "createdAt":"2026-12-15T19:59:00Z"
+                }]);
+                Json(json!({"data":data,"pagination":{"hasMore":!older,"nextCursor":if older { None } else { Some("older-cursor") }}}))
             }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -906,6 +1015,259 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         (status, &connected["state"]),
         (StatusCode::OK, &json!("verified"))
     );
+    assert_eq!(connected["connectedCount"], json!(2));
+    assert_eq!(
+        connected["channels"]["whatsapp"]["connectedCount"],
+        json!(1)
+    );
+    assert_eq!(
+        connected["channels"]["instagram"]["reconnectCount"],
+        json!(1)
+    );
+    assert!(connected["channels"].get("facebook").is_none());
+    assert!(!connected.to_string().contains("wa-1"));
+
+    let (_, initial) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(initial["accounts"], json!([]));
+    let (_, config) = request(&app, "GET", SOCIAL_CONFIG, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(config["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(config["accounts"][0]["channel"], "whatsapp");
+    assert_eq!(config["selectedAccountIds"], json!([]));
+    assert!(!config.to_string().contains(ZERNIO_KEY));
+    let (code, _) = request(
+        &app,
+        "PUT",
+        SOCIAL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision":config["revision"],"accountIds":["ig-1"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    let (code, bound) = request(
+        &app,
+        "PUT",
+        SOCIAL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision":config["revision"],"accountIds":["wa-1"]}),
+    )
+    .await;
+    assert_eq!(
+        (code, &bound["selectedAccountIds"]),
+        (StatusCode::OK, &json!(["wa-1"]))
+    );
+    let (code, inbox) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(inbox["conversations"][0]["preview"], "Real fixture preview");
+    assert_eq!(inbox["conversations"][0]["unread"], true);
+    assert_eq!(inbox["failedAccountIds"], json!([]));
+    let (status, saved_hook) = request(
+        &app,
+        "PUT",
+        ZERNIO_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision":bound["revision"],"webhookSecret":SOCIAL_HOOK_SECRET}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        saved_hook["webhookUrl"],
+        "https://desk.example.test/webhooks/zernio"
+    );
+    assert_eq!(saved_hook["hasWebhookSecret"], true);
+    assert!(!saved_hook.to_string().contains(SOCIAL_HOOK_SECRET));
+    let (_, before_event) =
+        request(&app, "GET", SOCIAL_HOOK_STATUS, cookie, ORIGIN, Value::Null).await;
+    let event = |id: &str, account: &str| {
+        json!({"id":id,"apiVersion":2,"type":"message.received",
+        "data":{"object":{"accountId":account,"platform":"whatsapp","message":"never persist fixture private text"}}})
+    };
+    for (id, account, skew, tamper, expected) in [
+        ("evt-bad", "wa-1", 0, true, StatusCode::UNAUTHORIZED),
+        ("evt-stale", "wa-1", -900, false, StatusCode::UNAUTHORIZED),
+        ("evt-unbound", "other", 0, false, StatusCode::NO_CONTENT),
+    ] {
+        assert_eq!(
+            deliver_social(&app, id, event(id, account), skew, tamper).await,
+            expected
+        );
+    }
+    let (_, rejected) = request(&app, "GET", SOCIAL_HOOK_STATUS, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(rejected["changeToken"], before_event["changeToken"]);
+    assert!(rejected["lastEventAt"].is_null());
+    assert_eq!(
+        deliver_social(
+            &app,
+            "evt-test",
+            json!({"id":"evt-test","type":"webhook.test","apiVersion":2}),
+            0,
+            false
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, test_hook) =
+        request(&app, "GET", SOCIAL_HOOK_STATUS, cookie, ORIGIN, Value::Null).await;
+    assert!(test_hook["lastTestAt"].is_string());
+    assert_eq!(test_hook["changeToken"], rejected["changeToken"]);
+    for _ in 0..2 {
+        assert_eq!(
+            deliver_social(&app, "evt-bound", event("evt-bound", "wa-1"), 0, false).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let (_, event_hook) =
+        request(&app, "GET", SOCIAL_HOOK_STATUS, cookie, ORIGIN, Value::Null).await;
+    assert!(event_hook["lastEventAt"].is_string());
+    assert_eq!(
+        event_hook["changeToken"],
+        format!("{}:1", saved_hook["revision"].as_str().unwrap())
+    );
+    let send_key = uuid::Uuid::new_v4().to_string();
+    for (target, text, expected) in [
+        (
+            "wrong-scope-thread",
+            "private fixture reply",
+            StatusCode::NOT_FOUND,
+        ),
+        ("wa-thread", "private fixture reply", StatusCode::OK),
+        ("wa-thread", "private fixture reply", StatusCode::OK),
+        (
+            "wa-thread",
+            "window closed",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let key = if text == "window closed" {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            send_key.clone()
+        };
+        let (status, reply) = request(
+            &app,
+            "POST",
+            SOCIAL_REPLY,
+            cookie,
+            ORIGIN,
+            json!({"accountId":"wa-1","conversationId":target,"idempotencyKey":key,"text":text}),
+        )
+        .await;
+        assert_eq!(status, expected);
+        if status == StatusCode::OK {
+            assert_eq!(reply["messageId"], "wa-reply-fixture");
+        }
+        if status == StatusCode::UNPROCESSABLE_ENTITY {
+            assert_eq!(reply["error"], "inbox_reply_window_closed");
+        }
+    }
+    assert_eq!(sent_replies.lock().await.len(), 1);
+    for (account_id, id, cursor, expected, code) in [
+        (
+            "wa-1",
+            "wa-thread",
+            None,
+            Some("Actual fixture text"),
+            StatusCode::OK,
+        ),
+        (
+            "wa-1",
+            "wa-thread",
+            Some("older-cursor"),
+            Some("Older fixture message"),
+            StatusCode::OK,
+        ),
+        ("unbound", "wa-thread", None, None, StatusCode::NOT_FOUND),
+        (
+            "wa-1",
+            "wrong-scope-thread",
+            None,
+            None,
+            StatusCode::BAD_GATEWAY,
+        ),
+    ] {
+        let (status, data) = request(
+            &app,
+            "POST",
+            SOCIAL_MESSAGES,
+            cookie,
+            ORIGIN,
+            json!({"accountId":account_id,"conversationId":id,"cursor":cursor}),
+        )
+        .await;
+        assert_eq!(status, code);
+        assert_eq!(data["messages"][0]["text"].as_str(), expected);
+    }
+    let (code, _) = request(
+        &app,
+        "PUT",
+        SOCIAL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision":saved_hook["revision"],"accountIds":[]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let (_, empty_again) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(empty_again["accounts"], json!([]));
+
+    let (_, current_nylas) = request(&app, "GET", NYLAS_CONFIG, cookie, ORIGIN, Value::Null).await;
+    let (_, current_zernio) =
+        request(&app, "GET", ZERNIO_CONFIG, cookie, ORIGIN, Value::Null).await;
+    for (credential, config, expected) in [
+        ("nylas_api_key", &current_nylas, NYLAS_KEY),
+        ("nylas_webhook_secret", &current_nylas, WEBHOOK_KEY),
+        ("zernio_api_key", &current_zernio, ZERNIO_KEY),
+        ("zernio_webhook_secret", &current_zernio, SOCIAL_HOOK_SECRET),
+    ] {
+        assert!(!config.to_string().contains(expected));
+        let (status, revealed) = request(
+            &app,
+            "POST",
+            REVEAL_CREDENTIAL,
+            cookie,
+            ORIGIN,
+            json!({"credential": credential, "revision": config["revision"]}),
+        )
+        .await;
+        assert_eq!(
+            (status, revealed),
+            (StatusCode::OK, json!({"value": expected}))
+        );
+    }
+    for (caller, origin, revision, expected) in [
+        (
+            None,
+            ORIGIN,
+            current_zernio["revision"].clone(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            cookie,
+            "https://other.example.test",
+            current_zernio["revision"].clone(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            cookie,
+            ORIGIN,
+            json!(uuid::Uuid::new_v4().to_string()),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (status, value) = request(
+            &app,
+            "POST",
+            REVEAL_CREDENTIAL,
+            caller,
+            origin,
+            json!({"credential": "zernio_api_key", "revision": revision}),
+        )
+        .await;
+        assert_eq!(status, expected);
+        assert!(value.get("value").is_none());
+    }
 
     let encrypted: Vec<String> =
         sqlx::query_scalar("SELECT encrypted_config FROM facai.integration_settings")

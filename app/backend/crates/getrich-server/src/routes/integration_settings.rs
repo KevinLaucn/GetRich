@@ -14,11 +14,12 @@ use axum::{
     response::Response,
 };
 use getrich_core::contracts::{
-    ApiErrorResponse, IntegrationCallbackState as Callback, IntegrationNylasDisableRequest,
-    IntegrationNylasDraft, IntegrationNylasTestState as Test, IntegrationNylasUpdateRequest,
-    IntegrationWebhookState, IntegrationZernioDraft, IntegrationZernioUpdateRequest,
-    NylasIntegrationConfigurationResponse, NylasIntegrationTestResponse,
-    ZernioIntegrationConfigurationResponse, ZernioStatusResponse,
+    ApiErrorResponse, IntegrationCallbackState as Callback, IntegrationCredential,
+    IntegrationCredentialRevealRequest, IntegrationCredentialRevealResponse,
+    IntegrationNylasDisableRequest, IntegrationNylasDraft, IntegrationNylasTestState as Test,
+    IntegrationNylasUpdateRequest, IntegrationWebhookState, IntegrationZernioDraft,
+    IntegrationZernioUpdateRequest, NylasIntegrationConfigurationResponse,
+    NylasIntegrationTestResponse, ZernioIntegrationConfigurationResponse, ZernioStatusResponse,
 };
 use getrich_db::integration_settings::Provider;
 use getrich_integrations::{nylas::NylasClient, zernio::check_zernio_connection};
@@ -28,7 +29,7 @@ use uuid::Uuid;
 const NYLAS_MAX_CONFIG_BYTES: usize = 24 * 1024;
 const ZERNIO_MAX_CONFIG_BYTES: usize = 8 * 1024;
 
-async fn require_admin<'a>(
+pub(super) async fn require_admin<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
     method: &str,
@@ -49,19 +50,97 @@ async fn require_admin<'a>(
         .ok_or_else(unavailable)
 }
 
-fn unavailable() -> Response {
+pub(super) fn unavailable() -> Response {
     json_error(
         StatusCode::SERVICE_UNAVAILABLE,
         "integration_storage_unavailable",
     )
 }
 
-fn invalid() -> Response {
+pub(super) fn invalid() -> Response {
     json_error(StatusCode::BAD_REQUEST, "invalid_request")
 }
 
-fn changed() -> Response {
+pub(super) fn changed() -> Response {
     json_error(StatusCode::CONFLICT, "integration_changed")
+}
+
+#[utoipa::path(post, path = "/api/account/integrations/credentials/reveal", operation_id = "integrationCredentialReveal",
+    request_body = IntegrationCredentialRevealRequest,
+    responses((status = 200, description = "One explicitly requested saved credential", body = IntegrationCredentialRevealResponse),
+              (status = 400, description = "Invalid credential or revision", body = ApiErrorResponse),
+              (status = 401, description = "Login required", body = ApiErrorResponse),
+              (status = 403, description = "Same-origin administrator required", body = ApiErrorResponse),
+              (status = 404, description = "Credential missing", body = ApiErrorResponse),
+              (status = 409, description = "Configuration changed", body = ApiErrorResponse),
+              (status = 503, description = "Storage unavailable", body = ApiErrorResponse))
+)]
+pub async fn reveal_credential(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (admin, origin) = match require_admin(&state, &headers, "POST", &uri).await {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    // Do not send recovered credentials over a network HTTP origin.
+    let trusted = reqwest::Url::parse(&origin).is_ok_and(|url| {
+        url.scheme() == "https"
+            || matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    });
+    if !trusted {
+        return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
+    }
+    let Ok(request) = parse_json_body::<IntegrationCredentialRevealRequest>(&headers, &body, 1024)
+    else {
+        return invalid();
+    };
+    let Ok(revision) = Uuid::parse_str(&request.revision) else {
+        return invalid();
+    };
+    let saved = match request.credential {
+        IntegrationCredential::NylasApiKey | IntegrationCredential::NylasWebhookSecret => admin
+            .store
+            .read::<SavedNylasSettings>(Provider::Nylas)
+            .await
+            .map(|row| {
+                row.map(|(rev, config)| {
+                    (
+                        rev,
+                        match request.credential {
+                            IntegrationCredential::NylasWebhookSecret => config.webhook_secret,
+                            _ => Some(config.api_key),
+                        },
+                    )
+                })
+            }),
+        IntegrationCredential::ZernioApiKey | IntegrationCredential::ZernioWebhookSecret => admin
+            .store
+            .read::<SavedZernioSettings>(Provider::Zernio)
+            .await
+            .map(|row| {
+                row.map(|(rev, config)| {
+                    (
+                        rev,
+                        match request.credential {
+                            IntegrationCredential::ZernioWebhookSecret => config.webhook_secret,
+                            _ => Some(config.api_key),
+                        },
+                    )
+                })
+            }),
+    };
+    match saved {
+        Ok(Some((rev, _))) if rev != revision => changed(),
+        Ok(Some((_, Some(value)))) => json_ok(
+            StatusCode::OK,
+            &IntegrationCredentialRevealResponse { value },
+        ),
+        Ok(_) => json_error(StatusCode::NOT_FOUND, "credential_not_configured"),
+        Err(_) => unavailable(),
+    }
 }
 
 fn normal_text(value: Option<String>) -> Option<String> {
@@ -540,11 +619,19 @@ pub async fn post_nylas_disable(
     }
 }
 
-fn zernio_public(revision: Option<Uuid>) -> ZernioIntegrationConfigurationResponse {
+fn zernio_public(
+    state: &AppState,
+    origin: &str,
+    saved: Option<(Uuid, &SavedZernioSettings)>,
+) -> ZernioIntegrationConfigurationResponse {
     ZernioIntegrationConfigurationResponse {
-        configured: revision.is_some(),
-        revision: revision.map(|rev| rev.to_string()),
-        has_api_key: revision.is_some(),
+        configured: saved.is_some(),
+        revision: saved.map(|(rev, _)| rev.to_string()),
+        has_api_key: saved.is_some(),
+        has_webhook_secret: saved.is_some_and(|(_, config)| config.webhook_secret.is_some()),
+        webhook_url: state
+            .config
+            .integration_callback_url(origin, super::social_webhook::WEBHOOK_PATH),
     }
 }
 
@@ -574,7 +661,15 @@ async fn zernio_candidate(
         .or_else(|| row.map(|(_, settings)| settings.api_key))
         .filter(|value| valid_key(value))
         .ok_or_else(invalid)?;
-    Ok((revision, SavedZernioSettings { api_key }))
+    Ok((
+        revision,
+        SavedZernioSettings {
+            api_key,
+            webhook_secret: None,
+            webhook_generation: None,
+            inbox_accounts: Vec::new(),
+        },
+    ))
 }
 
 #[utoipa::path(get, path = "/api/account/integrations/zernio/configuration", operation_id = "zernioConfigurationRead",
@@ -585,7 +680,7 @@ pub async fn get_zernio(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (admin, _) = match require_admin(&state, &headers, "GET", &uri).await {
+    let (admin, origin) = match require_admin(&state, &headers, "GET", &uri).await {
         Ok(value) => value,
         Err(error) => return error,
     };
@@ -594,7 +689,14 @@ pub async fn get_zernio(
         .read::<SavedZernioSettings>(Provider::Zernio)
         .await
     {
-        Ok(row) => json_ok(StatusCode::OK, &zernio_public(row.map(|(rev, _)| rev))),
+        Ok(row) => json_ok(
+            StatusCode::OK,
+            &zernio_public(
+                &state,
+                &origin,
+                row.as_ref().map(|(rev, config)| (*rev, config)),
+            ),
+        ),
         Err(_) => unavailable(),
     }
 }
@@ -656,10 +758,11 @@ pub async fn put_zernio(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (admin, _) = match require_admin(&state, &headers, "PUT", &uri).await {
+    let (admin, origin) = match require_admin(&state, &headers, "PUT", &uri).await {
         Ok(value) => value,
         Err(error) => return error,
     };
+    let _guard = admin.zernio_write.lock().await;
     let req: IntegrationZernioUpdateRequest =
         match parse_json_body(&headers, &body, ZERNIO_MAX_CONFIG_BYTES) {
             Ok(value) => value,
@@ -679,18 +782,51 @@ pub async fn put_zernio(
             Err(error) => return error,
         };
     let Some(api_key) = normal_text(req.api_key)
-        .or_else(|| row.map(|(_, settings)| settings.api_key))
+        .or_else(|| row.as_ref().map(|(_, settings)| settings.api_key.clone()))
         .filter(|value| valid_key(value))
     else {
         return invalid();
     };
-    let candidate = SavedZernioSettings { api_key };
-    let error = match probe_zernio(admin, &candidate.api_key).await {
-        ZernioStatusResponse::Verified { .. } => None,
-        ZernioStatusResponse::InvalidKey => Some("invalid_key"),
-        ZernioStatusResponse::InsufficientAccess => Some("insufficient_access"),
-        ZernioStatusResponse::BillingRequired => Some("billing_required"),
-        ZernioStatusResponse::RateLimited => Some("provider_limit"),
+    // A different credential may belong to a different Zernio workspace.
+    let old = row
+        .filter(|(_, old)| old.api_key == api_key)
+        .map(|(_, old)| old);
+    let explicitly_disable_webhook = matches!(req.webhook_secret, Some(None)) && old.is_some();
+    let webhook_secret = match req.webhook_secret {
+        Some(Some(value)) if super::social_webhook::valid_secret(value.trim()) => {
+            Some(value.trim().to_owned())
+        }
+        Some(Some(_)) => {
+            return json_error(StatusCode::BAD_REQUEST, "invalid_zernio_webhook_secret");
+        }
+        Some(None) => None,
+        None => old
+            .as_ref()
+            .and_then(|config| config.webhook_secret.clone()),
+    };
+    let webhook_generation = webhook_secret.as_ref().map(|secret| {
+        old.as_ref()
+            .filter(|config| config.webhook_secret.as_ref() == Some(secret))
+            .and_then(|config| config.webhook_generation)
+            .unwrap_or_else(Uuid::new_v4)
+    });
+    let inbox_accounts = old.map(|config| config.inbox_accounts).unwrap_or_default();
+    let candidate = SavedZernioSettings {
+        api_key,
+        webhook_secret,
+        webhook_generation,
+        inbox_accounts,
+    };
+    let error = match if explicitly_disable_webhook {
+        None
+    } else {
+        Some(probe_zernio(admin, &candidate.api_key).await)
+    } {
+        None | Some(ZernioStatusResponse::Verified { .. }) => None,
+        Some(ZernioStatusResponse::InvalidKey) => Some("invalid_key"),
+        Some(ZernioStatusResponse::InsufficientAccess) => Some("insufficient_access"),
+        Some(ZernioStatusResponse::BillingRequired) => Some("billing_required"),
+        Some(ZernioStatusResponse::RateLimited) => Some("provider_limit"),
         _ => Some("provider_unavailable"),
     };
     if let Some(error) = error {
@@ -701,7 +837,10 @@ pub async fn put_zernio(
         .write(Provider::Zernio, expected_revision, &candidate)
         .await
     {
-        Ok(Some(new_revision)) => json_ok(StatusCode::OK, &zernio_public(Some(new_revision))),
+        Ok(Some(new_revision)) => json_ok(
+            StatusCode::OK,
+            &zernio_public(&state, &origin, Some((new_revision, &candidate))),
+        ),
         Ok(None) => changed(),
         Err(_) => unavailable(),
     }

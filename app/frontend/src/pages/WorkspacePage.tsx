@@ -3,10 +3,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import type { WorkspaceRoute } from '@/config/navigation';
 import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from '@/app/App';
 import { normalizeDataSource } from '@/config/data-source';
+import type { SocialInboxState } from '@/features/chat/useSocialInbox';
 
 export interface WorkspacePageProps {
   route: WorkspaceRoute;
   tab: string;
+  socialInbox: SocialInboxState;
   selectTab: (view: string) => void;
   go: (requestedPage: string, record?: WorkspaceRecord | null) => void;
   assistant: boolean;

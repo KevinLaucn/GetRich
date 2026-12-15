@@ -622,12 +622,14 @@
 .mx-thread-card[data-open] .mx-thread-snippet {
   display: none;
 }
+.mx-thread-card:not([data-open]) .mx-thread-header {
+  background-color: transparent;
+  background-image: none;
+}
 .mx-thread-card[data-open] .mx-thread-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  background-color: var(--color-fill-hover);
-  background-image: var(--surface-frame-wash);
   border-start-start-radius: calc(var(--radius-card) - 1px);
   border-start-end-radius: calc(var(--radius-card) - 1px);
   border-end-start-radius: 0;

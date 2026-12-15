@@ -9,6 +9,353 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/account/chat/inbox": {
+      "get": {
+        "operationId": "socialInboxRead",
+        "responses": {
+          "200": {
+            "description": "Latest conversations for bound accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialInboxList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/inbox/configuration": {
+      "get": {
+        "operationId": "socialInboxConfigurationRead",
+        "responses": {
+          "200": {
+            "description": "Available social accounts and explicit binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialInboxConfiguration"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Provider unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "socialInboxConfigurationUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SocialInboxConfigurationUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved explicit account binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialInboxConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configuration changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Account no longer available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/inbox/messages": {
+      "post": {
+        "operationId": "socialInboxMessagesRead",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SocialInboxMessageQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Read-only messages for an explicitly bound account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialInboxMessages"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation or account unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/inbox/reply": {
+      "post": {
+        "operationId": "socialInboxReply",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SocialInboxReplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted text reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialInboxReplyResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not in the bound account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Reply refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Send not confirmed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/chat/inbox/webhook-status": {
+      "get": {
+        "operationId": "socialInboxWebhookStatusRead",
+        "responses": {
+          "200": {
+            "description": "Signed delivery status and inbox revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialInboxWebhookStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/credentials/reveal": {
+      "post": {
+        "operationId": "integrationCredentialReveal",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationCredentialRevealRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One explicitly requested saved credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationCredentialRevealResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid credential or revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Credential missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configuration changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/integrations/frankfurter": {
       "get": {
         "operationId": "frankfurterRead",
@@ -2122,6 +2469,42 @@
           "not_registered"
         ]
       },
+      "IntegrationCredential": {
+        "type": "string",
+        "enum": [
+          "nylas_api_key",
+          "nylas_webhook_secret",
+          "zernio_api_key",
+          "zernio_webhook_secret"
+        ]
+      },
+      "IntegrationCredentialRevealRequest": {
+        "type": "object",
+        "required": [
+          "credential",
+          "revision"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/IntegrationCredential"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "IntegrationCredentialRevealResponse": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      },
       "IntegrationNylasDisableRequest": {
         "type": "object",
         "required": [
@@ -2337,6 +2720,13 @@
               "string",
               "null"
             ]
+          },
+          "webhookSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
           }
         },
         "additionalProperties": false
@@ -4285,11 +4675,352 @@
         },
         "additionalProperties": false
       },
+      "SocialInboxAccount": {
+        "type": "object",
+        "required": [
+          "id",
+          "channel",
+          "label"
+        ],
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/SocialInboxChannel"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "SocialInboxChannel": {
+        "type": "string",
+        "enum": [
+          "instagram",
+          "facebook",
+          "whatsapp"
+        ]
+      },
+      "SocialInboxConfiguration": {
+        "type": "object",
+        "required": [
+          "configured",
+          "accountsUnavailable",
+          "accounts",
+          "selectedAccountIds"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SocialInboxAccount"
+            }
+          },
+          "accountsUnavailable": {
+            "type": "boolean"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selectedAccountIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SocialInboxConfigurationUpdate": {
+        "type": "object",
+        "required": [
+          "revision",
+          "accountIds"
+        ],
+        "properties": {
+          "accountIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SocialInboxConversation": {
+        "type": "object",
+        "required": [
+          "id",
+          "accountId",
+          "channel",
+          "name",
+          "preview",
+          "updatedAt",
+          "archived",
+          "unread"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/SocialInboxChannel"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "preview": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "SocialInboxList": {
+        "type": "object",
+        "required": [
+          "accounts",
+          "conversations",
+          "failedAccountIds",
+          "truncated"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SocialInboxAccount"
+            }
+          },
+          "conversations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SocialInboxConversation"
+            }
+          },
+          "failedAccountIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "webhookChangeToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SocialInboxMessage": {
+        "type": "object",
+        "required": [
+          "id",
+          "text",
+          "outgoing"
+        ],
+        "properties": {
+          "deliveryStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "outgoing": {
+            "type": "boolean"
+          },
+          "sentAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "SocialInboxMessageQuery": {
+        "type": "object",
+        "required": [
+          "accountId",
+          "conversationId"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "conversationId": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SocialInboxMessages": {
+        "type": "object",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SocialInboxMessage"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SocialInboxReplyRequest": {
+        "type": "object",
+        "required": [
+          "accountId",
+          "conversationId",
+          "idempotencyKey",
+          "text"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "conversationId": {
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SocialInboxReplyResponse": {
+        "type": "object",
+        "required": [
+          "conversationId"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": "string"
+          },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SocialInboxWebhookStatus": {
+        "type": "object",
+        "required": [
+          "configured",
+          "changeToken"
+        ],
+        "properties": {
+          "changeToken": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "lastEventAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastTestAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ZernioAuthorizedAccount": {
+        "type": "object",
+        "required": [
+          "platform",
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        }
+      },
+      "ZernioChannelAuthorization": {
+        "type": "object",
+        "required": [
+          "connectedCount",
+          "reconnectCount",
+          "parkedCount"
+        ],
+        "properties": {
+          "connectedCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "parkedCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reconnectCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "ZernioIntegrationConfigurationResponse": {
         "type": "object",
         "required": [
           "configured",
-          "hasApiKey"
+          "hasApiKey",
+          "hasWebhookSecret",
+          "webhookUrl"
         ],
         "properties": {
           "configured": {
@@ -4298,11 +5029,17 @@
           "hasApiKey": {
             "type": "boolean"
           },
+          "hasWebhookSecret": {
+            "type": "boolean"
+          },
           "revision": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "webhookUrl": {
+            "type": "string"
           }
         }
       },
@@ -4315,6 +5052,8 @@
               "connectedCount",
               "reconnectCount",
               "parkedCount",
+              "channels",
+              "authorizedAccounts",
               "state"
             ],
             "properties": {
@@ -4322,6 +5061,21 @@
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0
+              },
+              "authorizedAccounts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ZernioAuthorizedAccount"
+                }
+              },
+              "channels": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ZernioChannelAuthorization"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
               },
               "connectedCount": {
                 "type": "integer",

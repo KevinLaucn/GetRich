@@ -9,7 +9,7 @@ use getrich_server::config::{AppConfig, MailProviderMode, RuntimeMode};
 use getrich_server::openapi::build_openapi;
 use getrich_server::routes::build_router;
 use getrich_server::state::AppState;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -58,9 +58,9 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
 }
 
 #[test]
-fn openapi_covers_all_56_contract_routes() {
+fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
     let doc = build_openapi();
-    let mut op_count = 0usize;
+    let mut operations = HashSet::new();
     for path_item in doc.paths.paths.values() {
         for op in [
             path_item.get.as_ref(),
@@ -72,11 +72,53 @@ fn openapi_covers_all_56_contract_routes() {
         .into_iter()
         .flatten()
         {
-            assert!(op.operation_id.is_some());
-            op_count += 1;
+            let id = op.operation_id.as_deref().expect("operation ID");
+            assert!(operations.insert(id), "duplicate operation ID {id}");
         }
     }
-    assert_eq!(op_count, 56);
+    assert_eq!(operations.len(), 63);
+    for (path, method, name) in [
+        (
+            "/api/account/integrations/credentials/reveal",
+            "POST",
+            "integrationCredentialReveal",
+        ),
+        (
+            "/api/account/chat/inbox/configuration",
+            "GET",
+            "socialInboxConfigurationRead",
+        ),
+        (
+            "/api/account/chat/inbox/configuration",
+            "PUT",
+            "socialInboxConfigurationUpdate",
+        ),
+        ("/api/account/chat/inbox", "GET", "socialInboxRead"),
+        (
+            "/api/account/chat/inbox/messages",
+            "POST",
+            "socialInboxMessagesRead",
+        ),
+        ("/api/account/chat/inbox/reply", "POST", "socialInboxReply"),
+        (
+            "/api/account/chat/inbox/webhook-status",
+            "GET",
+            "socialInboxWebhookStatusRead",
+        ),
+    ] {
+        let item = &doc.paths.paths[path];
+        let operation = match method {
+            "GET" => item.get.as_ref(),
+            "POST" => item.post.as_ref(),
+            "PUT" => item.put.as_ref(),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            operation.and_then(|op| op.operation_id.as_deref()),
+            Some(name)
+        );
+    }
+    assert!(!doc.paths.paths.contains_key("/webhooks/zernio"));
     for provider in ["nylas", "zernio"] {
         let configuration =
             &doc.paths.paths[&format!("/api/account/integrations/{provider}/configuration")];

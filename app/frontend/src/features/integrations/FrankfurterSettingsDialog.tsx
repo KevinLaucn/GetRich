@@ -10,9 +10,7 @@ import {
   panelHeaderTitle,
 } from '@/components/common/workspace-panel-chrome';
 import { Alert, AlertDescription } from '@/components/reui/alert';
-import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
-import { IconTile } from '@/components/reui/icon-tile';
 import { Button } from '@/components/ui/button';
 import {
   Combobox,
@@ -52,7 +50,7 @@ import {
   updateFrankfurterConfig,
 } from '@/services/integrations/connection-state';
 import type { FrankfurterSettings } from '@/services/http-client';
-import { IntegrationBrand } from './IntegrationBrand';
+import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
 import type { IntegrationCardApp } from './IntegrationCard';
 
 type FrankfurterTestResult = Awaited<ReturnType<typeof testFrankfurterConnection>>;
@@ -227,24 +225,7 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
       </DialogHeader>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="flex flex-col gap-4 px-5 py-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <IconTile variant="outline" className={undefined} render={undefined}>
-              <IntegrationBrand id={app.id} compact />
-            </IconTile>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-sm font-medium">{app.name}</span>
-              <span className="text-xs text-muted-foreground">{app.purpose}</span>
-            </div>
-            <Badge
-              variant="outline"
-              size={undefined}
-              radius={undefined}
-              render={undefined}
-              className="shrink-0"
-            >
-              公开免密钥
-            </Badge>
-          </div>
+          <IntegrationDialogIdentity id={app.id} name={app.name ?? app.id} purpose={app.purpose} badge="公开免密钥" />
 
           <Frame
             variant={undefined}
@@ -486,7 +467,7 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
           ) : null}
         </div>
       </div>
-      <footer className="surface-wash flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-muted px-5 py-3">
+      <footer className={integrationDialogFooter}>
         <p className="min-w-0 text-xs text-muted-foreground">
           {live ? '测试不会改动已保存的配置。' : '当前为示例模式，切换真实数据后可保存'}
         </p>
