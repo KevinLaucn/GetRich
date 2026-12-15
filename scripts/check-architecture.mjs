@@ -134,6 +134,8 @@ const runtimeEntries = new Set([
   'scripts/nylas-mail-worker.mjs',
 ]);
 const toolingScripts = new Set([
+  'scripts/admin-password-verifier.mjs',
+  'scripts/check-admin-image.mjs',
   'scripts/check-api-contracts.mjs',
   'scripts/check-architecture.mjs',
   'scripts/check-release-compose.mjs',
