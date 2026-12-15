@@ -41,6 +41,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         config.admin_verifier.clone(),
         config.admin_email.clone(),
         false,
+        config.public_port,
     ));
     Arc::new(AppState {
         config,

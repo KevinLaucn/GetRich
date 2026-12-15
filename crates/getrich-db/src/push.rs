@@ -14,16 +14,13 @@ pub struct StoredPushDevice {
 pub struct ClaimedPushDelivery {
     pub device: Uuid,
     pub ws: Uuid,
-    pub message_id: String,
-    pub thread_id: Option<String>,
+    pub message_id: Uuid,
+    pub thread_id: Option<Uuid>,
     pub sender: Option<String>,
     pub subject: Option<String>,
     pub snippet: Option<String>,
     pub encrypted_subscription: String,
-    pub time_zone: String,
-    pub quiet: bool,
-    pub quiet_start: String,
-    pub quiet_end: String,
+    pub quiet_now: bool,
     pub preview: bool,
 }
 
@@ -108,57 +105,57 @@ impl MailPushStore {
         folder: &str,
         lease_id: Uuid,
     ) -> Result<Vec<ClaimedPushDelivery>, DbError> {
-        let rows = sqlx::query("SELECT * FROM facai.claim_local_mail_push_v2($1,$2,$3,$4,$5,$6)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(local_account_id)
-            .bind(folder)
-            .bind(lease_id)
-            .fetch_all(&self.pool)
-            .await?;
+        // Resolve the IANA time zone where the data already lives. A saved time zone
+        // that can no longer be resolved suppresses delivery when quiet hours are on.
+        let rows = sqlx::query(
+            "SELECT c.*, CASE
+                 WHEN NOT c.quiet OR c.quiet_start = c.quiet_end THEN false
+                 WHEN z.name IS NULL THEN true
+                 WHEN c.quiet_start < c.quiet_end THEN t.local_time >= c.quiet_start
+                                                       AND t.local_time < c.quiet_end
+                 ELSE t.local_time >= c.quiet_start OR t.local_time < c.quiet_end
+             END AS quiet_now
+             FROM facai.claim_local_mail_push_v2($1,$2,$3,$4,$5,$6) c
+             LEFT JOIN LATERAL (
+                 SELECT name FROM pg_catalog.pg_timezone_names
+                 WHERE lower(name) = lower(c.time_zone) LIMIT 1
+             ) z ON c.quiet AND c.quiet_start <> c.quiet_end
+             CROSS JOIN LATERAL (
+                 SELECT to_char(now() AT TIME ZONE z.name,'HH24:MI') AS local_time
+             ) t",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(local_account_id)
+        .bind(folder)
+        .bind(lease_id)
+        .fetch_all(&self.pool)
+        .await?;
 
-        Ok(rows
-            .into_iter()
-            .map(|r| ClaimedPushDelivery {
-                device: r.get("device"),
-                ws: r.get("ws"),
-                message_id: r.get("message_id"),
-                thread_id: r.try_get("thread_id").ok().flatten(),
-                sender: r.try_get("sender").ok().flatten(),
-                subject: r.try_get("subject").ok().flatten(),
-                snippet: r.try_get("snippet").ok().flatten(),
-                encrypted_subscription: r.get("encrypted_subscription"),
-                time_zone: r.get("time_zone"),
-                quiet: r
-                    .try_get::<Option<bool>, _>("quiet")
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false),
-                quiet_start: r
-                    .try_get::<Option<String>, _>("quiet_start")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "22:00".to_string()),
-                quiet_end: r
-                    .try_get::<Option<String>, _>("quiet_end")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "08:00".to_string()),
-                preview: r
-                    .try_get::<Option<bool>, _>("preview")
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false),
+        rows.into_iter()
+            .map(|r| {
+                Ok(ClaimedPushDelivery {
+                    device: r.try_get("device")?,
+                    ws: r.try_get("ws")?,
+                    message_id: r.try_get("message_id")?,
+                    thread_id: r.try_get("thread_id")?,
+                    sender: r.try_get("sender")?,
+                    subject: r.try_get("subject")?,
+                    snippet: r.try_get("snippet")?,
+                    encrypted_subscription: r.try_get("encrypted_subscription")?,
+                    quiet_now: r.try_get("quiet_now")?,
+                    preview: r.try_get("preview")?,
+                })
             })
-            .collect())
+            .collect()
     }
 
     pub async fn finish_delivery(
         &self,
         device: Uuid,
         ws: Uuid,
-        message_id: &str,
+        message_id: Uuid,
         lease: Uuid,
         result: &str,
     ) -> Result<(), DbError> {

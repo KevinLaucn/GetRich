@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
-use crate::auth::{SESSION_COOKIE_NAME, check_same_origin, read_cookie, resolve_allowed_origin};
+use crate::auth::{check_same_origin, resolve_allowed_origin};
 use crate::routes::nylas::{LoadedNylasConfig, load_current_nylas_config, nylas_error_response};
 use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
 use crate::state::{AppState, HandleEntry, NylasRuntime};
@@ -71,7 +71,10 @@ async fn guard_mail_request(
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
     if state.config.production_admin {
-        let tok = read_cookie(headers, SESSION_COOKIE_NAME);
+        let tok = state
+            .sessions
+            .as_ref()
+            .and_then(|s| s.read_session_cookie(headers));
         let valid = match (state.sessions.as_ref(), tok.as_deref()) {
             (Some(s), Some(t)) => s.is_admin_session(t).await,
             _ => false,
@@ -367,7 +370,7 @@ async fn project_message(
     }
 }
 
-async fn find_folder_id(
+pub(crate) async fn find_folder_id(
     nylas: &NylasRuntime,
     settings: &NylasSettings,
     grant_id: &str,
@@ -515,6 +518,7 @@ pub async fn get_accounts(
     get,
     path = "/api/integrations/nylas/mail/contact-picture",
     operation_id = "mailContactPicture",
+    params(MailContactPictureQuery),
     responses((status = 200, description = "mailContactPicture", body = MailContactPictureResponse))
 )]
 pub async fn get_contact_picture(
@@ -612,6 +616,7 @@ pub async fn get_contact_picture(
     get,
     path = "/api/integrations/nylas/mail/inbox",
     operation_id = "mailInbox",
+    params(MailInboxQuery),
     responses((status = 200, description = "mailInbox", body = MailInboxResponse))
 )]
 pub async fn get_inbox(
@@ -893,6 +898,7 @@ pub async fn get_inbox(
     get,
     path = "/api/integrations/nylas/mail/thread",
     operation_id = "mailThread",
+    params(MailThreadQuery),
     responses((status = 200, description = "mailThread", body = MailThreadResponse))
 )]
 pub async fn get_thread(
@@ -1091,6 +1097,7 @@ pub async fn get_thread(
     get,
     path = "/api/integrations/nylas/mail/thread-route",
     operation_id = "mailThreadRoute",
+    params(MailThreadRouteQuery),
     responses((status = 200, description = "mailThreadRoute", body = MailThreadRouteResponse))
 )]
 pub async fn get_thread_route(
@@ -1199,6 +1206,7 @@ async fn load_scoped_message(
     get,
     path = "/api/integrations/nylas/mail/message",
     operation_id = "mailMessage",
+    params(MailMessageQuery),
     responses((status = 200, description = "mailMessage", body = MailMessageResponse))
 )]
 pub async fn get_message(
@@ -1234,6 +1242,7 @@ pub async fn get_message(
     get,
     path = "/api/integrations/nylas/mail/inline-image",
     operation_id = "mailInlineImage",
+    params(MailInlineImageQuery),
     responses((status = 200, description = "mailInlineImage", body = MailInlineImageResponse))
 )]
 pub async fn get_inline_image(
@@ -1313,6 +1322,7 @@ pub async fn get_inline_image(
     get,
     path = "/api/integrations/nylas/mail/raw-message",
     operation_id = "mailRawMessage",
+    params(MailMessageQuery),
     responses((status = 200, description = "mailRawMessage", content_type = "message/rfc822"))
 )]
 pub async fn get_raw_message(
@@ -1369,6 +1379,7 @@ pub async fn get_raw_message(
     get,
     path = "/api/integrations/nylas/mail/attachment",
     operation_id = "mailAttachment",
+    params(MailAttachmentQuery),
     responses((status = 200, description = "mailAttachment", content_type = "application/octet-stream"))
 )]
 pub async fn get_attachment(
@@ -1467,6 +1478,7 @@ pub async fn get_attachment(
     get,
     path = "/api/integrations/nylas/mail/unread-count",
     operation_id = "mailUnreadCount",
+    params(AccountQuery),
     responses((status = 200, description = "mailUnreadCount", body = MailUnreadCountResponse))
 )]
 pub async fn get_unread_count(
@@ -1525,6 +1537,7 @@ pub async fn get_unread_count(
     get,
     path = "/api/integrations/nylas/mail/total-count",
     operation_id = "mailTotalCount",
+    params(AccountQuery),
     responses((status = 200, description = "mailTotalCount", body = MailTotalCountResponse))
 )]
 pub async fn get_total_count(
@@ -1571,6 +1584,7 @@ pub async fn get_total_count(
     get,
     path = "/api/integrations/nylas/mail/notification-preview",
     operation_id = "mailNotificationPreview",
+    params(AccountQuery),
     responses((status = 200, description = "mailNotificationPreview", body = MailNotificationPreviewResponse))
 )]
 pub async fn get_notification_preview(
@@ -1658,6 +1672,7 @@ pub async fn get_notification_preview(
     get,
     path = "/api/integrations/nylas/mail/sync-status",
     operation_id = "mailSync",
+    params(AccountQuery),
     responses((status = 200, description = "mailSync", body = MailSyncStatus))
 )]
 pub async fn get_sync_status(
@@ -1694,12 +1709,17 @@ pub async fn get_sync_status(
             },
         );
     };
+    sync_status_response(archive, &cfg.settings, &acc.id, None).await
+}
+
+async fn sync_status_response(
+    archive: &getrich_db::mail_archive::MailArchiveStore,
+    settings: &NylasSettings,
+    grant: &str,
+    requested: Option<bool>,
+) -> Response {
     match archive
-        .status(
-            &cfg.settings.application_id,
-            cfg.settings.region_str(),
-            &acc.id,
-        )
+        .status(&settings.application_id, settings.region_str(), grant)
         .await
     {
         Ok(val) => {
@@ -1720,10 +1740,20 @@ pub async fn get_sync_status(
                     .get("lastManualCompletedAt")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
-                last_synced_at: val
-                    .get("lastSyncedAt")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string),
+                last_synced_at: [
+                    "lastSyncedAt",
+                    "lastManualCompletedAt",
+                    "lastRepairAt",
+                    "lastFullAt",
+                    "lastCompletedAt",
+                ]
+                .into_iter()
+                .filter_map(|key| {
+                    let raw = val.get(key)?.as_str()?;
+                    Some((chrono::DateTime::parse_from_rfc3339(raw).ok()?, raw))
+                })
+                .max_by_key(|(parsed, _)| *parsed)
+                .map(|(_, raw)| raw.to_owned()),
                 error: val
                     .get("error")
                     .and_then(|v| v.as_str())
@@ -1732,7 +1762,7 @@ pub async fn get_sync_status(
                     .get("finishedAt")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
-                requested: val.get("requested").and_then(|v| v.as_bool()),
+                requested,
             };
             json_ok(StatusCode::OK, &status)
         }
@@ -1745,6 +1775,7 @@ pub async fn get_sync_status(
     path = "/api/integrations/nylas/mail/sync-retry",
     operation_id = "mailSyncRetry",
     request_body = getrich_core::contracts::EmptyObject,
+    params(AccountQuery),
     responses((status = 200, description = "mailSyncRetry", body = MailSyncStatus))
 )]
 pub async fn post_sync_retry(
@@ -1778,7 +1809,7 @@ pub async fn post_sync_retry(
     {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
     }
-    get_sync_status(State(state), headers, uri, Query(q)).await
+    sync_status_response(archive, &cfg.settings, &acc.id, None).await
 }
 
 #[utoipa::path(
@@ -1786,6 +1817,7 @@ pub async fn post_sync_retry(
     path = "/api/integrations/nylas/mail/resync",
     operation_id = "mailResync",
     request_body = getrich_core::contracts::EmptyObject,
+    params(AccountQuery),
     responses((status = 200, description = "mailResync", body = MailSyncStatus))
 )]
 pub async fn post_resync(
@@ -1808,20 +1840,25 @@ pub async fn post_resync(
     let Some(ref archive) = nylas.archive else {
         return json_error(StatusCode::CONFLICT, "mail_sync_unavailable");
     };
-    let _ = archive
+    let requested = match archive
         .request_repair(
             &cfg.settings.application_id,
             cfg.settings.region_str(),
             &acc.id,
         )
-        .await;
-    get_sync_status(State(state), headers, uri, Query(q)).await
+        .await
+    {
+        Ok(requested) => requested,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
+    sync_status_response(archive, &cfg.settings, &acc.id, Some(requested)).await
 }
 
 #[utoipa::path(
     get,
     path = "/api/integrations/nylas/mail/connection-check",
     operation_id = "mailConnectionCheck",
+    params(AccountQuery),
     responses((status = 200, description = "mailConnectionCheck", body = MailConnectionCheckResponse))
 )]
 pub async fn get_connection_check(
@@ -1857,6 +1894,7 @@ pub async fn get_connection_check(
     get,
     path = "/api/integrations/nylas/mail/connection-details",
     operation_id = "mailConnectionDetails",
+    params(AccountQuery),
     responses((status = 200, description = "mailConnectionDetails", body = getrich_core::contracts::MailConnectionDetailsResponse))
 )]
 pub async fn get_connection_details(
@@ -1886,6 +1924,7 @@ pub async fn get_connection_details(
     get,
     path = "/api/integrations/nylas/mail/connection-test",
     operation_id = "mailConnectionTest",
+    params(AccountQuery),
     responses((status = 200, description = "mailConnectionTest", body = MailConnectionTestResponse))
 )]
 pub async fn get_connection_test(
@@ -1940,6 +1979,7 @@ pub async fn get_connection_test(
     get,
     path = "/api/integrations/nylas/mail/webhook-status",
     operation_id = "mailWebhookStatus",
+    params(AccountQuery),
     responses((status = 200, description = "mailWebhookStatus", body = getrich_core::contracts::MailWebhookStatusResponse))
 )]
 pub async fn get_webhook_status(
@@ -1982,6 +2022,7 @@ pub async fn get_webhook_status(
     get,
     path = "/api/integrations/nylas/mail/aliases",
     operation_id = "mailAliases",
+    params(AccountQuery),
     responses((status = 200, description = "mailAliases", body = getrich_core::contracts::MailAliasesResponse))
 )]
 pub async fn get_aliases(
@@ -2016,6 +2057,7 @@ pub async fn get_aliases(
     path = "/api/integrations/nylas/mail/unread",
     operation_id = "mailUnread",
     request_body = MailUnreadRequest,
+    params(AccountQuery),
     responses((status = 200, description = "mailUnread", body = MailUnreadResponse))
 )]
 pub async fn post_unread(
@@ -2078,6 +2120,7 @@ pub async fn post_unread(
     path = "/api/integrations/nylas/mail/archive",
     operation_id = "mailArchive",
     request_body = MailThreadActionRequest,
+    params(AccountQuery),
     responses((status = 200, description = "mailArchive", body = MailArchivedResponse))
 )]
 pub async fn post_archive(
@@ -2148,6 +2191,7 @@ pub async fn post_archive(
     path = "/api/integrations/nylas/mail/spam",
     operation_id = "mailSpam",
     request_body = MailThreadActionRequest,
+    params(AccountQuery),
     responses((status = 200, description = "mailSpam", body = MailSpammedResponse))
 )]
 pub async fn post_spam(
@@ -2201,6 +2245,7 @@ pub async fn post_spam(
     path = "/api/integrations/nylas/mail/trash",
     operation_id = "mailTrash",
     request_body = MailTrashRequest,
+    params(AccountQuery),
     responses((status = 200, description = "mailTrash", body = MailTrashResponse))
 )]
 pub async fn post_trash(
@@ -2269,6 +2314,7 @@ pub async fn post_trash(
     path = "/api/integrations/nylas/mail/send",
     operation_id = "mailSend",
     request_body = MailSendRequest,
+    params(AccountQuery),
     responses((status = 200, description = "mailSend", body = MailSentResponse))
 )]
 pub async fn post_send(
@@ -2568,6 +2614,7 @@ pub async fn post_send(
     path = "/api/integrations/nylas/mail/sender-name",
     operation_id = "mailSenderName",
     request_body = MailSenderNameRequest,
+    params(AccountQuery),
     responses((status = 200, description = "mailSenderName", body = MailSenderNameResponse))
 )]
 pub async fn post_sender_name(
@@ -2619,6 +2666,7 @@ pub async fn post_sender_name(
     path = "/api/integrations/nylas/mail/signature",
     operation_id = "mailSignature",
     request_body = MailSignatureRequest,
+    params(AccountQuery),
     responses((status = 200, description = "mailSignature", body = MailSignatureResponse))
 )]
 pub async fn post_signature(
@@ -2671,6 +2719,7 @@ pub async fn post_signature(
     path = "/api/integrations/nylas/mail/sender-defaults",
     operation_id = "mailSenderDefaults",
     request_body = MailSenderDefaultsPatch,
+    params(AccountQuery),
     responses((status = 200, description = "mailSenderDefaults", body = MailSenderDefaults))
 )]
 pub async fn post_sender_defaults(
@@ -2733,6 +2782,7 @@ pub async fn post_sender_defaults(
     path = "/api/integrations/nylas/mail/disconnect",
     operation_id = "mailDisconnect",
     request_body = MailDisconnectRequest,
+    params(AccountQuery),
     responses((status = 200, description = "mailDisconnect", body = MailDisconnectedResponse))
 )]
 pub async fn post_disconnect(

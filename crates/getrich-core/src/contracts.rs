@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
 use crate::validation::{
     CID_RE, CONTACT_EMAIL_RE, NYLAS_API_KEY_RE, is_opaque_id, is_preference_text, is_thread_id,
@@ -1237,7 +1237,7 @@ pub struct MailDisconnectedResponse {
 // Query Structs
 // ============================================================================
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct AccountQuery {
     pub account: String,
@@ -1277,7 +1277,7 @@ impl MailView {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailInboxQuery {
     pub account: String,
@@ -1299,7 +1299,7 @@ impl MailInboxQuery {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailThreadQuery {
     pub account: String,
@@ -1321,7 +1321,7 @@ impl MailThreadQuery {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailThreadRouteQuery {
     pub thread: String,
@@ -1333,7 +1333,7 @@ impl MailThreadRouteQuery {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailMessageQuery {
     pub account: String,
@@ -1347,7 +1347,7 @@ impl MailMessageQuery {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailContactPictureQuery {
     pub account: String,
@@ -1362,7 +1362,7 @@ impl MailContactPictureQuery {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailInlineImageQuery {
     pub account: String,
@@ -1380,7 +1380,7 @@ impl MailInlineImageQuery {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailAttachmentQuery {
     pub account: String,

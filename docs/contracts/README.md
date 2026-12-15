@@ -1,5 +1,7 @@
 # 共享契约
 
+> Rust 迁移：由 Axum 注册和 DTO 生成 OpenAPI，前端共享 HTTP 层实际调用生成的 JSON SDK。下文的 Zod 契约仅用于旧 Node/浏览器调用兼容检查，不是新增接口的定义入口。二进制、SSE、OAuth 保留各自的协议路径。
+
 这个目录收纳契约说明。运行代码留在仓库根目录的 [contracts/](../../contracts/)，不是第三方连接器。
 
 [HTTP 契约目录](../../contracts/http/routes.mjs) 是 GetRich 前后端共享的运行时规则。每个操作有固定 ID、HTTP 方法、路径、查询规则，以及适用的请求体和成功响应规则。契约不用新服务，不在此放权限、密钥或数据库代码。

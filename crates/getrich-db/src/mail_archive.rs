@@ -210,13 +210,15 @@ impl MailArchiveStore {
         grant_id: &str,
         sweep: &str,
     ) -> Result<Vec<String>, DbError> {
-        let rows = sqlx::query("SELECT facai.missing_local_mail_archive($1,$2,$3,$4) AS ref")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(sweep)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT facai.missing_local_mail_archive($1,$2,$3,$4::text::timestamptz) AS ref",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(sweep)
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows
             .into_iter()
             .filter_map(|r| r.try_get::<String, _>("ref").ok())
@@ -231,14 +233,16 @@ impl MailArchiveStore {
         msg_ref: &str,
         sweep: &str,
     ) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.mark_local_mail_archive_missing($1,$2,$3,$4,$5)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(msg_ref)
-            .bind(sweep)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "SELECT facai.mark_local_mail_archive_missing($1,$2,$3,$4,$5::text::timestamptz)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(msg_ref)
+        .bind(sweep)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -273,7 +277,7 @@ impl MailArchiveStore {
         sweep: Option<&str>,
     ) -> Result<(), DbError> {
         let row_json = sanitize_archive_message_row(raw_message, account_email)?;
-        sqlx::query("SELECT facai.write_local_mail_archive($1,$2,$3,$4,$5,$6)")
+        sqlx::query("SELECT facai.write_local_mail_archive($1,$2,$3,$4,$5,$6::text::timestamptz)")
             .bind(app_id)
             .bind(region)
             .bind(grant_id)

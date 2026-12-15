@@ -1,12 +1,15 @@
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
+use uuid::Uuid;
 
 use crate::pool::DbError;
 
 #[derive(Debug, Clone)]
 pub struct ClaimedWebhookJob {
-    pub id: i64,
+    pub id: Uuid,
     pub grant_ref: String,
+    pub email: Option<String>,
+    pub received_at: DateTime<Utc>,
     pub message_ref: Option<String>,
     pub event_kind: String,
     pub attempts: i32,
@@ -47,7 +50,7 @@ impl NylasWebhookQueue {
         Ok(())
     }
 
-    pub async fn claim(&self, token: &str) -> Result<Option<ClaimedWebhookJob>, DbError> {
+    pub async fn claim(&self, token: Uuid) -> Result<Option<ClaimedWebhookJob>, DbError> {
         let row = sqlx::query("SELECT * FROM facai.claim_nylas_webhook($1,$2,$3)")
             .bind(&self.application_id)
             .bind(&self.region)
@@ -58,16 +61,18 @@ impl NylasWebhookQueue {
         Ok(row.map(|r| ClaimedWebhookJob {
             id: r.get("id"),
             grant_ref: r.get("grant_ref"),
+            email: r.try_get("email").ok().flatten(),
+            received_at: r.get("received_at"),
             message_ref: r.try_get("message_ref").ok().flatten(),
-            event_kind: r.get("event_kind"),
+            event_kind: r.get("kind"),
             attempts: r.try_get("attempts").unwrap_or(1),
         }))
     }
 
     pub async fn finish(
         &self,
-        id: i64,
-        token: &str,
+        id: Uuid,
+        token: Uuid,
         retry_at: Option<DateTime<Utc>>,
         error: Option<&str>,
     ) -> Result<(), DbError> {

@@ -95,6 +95,7 @@ async fn main() {
             config.admin_verifier.clone(),
             config.admin_email.clone(),
             true,
+            config.public_port,
         )))
     } else if config.dev_mode && config.is_docker() {
         let verifier = load_dev_account_verifier().await;
@@ -102,6 +103,7 @@ async fn main() {
             verifier,
             config.admin_email.clone(),
             false,
+            config.public_port,
         )))
     } else {
         None
@@ -194,6 +196,7 @@ async fn main() {
         push,
     });
 
+    let dispatcher = getrich_server::mail_notifications::start(&state);
     let app = build_router(state);
     let bind_ip = if config.is_docker() {
         [0, 0, 0, 0]
@@ -209,6 +212,9 @@ async fn main() {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("serve app");
+    if let Some(dispatcher) = dispatcher {
+        dispatcher.abort();
+    }
 }
 
 async fn shutdown_signal() {

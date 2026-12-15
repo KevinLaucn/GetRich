@@ -77,12 +77,13 @@ test('existing mailbox client reaches the real HTTP handler using the shared con
     },
   });
   const rawFetch = globalThis.fetch;
-  t.mock.method(globalThis, 'fetch', (url, opts) =>
-    rawFetch(new URL(url, origin), {
-      ...opts,
+  t.mock.method(globalThis, 'fetch', (request) => {
+    const url = new URL(request.url);
+    return rawFetch(new URL(url.pathname + url.search, origin), {
+      method: request.method,
       headers: { 'Sec-Fetch-Site': 'same-origin' },
-    }),
-  );
+    });
+  });
   const {
     accounts: [account],
   } = await readNylasMailAccounts();
@@ -107,8 +108,8 @@ test('mail account consumers share one request and a single caller can abort saf
   let calls = 0;
   try {
     invalidateMailAccountDirectory();
-    globalThis.fetch = async (url) => {
-      assert.match(url, /\/mail\/accounts$/);
+    globalThis.fetch = async (request) => {
+      assert.match(request.url, /\/mail\/accounts$/);
       calls++;
       if (calls === 1) await new Promise((resolve) => { finish = resolve; });
       return Response.json({ accounts: [] });
@@ -117,6 +118,7 @@ test('mail account consumers share one request and a single caller can abort saf
     const remaining = readNylasMailAccounts();
     controller.abort();
     await assert.rejects(cancelled, { name: 'AbortError' });
+    await new Promise(setImmediate);
     finish();
     assert.deepEqual(await remaining, { accounts: [] });
     assert.deepEqual(await readNylasMailAccounts(), { accounts: [] });
@@ -128,4 +130,34 @@ test('mail account consumers share one request and a single caller can abort saf
     invalidateMailAccountDirectory();
     globalThis.fetch = fetchBefore;
   }
+});
+
+test('JSON SDK dispatch preserves the account query, false PATCH and request controls', async (t) => {
+  const controller = new AbortController();
+  const seen = [];
+  t.mock.method(globalThis, 'fetch', async (request) => {
+    seen.push(request);
+    if (request.method === 'PATCH') {
+      assert.deepEqual(await request.json(), { browserNotificationsEnabled: false });
+      return Response.json({ error: 'invalid_request' }, { status: 400 });
+    }
+    return Response.json({ unreadCount: 9 });
+  });
+  const account = 'a'.repeat(64);
+  const unread = await requestApi('mailUnreadCount', { query: { account }, signal: controller.signal });
+  assert.equal(unread.data.unreadCount, 9);
+  const observed = new URL(seen[0].url);
+  assert.equal(observed.pathname, '/api/integrations/nylas/mail/unread-count');
+  assert.equal(observed.searchParams.get('account'), account);
+  assert.equal(seen[0].cache, 'no-store');
+  assert.equal(seen[0].credentials, 'same-origin');
+  assert.equal(seen[0].redirect, 'error');
+  controller.abort();
+  assert.equal(seen[0].signal.aborted, true);
+  const patch = await requestApi('preferencesUpdate', {
+    payload: { browserNotificationsEnabled: false }, keepalive: true,
+  });
+  assert.equal(seen[1].keepalive, true);
+  assert.equal(patch.response.status, 400);
+  assert.deepEqual(patch.data, { error: 'invalid_request' });
 });

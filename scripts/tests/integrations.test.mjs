@@ -112,8 +112,8 @@ test('opening Frankfurter settings prefers a concurrent save, but never reads ac
   };
   const saved = { ...original, baseCurrency: 'USD', enabledAssets: ['EUR'] };
   let finish;
-  globalThis.fetch = (_url, options) => {
-    if (options.method === 'PATCH') return Promise.resolve(Response.json(saved));
+  globalThis.fetch = (request) => {
+    if (request.method === 'PATCH') return Promise.resolve(Response.json(saved));
     return new Promise((resolve) => { finish = () => resolve(Response.json(original)); });
   };
   try {
@@ -171,8 +171,8 @@ test('Frankfurter writes in one tab are ordered and a rejected write does not bl
   };
   const sent = [];
   let finish;
-  globalThis.fetch = (_url, options) => {
-    sent.push(JSON.parse(options.body));
+  globalThis.fetch = async (request) => {
+    sent.push(await request.json());
     if (sent.length === 1) return new Promise((resolve) => { finish = resolve; });
     return Promise.resolve(Response.json(saved));
   };
@@ -180,7 +180,7 @@ test('Frankfurter writes in one tab are ordered and a rejected write does not bl
     integrationStatuses.reset();
     const first = updateFrankfurterConfig({ baseCurrency: 'USD' });
     const second = updateFrankfurterConfig({ enabled: false });
-    await Promise.resolve();
+    await new Promise(setImmediate);
     assert.deepEqual(sent, [{ baseCurrency: 'USD' }]);
     finish(Response.json({ error: 'conflict' }, { status: 409 }));
     await assert.rejects(first, /conflict/);
@@ -261,10 +261,17 @@ test('Frankfurter frontend adapter reaches HTTP handler; test is read-only and s
     });
     assert.equal(badPatch.status, 400);
 
-    globalThis.fetch = (path, options) => fetchReal(origin + path, {
-      ...options,
-      headers: { ...options?.headers, Origin: origin, Cookie: cookie },
-    });
+    globalThis.fetch = async (request) => {
+      const url = new URL(request.url);
+      const headers = new Headers(request.headers);
+      headers.set('Origin', origin);
+      headers.set('Cookie', cookie);
+      return fetchReal(new URL(url.pathname + url.search, origin), {
+        method: request.method,
+        headers,
+        body: request.body ? await request.text() : undefined,
+      });
+    };
     integrationStatuses.reset();
     const probe = await testFrankfurterConnection({ baseCurrency: 'USD', enabledAssets: ['CNY'] });
     assert.equal(probe.state, 'healthy');

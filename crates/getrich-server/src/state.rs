@@ -63,9 +63,10 @@ pub enum HandleEntry {
     },
 }
 
-pub struct ForegroundStream {
-    pub session: String,
-    pub tx: mpsc::Sender<String>,
+struct ForegroundStream {
+    id: Uuid,
+    session: String,
+    tx: mpsc::Sender<ForegroundMailEvent>,
 }
 
 pub struct PendingAck {
@@ -93,11 +94,25 @@ impl MailForegroundHub {
         }
     }
 
-    pub async fn register(&self, device: String, session: String) -> mpsc::Receiver<String> {
-        let (tx, rx) = mpsc::channel(16);
+    pub async fn register(
+        &self,
+        device: String,
+        session: String,
+    ) -> (Uuid, mpsc::Receiver<ForegroundMailEvent>) {
+        let (tx, rx) = mpsc::channel(8);
+        let id = Uuid::new_v4();
         let mut streams = self.streams.lock().await;
-        streams.insert(device, ForegroundStream { session, tx });
-        rx
+        // HTTP streams can finish out of order during reloads.
+        streams.retain(|_, stream| !stream.tx.is_closed());
+        streams.insert(device, ForegroundStream { id, session, tx });
+        (id, rx)
+    }
+
+    pub async fn unregister_stream(&self, device: &str, id: Uuid) {
+        let mut streams = self.streams.lock().await;
+        if streams.get(device).is_some_and(|stream| stream.id == id) {
+            streams.remove(device);
+        }
     }
 
     pub async fn unregister(&self, device: &str) {
@@ -140,11 +155,7 @@ impl MailForegroundHub {
                 },
             );
         }
-        let payload = format!(
-            "event: mail\ndata: {}\n\n",
-            serde_json::to_string(&event).unwrap_or_default()
-        );
-        if tx.send(payload).await.is_err() {
+        if tx.try_send(event).is_err() {
             self.pending.lock().await.remove(&receipt);
             return false;
         }

@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::auth::{SESSION_COOKIE_NAME, check_same_origin, read_cookie, resolve_allowed_origin};
+use crate::auth::{check_same_origin, read_cookie, resolve_allowed_origin};
 use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
 use crate::state::{
     AppState, LocalNylasJsonAccount, LocalNylasJsonConfig, NylasRuntime, PendingNylasDraft,
@@ -168,7 +168,10 @@ async fn require_nylas_session(
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
     if state.config.production_admin {
-        let tok = read_cookie(headers, SESSION_COOKIE_NAME);
+        let tok = state
+            .sessions
+            .as_ref()
+            .and_then(|s| s.read_session_cookie(headers));
         let valid = match (state.sessions.as_ref(), tok.as_deref()) {
             (Some(s), Some(t)) => s.is_admin_session(t).await,
             _ => false,
@@ -553,6 +556,11 @@ pub async fn post_authorize(
     get,
     path = "/api/integrations/nylas/callback",
     operation_id = "nylasCallback",
+    params(
+        ("state" = String, Query, description = "Authorization attempt state"),
+        ("code" = Option<String>, Query, description = "Authorization code on approval"),
+        ("error" = Option<String>, Query, description = "Provider error on denial")
+    ),
     responses((status = 303, description = "nylasCallback"))
 )]
 pub async fn get_callback(

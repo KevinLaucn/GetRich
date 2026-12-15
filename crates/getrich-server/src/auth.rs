@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::RwLock;
 
-pub const SESSION_COOKIE_NAME: &str = "getrich_local_account";
 pub const PUSH_COOKIE_NAME: &str = "getrich_push_device";
 pub const SESSION_TTL_SECS: i64 = 8 * 60 * 60;
 const ATTEMPT_WINDOW_MS: i64 = 60_000;
@@ -23,6 +22,7 @@ pub struct AccountSessionStore {
     verifier: Option<String>,
     super_admin_email: Option<String>,
     administrator_only: bool,
+    session_cookie_name: String,
     sessions: RwLock<HashMap<String, SessionEntry>>,
     session_order: RwLock<VecDeque<String>>,
     attempts: RwLock<Vec<i64>>,
@@ -34,6 +34,7 @@ impl AccountSessionStore {
         verifier: Option<String>,
         super_admin_email: Option<String>,
         administrator_only: bool,
+        public_port: u16,
     ) -> Self {
         let valid_verifier = verifier.filter(|v| is_valid_verifier(v));
         let admin = super_admin_email
@@ -43,6 +44,8 @@ impl AccountSessionStore {
             verifier: valid_verifier,
             super_admin_email: admin,
             administrator_only,
+            // Browsers share cookies across ports on the same hostname.
+            session_cookie_name: format!("getrich_session_{public_port}"),
             sessions: RwLock::new(HashMap::new()),
             session_order: RwLock::new(VecDeque::new()),
             attempts: RwLock::new(Vec::new()),
@@ -67,8 +70,13 @@ impl AccountSessionStore {
             "/api/account"
         };
         format!(
-            "{SESSION_COOKIE_NAME}={token}; Path={path}; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict"
+            "{}={token}; Path={path}; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict",
+            self.session_cookie_name
         )
+    }
+
+    pub fn read_session_cookie(&self, headers: &HeaderMap) -> Option<String> {
+        read_cookie(headers, &self.session_cookie_name)
     }
 
     pub fn push_cookie_header(&self, device_id: &str, max_age: i64) -> String {
@@ -249,3 +257,32 @@ pub async fn load_dev_account_verifier() -> Option<String> {
 }
 
 pub type SharedSessionStore = Arc<AccountSessionStore>;
+
+#[cfg(test)]
+mod cookie_tests {
+    use super::*;
+
+    #[test]
+    fn instances_on_one_hostname_do_not_share_session_cookies() {
+        let primary = AccountSessionStore::new(None, None, true, 4178);
+        let preview = AccountSessionStore::new(None, None, true, 14679);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_static(
+                "getrich_local_account=old; getrich_session_4178=primary; getrich_session_14679=preview",
+            ),
+        );
+        assert_eq!(
+            primary.read_session_cookie(&headers).as_deref(),
+            Some("primary")
+        );
+        assert_eq!(
+            preview.read_session_cookie(&headers).as_deref(),
+            Some("preview")
+        );
+        let clear = preview.cookie_header("", 0);
+        assert!(clear.starts_with("getrich_session_14679=; Path=/api; Max-Age=0"));
+        assert!(clear.ends_with("HttpOnly; Secure; SameSite=Strict"));
+    }
+}

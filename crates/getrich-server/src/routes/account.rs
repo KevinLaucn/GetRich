@@ -23,8 +23,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::auth::{
-    AuthFailure, PUSH_COOKIE_NAME, SESSION_COOKIE_NAME, SESSION_TTL_SECS, SessionEntry,
-    check_same_origin, read_cookie, resolve_allowed_origin,
+    AuthFailure, PUSH_COOKIE_NAME, SESSION_TTL_SECS, SessionEntry, check_same_origin, read_cookie,
+    resolve_allowed_origin,
 };
 use crate::routes::{
     apply_api_headers, is_json_content_type, json_error, json_error_retry_after, json_ok,
@@ -58,7 +58,7 @@ async fn require_auth_and_origin(
     if uri.query().is_some_and(|q| !q.is_empty()) {
         return Err(json_error(StatusCode::BAD_REQUEST, "invalid_request"));
     }
-    let token = read_cookie(headers, SESSION_COOKIE_NAME);
+    let token = sessions.read_session_cookie(headers);
     let device = read_cookie(headers, PUSH_COOKIE_NAME);
     let Some(ref tok) = token else {
         return Err(json_error(StatusCode::UNAUTHORIZED, "login_required"));
@@ -149,7 +149,7 @@ pub async fn post_login(
     let Some((email, password)) = req.validate_and_normalize() else {
         return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
     };
-    let old_token = read_cookie(&headers, SESSION_COOKIE_NAME);
+    let old_token = sessions.read_session_cookie(&headers);
     match sessions
         .authenticate(&email, password, old_token.as_deref())
         .await
@@ -209,7 +209,7 @@ pub async fn post_logout(
     if uri.query().is_some_and(|q| !q.is_empty()) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let token = read_cookie(&headers, SESSION_COOKIE_NAME);
+    let token = sessions.read_session_cookie(&headers);
     let device = read_cookie(&headers, PUSH_COOKIE_NAME);
     if let Some(ref tok) = token {
         if let Some(session) = sessions.get_session(tok).await
@@ -569,7 +569,7 @@ pub async fn get_push_status(
     path = "/api/account/mail-push",
     operation_id = "pushSubscribe",
     request_body = PushSubscribeRequest,
-    responses((status = 200, description = "pushSubscribe", body = PushStatusResponse))
+    responses((status = 201, description = "Subscription saved", body = EmptyObject))
 )]
 pub async fn post_push_subscribe(
     State(state): State<Arc<AppState>>,
@@ -654,8 +654,7 @@ pub async fn post_push_subscribe(
     delete,
     path = "/api/account/mail-push",
     operation_id = "pushDelete",
-    request_body = EmptyObject,
-    responses((status = 200, description = "pushDelete", body = PushStatusResponse))
+    responses((status = 200, description = "Subscription removed", body = EmptyObject))
 )]
 pub async fn delete_push(
     State(state): State<Arc<AppState>>,
@@ -691,7 +690,11 @@ pub async fn delete_push(
     path = "/api/account/mail-push/test",
     operation_id = "pushTest",
     request_body = PushTestRequest,
-    responses((status = 200, description = "pushTest", body = PushTestResponse))
+    responses(
+        (status = 200, description = "Diagnostic outcome", body = PushTestResponse),
+        (status = 410, description = "Subscription unavailable", body = PushTestResponse),
+        (status = 503, description = "Diagnostic not delivered", body = PushTestResponse)
+    )
 )]
 pub async fn post_push_test(
     State(state): State<Arc<AppState>>,
@@ -804,7 +807,10 @@ pub async fn post_push_test(
     path = "/api/account/mail-push/foreground/ack",
     operation_id = "pushAck",
     request_body = PushAckRequest,
-    responses((status = 200, description = "pushAck", body = PushAckResponse))
+    responses(
+        (status = 200, description = "Foreground receipt accepted", body = PushAckResponse),
+        (status = 409, description = "Foreground receipt not accepted", body = PushAckResponse)
+    )
 )]
 pub async fn post_push_ack(
     State(state): State<Arc<AppState>>,
@@ -879,7 +885,7 @@ pub async fn get_push_foreground(
         return json_error(StatusCode::NOT_FOUND, "not_available");
     }
 
-    let mut rx = push
+    let (stream_id, mut rx) = push
         .foreground
         .register(dev_str.clone(), session_tok.clone())
         .await;
@@ -904,10 +910,16 @@ pub async fn get_push_foreground(
                 }
                 msg = rx.recv() => {
                     match msg {
-                        Some(raw_json_data) => {
-                            // Forward preformatted mail event
-                            if let Some(json_str) = raw_json_data.strip_prefix("event: mail\ndata: ").and_then(|s| s.strip_suffix("\n\n")) {
-                                yield Ok(Event::default().event("mail").data(json_str));
+                        Some(mail) => {
+                            let valid = match sessions.as_ref() {
+                                Some(s) => s.get_session(&session_tok).await.is_some(),
+                                None => false,
+                            };
+                            if !valid {
+                                break;
+                            }
+                            if let Ok(json) = serde_json::to_string(&mail) {
+                                yield Ok(Event::default().event("mail").data(json));
                             }
                         }
                         None => break,
@@ -915,7 +927,7 @@ pub async fn get_push_foreground(
                 }
             }
         }
-        push_hub.unregister(&dev_str).await;
+        push_hub.unregister_stream(&dev_str, stream_id).await;
     };
 
     let mut res = Sse::new(stream)

@@ -14,7 +14,7 @@
 │   ├── .env.local                本机授权，已忽略
 │   ├── vite.config.js
 │   └── src/
-│       ├── main.jsx              仅挂载应用和全局样式
+│       ├── main.tsx              仅挂载应用和全局样式
 │       ├── app/                  应用组合、Provider、应用级状态
 │       ├── config/               导航、页面 TAB 与公共配置
 │       ├── pages/                dashboard/quotes/contacts/mail/chat/settings/sign-in
@@ -57,7 +57,7 @@
 - 页面和功能通过 `services` 获取业务数据，不直接绑定 mock 文件路径。邮件种子数据暂存于邮件功能内部。
 - 网站消息的样例、旧会话状态兼容和浏览器持久化由 `services/chat-example-store.js` 负责，真实模式不读取样例消息或访客状态。
 - 颜色和字体值只在 `styles/theme.css` 编辑。功能 CSS 可以定义局部布局变量、引用主题变量，不能另建一套配色。
-- 前端源码不引用后端源码；共享的 HTTP 接口格式放 `contracts/http`。后端的 `core` 不导入具体业务模块。
+- 前端源码不引用后端源码；运行时请求使用 OpenAPI 生成的 SDK，经共享 HTTP 层调用。旧 `contracts/http` 仅作兼容检查；后端 `getrich-core` 不导入具体业务模块。
 
 - CRM 的业务表单、表格字段、筛选规则及浏览器存储统一在 `frontend/src/features/crm/`。联系人页和设置页组合这些能力；`CrmDirectoryGrid` 从业务插槽接收数据、筛选与操作，不直接读取 CRM 状态。产品组件按实际职责命名；Registry 编号只记录来源，不作为业务组件名或目录名。
 - `frontend/src/components/editor/` 保持通用。邮件表格排版、引用专用处理和追踪像素规则由 `features/mail/` 提供；通用编辑器和聊天不加载它们。保留已有 Lexical 草稿的节点类型 `mail-image`。
@@ -67,7 +67,7 @@
 
 ```mermaid
 flowchart LR
-  Entry[main.jsx] --> Providers[app / Provider]
+  Entry[main.tsx] --> Providers[app / Provider]
   Providers --> App[App / 导航和状态]
   Config[config / 导航与 TAB] --> App
   App --> Shell[ReUI 官方骨架]
@@ -88,7 +88,7 @@ flowchart LR
 3. 前端在 `services` 新建真实接口适配器，替换当前 mock 入口，页面和基础组件不直接调用平台 API。
 4. 页面和功能显式处理加载、空结果、错误和权限；完成接口验证后才移除对应演示数据。
 
-当前使用 Node.js 与 PostgreSQL，不为小功能预先引入新的后端框架。
+生产使用 Rust/Axum 与 PostgreSQL；原 Node 服务仅用于对照和旧本地预览。
 
 ## 系统设置与外部服务
 

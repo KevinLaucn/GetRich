@@ -694,7 +694,7 @@ export type PreferencesUpdateResponses = {
 export type PreferencesUpdateResponse = PreferencesUpdateResponses[keyof PreferencesUpdateResponses];
 
 export type PushDeleteData = {
-    body: EmptyObject;
+    body?: never;
     path?: never;
     query?: never;
     url: '/api/account/mail-push';
@@ -702,9 +702,9 @@ export type PushDeleteData = {
 
 export type PushDeleteResponses = {
     /**
-     * pushDelete
+     * Subscription removed
      */
-    200: PushStatusResponse;
+    200: EmptyObject;
 };
 
 export type PushDeleteResponse = PushDeleteResponses[keyof PushDeleteResponses];
@@ -734,9 +734,9 @@ export type PushSubscribeData = {
 
 export type PushSubscribeResponses = {
     /**
-     * pushSubscribe
+     * Subscription saved
      */
-    200: PushStatusResponse;
+    201: EmptyObject;
 };
 
 export type PushSubscribeResponse = PushSubscribeResponses[keyof PushSubscribeResponses];
@@ -764,9 +764,18 @@ export type PushAckData = {
     url: '/api/account/mail-push/foreground/ack';
 };
 
+export type PushAckErrors = {
+    /**
+     * Foreground receipt not accepted
+     */
+    409: PushAckResponse;
+};
+
+export type PushAckError = PushAckErrors[keyof PushAckErrors];
+
 export type PushAckResponses = {
     /**
-     * pushAck
+     * Foreground receipt accepted
      */
     200: PushAckResponse;
 };
@@ -780,9 +789,22 @@ export type PushTestData = {
     url: '/api/account/mail-push/test';
 };
 
+export type PushTestErrors = {
+    /**
+     * Subscription unavailable
+     */
+    410: PushTestResponse;
+    /**
+     * Diagnostic not delivered
+     */
+    503: PushTestResponse;
+};
+
+export type PushTestError = PushTestErrors[keyof PushTestErrors];
+
 export type PushTestResponses = {
     /**
-     * pushTest
+     * Diagnostic outcome
      */
     200: PushTestResponse;
 };
@@ -833,7 +855,20 @@ export type NylasAuthorizeResponse2 = NylasAuthorizeResponses[keyof NylasAuthori
 export type NylasCallbackData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        /**
+         * Authorization attempt state
+         */
+        state: string;
+        /**
+         * Authorization code on approval
+         */
+        code?: string;
+        /**
+         * Provider error on denial
+         */
+        error?: string;
+    };
     url: '/api/integrations/nylas/callback';
 };
 
@@ -856,7 +891,9 @@ export type MailAccountsResponse2 = MailAccountsResponses[keyof MailAccountsResp
 export type MailAliasesData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/aliases';
 };
 
@@ -872,7 +909,9 @@ export type MailAliasesResponse2 = MailAliasesResponses[keyof MailAliasesRespons
 export type MailArchiveData = {
     body: MailThreadActionRequest;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/archive';
 };
 
@@ -888,7 +927,12 @@ export type MailArchiveResponse = MailArchiveResponses[keyof MailArchiveResponse
 export type MailAttachmentData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+        thread: string;
+        message: string;
+        attachment: string;
+    };
     url: '/api/integrations/nylas/mail/attachment';
 };
 
@@ -904,7 +948,9 @@ export type MailAttachmentResponse = MailAttachmentResponses[keyof MailAttachmen
 export type MailConnectionCheckData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/connection-check';
 };
 
@@ -920,7 +966,9 @@ export type MailConnectionCheckResponse2 = MailConnectionCheckResponses[keyof Ma
 export type MailConnectionDetailsData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/connection-details';
 };
 
@@ -936,7 +984,9 @@ export type MailConnectionDetailsResponse2 = MailConnectionDetailsResponses[keyo
 export type MailConnectionTestData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/connection-test';
 };
 
@@ -952,7 +1002,10 @@ export type MailConnectionTestResponse2 = MailConnectionTestResponses[keyof Mail
 export type MailContactPictureData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+        email: string;
+    };
     url: '/api/integrations/nylas/mail/contact-picture';
 };
 
@@ -968,7 +1021,9 @@ export type MailContactPictureResponse2 = MailContactPictureResponses[keyof Mail
 export type MailDisconnectData = {
     body: MailDisconnectRequest;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/disconnect';
 };
 
@@ -984,7 +1039,11 @@ export type MailDisconnectResponse = MailDisconnectResponses[keyof MailDisconnec
 export type MailInboxData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+        cursor?: string | null;
+        view?: null | MailView;
+    };
     url: '/api/integrations/nylas/mail/inbox';
 };
 
@@ -1000,7 +1059,12 @@ export type MailInboxResponse2 = MailInboxResponses[keyof MailInboxResponses];
 export type MailInlineImageData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+        thread: string;
+        message: string;
+        cid: string;
+    };
     url: '/api/integrations/nylas/mail/inline-image';
 };
 
@@ -1016,7 +1080,11 @@ export type MailInlineImageResponse2 = MailInlineImageResponses[keyof MailInline
 export type MailMessageData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+        thread: string;
+        message: string;
+    };
     url: '/api/integrations/nylas/mail/message';
 };
 
@@ -1032,7 +1100,9 @@ export type MailMessageResponse2 = MailMessageResponses[keyof MailMessageRespons
 export type MailNotificationPreviewData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/notification-preview';
 };
 
@@ -1048,7 +1118,11 @@ export type MailNotificationPreviewResponse2 = MailNotificationPreviewResponses[
 export type MailRawMessageData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+        thread: string;
+        message: string;
+    };
     url: '/api/integrations/nylas/mail/raw-message';
 };
 
@@ -1062,7 +1136,9 @@ export type MailRawMessageResponses = {
 export type MailResyncData = {
     body: EmptyObject;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/resync';
 };
 
@@ -1078,7 +1154,9 @@ export type MailResyncResponse = MailResyncResponses[keyof MailResyncResponses];
 export type MailSendData = {
     body: MailSendRequest;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/send';
 };
 
@@ -1094,7 +1172,9 @@ export type MailSendResponse = MailSendResponses[keyof MailSendResponses];
 export type MailSenderDefaultsData = {
     body: MailSenderDefaultsPatch;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/sender-defaults';
 };
 
@@ -1110,7 +1190,9 @@ export type MailSenderDefaultsResponse = MailSenderDefaultsResponses[keyof MailS
 export type MailSenderNameData = {
     body: MailSenderNameRequest;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/sender-name';
 };
 
@@ -1126,7 +1208,9 @@ export type MailSenderNameResponse2 = MailSenderNameResponses[keyof MailSenderNa
 export type MailSignatureData = {
     body: MailSignatureRequest;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/signature';
 };
 
@@ -1142,7 +1226,9 @@ export type MailSignatureResponse2 = MailSignatureResponses[keyof MailSignatureR
 export type MailSpamData = {
     body: MailThreadActionRequest;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/spam';
 };
 
@@ -1158,7 +1244,9 @@ export type MailSpamResponse = MailSpamResponses[keyof MailSpamResponses];
 export type MailSyncRetryData = {
     body: EmptyObject;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/sync-retry';
 };
 
@@ -1174,7 +1262,9 @@ export type MailSyncRetryResponse = MailSyncRetryResponses[keyof MailSyncRetryRe
 export type MailSyncData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/sync-status';
 };
 
@@ -1190,7 +1280,11 @@ export type MailSyncResponse = MailSyncResponses[keyof MailSyncResponses];
 export type MailThreadData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+        thread: string;
+        cursor?: string | null;
+    };
     url: '/api/integrations/nylas/mail/thread';
 };
 
@@ -1206,7 +1300,9 @@ export type MailThreadResponse2 = MailThreadResponses[keyof MailThreadResponses]
 export type MailThreadRouteData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        thread: string;
+    };
     url: '/api/integrations/nylas/mail/thread-route';
 };
 
@@ -1222,7 +1318,9 @@ export type MailThreadRouteResponse2 = MailThreadRouteResponses[keyof MailThread
 export type MailTotalCountData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/total-count';
 };
 
@@ -1238,7 +1336,9 @@ export type MailTotalCountResponse2 = MailTotalCountResponses[keyof MailTotalCou
 export type MailTrashData = {
     body: MailTrashRequest;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/trash';
 };
 
@@ -1254,7 +1354,9 @@ export type MailTrashResponse2 = MailTrashResponses[keyof MailTrashResponses];
 export type MailUnreadData = {
     body: MailUnreadRequest;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/unread';
 };
 
@@ -1270,7 +1372,9 @@ export type MailUnreadResponse2 = MailUnreadResponses[keyof MailUnreadResponses]
 export type MailUnreadCountData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/unread-count';
 };
 
@@ -1286,7 +1390,9 @@ export type MailUnreadCountResponse2 = MailUnreadCountResponses[keyof MailUnread
 export type MailWebhookStatusData = {
     body?: never;
     path?: never;
-    query?: never;
+    query: {
+        account: string;
+    };
     url: '/api/integrations/nylas/mail/webhook-status';
 };
 

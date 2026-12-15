@@ -230,12 +230,12 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "pushSubscribe",
+          "201": {
+            "description": "Subscription saved",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PushStatusResponse"
+                  "$ref": "#/components/schemas/EmptyObject"
                 }
               }
             }
@@ -244,23 +244,13 @@
       },
       "delete": {
         "operationId": "pushDelete",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EmptyObject"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
-            "description": "pushDelete",
+            "description": "Subscription removed",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PushStatusResponse"
+                  "$ref": "#/components/schemas/EmptyObject"
                 }
               }
             }
@@ -300,7 +290,17 @@
         },
         "responses": {
           "200": {
-            "description": "pushAck",
+            "description": "Foreground receipt accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushAckResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Foreground receipt not accepted",
             "content": {
               "application/json": {
                 "schema": {
@@ -327,7 +327,27 @@
         },
         "responses": {
           "200": {
-            "description": "pushTest",
+            "description": "Diagnostic outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushTestResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Subscription unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushTestResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Diagnostic not delivered",
             "content": {
               "application/json": {
                 "schema": {
@@ -396,6 +416,35 @@
     "/api/integrations/nylas/callback": {
       "get": {
         "operationId": "nylasCallback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Authorization attempt state",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "Authorization code on approval",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Provider error on denial",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "303": {
             "description": "nylasCallback"
@@ -423,6 +472,16 @@
     "/api/integrations/nylas/mail/aliases": {
       "get": {
         "operationId": "mailAliases",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailAliases",
@@ -440,6 +499,16 @@
     "/api/integrations/nylas/mail/archive": {
       "post": {
         "operationId": "mailArchive",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -467,6 +536,40 @@
     "/api/integrations/nylas/mail/attachment": {
       "get": {
         "operationId": "mailAttachment",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attachment",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailAttachment",
@@ -480,6 +583,16 @@
     "/api/integrations/nylas/mail/connection-check": {
       "get": {
         "operationId": "mailConnectionCheck",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailConnectionCheck",
@@ -497,6 +610,16 @@
     "/api/integrations/nylas/mail/connection-details": {
       "get": {
         "operationId": "mailConnectionDetails",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailConnectionDetails",
@@ -514,6 +637,16 @@
     "/api/integrations/nylas/mail/connection-test": {
       "get": {
         "operationId": "mailConnectionTest",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailConnectionTest",
@@ -531,6 +664,24 @@
     "/api/integrations/nylas/mail/contact-picture": {
       "get": {
         "operationId": "mailContactPicture",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailContactPicture",
@@ -548,6 +699,16 @@
     "/api/integrations/nylas/mail/disconnect": {
       "post": {
         "operationId": "mailDisconnect",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -575,6 +736,42 @@
     "/api/integrations/nylas/mail/inbox": {
       "get": {
         "operationId": "mailInbox",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/MailView"
+                }
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailInbox",
@@ -592,6 +789,40 @@
     "/api/integrations/nylas/mail/inline-image": {
       "get": {
         "operationId": "mailInlineImage",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cid",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailInlineImage",
@@ -609,6 +840,32 @@
     "/api/integrations/nylas/mail/message": {
       "get": {
         "operationId": "mailMessage",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailMessage",
@@ -626,6 +883,16 @@
     "/api/integrations/nylas/mail/notification-preview": {
       "get": {
         "operationId": "mailNotificationPreview",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailNotificationPreview",
@@ -643,6 +910,32 @@
     "/api/integrations/nylas/mail/raw-message": {
       "get": {
         "operationId": "mailRawMessage",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailRawMessage",
@@ -656,6 +949,16 @@
     "/api/integrations/nylas/mail/resync": {
       "post": {
         "operationId": "mailResync",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -683,6 +986,16 @@
     "/api/integrations/nylas/mail/send": {
       "post": {
         "operationId": "mailSend",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -710,6 +1023,16 @@
     "/api/integrations/nylas/mail/sender-defaults": {
       "post": {
         "operationId": "mailSenderDefaults",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -737,6 +1060,16 @@
     "/api/integrations/nylas/mail/sender-name": {
       "post": {
         "operationId": "mailSenderName",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -764,6 +1097,16 @@
     "/api/integrations/nylas/mail/signature": {
       "post": {
         "operationId": "mailSignature",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -791,6 +1134,16 @@
     "/api/integrations/nylas/mail/spam": {
       "post": {
         "operationId": "mailSpam",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -818,6 +1171,16 @@
     "/api/integrations/nylas/mail/sync-retry": {
       "post": {
         "operationId": "mailSyncRetry",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -845,6 +1208,16 @@
     "/api/integrations/nylas/mail/sync-status": {
       "get": {
         "operationId": "mailSync",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailSync",
@@ -862,6 +1235,35 @@
     "/api/integrations/nylas/mail/thread": {
       "get": {
         "operationId": "mailThread",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailThread",
@@ -879,6 +1281,16 @@
     "/api/integrations/nylas/mail/thread-route": {
       "get": {
         "operationId": "mailThreadRoute",
+        "parameters": [
+          {
+            "name": "thread",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailThreadRoute",
@@ -896,6 +1308,16 @@
     "/api/integrations/nylas/mail/total-count": {
       "get": {
         "operationId": "mailTotalCount",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailTotalCount",
@@ -913,6 +1335,16 @@
     "/api/integrations/nylas/mail/trash": {
       "post": {
         "operationId": "mailTrash",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -940,6 +1372,16 @@
     "/api/integrations/nylas/mail/unread": {
       "post": {
         "operationId": "mailUnread",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -967,6 +1409,16 @@
     "/api/integrations/nylas/mail/unread-count": {
       "get": {
         "operationId": "mailUnreadCount",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailUnreadCount",
@@ -984,6 +1436,16 @@
     "/api/integrations/nylas/mail/webhook-status": {
       "get": {
         "operationId": "mailWebhookStatus",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "mailWebhookStatus",
