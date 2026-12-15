@@ -11,7 +11,7 @@ COPY app/contracts/http ./app/contracts/http
 COPY app/contracts/mail ./app/contracts/mail
 COPY app/contracts/navigation ./app/contracts/navigation
 COPY app/contracts/openapi.json ./app/contracts/openapi.json
-RUN FACAI_ACCOUNT_API_BUILD=1 npm run build --workspace @getrich/frontend
+RUN FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1 npm run build --workspace @getrich/frontend
 
 # Rust workspace release build (zero Node runtime in production)
 FROM rust:1-bookworm AS rust-builder

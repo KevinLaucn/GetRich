@@ -15,14 +15,19 @@ export const dataSourceOptions: readonly DataSourceOption[] = Object.freeze([
   { value: 'live', label: '真实数据' },
 ]);
 
-export const defaultDataSource: DataSourceMode = 'sample';
+declare const __GETRICH_PRODUCTION_BUILD__: boolean;
+
+export const defaultDataSource: DataSourceMode =
+  typeof __GETRICH_PRODUCTION_BUILD__ !== 'undefined' && __GETRICH_PRODUCTION_BUILD__
+    ? 'live'
+    : 'sample';
 
 export function normalizeDataSource(value: unknown): DataSourceMode {
   return dataSourceOptions.find((option) => option.value === value)?.value ?? defaultDataSource;
 }
 
 export function usesExampleData(profile?: DataSourceProfile | null): boolean {
-  return normalizeDataSource(profile?.dataSource) === defaultDataSource;
+  return normalizeDataSource(profile?.dataSource) === 'sample';
 }
 
 export const usesEmptyData = (profile?: DataSourceProfile | null): boolean =>
