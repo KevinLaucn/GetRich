@@ -1302,7 +1302,7 @@ function LocalInbox({
         </WorkspaceSplit>
       );
     }
-    if (page.error != null) {
+    if (page.error != null && getErrorInfo(page.error).code !== 'mail_not_connected') {
       return (
         <div className="workspace-pane-inset">
           <MailReadError error={page.error} retry={() => void page.load()} />

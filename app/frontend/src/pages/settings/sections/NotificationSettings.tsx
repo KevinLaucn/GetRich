@@ -21,7 +21,12 @@ import {
   readNylasNotificationPreview,
 } from '@/services/integrations/nylas';
 import { AccountChoice } from '../components/AccountChoice';
-import { BrowserNotificationSettings } from '../components/BrowserNotificationSettings';
+import {
+  BrowserNotificationSettings,
+  mailPreviewMessages,
+  type MailPreviewResult,
+} from '../components/BrowserNotificationSettings';
+import { settingsSectionPath } from '../settings-sections';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 import { usesLocalAccountApi } from '@/services/auth/account-session';
 import {
@@ -61,6 +66,7 @@ export function NotificationSettings({
 }: NotificationSettingsProps) {
   const [feedback, setFeedback] = useState<string>('');
   const [previewPending, setPreviewPending] = useState<boolean>(false);
+  const [previewState, setPreviewState] = useState<keyof typeof mailPreviewMessages>();
   const [liveAccounts, setLiveAccounts] = useState<NotificationMailAccount[]>([]);
   const live = usesLiveData(profile) && canUseNylasEndpoint();
   const example = usesExampleData(profile);
@@ -118,49 +124,55 @@ export function NotificationSettings({
     }
     void persist(patch);
   };
-  const loadLatestMail = async (): Promise<LatestNotificationMail | null> => {
+  const loadLatestMail = async (): Promise<MailPreviewResult<LatestNotificationMail>> => {
     if (example) {
       const latest = mailSeed()[0];
-      return latest
-        ? {
-            ...latest,
-            sender: latest.from,
-            subject: latest.name,
-            snippet: latest.body,
-            threadId: demoThreadRouteId(latest),
-          }
-        : null;
+      return latest ? {
+        state: 'ready',
+        mail: {
+          ...latest,
+          sender: latest.from,
+          subject: latest.name,
+          snippet: latest.body,
+          threadId: demoThreadRouteId(latest),
+        },
+      } : { state: 'empty' };
     }
-    if (!live) return null;
-    const candidates = mailAccounts.length
-      ? mailAccounts
-      : (((await readNylasMailAccounts()) as { accounts?: NotificationMailAccount[] } | null)?.accounts ?? []);
-    const targets = candidates.filter(({ id }) => scopeValue === 'all' || scopeValue === id);
-    return newestMailNotification(
-      await Promise.allSettled(
+    if (!live) return { state: usesLiveData(profile) ? 'unsupported' : 'empty' };
+    try {
+      const { accounts } = await readNylasMailAccounts();
+      if (!accounts.length) return { state: 'not_connected' };
+      const targets = accounts.filter(({ id }) => scopeValue === 'all' || scopeValue === id);
+      if (!targets.length) return { state: 'scope_unavailable' };
+      const results = await Promise.allSettled(
         targets.map(async ({ id }) => ({
           accountId: id,
-          messages:
-            ((await readNylasNotificationPreview(id)) as {
-              messages?: Array<{ timestamp?: number } & Record<string, unknown>>;
-            } | null)?.messages ?? [],
+          messages: ((await readNylasNotificationPreview(id)) as {
+            messages?: Array<{ timestamp?: number } & Record<string, unknown>>;
+          } | null)?.messages ?? [],
         })),
-      ),
-    ) as LatestNotificationMail | null;
+      );
+      const latest = newestMailNotification(results) as LatestNotificationMail | null;
+      if (latest) return { state: 'ready', mail: latest };
+      return { state: results.some(({ status }) => status === 'rejected') ? 'unavailable' : 'empty' };
+    } catch (error) {
+      return {
+        state: error && typeof error === 'object' && 'code' in error && error.code === 'mail_not_connected'
+          ? 'not_connected' : 'unavailable',
+      };
+    }
   };
   const previewLatestMail = async (): Promise<void> => {
     if (previewPending) return;
     setPreviewPending(true);
-    setFeedback('');
+    setPreviewState(undefined);
     try {
-      const latest = await loadLatestMail();
-      if (!latest) {
-        showWorkspaceNotification({
-          id: 'facai-notification-preview',
-          title: '当前收件箱暂无可预览的邮件',
-        });
+      const result = await loadLatestMail();
+      if (result.state !== 'ready') {
+        setPreviewState(result.state);
         return;
       }
+      const latest = result.mail;
       const { threadId } = latest;
       const showContent = profile.mailNotificationPreview !== false;
       const senderEmail = latest.senderEmail ?? latest.fromEmail ?? '';
@@ -186,7 +198,7 @@ export function NotificationSettings({
         linkLabel: subtitle ? `打开邮件线程：${subtitle}` : '打开邮件线程',
       });
     } catch {
-      /* ignore preview fetch failure */
+      setPreviewState('unavailable');
     } finally {
       setPreviewPending(false);
     }
@@ -242,6 +254,15 @@ export function NotificationSettings({
               onCheckedChange={(mailNotificationPreview: boolean) => persist({ mailNotificationPreview })}
             />
           </div>
+          {previewState && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <small role="status" className="text-muted-foreground">{mailPreviewMessages[previewState]}</small>
+              {previewState === 'not_connected' && (
+                <Button variant="outline" size="sm" nativeButton={false}
+                  render={<a href={settingsSectionPath('mail')} />}>配置邮箱</Button>
+              )}
+            </div>
+          )}
         </SettingsRow>
         <SettingsRow
           title="邮件提示音"

@@ -14,16 +14,29 @@ import { mailNotificationContent } from '../../../../../contracts/mail/notificat
 import { mailThreadPath } from '@/config/page-paths';
 import { quietHoursActive } from '@/services/notification-preferences';
 import { SettingsRow } from './SettingsGroup';
+import { settingsSectionPath } from '../settings-sections';
 
 interface LatestMailRecord {
   threadId: string;
   [key: string]: unknown;
 }
 
+export const mailPreviewMessages = {
+  not_connected: '还没有连接邮箱。',
+  empty: '当前收件箱暂无可预览的邮件。',
+  scope_unavailable: '所选邮箱已不可用，请重新选择通知范围。',
+  unavailable: '暂时读不到最新邮件，请重试。',
+  unsupported: '请从正式 HTTPS 地址或本机预览读取真实邮件。',
+} as const;
+
+export type MailPreviewResult<T extends LatestMailRecord = LatestMailRecord> =
+  | { state: 'ready'; mail: T }
+  | { state: keyof typeof mailPreviewMessages };
+
 export interface BrowserNotificationSettingsProps {
   profile: LocalProfile;
   updateProfile: (patch: Partial<LocalProfile>) => Promise<boolean> | boolean;
-  loadLatestMail: () => Promise<LatestMailRecord | null>;
+  loadLatestMail: () => Promise<MailPreviewResult>;
   disabled?: boolean;
 }
 
@@ -45,6 +58,8 @@ export function BrowserNotificationSettings({
   const [feedback, setFeedback] = useState<string>('');
   const [pushAvailable, setPushAvailable] = useState<boolean>(false);
   const [pushActive, setPushActive] = useState<boolean>(false);
+  const [pushChecked, setPushChecked] = useState(false);
+  const [needsMailbox, setNeedsMailbox] = useState(false);
 
   useEffect(() => {
     let disposed = false;
@@ -53,7 +68,11 @@ export function BrowserNotificationSettings({
         const reg = await prepareMailPush();
         const active = reg ? await activeMailPush() : false;
         if (!disposed) { setPushAvailable(Boolean(reg)); setPushActive(active); }
-      } catch { /* Keep desktop notification fallback. */ }
+      } catch {
+        if (!disposed) { setPushAvailable(false); setPushActive(false); }
+      } finally {
+        if (!disposed) setPushChecked(true);
+      }
     };
     void refreshPush();
     window.addEventListener('focus', refreshPush);
@@ -137,6 +156,7 @@ export function BrowserNotificationSettings({
 
   const test = async (): Promise<void> => {
     setFeedback('');
+    setNeedsMailbox(false);
     if (pushActive) {
       setPending(true);
       try {
@@ -157,8 +177,13 @@ export function BrowserNotificationSettings({
     }
     setPending(true);
     try {
-      const latest = await loadLatestMail();
-      if (!latest) { setFeedback('当前收件箱暂无邮件。'); return; }
+      const preview = await loadLatestMail();
+      if (preview.state !== 'ready') {
+        setNeedsMailbox(preview.state === 'not_connected');
+        setFeedback(mailPreviewMessages[preview.state]);
+        return;
+      }
+      const latest = preview.mail;
       const { title, body } = mailNotificationContent(profile, latest);
       const result = showBrowserNotification(
         profile,
@@ -184,7 +209,10 @@ export function BrowserNotificationSettings({
     <SettingsRow
       title="桌面通知"
       labelFor={switchId}
-      description={descriptions[permission]}
+      description={descriptions[permission] ??
+        (enabled && pushChecked && !pushActive
+          ? '本设备未启用后台推送，切走或关闭工作台后不会收到邮件通知。'
+          : undefined)}
     >
       <div className="flex flex-wrap items-center gap-2 @sm:justify-end">
         {enabled && pushAvailable && !pushActive && (
@@ -206,9 +234,13 @@ export function BrowserNotificationSettings({
         />
       </div>
       {feedback && (
-        <small role="status" className="block text-muted-foreground">
-          {feedback}
-        </small>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <small role="status" className="text-muted-foreground">{feedback}</small>
+          {needsMailbox && (
+            <Button variant="outline" size="sm" nativeButton={false}
+              render={<a href={settingsSectionPath('mail')} />}>配置邮箱</Button>
+          )}
+        </div>
       )}
     </SettingsRow>
   );

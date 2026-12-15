@@ -6,6 +6,7 @@ import { enterMailThread, mailLocation, openMailWindow, readMailFolderFromUrl, r
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { WorkspaceSplit, WorkspaceSplitMain } from '@/components/common/WorkspaceSplit';
 import { Button } from '@/components/ui/button';
+import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMessageListGlide } from '@/hooks/useListGlide';
 import { ListGlide } from '@/components/common/ListGlide';
@@ -949,16 +950,28 @@ export function MailWorkspace({
                   })}
                 </section>
               ))}
-              {!rows.length && (
-                <p className="empty">
-                  {sourceNotice ||
-                    (workflowView && !q.trim()
-                      ? `暂无${view}邮件。可在邮件的「标签」菜单标记。`
-                      : example || q.trim()
-                        ? '没有匹配的邮件。'
-                        : '暂无邮件。')}
-                </p>
-              )}
+              {!rows.length &&
+                (!example && onConnectAccount ? (
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyTitle>还没有连接邮箱</EmptyTitle>
+                    </EmptyHeader>
+                    <EmptyContent>
+                      <Button type="button" variant="outline" onClick={onConnectAccount}>
+                        配置邮箱
+                      </Button>
+                    </EmptyContent>
+                  </Empty>
+                ) : (
+                  <p className="empty">
+                    {sourceNotice ||
+                      (workflowView && !q.trim()
+                        ? `暂无${view}邮件。可在邮件的「标签」菜单标记。`
+                        : example || q.trim()
+                          ? '没有匹配的邮件。'
+                          : '暂无邮件。')}
+                  </p>
+                ))}
             </>
           )}
         </div>

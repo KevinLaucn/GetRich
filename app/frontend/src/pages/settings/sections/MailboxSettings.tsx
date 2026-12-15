@@ -274,7 +274,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
 
   const missingCallback = live && ['missing', 'not_registered'].includes(state.configured?.callback ?? '');
   const needsNylas = live && local && !state.loading && !state.loadFailed &&
-    (!state.configured || missingCallback);
+    !state.configured;
   const accounts = state.mailAccounts ?? state.configured?.accounts ?? [];
   const defaultAccountOptions = [
     { value: 'primary', label: '主邮箱' },
@@ -394,7 +394,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         ) : (
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>{needsNylas ? missingCallback ? 'OAuth 回调尚未登记' : '先连接 Nylas' : state.configured ? '还没有授权邮箱' : '邮箱暂不可用'}</EmptyTitle>
+              <EmptyTitle>{needsNylas ? '先连接 Nylas' : state.configured ? '还没有授权邮箱' : '邮箱暂不可用'}</EmptyTitle>
               <EmptyDescription>
                 {!live && !sample
                   ? '当前没有邮箱。'
@@ -402,17 +402,19 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
                   ? '当前入口不支持邮箱授权。'
                   : needsNylas
                     ? isSuperAdmin
-                      ? missingCallback ? '在 Nylas 控制台登记回调后，回到服务连接重新检测。' : '配置 Nylas 后，即可授权添加邮箱。'
+                      ? '配置 Nylas 后，即可授权添加邮箱。'
                       : '请联系管理员配置 Nylas。'
                     : '选择邮箱服务商，完成授权后自动添加。'}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
         )}
-        {needsNylas && isSuperAdmin && accounts.length ? (
+        {missingCallback ? (
           <Alert variant="warning">
             <CircleAlert aria-hidden="true" />
-            <AlertDescription>请配置 Nylas 并确认回调地址，再授权新的邮箱。</AlertDescription>
+            <AlertDescription>
+              上次检测未确认 OAuth 回调。登记后可直接点「添加账户」，系统会重新检查。
+            </AlertDescription>
           </Alert>
         ) : null}
         {needsNylas && isSuperAdmin ? (

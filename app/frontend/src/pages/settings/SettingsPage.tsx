@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type ChangeEvent, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
 import type { AccountMailPreferencesState, LocalProfile } from '@/app/App';
-import { ArrowLeft, PlugZap, Plus, Sparkles, Webhook } from 'lucide-react';
+import { ArrowLeft, PlugZap, Sparkles, Webhook } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
 import { Switch } from '@/components/ui/switch';
 import { integrationStatuses } from '@/services/integrations/connection-state';
@@ -124,22 +124,24 @@ function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: 
   );
 }
 
-function WebhookSettings() {
+function WebhookSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: boolean }) {
+  const canConfigure = live && isSuperAdmin && usesLocalAccountApi;
   return (
     <SettingsGroup id="webhook-endpoints" title="Webhook" icon={Webhook}>
       <SettingsRow
-        title="接收端点"
-        description="配置用于接收邮件、会话和订单事件推送的回调地址。"
+        title="Nylas Webhook"
+        description={canConfigure
+          ? '邮箱事件的接收地址、签名密钥和开关在 Nylas 集成中管理。'
+          : live ? '请联系管理员配置 Nylas Webhook。' : '切换到真实数据后可配置。'}
       >
-        <Button type="button" variant="outline" size="sm" disabled>
-          <Plus className="size-3.5" aria-hidden="true" />
-          添加 Webhook
-        </Button>
+        {canConfigure && (
+          <Button variant="outline" size="sm" nativeButton={false}
+            render={<a href={integrationSettingsPath('nylas')} />}>
+            配置 Nylas Webhook
+          </Button>
+        )}
       </SettingsRow>
-      <SettingsRow
-        title="已配置端点"
-        description="暂未接入自定义 Webhook，配置后将实时推送事件通知。"
-      >
+      <SettingsRow title="自定义 Webhook">
         <Badge variant="outline">未接入</Badge>
       </SettingsRow>
     </SettingsGroup>
@@ -281,7 +283,10 @@ export function SettingsPage({
             ) : section === 'ai' ? (
               <AISettings />
             ) : section === 'webhook' ? (
-              <WebhookSettings />
+              <WebhookSettings
+                live={normalizeDataSource(profile?.dataSource) === 'live'}
+                isSuperAdmin={isSuperAdmin}
+              />
             ) : showIntegrations ? (
               <ConnectionsSettings
                 section={section}
