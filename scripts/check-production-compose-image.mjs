@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,9 @@ if (!image || image.startsWith('-')) throw new Error('Usage: node scripts/check-
 const migrationCount = readdirSync('app/backend/migrations').filter(name => /^[0-9]{4}_.+\.sql$/.test(name)).length;
 const project = 'getrich-compose-' + randomBytes(8).toString('hex');
 const directory = mkdtempSync(join(tmpdir(), 'getrich-release-compose-'));
-const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
+const dockerEnv = Object.fromEntries(Object.entries(process.env)
+  .filter(([key]) => !/^(GETRICH_|POSTGRES_|NYLAS_|ZERNIO_|COMPOSE_|PORT$)/.test(key)));
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', env: dockerEnv }).trim();
 const compose = (...args) => docker('compose', '-p', project, '--project-directory', directory, ...args);
 const query = (sql, database = 'facai') =>
   compose('exec', '-T', 'postgres', 'psql', '-XAt', '-U', 'facai_owner', '-d', database, '-v', 'ON_ERROR_STOP=1', '-c', sql);
@@ -23,6 +25,7 @@ const freePort = await new Promise((resolve, reject) => {
   });
 });
 
+let configured = false;
 try {
   copyFileSync('docker-compose.example.yml', join(directory, 'docker-compose.yml'));
   const secrets = docker('run', '--rm', '--pull', 'never', '--network', 'none', image,
@@ -42,14 +45,22 @@ try {
   const verifier = execFileSync(process.execPath, ['scripts/admin-password-verifier.mjs', email], {
     input: password, encoding: 'utf8',
   }).trim();
-  writeFileSync(join(directory, '.env'), [
+  const privateEnv = (path, ...lines) => writeFileSync(join(directory, path), [...lines, ''].join('\n'), { mode: 0o600 });
+  mkdirSync(join(directory, 'config'), { mode: 0o700 });
+  privateEnv('.env',
     `GETRICH_IMAGE=${image}`,
     `GETRICH_HOST_PORT=${freePort}`,
+  );
+  privateEnv('config/app.env',
     `GETRICH_ADMIN_EMAIL=${email}`,
     `GETRICH_ADMIN_VERIFIER=${verifier}`,
-    secrets, '',
-  ].join('\n'), { mode: 0o600 });
-  assert.deepEqual(readdirSync(directory).sort(), ['.env', 'docker-compose.yml'].sort());
+    `GETRICH_MASTER_KEY=${entries.GETRICH_MASTER_KEY}`,
+  );
+  privateEnv('config/postgres.env', `POSTGRES_PASSWORD=${entries.POSTGRES_PASSWORD}`);
+  privateEnv('config/database-roles.env', ...Object.entries(entries)
+    .filter(([key]) => key.endsWith('_DB_PASSWORD')).map(([key, value]) => key + '=' + value));
+  assert.deepEqual(readdirSync(directory).sort(), ['.env', 'config', 'docker-compose.yml']);
+  configured = true;
   compose('up', '-d', '--wait', '--wait-timeout', '90', 'app');
 
   const running = compose('ps', '--status', 'running', '--services').split('\n').sort();
@@ -102,10 +113,10 @@ try {
   execFileSync('docker', ['exec', '-i', pgId, 'pg_restore', '--exit-on-error', '-U', 'facai_owner', '-d', 'restore_fixture'], { input: dump });
   assert.equal(query('SELECT value FROM public.fixture_retained', 'restore_fixture'), 'retained');
   assert.equal(query('SELECT count(*) FROM facai.schema_migrations', 'restore_fixture'), String(migrationCount));
-  console.log('Production image: fresh two-file install, two live containers, app upgrade, migration replay and backup/restore passed.');
+  console.log('Production image: fresh Compose install with scoped env files, two live containers, app upgrade, migration replay and backup/restore passed.');
 } finally {
   try {
-    compose('down', '--remove-orphans');
+    if (configured) compose('down', '--remove-orphans');
     const data = join(directory, 'data');
     if (existsSync(data)) {
       const postgresImage = readFileSyncTemplateImage();

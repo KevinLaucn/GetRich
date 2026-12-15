@@ -31,7 +31,7 @@
 ├── README.md                      项目简介和文档导航
 ├── Cargo.toml / Cargo.lock        Rust workspace 及锁文件
 ├── package.json / package-lock.json  npm workspace 及唯一依赖锁文件
-└── Dockerfile / docker-compose.example.yml  根目录构建与编排示例
+└── Dockerfile / docker-compose.example.yml  根目录构建与编排示例；`config/` 含生产环境文件模板
 ```
 
 `.preview/` 是原有本机预览日志、导出及历史备份，已忽略，不属于代码目录，也不被构建引用。不要把新源码或功能放进去。
@@ -86,7 +86,8 @@ flowchart LR
 - `app/frontend/src/pages/settings/SettingsPage.jsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.js` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
 - 账号页在 `sections/AccountSettings.jsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区目前是个人资料字段，不改变邮件与聊天的现有日期口径。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.jsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
-- 集成目录读取 `app/frontend/src/config/integrations/index.js`，分类保留在查询参数中。静态卡片不收凭据；真实配置复用现有 Dialog/Frame。连接结果由 `services/integrations/connection-state.js` 按会话共享。Frankfurter 支持配置、只读探测和启停，目前没有定时同步。生产管理员可用 `GETRICH_FRANKFURTER_ENABLED=1` 开放账户配置；其余 `GETRICH_FRANKFURTER_*` 提供未保存账户的初始值，数据库中已保存的设置优先；Zernio 只开放本机管理员检测，外部授权和管理在服务商端。Nylas 只在「应用 → 邮件」授权管理。
+- 集成目录读取 `app/frontend/src/config/integrations/index.ts`。连接状态按会话共享；静态目录不代替配置。管理员在「服务连接」配置 Nylas、Zernio 和 Frankfurter。Nylas、Zernio 凭据经服务端加密后写入 PostgreSQL，接口只返回配置元数据。Frankfurter 预填官方公开 URL，启停、币种和验证状态按账户保存在数据库；当前没有定时汇率同步。
+- 凭据有效、OAuth 回调登记及具体账号授权分别显示。邮箱设置和渠道设置可跳到相应服务配置，不把已保存的 API Key 当作已绑定邮箱或已接通社媒同步。部署密钥和公开 Origin 仍由服务器提供。
 
 前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](contracts/integrations.md)。本机预览的账号路由不是生产认证入口。
 

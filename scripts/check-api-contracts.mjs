@@ -10,6 +10,12 @@ import {
 } from '../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const openapi = JSON.parse(readFileSync(join(root, 'app/contracts/openapi.json'), 'utf8'));
+const generatedAccountOperations = new Set(
+  Object.entries(openapi.paths).flatMap(([path, methods]) =>
+    path.startsWith('/api/account/') ? Object.values(methods).map((operation) => operation.operationId).filter(Boolean) : [],
+  ),
+);
 const seen = new Set();
 for (const [id, route] of Object.entries(routes)) {
   const key = route.method + ' ' + route.path;
@@ -99,6 +105,10 @@ function scan(node, file, parent) {
       throw new Error(here + ': do not bypass the shared HTTP client');
     if (/^(?:https?:\/\/[^/]+)?\/api\//.test(value ?? ''))
       throw new Error(here + ': use the route ID, not the API URL');
+    if (node.type === 'StringLiteral' && parent?.callee?.name === 'requestAccountOperation' &&
+        parent.arguments?.[0] === node) {
+      assert(generatedAccountOperations.has(value), here + ': unknown Rust account operation: ' + value);
+    }
     if (
       node.type === 'StringLiteral' &&
       ['requestApi', 'request'].includes(parent?.callee?.name) &&
@@ -139,8 +149,10 @@ function walk(dir) {
 walk(join(root, 'app/frontend/src'));
 walk(join(root, 'app/frontend/public'));
 
-const openapi = JSON.parse(readFileSync(join(root, 'app/contracts/openapi.json'), 'utf8'));
 const sdkText = readFileSync(join(root, 'app/frontend/src/generated/api/sdk.gen.ts'), 'utf8');
+for (const id of generatedAccountOperations) {
+  assert(sdkText.includes(`export const ${id} =`), `${id}: missing generated account SDK operation`);
+}
 for (const [id, route] of Object.entries(routes)) {
   const pathSpec = openapi.paths?.[route.path];
   assert(pathSpec, `${id}: missing OpenAPI path ${route.path} in app/contracts/openapi.json`);

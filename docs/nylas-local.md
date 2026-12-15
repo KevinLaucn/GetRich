@@ -44,7 +44,7 @@ FACAI_MAIL_PROVIDER=nylas PORT=4180 node app/backend/legacy-node/entries/preview
 - 设置 → 邮件 → 图片与跟踪。两项默认关闭。本机 Docker 开发环境通过已登录的账号读写 PostgreSQL 的 `account_mail_preferences`，切换即保存，刷新或换浏览器登录后沿用。不迁移未认证的旧浏览器值。其他环境未接入服务端账号之前禁用这两项设置。外链图片开启后，仅在阅读正文时由浏览器加载 HTTPS 图片，不发送来源页面，不加载明显的 1×1 像素和搞钱办自己的跟踪链接。外部图源仍可能通过请求推断邮件曾被打开；这不是匿名代理。
 - 跟踪开启仅影响之后发送的可跟踪邮件，关闭后隐藏列表和详情对勾并停止为新信添加像素，不能从已经送达的邮件里撤回图片链接。灰勾表示尚未检测到加载，彩色表示检测到加载。邮件客户端预加载或拦截图片会产生误报或漏报，不当成收件人阅读证明。
 - 参考 Macro 的独立回执表：`facai.mail_read_receipts` 按工作区与邮箱关联，记录服务商消息／线程 ID、令牌摘要和首次加载时间。不保存 IP、浏览器信息或正文。因为邮件仍按需读取，回执不要求邮件先完整同步进 `mail_messages`。列表取线程内最近一封启用跟踪的发件状态，详情显示单封状态。
-- **公开像素由生产应用提供独立路由。** 只在确实启用跟踪时配置 `GETRICH_MAIL_TRACKING_ENABLED=1`、`GETRICH_MAIL_PIXEL_ORIGIN` 和独立的 `GETRICH_PIXEL_DB_PASSWORD`。宿主机反代只允许这个专用 HTTPS 域名的 `/mail-open/` 路径进入同一个 GetRich 应用端口，保留专用 Host，不把其他路径转为工作台入口；关闭该路由访问日志和缓存。默认不开启，也不要求额外像素容器、端口或 profile。
+- **公开像素由生产应用提供独立路由。** 只在确实启用跟踪时，在私有 `config/app.env` 配置独立的 HTTPS `GETRICH_MAIL_PIXEL_ORIGIN`，并在「设置 → 集成 → Nylas → 配置」开启邮件打开跟踪。像素使用单独的 PostgreSQL 角色口令 `GETRICH_PIXEL_DB_PASSWORD`。宿主机反代只允许这个专用 HTTPS 域名的 `/mail-open/` 路径进入同一个 GetRich 应用端口，保留专用 Host，不把其他路径转为工作台入口；关闭该路由访问日志和缓存。默认不开启，也不要求额外像素容器、端口或 profile。
 
 ## 邮件线程链接
 
@@ -58,7 +58,7 @@ FACAI_MAIL_PROVIDER=nylas PORT=4180 node app/backend/legacy-node/entries/preview
 
 本地开发预览运行时，用 `node scripts/browser/mail-reader.mjs` 回归：模拟 Nylas 和账号接口，并阻止真实图片请求。
 
-部署到服务器后，可按 [Nylas Webhook 部署说明](nylas-webhook.md) 启用独立接收和同步进程。本机开发端无需对公网开放。
+部署到服务器后，可按 [Nylas Webhook 部署说明](nylas-webhook.md) 启用统一应用内的独立 Webhook 路由和后台同步任务。本机开发端无需对公网开放。
 
 ## 邮箱与品牌头像
 

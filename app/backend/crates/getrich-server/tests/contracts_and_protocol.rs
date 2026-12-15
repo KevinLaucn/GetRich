@@ -54,12 +54,12 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         http_client: reqwest::Client::new(),
         nylas: None,
         push: None,
-        zernio_enabled: false,
+        integrations: None,
     })
 }
 
 #[test]
-fn openapi_covers_all_49_contract_routes() {
+fn openapi_covers_all_55_contract_routes() {
     let doc = build_openapi();
     let mut op_count = 0usize;
     for path_item in doc.paths.paths.values() {
@@ -77,7 +77,18 @@ fn openapi_covers_all_49_contract_routes() {
             op_count += 1;
         }
     }
-    assert_eq!(op_count, 49);
+    assert_eq!(op_count, 55);
+    for provider in ["nylas", "zernio"] {
+        let configuration =
+            &doc.paths.paths[&format!("/api/account/integrations/{provider}/configuration")];
+        assert!(configuration.get.is_some());
+        assert!(configuration.put.is_some());
+        assert!(
+            doc.paths.paths[&format!("/api/account/integrations/{provider}/test")]
+                .post
+                .is_some()
+        );
+    }
 }
 
 #[test]

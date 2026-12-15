@@ -101,7 +101,7 @@ where
     if scopes.is_empty() {
         return Ok(());
     }
-    let (Some(store), Some(settings)) = (&nylas.pg_store, &nylas.managed_settings) else {
+    let Some((_, settings, store)) = nylas.saved_configuration() else {
         return Ok(());
     };
     scan.inboxes.retain(|_, (at, _)| at.elapsed() < INBOX_TTL);
@@ -113,7 +113,7 @@ where
         let folder = if let Some((_, folder)) = scan.inboxes.get(&local_id) {
             folder.clone()
         } else {
-            let Ok(folder) = find_folder_id(nylas, settings, &account.id, "inbox").await else {
+            let Ok(folder) = find_folder_id(nylas, &settings, &account.id, "inbox").await else {
                 scan.warn();
                 continue;
             };

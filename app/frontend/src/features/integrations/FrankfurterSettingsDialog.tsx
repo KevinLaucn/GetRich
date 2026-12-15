@@ -4,7 +4,11 @@ import { ChevronDown, CircleAlert, CircleCheck, PlugZap, X } from 'lucide-react'
 import { dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
 import { WorkspaceDialogContent } from '@/components/common/WorkspaceDialogContent';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
-import { panelGradientHeader, panelHeaderAction, panelHeaderTitle } from '@/components/common/workspace-panel-chrome';
+import {
+  panelGradientHeader,
+  panelHeaderAction,
+  panelHeaderTitle,
+} from '@/components/common/workspace-panel-chrome';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -25,15 +29,28 @@ import {
   ComboboxValue,
   useComboboxAnchor,
 } from '@/components/ui/combobox';
-import { Dialog, DialogClose, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuRadioGroup,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { frankfurterOptions } from '@/config/integrations/frankfurter';
-import { readFrankfurterConfig, testFrankfurterConnection, updateFrankfurterConfig } from '@/services/integrations/connection-state';
+import {
+  readFrankfurterConfig,
+  testFrankfurterConnection,
+  updateFrankfurterConfig,
+} from '@/services/integrations/connection-state';
 import type { FrankfurterSettings } from '@/services/http-client';
 import { IntegrationBrand } from './IntegrationBrand';
 import type { IntegrationCardApp } from './IntegrationCard';
@@ -56,6 +73,7 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
   const setup = frankfurterOptions;
   const defaults = setup.defaultConfig;
   const [loading, setLoading] = useState(live);
+  const [apiUrl, setApiUrl] = useState('');
   const [baseCurrency, setBaseCurrency] = useState(defaults.baseCurrency);
   const [enabledAssets, setEnabledAssets] = useState<string[]>(defaults.enabledAssets);
   const [saved, setSaved] = useState<FrankfurterSettings | null>(null);
@@ -77,6 +95,7 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
     void readFrankfurterConfig(controller.signal)
       .then((config) => {
         if (controller.signal.aborted || !config) return;
+        setApiUrl(config.apiUrl ?? '');
         setBaseCurrency(config.baseCurrency);
         setEnabledAssets(config.enabledAssets);
         setSaved(config);
@@ -100,7 +119,9 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
   }, [savedNotice, saved]);
 
   const selectedAssets = enabledAssets.filter((code) => code !== baseCurrency);
-  const savedMatches = saved?.baseCurrency === baseCurrency &&
+  const savedMatches =
+    saved?.apiUrl === apiUrl &&
+    saved?.baseCurrency === baseCurrency &&
     saved.enabledAssets.filter((code) => code !== baseCurrency).length === selectedAssets.length &&
     selectedAssets.every((code) => saved.enabledAssets.includes(code));
   const lastStatus = testResult?.state ?? (savedMatches ? saved.lastStatus : 'unverified');
@@ -147,7 +168,11 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
     clearFeedback();
     setBusy('test');
     try {
-      const probe = await testFrankfurterConnection({ baseCurrency, enabledAssets: selectedAssets });
+      const probe = await testFrankfurterConnection({
+        apiUrl: apiUrl || undefined,
+        baseCurrency,
+        enabledAssets: selectedAssets,
+      });
       setTestResult(probe);
     } catch (reason: unknown) {
       setError((reason instanceof Error ? reason.message : '') || '连接检测失败');
@@ -162,6 +187,7 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
     setBusy('save');
     try {
       const next = await updateFrankfurterConfig({
+        apiUrl: apiUrl || undefined,
         baseCurrency,
         enabledAssets: selectedAssets,
       });
@@ -209,16 +235,36 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
               <span className="text-sm font-medium">{app.name}</span>
               <span className="text-xs text-muted-foreground">{app.purpose}</span>
             </div>
-            <Badge variant="outline" size={undefined} radius={undefined} render={undefined} className="shrink-0">
+            <Badge
+              variant="outline"
+              size={undefined}
+              radius={undefined}
+              render={undefined}
+              className="shrink-0"
+            >
               公开免密钥
             </Badge>
           </div>
 
-          <Frame variant={undefined} spacing="default" stacked={undefined} dense={undefined} className="min-w-0">
+          <Frame
+            variant={undefined}
+            spacing="default"
+            stacked={undefined}
+            dense={undefined}
+            className="min-w-0"
+          >
             <FrameHeader className={undefined}>
               <FrameTitle className={undefined}>数据配置</FrameTitle>
             </FrameHeader>
             <FramePanel fit={undefined} className="flex flex-col gap-5">
+              <div className="grid gap-2">
+                <label htmlFor="frankfurter-api-url">公开 API 地址</label>
+                {loading ? (
+                  <Skeleton className="h-9" />
+                ) : (
+                  <Input id="frankfurter-api-url" type="url" value={apiUrl} readOnly />
+                )}
+              </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-medium text-muted-foreground">基准货币</label>
                 <DropdownMenu>
@@ -264,7 +310,9 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
                     </DropdownMenuRadioGroup>
                   </WorkspaceMenuContent>
                 </DropdownMenu>
-                <small className="text-muted-foreground">所有选定资产的参考价格统一以该货币计价。</small>
+                <small className="text-muted-foreground">
+                  所有选定资产的参考价格统一以该货币计价。
+                </small>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -297,7 +345,10 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
                     if (details.reason === 'item-press') setAssetQuery('');
                   }}
                 >
-                  <ComboboxChips ref={anchor} className="min-h-9 w-full gap-1.5 px-2.5 py-1.5 has-data-[slot=combobox-chip]:px-2">
+                  <ComboboxChips
+                    ref={anchor}
+                    className="min-h-9 w-full gap-1.5 px-2.5 py-1.5 has-data-[slot=combobox-chip]:px-2"
+                  >
                     <ComboboxValue>
                       {(values: string[]) => (
                         <Fragment>
@@ -322,7 +373,9 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
                       aria-label="参考资产"
                       disabled={loading || loadFailed || !!busy}
                       onKeyDown={(
-                        event: KeyboardEvent<HTMLInputElement> & { preventBaseUIHandler?: () => void },
+                        event: KeyboardEvent<HTMLInputElement> & {
+                          preventBaseUIHandler?: () => void;
+                        },
                       ) => {
                         if (event.nativeEvent.isComposing) event.preventBaseUIHandler?.();
                       }}
@@ -351,11 +404,16 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
                   </ComboboxContent>
                 </Combobox>
               </div>
-
             </FramePanel>
           </Frame>
 
-          <Frame variant={undefined} spacing="sm" stacked={undefined} dense={undefined} className="min-w-0">
+          <Frame
+            variant={undefined}
+            spacing="sm"
+            stacked={undefined}
+            dense={undefined}
+            className="min-w-0"
+          >
             <FramePanel fit={undefined} className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="text-muted-foreground">当前选择</span>
@@ -396,7 +454,11 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
               <AlertDescription className={undefined}>{error}</AlertDescription>
             </Alert>
           ) : testResult ? (
-            <Alert variant={testResult.state === 'healthy' ? 'success' : 'warning'} className={undefined} render={undefined}>
+            <Alert
+              variant={testResult.state === 'healthy' ? 'success' : 'warning'}
+              className={undefined}
+              render={undefined}
+            >
               {testResult.state === 'healthy' ? (
                 <CircleCheck aria-hidden="true" />
               ) : (
@@ -405,10 +467,20 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
               <AlertDescription className={undefined}>{testResult.message}</AlertDescription>
             </Alert>
           ) : savedNotice ? (
-            <Alert variant={saved?.lastStatus === 'error' ? 'warning' : 'success'} className={undefined} render={undefined}>
-              {saved?.lastStatus === 'error' ? <CircleAlert aria-hidden="true" /> : <CircleCheck aria-hidden="true" />}
+            <Alert
+              variant={saved?.lastStatus === 'error' ? 'warning' : 'success'}
+              className={undefined}
+              render={undefined}
+            >
+              {saved?.lastStatus === 'error' ? (
+                <CircleAlert aria-hidden="true" />
+              ) : (
+                <CircleCheck aria-hidden="true" />
+              )}
               <AlertDescription className={undefined}>
-                {saved?.lastStatus === 'error' ? '配置已保存，但部分参考汇率未通过验证。' : 'Frankfurter 配置已保存。'}
+                {saved?.lastStatus === 'error'
+                  ? '配置已保存，但部分参考汇率未通过验证。'
+                  : 'Frankfurter 配置已保存。'}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -449,15 +521,21 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
   );
 }
 
-
 export function FrankfurterSettingsDialog({ app, live }: FrankfurterSettingsDialogProps) {
   return (
     <Dialog>
-      <DialogTrigger render={<Button size="sm" type="button" className={undefined} />} aria-label={'配置 ' + app.name}>
+      <DialogTrigger
+        render={<Button size="sm" type="button" className={undefined} />}
+        aria-label={'配置 ' + app.name}
+      >
         <PlugZap aria-hidden="true" data-icon="inline-start" />
         配置
       </DialogTrigger>
-      <WorkspaceDialogContent width="wide" showCloseButton={false} className="flex max-h-[80svh] min-h-0 flex-col gap-0 overflow-hidden p-0">
+      <WorkspaceDialogContent
+        width="wide"
+        showCloseButton={false}
+        className="flex max-h-[80svh] min-h-0 flex-col gap-0 overflow-hidden p-0"
+      >
         <FrankfurterSetupForm app={app} live={live} />
       </WorkspaceDialogContent>
     </Dialog>

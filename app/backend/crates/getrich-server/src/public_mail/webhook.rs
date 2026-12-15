@@ -11,10 +11,14 @@ use hmac::{Hmac, Mac};
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use subtle::ConstantTimeEq;
+use tokio::sync::watch;
+
+use crate::integration_settings::SavedNylasSettings;
 
 pub const WEBHOOK_PATH: &str = "/webhooks/nylas";
 const MAX_WEBHOOK_BYTES: usize = 1024 * 1024;
@@ -31,9 +35,45 @@ static EVENT_KIND_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 struct WebhookState {
     allowed_hosts: Option<Vec<String>>,
+    credentials: WebhookCredentials,
+}
+
+enum WebhookCredentials {
+    Fixed(WebhookScope),
+    Persisted {
+        settings: watch::Receiver<Option<SavedNylasSettings>>,
+        pool: PgPool,
+    },
+}
+
+#[derive(Clone)]
+struct WebhookScope {
     secret: String,
     application_id: String,
     queue: NylasWebhookQueue,
+}
+
+impl WebhookCredentials {
+    fn current(&self) -> Option<WebhookScope> {
+        match self {
+            Self::Fixed(scope) => Some(scope.clone()),
+            Self::Persisted { settings, pool } => {
+                let stored = settings.borrow();
+                let stored = stored
+                    .as_ref()
+                    .filter(|settings| settings.webhook_enabled)?;
+                let region = match stored.region {
+                    getrich_core::contracts::NylasRegion::Us => "us",
+                    getrich_core::contracts::NylasRegion::Eu => "eu",
+                };
+                Some(WebhookScope {
+                    secret: stored.webhook_secret.clone().unwrap_or_default(),
+                    application_id: stored.application_id.clone(),
+                    queue: NylasWebhookQueue::new(pool.clone(), &stored.application_id, region),
+                })
+            }
+        }
+    }
 }
 
 fn plain_reply(status: StatusCode, text: &str) -> Response {
@@ -70,6 +110,9 @@ async fn handle_webhook(
     if !super::host_allowed(&headers, state.allowed_hosts.as_deref()) {
         return plain_reply(StatusCode::NOT_FOUND, "");
     }
+    let Some(scope) = state.credentials.current() else {
+        return plain_reply(StatusCode::NOT_FOUND, "");
+    };
 
     if method == Method::GET {
         if let Some(("challenge", challenge)) = uri.query().and_then(|q| q.split_once('='))
@@ -86,7 +129,7 @@ async fn handle_webhook(
     if uri.query().is_some_and(|q| !q.is_empty()) {
         return plain_reply(StatusCode::BAD_REQUEST, "");
     }
-    if state.secret.is_empty() {
+    if scope.secret.is_empty() {
         return plain_reply(StatusCode::SERVICE_UNAVAILABLE, "");
     }
     let mut signatures = headers.get_all("x-nylas-signature").iter();
@@ -104,7 +147,7 @@ async fn handle_webhook(
     let Ok(sig_bytes) = hex::decode(sig) else {
         return plain_reply(StatusCode::UNAUTHORIZED, "");
     };
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(state.secret.as_bytes()).unwrap();
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(scope.secret.as_bytes()).unwrap();
     mac.update(&body);
     let computed = mac.finalize().into_bytes();
     if !bool::from(computed.as_slice().ct_eq(&sig_bytes)) {
@@ -138,7 +181,7 @@ async fn handle_webhook(
 
     if val.get("specversion").and_then(|v| v.as_str()) != Some("1.0")
         || val.pointer("/data/application_id").and_then(|v| v.as_str())
-            != Some(state.application_id.as_str())
+            != Some(scope.application_id.as_str())
     {
         return plain_reply(StatusCode::NO_CONTENT, "");
     }
@@ -170,7 +213,7 @@ async fn handle_webhook(
     };
 
     let digest = hex::encode(Sha256::digest(eid.as_bytes()));
-    if state.queue.enqueue(g, &digest, Some(m), k).await.is_err() {
+    if scope.queue.enqueue(g, &digest, Some(m), k).await.is_err() {
         return plain_reply(StatusCode::SERVICE_UNAVAILABLE, "");
     }
 
@@ -195,9 +238,11 @@ async fn configured_router(allowed_hosts: Option<Vec<String>>) -> Result<Router,
         .map_err(|error| format!("Webhook database connection failed: {error}"))?;
     Ok(router(WebhookState {
         allowed_hosts,
-        secret,
-        queue: NylasWebhookQueue::new(pool, &application_id, &region),
-        application_id,
+        credentials: WebhookCredentials::Fixed(WebhookScope {
+            secret,
+            queue: NylasWebhookQueue::new(pool, &application_id, &region),
+            application_id,
+        }),
     }))
 }
 
@@ -235,8 +280,15 @@ fn router(state: WebhookState) -> Router {
         .with_state(Arc::new(state))
 }
 
-pub async fn router_from_env(allowed_hosts: Vec<String>) -> Result<Router, String> {
-    configured_router(Some(allowed_hosts)).await
+pub fn router_from_settings(
+    allowed_hosts: Vec<String>,
+    settings: watch::Receiver<Option<SavedNylasSettings>>,
+    pool: PgPool,
+) -> Router {
+    router(WebhookState {
+        allowed_hosts: Some(allowed_hosts),
+        credentials: WebhookCredentials::Persisted { settings, pool },
+    })
 }
 
 pub async fn run_legacy() -> Result<(), String> {
@@ -276,9 +328,11 @@ mod tests {
             .unwrap();
         router(WebhookState {
             allowed_hosts: Some(vec![HOST.to_string()]),
-            secret: secret.into(),
-            application_id: "fixture-app".into(),
-            queue: NylasWebhookQueue::new(pool, "fixture-app", "us"),
+            credentials: WebhookCredentials::Fixed(WebhookScope {
+                secret: secret.into(),
+                application_id: "fixture-app".into(),
+                queue: NylasWebhookQueue::new(pool, "fixture-app", "us"),
+            }),
         })
     }
 

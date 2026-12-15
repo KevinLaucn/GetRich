@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { AccountLoginData, AccountLoginErrors, AccountLoginResponses, AccountLogoutData, AccountLogoutResponses, AccountSessionData, AccountSessionErrors, AccountSessionResponses, FrankfurterReadData, FrankfurterReadResponses, FrankfurterTestData, FrankfurterTestResponses, FrankfurterUpdateData, FrankfurterUpdateResponses, MailAccountsData, MailAccountsResponses, MailAliasesData, MailAliasesResponses, MailArchiveData, MailArchiveResponses, MailAttachmentData, MailAttachmentResponses, MailConnectionCheckData, MailConnectionCheckResponses, MailConnectionDetailsData, MailConnectionDetailsResponses, MailConnectionTestData, MailConnectionTestResponses, MailContactPictureData, MailContactPictureResponses, MailDisconnectData, MailDisconnectResponses, MailInboxData, MailInboxResponses, MailInlineImageData, MailInlineImageResponses, MailMessageData, MailMessageResponses, MailNotificationPreviewData, MailNotificationPreviewResponses, MailRawMessageData, MailRawMessageResponses, MailResyncData, MailResyncResponses, MailSendData, MailSenderDefaultsData, MailSenderDefaultsResponses, MailSenderNameData, MailSenderNameResponses, MailSendResponses, MailSignatureData, MailSignatureResponses, MailSpamData, MailSpamResponses, MailSyncData, MailSyncResponses, MailSyncRetryData, MailSyncRetryResponses, MailThreadData, MailThreadResponses, MailThreadRouteData, MailThreadRouteResponses, MailTotalCountData, MailTotalCountResponses, MailTrashData, MailTrashResponses, MailUnreadCountData, MailUnreadCountResponses, MailUnreadData, MailUnreadResponses, MailWebhookStatusData, MailWebhookStatusResponses, NylasAuthorizeData, NylasAuthorizeResponses, NylasCallbackData, NylasSaveData, NylasSaveResponses, NylasStatusData, NylasStatusResponses, NylasTestData, NylasTestResponses, PreferencesReadData, PreferencesReadResponses, PreferencesUpdateData, PreferencesUpdateResponses, PushAckData, PushAckErrors, PushAckResponses, PushDeleteData, PushDeleteResponses, PushForegroundData, PushForegroundResponse, PushForegroundResponses, PushStatusData, PushStatusResponses, PushSubscribeData, PushSubscribeResponses, PushTestData, PushTestErrors, PushTestResponses, ZernioStatusData, ZernioStatusResponses } from './types.gen.ts';
+import type { AccountLoginData, AccountLoginErrors, AccountLoginResponses, AccountLogoutData, AccountLogoutResponses, AccountSessionData, AccountSessionErrors, AccountSessionResponses, FrankfurterReadData, FrankfurterReadResponses, FrankfurterTestData, FrankfurterTestResponses, FrankfurterUpdateData, FrankfurterUpdateResponses, MailAccountsData, MailAccountsResponses, MailAliasesData, MailAliasesResponses, MailArchiveData, MailArchiveResponses, MailAttachmentData, MailAttachmentResponses, MailConnectionCheckData, MailConnectionCheckResponses, MailConnectionDetailsData, MailConnectionDetailsResponses, MailConnectionTestData, MailConnectionTestResponses, MailContactPictureData, MailContactPictureResponses, MailDisconnectData, MailDisconnectResponses, MailInboxData, MailInboxResponses, MailInlineImageData, MailInlineImageResponses, MailMessageData, MailMessageResponses, MailNotificationPreviewData, MailNotificationPreviewResponses, MailRawMessageData, MailRawMessageResponses, MailResyncData, MailResyncResponses, MailSendData, MailSenderDefaultsData, MailSenderDefaultsResponses, MailSenderNameData, MailSenderNameResponses, MailSendResponses, MailSignatureData, MailSignatureResponses, MailSpamData, MailSpamResponses, MailSyncData, MailSyncResponses, MailSyncRetryData, MailSyncRetryResponses, MailThreadData, MailThreadResponses, MailThreadRouteData, MailThreadRouteResponses, MailTotalCountData, MailTotalCountResponses, MailTrashData, MailTrashResponses, MailUnreadCountData, MailUnreadCountResponses, MailUnreadData, MailUnreadResponses, MailWebhookStatusData, MailWebhookStatusResponses, NylasAuthorizeData, NylasAuthorizeResponses, NylasCallbackData, NylasConfigurationReadData, NylasConfigurationReadErrors, NylasConfigurationReadResponses, NylasConfigurationTestData, NylasConfigurationTestErrors, NylasConfigurationTestResponses, NylasConfigurationUpdateData, NylasConfigurationUpdateErrors, NylasConfigurationUpdateResponses, NylasSaveData, NylasSaveResponses, NylasStatusData, NylasStatusResponses, NylasTestData, NylasTestResponses, PreferencesReadData, PreferencesReadResponses, PreferencesUpdateData, PreferencesUpdateResponses, PushAckData, PushAckErrors, PushAckResponses, PushDeleteData, PushDeleteResponses, PushForegroundData, PushForegroundResponse, PushForegroundResponses, PushStatusData, PushStatusResponses, PushSubscribeData, PushSubscribeResponses, PushTestData, PushTestErrors, PushTestResponses, ZernioConfigurationReadData, ZernioConfigurationReadResponses, ZernioConfigurationTestData, ZernioConfigurationTestErrors, ZernioConfigurationTestResponses, ZernioConfigurationUpdateData, ZernioConfigurationUpdateErrors, ZernioConfigurationUpdateResponses, ZernioStatusData, ZernioStatusResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -38,7 +38,47 @@ export const frankfurterTest = <ThrowOnError extends boolean = false>(options: O
     }
 });
 
+export const nylasConfigurationRead = <ThrowOnError extends boolean = false>(options?: Options<NylasConfigurationReadData, ThrowOnError>): RequestResult<NylasConfigurationReadResponses, NylasConfigurationReadErrors, ThrowOnError> => (options?.client ?? client).get<NylasConfigurationReadResponses, NylasConfigurationReadErrors, ThrowOnError>({ url: '/api/account/integrations/nylas/configuration', ...options });
+
+export const nylasConfigurationUpdate = <ThrowOnError extends boolean = false>(options: Options<NylasConfigurationUpdateData, ThrowOnError>): RequestResult<NylasConfigurationUpdateResponses, NylasConfigurationUpdateErrors, ThrowOnError> => (options.client ?? client).put<NylasConfigurationUpdateResponses, NylasConfigurationUpdateErrors, ThrowOnError>({
+    url: '/api/account/integrations/nylas/configuration',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const nylasConfigurationTest = <ThrowOnError extends boolean = false>(options: Options<NylasConfigurationTestData, ThrowOnError>): RequestResult<NylasConfigurationTestResponses, NylasConfigurationTestErrors, ThrowOnError> => (options.client ?? client).post<NylasConfigurationTestResponses, NylasConfigurationTestErrors, ThrowOnError>({
+    url: '/api/account/integrations/nylas/test',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const zernioConfigurationRead = <ThrowOnError extends boolean = false>(options?: Options<ZernioConfigurationReadData, ThrowOnError>): RequestResult<ZernioConfigurationReadResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ZernioConfigurationReadResponses, unknown, ThrowOnError>({ url: '/api/account/integrations/zernio/configuration', ...options });
+
+export const zernioConfigurationUpdate = <ThrowOnError extends boolean = false>(options: Options<ZernioConfigurationUpdateData, ThrowOnError>): RequestResult<ZernioConfigurationUpdateResponses, ZernioConfigurationUpdateErrors, ThrowOnError> => (options.client ?? client).put<ZernioConfigurationUpdateResponses, ZernioConfigurationUpdateErrors, ThrowOnError>({
+    url: '/api/account/integrations/zernio/configuration',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
 export const zernioStatus = <ThrowOnError extends boolean = false>(options?: Options<ZernioStatusData, ThrowOnError>): RequestResult<ZernioStatusResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ZernioStatusResponses, unknown, ThrowOnError>({ url: '/api/account/integrations/zernio/status', ...options });
+
+export const zernioConfigurationTest = <ThrowOnError extends boolean = false>(options: Options<ZernioConfigurationTestData, ThrowOnError>): RequestResult<ZernioConfigurationTestResponses, ZernioConfigurationTestErrors, ThrowOnError> => (options.client ?? client).post<ZernioConfigurationTestResponses, ZernioConfigurationTestErrors, ThrowOnError>({
+    url: '/api/account/integrations/zernio/test',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 export const accountLogin = <ThrowOnError extends boolean = false>(options: Options<AccountLoginData, ThrowOnError>): RequestResult<AccountLoginResponses, AccountLoginErrors, ThrowOnError> => (options.client ?? client).post<AccountLoginResponses, AccountLoginErrors, ThrowOnError>({
     url: '/api/account/login',

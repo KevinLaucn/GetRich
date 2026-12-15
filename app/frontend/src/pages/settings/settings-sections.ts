@@ -143,3 +143,7 @@ export function filterSettingsGroups(query: string): SettingsGroupItem[] {
     }))
     .filter(({ sections }) => sections.length);
 }
+
+export function integrationSettingsPath(provider: 'nylas' | 'zernio'): string {
+  return `${settingsSectionPath('connections')}?category=social&service=${provider}`;
+}

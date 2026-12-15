@@ -9,14 +9,16 @@ use getrich_integrations::nylas::{NylasClient, NylasSettings};
 use getrich_integrations::web_push::VapidConfig;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
+use tokio::sync::{Mutex, RwLock, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use crate::auth::SharedSessionStore;
 use crate::config::AppConfig;
+use crate::integration_settings::{IntegrationAdministration, SavedNylasSettings};
 
 #[derive(Debug, Clone)]
 pub struct PendingOAuthState {
@@ -207,9 +209,7 @@ pub struct NylasRuntime {
     pub managed: bool,
     pub write_enabled: bool,
     pub tracking_available: bool,
-    pub webhook_destination_id: Option<String>,
-    pub pg_store: Option<PostgresNylasStore>,
-    pub managed_settings: Option<NylasSettings>,
+    pub persisted: Option<PersistedNylasRuntime>,
     pub archive: Option<MailArchiveStore>,
     pub local_json_path: std::path::PathBuf,
     pub draft: Mutex<Option<PendingNylasDraft>>,
@@ -220,7 +220,29 @@ pub struct NylasRuntime {
     pub picture_cache: Mutex<HashMap<String, (i64, Option<String>)>>,
 }
 
+pub struct PersistedNylasRuntime {
+    pub pool: PgPool,
+    pub settings: watch::Receiver<Option<SavedNylasSettings>>,
+    pub api_origin_override: Option<String>,
+}
+
 impl NylasRuntime {
+    pub fn saved_configuration(
+        &self,
+    ) -> Option<(SavedNylasSettings, NylasSettings, PostgresNylasStore)> {
+        let persisted = self.persisted.as_ref()?;
+        let stored = persisted.settings.borrow().clone()?;
+        let settings = stored.settings(persisted.api_origin_override.clone());
+        let bindings = PostgresNylasStore::new(
+            persisted.pool.clone(),
+            &settings.application_id,
+            settings.region_str(),
+            &settings.api_key,
+            true,
+        );
+        Some((stored, settings, bindings))
+    }
+
     pub fn opaque_handle(&self, parts: &[&str]) -> String {
         use hmac::{Hmac, Mac};
         type HmacSha256 = Hmac<Sha256>;
@@ -260,7 +282,7 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub nylas: Option<Arc<NylasRuntime>>,
     pub push: Option<Arc<PushRuntime>>,
-    pub zernio_enabled: bool,
+    pub integrations: Option<IntegrationAdministration>,
 }
 
 #[cfg(test)]

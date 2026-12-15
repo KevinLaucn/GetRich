@@ -11,7 +11,7 @@ FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh psql -c '\dt facai.*'
 FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh migrate
 ```
 
-首次生产启动时，`migrate` 使用镜像内置的同版 SQL，等待 PostgreSQL 就绪后完成建表及有限角色设置。新库不读取旧文件，也不导入业务数据。应用不会以数据库所有者登录；需要查询或备份时，使用 PostgreSQL 容器里的客户端。单独修改 `.env` 中的 `POSTGRES_PASSWORD` 不会替已经存在的数据库所有者轮换密码。
+首次生产启动时，`migrate` 使用镜像内置的同版 SQL，等待 PostgreSQL 就绪后完成建表及有限角色设置。新库不读取旧文件，也不导入业务数据。应用不会以数据库所有者登录；需要查询或备份时，使用 PostgreSQL 容器里的客户端。单独修改 `config/postgres.env` 中的 `POSTGRES_PASSWORD` 不会替已经存在的数据库所有者轮换密码。
 
 ## 迁移与首次配置
 
@@ -55,7 +55,7 @@ Rust Docker 应用将授权绑定写入 `facai.mail_accounts`。数据按工作�
 
 ## 备份与恢复
 
-从生产部署目录执行，命令只需要 Docker Compose 和服务器已有镜像。备份中包含业务数据，权限设为 `0600`，并另行安全保存原 `.env`（尤其主密钥）及当前镜像 digest。不要把凭据和业务备份放进镜像或提交 Git。
+从生产部署目录执行，命令只需要 Docker Compose 和服务器已有镜像。备份中包含业务数据，权限设为 `0600`，并另行安全保存原私有部署配置（尤其应用主密钥）及当前镜像 digest。不要把凭据和业务备份放进镜像或提交 Git。
 
 ```sh
 cd /opt/GetRich

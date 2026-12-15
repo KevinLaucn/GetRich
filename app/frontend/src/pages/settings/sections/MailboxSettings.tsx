@@ -22,6 +22,7 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
+import { integrationSettingsPath } from '../settings-sections';
 import { AccountChoice } from '../components/AccountChoice';
 import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
 import { MailSyncStatus } from '@/features/mail/MailSyncStatus';
@@ -33,7 +34,7 @@ import {
 } from '@/features/mail/mailbox-auth-outcome';
 import {
   authorizeNylasMailbox,
-  canUseLocalNylasEndpoint,
+  canUseNylasEndpoint,
   readNylasConnection,
   readNylasMailAccounts,
 } from '@/services/integrations/nylas';
@@ -69,6 +70,7 @@ interface MailboxProviderMeta {
 
 interface MailboxConfigured {
   region?: 'us' | 'eu';
+  callback?: string | null;
   accounts?: MailboxAccount[];
 }
 
@@ -177,7 +179,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
           return true;
         },
       };
-  const [local] = useState<boolean>(() => live && canUseLocalNylasEndpoint());
+  const [local] = useState<boolean>(() => live && canUseNylasEndpoint());
   const [outcome] = useState<string | false>(() => live && (readNylasAuthOutcome(window.location.search) as string | false));
   const [state, setState] = useState<MailboxSettingsState>(() =>
     sample
@@ -270,6 +272,9 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
     }
   }
 
+  const missingCallback = live && ['missing', 'not_registered'].includes(state.configured?.callback ?? '');
+  const needsNylas = live && local && !state.loading && !state.loadFailed &&
+    (!state.configured || missingCallback);
   const accounts = state.mailAccounts ?? state.configured?.accounts ?? [];
   const defaultAccountOptions = [
     { value: 'primary', label: '主邮箱' },
@@ -389,21 +394,35 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         ) : (
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>{state.configured ? '还没有授权邮箱' : '邮箱授权不可用'}</EmptyTitle>
+              <EmptyTitle>{needsNylas ? missingCallback ? 'OAuth 回调尚未登记' : '先连接 Nylas' : state.configured ? '还没有授权邮箱' : '邮箱暂不可用'}</EmptyTitle>
               <EmptyDescription>
                 {!live && !sample
                   ? '当前没有邮箱。'
                   : !local && !sample
                   ? '当前入口不支持邮箱授权。'
-                  : state.configured
-                    ? '选择下方邮箱服务商，完成授权后自动添加。'
-                    : '邮箱服务尚未配置。'}
+                  : needsNylas
+                    ? isSuperAdmin
+                      ? missingCallback ? '在 Nylas 控制台登记回调后，回到服务连接重新检测。' : '配置 Nylas 后，即可授权添加邮箱。'
+                      : '请联系管理员配置 Nylas。'
+                    : '选择邮箱服务商，完成授权后自动添加。'}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
         )}
-        <Separator />
-        <ItemGroup aria-label="添加邮箱" className="gap-0 has-data-[size=sm]:gap-0">
+        {needsNylas && isSuperAdmin && accounts.length ? (
+          <Alert variant="warning">
+            <CircleAlert aria-hidden="true" />
+            <AlertDescription>请配置 Nylas 并确认回调地址，再授权新的邮箱。</AlertDescription>
+          </Alert>
+        ) : null}
+        {needsNylas && isSuperAdmin ? (
+          <Empty>
+            <Button variant="outline" size="sm" nativeButton={false}
+              render={<a href={integrationSettingsPath('nylas')} />}>配置 Nylas</Button>
+          </Empty>
+        ) : null}
+        {state.configured && !needsNylas ? <Separator /> : null}
+        {state.configured && !needsNylas ? <ItemGroup aria-label="添加邮箱"  className="gap-0 has-data-[size=sm]:gap-0">
           <AccountRow
             account={{
               label: '添加邮箱账户',
@@ -425,7 +444,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
               </Button>
             }
           />
-        </ItemGroup>
+        </ItemGroup> : null}
       </SettingsSection>
       <SettingsGroup id="mail-send-preferences" title="发送设置" icon={Send}>
         <SettingsRow title="默认发件账户" loading={preferencesLoading}

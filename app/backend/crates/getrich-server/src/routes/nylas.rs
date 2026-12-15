@@ -3,9 +3,11 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
 use getrich_core::contracts::{
-    NylasAuthorizeRequest, NylasAuthorizeResponse, NylasPublicAccount, NylasPublicConfig,
-    NylasSaveRequest, NylasSaveResponse, NylasStatusResponse, NylasTestRequest, NylasTestResponse,
+    IntegrationCallbackState, NylasAuthorizeRequest, NylasAuthorizeResponse, NylasPublicAccount,
+    NylasPublicConfig, NylasSaveRequest, NylasSaveResponse, NylasStatusResponse, NylasTestRequest,
+    NylasTestResponse,
 };
+use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_integrations::nylas::{NylasError, NylasSettings};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -18,7 +20,7 @@ use crate::state::{
     PendingOAuthState,
 };
 
-const CALLBACK_PATH: &str = "/api/integrations/nylas/callback";
+pub(crate) const CALLBACK_PATH: &str = "/api/integrations/nylas/callback";
 const OAUTH_COOKIE: &str = "fcj_nylas_state";
 const TTL_MS: i64 = 5 * 60_000;
 
@@ -54,7 +56,7 @@ pub fn nylas_error_status(code: &str) -> StatusCode {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LoadedNylasConfig {
     pub settings: NylasSettings,
     pub name: String,
@@ -62,12 +64,19 @@ pub struct LoadedNylasConfig {
     pub callback: Option<String>,
     pub revision: String,
     pub accounts: Vec<LocalNylasJsonAccount>,
+    pub pg_store: Option<PostgresNylasStore>,
+    pub webhook_destination_id: Option<String>,
+    pub tracking_enabled: bool,
+    pub callback_checked_url: Option<String>,
 }
 
 pub async fn load_current_nylas_config(
     nylas: &NylasRuntime,
 ) -> Result<Option<LoadedNylasConfig>, String> {
-    if let (Some(pg), Some(settings)) = (nylas.pg_store.as_ref(), nylas.managed_settings.as_ref()) {
+    if nylas.managed {
+        let Some((stored, settings, pg)) = nylas.saved_configuration() else {
+            return Ok(None);
+        };
         let rows = pg.list_accounts().await.map_err(|_| "storage_error")?;
         let accounts = rows
             .into_iter()
@@ -77,18 +86,22 @@ pub async fn load_current_nylas_config(
                 provider: r.provider,
             })
             .collect::<Vec<_>>();
-        let callback = if accounts.is_empty() {
-            "unknown".to_string()
-        } else {
-            "registered".to_string()
+        let callback = match stored.callback_state {
+            IntegrationCallbackState::Registered => "registered",
+            IntegrationCallbackState::NotRegistered => "not_registered",
+            IntegrationCallbackState::Unknown => "unknown",
         };
         return Ok(Some(LoadedNylasConfig {
-            settings: settings.clone(),
+            settings,
             name: "Nylas".to_string(),
             environment: None,
-            callback: Some(callback),
+            callback: Some(callback.into()),
             revision: pg.revision().to_string(),
             accounts,
+            pg_store: Some(pg),
+            webhook_destination_id: stored.webhook_destination_id,
+            tracking_enabled: nylas.tracking_available && stored.tracking_enabled,
+            callback_checked_url: stored.callback_checked_url,
         }));
     }
 
@@ -111,6 +124,10 @@ pub async fn load_current_nylas_config(
                 callback: parsed.callback,
                 revision: parsed.revision,
                 accounts: parsed.accounts,
+                pg_store: None,
+                webhook_destination_id: None,
+                tracking_enabled: false,
+                callback_checked_url: None,
             }))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -118,13 +135,19 @@ pub async fn load_current_nylas_config(
     }
 }
 
-pub fn to_public_config(cfg: &LoadedNylasConfig) -> NylasPublicConfig {
+fn to_public_config(cfg: &LoadedNylasConfig, callback_url: &str) -> NylasPublicConfig {
+    let callback =
+        if cfg.pg_store.is_some() && cfg.callback_checked_url.as_deref() != Some(callback_url) {
+            Some("unknown".to_owned())
+        } else {
+            cfg.callback.clone()
+        };
     NylasPublicConfig {
         name: cfg.name.clone(),
         application_id: cfg.settings.application_id.clone(),
         region: cfg.settings.region,
         environment: cfg.environment.clone(),
-        callback: cfg.callback.clone(),
+        callback,
         accounts: cfg
             .accounts
             .iter()
@@ -226,8 +249,10 @@ pub async fn get_status(
             StatusCode::OK,
             &NylasStatusResponse {
                 managed: if nylas.managed { Some(true) } else { None },
-                tracking_available: nylas.tracking_available,
-                configured: cfg.as_ref().map(to_public_config),
+                tracking_available: cfg.as_ref().is_some_and(|cfg| cfg.tracking_enabled),
+                configured: cfg
+                    .as_ref()
+                    .map(|config| to_public_config(config, &callback_url)),
                 callback_url,
             },
         ),
@@ -592,6 +617,9 @@ pub async fn get_callback(
     };
 
     let secure = state.config.uses_public_https();
+    let Ok(_guard) = nylas.op_lock.try_lock() else {
+        return redirect_oauth("busy", false, None, secure);
+    };
     let attempt = {
         let mut guard = nylas.authorization.lock().await;
         let Some(ref pending) = *guard else {
@@ -654,7 +682,7 @@ pub async fn get_callback(
         return redirect_oauth("failed", true, return_to, secure);
     }
 
-    if let Some(ref pg) = nylas.pg_store {
+    if let Some(ref pg) = current.pg_store {
         let Ok(account) = nylas.client.grant(&current.settings, &grant_id).await else {
             return redirect_oauth("failed", true, return_to, secure);
         };

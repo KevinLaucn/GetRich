@@ -1,12 +1,12 @@
 use super::*;
-use crate::state::MailForegroundHub;
+use crate::integration_settings::SavedNylasSettings;
+use crate::state::{MailForegroundHub, PersistedNylasRuntime};
 use axum::{Json, Router, routing::get};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_core::contracts::NylasRegion;
 use getrich_db::mail_archive::MailArchiveStore;
-use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_db::pool::open_url_pool;
-use getrich_integrations::nylas::{NylasClient, NylasSettings};
+use getrich_integrations::nylas::NylasClient;
 use getrich_integrations::web_push::VapidConfig;
 use std::sync::Mutex;
 
@@ -190,19 +190,22 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         managed: true,
         write_enabled: false,
         tracking_available: false,
-        webhook_destination_id: None,
-        pg_store: Some(PostgresNylasStore::new(
-            pool.clone(),
-            APP_ID,
-            "us",
-            "synthetic",
-            false,
-        )),
-        managed_settings: Some(NylasSettings {
-            application_id: APP_ID.into(),
-            region: NylasRegion::Us,
-            api_key: "synthetic".into(),
-            base_url_override: Some(format!("http://{addr}")),
+        persisted: Some(PersistedNylasRuntime {
+            pool: pool.clone(),
+            settings: tokio::sync::watch::channel(Some(SavedNylasSettings {
+                application_id: APP_ID.into(),
+                region: NylasRegion::Us,
+                api_key: "synthetic".into(),
+                webhook_secret: None,
+                webhook_destination_id: None,
+                webhook_enabled: false,
+                sync_enabled: false,
+                tracking_enabled: false,
+                callback_state: Default::default(),
+                callback_checked_url: None,
+            }))
+            .1,
+            api_origin_override: Some(format!("http://{addr}")),
         }),
         archive: Some(MailArchiveStore::new(pool.clone())),
         local_json_path: Default::default(),

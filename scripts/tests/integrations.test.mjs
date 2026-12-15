@@ -15,10 +15,10 @@ import {
 } from '../../app/frontend/src/services/integrations/connection-state.ts';
 import { mapZernioStatus } from '../../app/frontend/src/services/integrations/zernio.ts';
 
-test('integration directory contains each service once and excludes managed mail', () => {
+test('integration directory contains each service once, including Nylas', () => {
   const all = listIntegrationCatalog();
-  assert.equal(all.length, 12);
-  assert.ok(all.every(({ id, category }) => id !== 'nylas' && category !== 'mail'));
+  assert.equal(all.length, 13);
+  assert.equal(all.find(({ id }) => id === 'nylas')?.category, 'social');
   assert.equal(new Set(all.map(({ id }) => id)).size, all.length);
   assert.ok(all.every((app) => !Object.hasOwn(app, 'setup') && !Object.hasOwn(app, 'connectionStatus')));
   const categorized = integrationCategories
@@ -27,7 +27,7 @@ test('integration directory contains each service once and excludes managed mail
   assert.deepEqual(categorized.map(({ id }) => id).sort(), all.map(({ id }) => id).sort());
 });
 
-test('the directory has no mail tab and keeps non-mail filtering', () => {
+test('the directory retains category filtering', () => {
   assert.equal(integrationCategoryFromLocation('connections', '?category=mail'), 'all');
   assert.equal(integrationCategoryFromLocation('shipping', ''), 'shipping');
   assert.equal(integrationCategoryFromLocation('connections', '?category=commerce'), 'commerce');
@@ -36,7 +36,7 @@ test('the directory has no mail tab and keeps non-mail filtering', () => {
   assert.equal(integrationCategoryFromLocation('connections', '?category=tools'), 'tools');
   assert.deepEqual(
     listIntegrationCatalog('social').map(({ id }) => id),
-    ['site-analytics', 'zernio', 'wechat-bot'],
+    ['site-analytics', 'nylas', 'zernio', 'wechat-bot'],
   );
   assert.deepEqual(
     listIntegrationCatalog('ai').map(({ id }) => id),

@@ -15,7 +15,7 @@ import { mailSeed } from '@/features/mail/data/mail-fixtures';
 import { demoThreadRouteId } from '@/features/mail/mail-threads';
 import { usesExampleData, usesLiveData } from '@/config/data-source';
 import {
-  canUseLocalNylasEndpoint,
+  canUseNylasEndpoint,
   readNylasContactPicture,
   readNylasMailAccounts,
   readNylasNotificationPreview,
@@ -62,7 +62,7 @@ export function NotificationSettings({
   const [feedback, setFeedback] = useState<string>('');
   const [previewPending, setPreviewPending] = useState<boolean>(false);
   const [liveAccounts, setLiveAccounts] = useState<NotificationMailAccount[]>([]);
-  const live = usesLiveData(profile) && canUseLocalNylasEndpoint();
+  const live = usesLiveData(profile) && canUseNylasEndpoint();
   const example = usesExampleData(profile);
 
   useEffect(() => {

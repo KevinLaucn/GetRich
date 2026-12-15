@@ -118,11 +118,8 @@ async fn guard_mail_request(
     Ok((nylas.clone(), cfg))
 }
 
-async fn load_accounts_full(
-    nylas: &NylasRuntime,
-    cfg: &LoadedNylasConfig,
-) -> Result<Vec<StoredNylasAccount>, Response> {
-    if let Some(ref pg) = nylas.pg_store {
+async fn load_accounts_full(cfg: &LoadedNylasConfig) -> Result<Vec<StoredNylasAccount>, Response> {
+    if let Some(ref pg) = cfg.pg_store {
         pg.list_accounts()
             .await
             .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"))
@@ -151,7 +148,7 @@ async fn resolve_scoped_account(
     cfg: &LoadedNylasConfig,
     account_id: &str,
 ) -> Result<(StoredNylasAccount, String), Response> {
-    let accounts = load_accounts_full(nylas, cfg).await?;
+    let accounts = load_accounts_full(cfg).await?;
     for acc in accounts {
         let local_id = account_opaque_id(
             state.crypto.as_ref(),
@@ -224,11 +221,12 @@ fn parse_contacts(val: Option<&Value>, max: usize) -> Vec<MailContact> {
 
 async fn resolve_thread_ref(
     nylas: &NylasRuntime,
+    cfg: &LoadedNylasConfig,
     scope: &str,
     thread_id: &str,
 ) -> Result<String, NylasError> {
     if is_mail_thread_id(thread_id)
-        && let Some(ref pg) = nylas.pg_store
+        && let Some(ref pg) = cfg.pg_store
     {
         let resolved = pg
             .resolve_thread(thread_id)
@@ -256,11 +254,12 @@ async fn resolve_thread_ref(
 
 async fn resolve_message_ref(
     nylas: &NylasRuntime,
+    cfg: &LoadedNylasConfig,
     scope: &str,
     message_id: &str,
     thread_id: &str,
 ) -> Result<(String, String), NylasError> {
-    let provider_thread = resolve_thread_ref(nylas, scope, thread_id).await?;
+    let provider_thread = resolve_thread_ref(nylas, cfg, scope, thread_id).await?;
     let handles = nylas.handles.read().await;
     let now = chrono::Utc::now().timestamp_millis();
     if let Some(HandleEntry::Message {
@@ -474,7 +473,7 @@ pub async fn get_accounts(
     if uri.query().is_some_and(|q| !q.is_empty()) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
-    let accounts = match load_accounts_full(&nylas, &cfg).await {
+    let accounts = match load_accounts_full(&cfg).await {
         Ok(a) => a,
         Err(r) => return r,
     };
@@ -490,7 +489,7 @@ pub async fn get_accounts(
             );
             let email = a.email.unwrap_or_default();
             let provider = a.provider.unwrap_or_default();
-            let has_pg = nylas.pg_store.is_some();
+            let has_pg = cfg.pg_store.is_some();
             Mailbox {
                 id,
                 email,
@@ -506,7 +505,7 @@ pub async fn get_accounts(
                 default_new_signature: a.default_new_signature,
                 default_reply_signature: a.default_reply_signature,
                 can_set_sender_defaults: Some(has_pg && nylas.write_enabled),
-                can_track: Some(nylas.tracking_available && nylas.write_enabled),
+                can_track: Some(cfg.tracking_enabled && nylas.write_enabled),
             }
         })
         .collect();
@@ -809,7 +808,7 @@ pub async fn get_inbox(
         })
         .collect();
 
-    let durable_map = if let Some(ref pg) = nylas.pg_store {
+    let durable_map = if let Some(ref pg) = cfg.pg_store {
         pg.index_threads(&acc.id, &provider_ids)
             .await
             .unwrap_or_default()
@@ -918,7 +917,7 @@ pub async fn get_thread(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &scope, &q.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &q.thread).await {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -1113,7 +1112,7 @@ pub async fn get_thread_route(
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
-    let Some(ref pg) = nylas.pg_store else {
+    let Some(ref pg) = cfg.pg_store else {
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     };
     let resolved = match pg.resolve_thread(&q.thread).await {
@@ -1226,10 +1225,11 @@ pub async fn get_message(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let (pid, pthread) = match resolve_message_ref(&nylas, &scope, &q.message, &q.thread).await {
-        Ok(v) => v,
-        Err(e) => return nylas_error_response(e),
-    };
+    let (pid, pthread) =
+        match resolve_message_ref(&nylas, &cfg, &scope, &q.message, &q.thread).await {
+            Ok(v) => v,
+            Err(e) => return nylas_error_response(e),
+        };
     let data = match load_scoped_message(&nylas, &cfg, &acc, &pid, &pthread).await {
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
@@ -1262,10 +1262,11 @@ pub async fn get_inline_image(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let (pid, pthread) = match resolve_message_ref(&nylas, &scope, &q.message, &q.thread).await {
-        Ok(v) => v,
-        Err(e) => return nylas_error_response(e),
-    };
+    let (pid, pthread) =
+        match resolve_message_ref(&nylas, &cfg, &scope, &q.message, &q.thread).await {
+            Ok(v) => v,
+            Err(e) => return nylas_error_response(e),
+        };
     let data = match load_scoped_message(&nylas, &cfg, &acc, &pid, &pthread).await {
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
@@ -1342,7 +1343,7 @@ pub async fn get_raw_message(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let (pid, _) = match resolve_message_ref(&nylas, &scope, &q.message, &q.thread).await {
+    let (pid, _) = match resolve_message_ref(&nylas, &cfg, &scope, &q.message, &q.thread).await {
         Ok(v) => v,
         Err(e) => return nylas_error_response(e),
     };
@@ -1399,10 +1400,11 @@ pub async fn get_attachment(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let (pid, pthread) = match resolve_message_ref(&nylas, &scope, &q.message, &q.thread).await {
-        Ok(v) => v,
-        Err(e) => return nylas_error_response(e),
-    };
+    let (pid, pthread) =
+        match resolve_message_ref(&nylas, &cfg, &scope, &q.message, &q.thread).await {
+            Ok(v) => v,
+            Err(e) => return nylas_error_response(e),
+        };
     let data = match load_scoped_message(&nylas, &cfg, &acc, &pid, &pthread).await {
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
@@ -1999,7 +2001,7 @@ pub async fn get_webhook_status(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(ref dest_id) = nylas.webhook_destination_id else {
+    let Some(ref dest_id) = cfg.webhook_destination_id else {
         return json_ok(
             StatusCode::OK,
             &getrich_core::contracts::MailWebhookStatusResponse {
@@ -2088,7 +2090,7 @@ pub async fn post_unread(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &scope, &req.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &req.thread).await {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -2151,7 +2153,7 @@ pub async fn post_archive(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &scope, &req.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &req.thread).await {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -2222,7 +2224,7 @@ pub async fn post_spam(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &scope, &req.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &req.thread).await {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -2276,7 +2278,7 @@ pub async fn post_trash(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &scope, &req.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &req.thread).await {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -2475,10 +2477,11 @@ pub async fn post_send(
         else {
             return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
         };
-        let (pid, pthread) = match resolve_message_ref(&nylas, &scope, msg_id, thread_id).await {
-            Ok(v) => v,
-            Err(e) => return nylas_error_response(e),
-        };
+        let (pid, pthread) =
+            match resolve_message_ref(&nylas, &cfg, &scope, msg_id, thread_id).await {
+                Ok(v) => v,
+                Err(e) => return nylas_error_response(e),
+            };
         let msg_res = match nylas.client.message(&cfg.settings, &acc.id, &pid).await {
             Ok(v) => v,
             Err(e) => return nylas_error_response(e),
@@ -2524,6 +2527,9 @@ pub async fn post_send(
     // Tracking pixel if requested
     let mut prepared_digest: Option<String> = None;
     if req.tracking == Some(true) {
+        if !cfg.tracking_enabled {
+            return json_error(StatusCode::CONFLICT, "mail_tracking_unavailable");
+        }
         let (Some(pixel_origin), Some(archive), Some(crypto)) = (
             state.config.mail_pixel_origin.as_deref(),
             nylas.archive.as_ref(),
@@ -2648,7 +2654,7 @@ pub async fn post_sender_name(
     if trimmed.len() > 200 || trimmed.chars().any(|c| c.is_control()) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_sender_name");
     }
-    let Some(ref pg) = nylas.pg_store else {
+    let Some(ref pg) = cfg.pg_store else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
     match pg.set_sender_name(&acc.id, trimmed).await {
@@ -2699,7 +2705,7 @@ pub async fn post_signature(
     if req.signature_html.len() > 8000 {
         return json_error(StatusCode::BAD_REQUEST, "invalid_mail_signature");
     }
-    let Some(ref pg) = nylas.pg_store else {
+    let Some(ref pg) = cfg.pg_store else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
     match pg.set_mailbox_signature(&acc.id, &req.signature_html).await {
@@ -2750,7 +2756,7 @@ pub async fn post_sender_defaults(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_input"),
         Err(r) => return r,
     };
-    let Some(ref pg) = nylas.pg_store else {
+    let Some(ref pg) = cfg.pg_store else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
     match pg
@@ -2821,7 +2827,7 @@ pub async fn post_disconnect(
     {
         return json_error(StatusCode::BAD_REQUEST, "mail_confirmation_mismatch");
     }
-    let Some(ref pg) = nylas.pg_store else {
+    let Some(ref pg) = cfg.pg_store else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
 

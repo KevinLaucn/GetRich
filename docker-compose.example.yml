@@ -2,52 +2,89 @@ name: getrich
 services:
   app:
     image: ${GETRICH_IMAGE:?Set a published image or build a local image explicitly}
-    depends_on: { migrate: { condition: service_completed_successfully } }
-    ports: ['${GETRICH_HOST_BIND:-127.0.0.1}:${GETRICH_HOST_PORT:-4178}:${PORT:-4180}']
-    environment: [
-      'GETRICH_RUNTIME=docker', 'PORT=${PORT:-4180}', 'GETRICH_HOST_PORT=${GETRICH_HOST_PORT:-4178}',
-      'GETRICH_ADMIN_EMAIL=${GETRICH_ADMIN_EMAIL:?Set administrator email}',
-      'GETRICH_ADMIN_VERIFIER=${GETRICH_ADMIN_VERIFIER:?Set administrator verifier}',
-      'GETRICH_MASTER_KEY=${GETRICH_MASTER_KEY:?Set application key}',
-      GETRICH_PUBLIC_ORIGIN, GETRICH_MAIL_PROVIDER, GETRICH_MAIL_PIXEL_ORIGIN,
-      GETRICH_MAIL_DB_PASSWORD, GETRICH_WEBHOOK_DB_PASSWORD, GETRICH_SYNC_DB_PASSWORD, GETRICH_PIXEL_DB_PASSWORD,
-      GETRICH_MAIL_SYNC_ENABLED, GETRICH_MAIL_WEBHOOK_ENABLED, GETRICH_MAIL_TRACKING_ENABLED,
-      NYLAS_CLIENT_ID, NYLAS_REGION, NYLAS_API_KEY, NYLAS_WEBHOOK_SECRET, NYLAS_WEBHOOK_DESTINATION_ID,
-      GETRICH_FRANKFURTER_ENABLED, GETRICH_FRANKFURTER_BASE, GETRICH_FRANKFURTER_QUOTES, GETRICH_FRANKFURTER_FREQUENCY,
-    ]
-    networks: { default: { gw_priority: 1 }, database: {} }
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - '${GETRICH_HOST_BIND:-127.0.0.1}:${GETRICH_HOST_PORT:-4178}:${PORT:-4180}'
+    env_file:
+      - path: ./config/app.env
+        format: raw
+      - path: ./config/database-roles.env
+        format: raw
+    environment:
+      GETRICH_RUNTIME: docker
+      GETRICH_HOST_PORT: ${GETRICH_HOST_PORT:-4178}
+      PORT: ${PORT:-4180}
+    networks:
+      default:
+        gw_priority: 1
+      database:
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     read_only: true
     restart: unless-stopped
     stop_grace_period: 5m
-    healthcheck: { test: [CMD, /usr/local/bin/getrich-app, --healthcheck], interval: 10s, timeout: 3s, retries: 5 }
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/getrich-app
+        - --healthcheck
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   migrate:
     image: ${GETRICH_IMAGE:?Set a published image or build a local image explicitly}
-    command: [/usr/local/bin/getrich-bootstrap]
-    depends_on: { postgres: { condition: service_healthy } }
-    environment: [
-      'POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set database owner password}',
-      GETRICH_MAIL_DB_PASSWORD, GETRICH_WEBHOOK_DB_PASSWORD, GETRICH_SYNC_DB_PASSWORD, GETRICH_PIXEL_DB_PASSWORD,
-    ]
-    networks: [database]
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    command:
+      - /usr/local/bin/getrich-bootstrap
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: ./config/postgres.env
+        format: raw
+      - path: ./config/database-roles.env
+        format: raw
+    networks:
+      - database
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     read_only: true
     restart: 'no'
 
   postgres:
     image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+    env_file:
+      - path: ./config/postgres.env
+        format: raw
     environment:
       POSTGRES_DB: facai
       POSTGRES_USER: facai_owner
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the database owner password}
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
-    networks: [database]
-    volumes: ['./data/postgres:/var/lib/postgresql/data']
+    networks:
+      - database
+    volumes:
+      - './data/postgres:/var/lib/postgresql/data'
     restart: unless-stopped
-    healthcheck: { test: [CMD, pg_isready, -h, 127.0.0.1, -U, facai_owner, -d, facai], interval: 3s, timeout: 3s, retries: 25 }
+    healthcheck:
+      test:
+        - CMD
+        - pg_isready
+        - -h
+        - 127.0.0.1
+        - -U
+        - facai_owner
+        - -d
+        - facai
+      interval: 3s
+      timeout: 3s
+      retries: 25
 
 networks:
-  database: { internal: true }
+  database:
+    internal: true

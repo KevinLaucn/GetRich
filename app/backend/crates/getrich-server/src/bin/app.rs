@@ -1,24 +1,27 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::account::AccountMailPreferencesStore;
-use getrich_db::frankfurter::FrankfurterStore;
+use getrich_db::frankfurter::{FrankfurterStore, frankfurter_subject};
+use getrich_db::integration_settings::IntegrationSettingsStore;
 use getrich_db::mail_archive::MailArchiveStore;
-use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_db::pool::{DbRole, open_role_pool, open_url_pool};
 use getrich_db::push::MailPushStore;
 use getrich_integrations::frankfurter::build_no_redirect_client;
-use getrich_integrations::nylas::{NylasClient, NylasSettings};
+use getrich_integrations::nylas::NylasClient;
 use getrich_integrations::web_push::load_web_push_vapid;
 use getrich_server::auth::{AccountSessionStore, load_dev_account_verifier};
-use getrich_server::config::{AppConfig, MailServices, env, listener_port};
+use getrich_server::config::{AppConfig, env, listener_port};
+use getrich_server::integration_settings::{IntegrationAdministration, import_legacy_environment};
 use getrich_server::routes::build_router;
-use getrich_server::state::{AppState, MailForegroundHub, NylasRuntime, PushRuntime};
+use getrich_server::state::{
+    AppState, MailForegroundHub, NylasRuntime, PersistedNylasRuntime, PushRuntime,
+};
 use getrich_server::{mail_worker, public_mail};
 use rand::RngCore;
+use sqlx::PgPool;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{Mutex, RwLock, watch};
 use tracing_subscriber::EnvFilter;
 
@@ -67,10 +70,7 @@ async fn main() {
         }
     };
 
-    let mail_services = MailServices::from_env(&config).unwrap_or_else(|error| {
-        eprintln!("{error}");
-        std::process::exit(1);
-    });
+    let importing = std::env::args().any(|arg| arg == "--import-integration-settings");
 
     let crypto = if config.is_docker()
         || env("FACAI_MASTER_KEY_FILE").is_ok()
@@ -90,8 +90,11 @@ async fn main() {
         None
     };
 
-    let need_db = (config.production_admin
-        && (config.is_nylas_enabled() || config.frankfurter_defaults.is_some()))
+    let need_db = importing
+        || (config.production_admin
+            && (role_configured(DbRole::App)
+                || config.is_nylas_enabled()
+                || config.frankfurter_defaults.is_some()))
         || (config.dev_mode && config.is_docker())
         || env("FACAI_TEST_DB_URL").is_ok();
 
@@ -119,6 +122,89 @@ async fn main() {
         None
     };
 
+    let integration_store = pool
+        .clone()
+        .zip(crypto.clone())
+        .map(|(pool, crypto)| IntegrationSettingsStore::new(pool, crypto));
+    // Explicit private one-time migration; the CLI never starts listeners.
+    if importing {
+        let outcome = async {
+            let store = integration_store.as_ref().ok_or(
+                "Integration import requires the application database role and master key.",
+            )?;
+            let mut count = import_legacy_environment(store).await?;
+            if let Some(ref settings) = config.frankfurter_defaults {
+                let email = config
+                    .admin_email
+                    .as_deref()
+                    .ok_or("Frankfurter import requires the configured administrator.")?;
+                let subject = frankfurter_subject(config.production_admin, email);
+                let pool = pool
+                    .clone()
+                    .ok_or("Frankfurter import requires the application database role.")?;
+                if FrankfurterStore::new(pool)
+                    .upsert_if_unchanged(&subject, settings, None)
+                    .await
+                    .map_err(|_| "Could not import Frankfurter settings.")?
+                    .is_some()
+                {
+                    count += 1;
+                }
+            }
+            Ok::<_, &'static str>(count)
+        }
+        .await;
+        match outcome {
+            Ok(count) => println!("Integration configuration imported: {count} provider(s)."),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    // Existing environment-managed deployments are backwards-compatible.
+    // This insert-only path is skipped by the new production template.
+    if config.is_nylas_enabled()
+        && let Some(store) = integration_store.as_ref()
+        && let Err(error) = import_legacy_environment(store).await
+    {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+
+    let managed = integration_store.is_some() && config.is_docker();
+    let pixel_host = config
+        .mail_pixel_origin
+        .as_deref()
+        .filter(|_| managed)
+        .map(|origin| public_mail::pixel::dedicated_host(origin, &config.allowed_hosts))
+        .transpose()
+        .unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        });
+    let pixel_pool = optional_role_pool(DbRole::MailPixel, pixel_host.is_some()).await;
+    let webhook_pool = optional_role_pool(DbRole::WebhookIngress, managed).await;
+    let worker_pool = optional_role_pool(DbRole::MailSyncWorker, managed).await;
+    let integrations = if let Some(store) = integration_store {
+        Some(
+            IntegrationAdministration::new(
+                store,
+                pixel_pool.is_some(),
+                webhook_pool.is_some(),
+                worker_pool.is_some(),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("Could not load saved integration configuration.");
+                std::process::exit(1);
+            }),
+        )
+    } else {
+        None
+    };
+
     let sessions = if config.production_admin {
         Some(Arc::new(AccountSessionStore::new(
             config.admin_verifier.clone(),
@@ -139,11 +225,7 @@ async fn main() {
     };
 
     let prefs_store = pool.clone().map(AccountMailPreferencesStore::new);
-    let frankfurter_store = if !config.production_admin || config.frankfurter_defaults.is_some() {
-        pool.clone().map(FrankfurterStore::new)
-    } else {
-        None
-    };
+    let frankfurter_store = pool.clone().map(FrankfurterStore::new);
 
     let push = if config.web_push_enabled
         && config.is_nylas_enabled()
@@ -165,43 +247,30 @@ async fn main() {
         None
     };
 
-    let nylas = if config.is_nylas_enabled() {
+    let nylas = if managed || config.is_nylas_enabled() {
         let mut handle_secret = [0u8; 32];
         rand::rng().fill_bytes(&mut handle_secret);
 
-        let (pg_store, managed_settings, archive) = if config.is_docker() {
-            let settings = match NylasSettings::from_env() {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
-            };
-            let p = pool.clone().expect("docker nylas requires database");
-            let pg = PostgresNylasStore::new(
-                p.clone(),
-                &settings.application_id,
-                settings.region_str(),
-                &settings.api_key,
-                true,
-            );
-            let arch = MailArchiveStore::new(p);
-            (Some(pg), Some(settings), Some(arch))
+        let persisted = if managed {
+            let admin = integrations.as_ref().expect("managed integrations");
+            Some(PersistedNylasRuntime {
+                pool: pool.clone().expect("managed integrator database"),
+                settings: admin.nylas.subscribe(),
+                api_origin_override: admin.nylas_origin_override.clone(),
+            })
         } else {
-            (None, None, None)
+            None
         };
+        let archive = persisted
+            .as_ref()
+            .map(|runtime| MailArchiveStore::new(runtime.pool.clone()));
 
         Some(Arc::new(NylasRuntime {
             client: NylasClient::new(),
             managed: config.is_docker(),
             write_enabled: config.write_enabled,
-            tracking_available: mail_services.tracking
-                || (config.mail_pixel_origin.is_some()
-                    && std::env::var("GETRICH_MAIL_PIXEL_ORIGIN").is_err()
-                    && std::env::var("FACAI_MAIL_PIXEL_ORIGIN").is_ok()),
-            webhook_destination_id: config.webhook_destination_id.clone(),
-            pg_store,
-            managed_settings,
+            tracking_available: pixel_pool.is_some(),
+            persisted,
             archive,
             local_json_path: config.app_data_dir.join("nylas-config.json"),
             draft: Mutex::new(None),
@@ -216,7 +285,7 @@ async fn main() {
     };
 
     let state = Arc::new(AppState {
-        zernio_enabled: config.dev_mode && config.is_docker(),
+        integrations,
         config: config.clone(),
         crypto,
         sessions,
@@ -232,73 +301,29 @@ async fn main() {
     let (stop, stop_rx) = watch::channel(false);
 
     let mut app = build_router(Arc::clone(&state));
-    if mail_services.webhook {
-        let router = public_mail::webhook::router_from_env(config.allowed_hosts.clone())
-            .await
-            .unwrap_or_else(|error| {
-                eprintln!("{error}");
-                std::process::exit(1);
-            });
-        app = app.merge(router);
-    }
-    if mail_services.tracking {
-        let router = public_mail::pixel::router_from_env(
-            config
-                .mail_pixel_origin
-                .as_deref()
-                .expect("validated pixel origin"),
-            &config.allowed_hosts,
-        )
-        .await
-        .unwrap_or_else(|error| {
-            eprintln!("{error}");
-            std::process::exit(1);
-        });
-        app = app.merge(router);
-    }
-    let worker = if mail_services.sync {
-        let settings = state
-            .nylas
-            .as_ref()
-            .and_then(|nylas| nylas.managed_settings.clone())
-            .expect("integrated mail worker requires managed settings");
-        let pool = open_role_pool(DbRole::MailSyncWorker)
-            .await
-            .unwrap_or_else(|_| {
-                eprintln!("Failed to open the isolated mail synchronization database role.");
-                std::process::exit(1);
-            });
-        let destination = config.webhook_destination_id.clone();
-        let mut stop_rx = stop_rx;
-        Some(tokio::spawn(async move {
-            let mut backoff = Duration::from_secs(1);
-            while !*stop_rx.borrow() {
-                let duration = std::time::Instant::now();
-                if mail_worker::run(
-                    pool.clone(),
-                    settings.clone(),
-                    destination.clone(),
-                    stop_rx.clone(),
-                )
-                .await
-                .is_err()
-                {
-                    // Existing job leases survive a crashed worker; HTTP stays online.
-                    tracing::error!("Mail worker exited unexpectedly; retrying after backoff.");
-                }
-                if *stop_rx.borrow() {
-                    break;
-                }
-                if duration.elapsed() >= Duration::from_secs(60) {
-                    backoff = Duration::from_secs(1);
-                }
-                tokio::select! {
-                    _ = stop_rx.changed() => {}
-                    _ = tokio::time::sleep(backoff) => {}
-                }
-                backoff = (backoff * 2).min(Duration::from_secs(30));
-            }
-        }))
+    let worker = if let Some(admin) = &state.integrations {
+        if let Some(pool) = webhook_pool {
+            app = app.merge(public_mail::webhook::router_from_settings(
+                config.allowed_hosts.clone(),
+                admin.nylas.subscribe(),
+                pool,
+            ));
+        }
+        if let (Some(host), Some(pool)) = (pixel_host, pixel_pool) {
+            app = app.merge(public_mail::pixel::router_from_settings(
+                host,
+                pool,
+                admin.nylas.subscribe(),
+            ));
+        }
+        worker_pool.map(|pool| {
+            tokio::spawn(mail_worker::supervise_persisted(
+                pool,
+                admin.nylas.subscribe(),
+                admin.nylas_origin_override.clone(),
+                stop_rx,
+            ))
+        })
     } else {
         None
     };
@@ -331,4 +356,23 @@ async fn main() {
         let _ = worker.await;
     }
     result.expect("serve app");
+}
+
+fn role_configured(role: DbRole) -> bool {
+    [role.password_env(), role.password_file_env()]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+}
+
+async fn optional_role_pool(role: DbRole, needed: bool) -> Option<PgPool> {
+    if !needed || !role_configured(role) {
+        return None;
+    }
+    Some(open_role_pool(role).await.unwrap_or_else(|_| {
+        eprintln!(
+            "Could not open the isolated database role {}.",
+            role.username()
+        );
+        std::process::exit(1);
+    }))
 }

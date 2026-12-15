@@ -11,12 +11,13 @@ use getrich_core::contracts::{
 };
 use getrich_core::crypto::EncryptionContext;
 use getrich_core::validation::is_uuid;
-use getrich_db::frankfurter::{default_frankfurter_settings, normalize_assets};
+use getrich_db::frankfurter::{
+    default_frankfurter_settings, frankfurter_subject, normalize_assets,
+};
 use getrich_integrations::frankfurter::verify_frankfurter_rates;
 use getrich_integrations::web_push::{
     push_endpoint_digest, send_web_push, valid_push_timezone, validate_push_subscription,
 };
-use getrich_integrations::zernio::{check_zernio_connection, read_zernio_api_key};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,7 +32,7 @@ use crate::routes::{
 };
 use crate::state::AppState;
 
-async fn require_auth_and_origin(
+pub(crate) async fn require_auth_and_origin(
     state: &AppState,
     headers: &HeaderMap,
     method: &str,
@@ -69,7 +70,7 @@ async fn require_auth_and_origin(
     Ok((origin, session, token, device))
 }
 
-fn parse_json_body<T: serde::de::DeserializeOwned>(
+pub(crate) fn parse_json_body<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: &Bytes,
     limit: usize,
@@ -295,57 +296,12 @@ pub async fn patch_preferences(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/account/integrations/zernio/status",
-    operation_id = "zernioStatus",
-    responses((status = 200, description = "zernioStatus", body = getrich_core::contracts::ZernioStatusResponse))
-)]
-pub async fn get_zernio_status(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Response {
-    let (_origin, session, _tok, _dev) =
-        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-            Ok(v) => v,
-            Err(r) => return r,
-        };
-    let is_admin = state
-        .sessions
-        .as_ref()
-        .is_some_and(|s| s.is_super_admin(&session.email));
-    if !is_admin {
-        return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
-    }
-    if !state.zernio_enabled {
-        return json_error(StatusCode::NOT_FOUND, "not_available");
-    }
-    let Some(api_key) = read_zernio_api_key().await else {
-        return json_ok(
-            StatusCode::OK,
-            &getrich_core::contracts::ZernioStatusResponse::NotConfigured,
-        );
-    };
-    let res = check_zernio_connection(&api_key, None).await;
-    json_ok(StatusCode::OK, &res)
-}
-
 fn frankfurter_defaults(state: &AppState) -> FrankfurterSettings {
     state
         .config
         .frankfurter_defaults
         .clone()
         .unwrap_or_else(default_frankfurter_settings)
-}
-
-fn frankfurter_subject(state: &AppState, email: &str) -> String {
-    let namespace = if state.config.production_admin {
-        "production-admin"
-    } else {
-        "local-preview"
-    };
-    format!("{namespace}:{email}")
 }
 
 async fn read_frankfurter_state(
@@ -387,10 +343,7 @@ pub async fn get_frankfurter(
             Ok(v) => v,
             Err(r) => return r,
         };
-    if state.config.production_admin && state.config.frankfurter_defaults.is_none() {
-        return json_error(StatusCode::NOT_FOUND, "not_available");
-    }
-    let subject = frankfurter_subject(&state, &session.email);
+    let subject = frankfurter_subject(state.config.production_admin, &session.email);
     match read_frankfurter_state(&state, &subject).await {
         Ok(s) => json_ok(StatusCode::OK, &s),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
@@ -415,16 +368,13 @@ pub async fn patch_frankfurter(
             Ok(v) => v,
             Err(r) => return r,
         };
-    if state.config.production_admin && state.config.frankfurter_defaults.is_none() {
-        return json_error(StatusCode::NOT_FOUND, "not_available");
-    }
     let Ok(patch) = parse_json_body::<FrankfurterUpdateRequest>(&headers, &body, 4096) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
     if !patch.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let subject = frankfurter_subject(&state, &session.email);
+    let subject = frankfurter_subject(state.config.production_admin, &session.email);
 
     for _attempt in 0..3 {
         let (prev_settings, prev_rev) = if let Some(ref store) = state.frankfurter_store {
@@ -443,7 +393,19 @@ pub async fn patch_frankfurter(
             )
         };
 
+        let api_url = patch
+            .api_url
+            .as_deref()
+            .unwrap_or(&prev_settings.api_url)
+            .trim_end_matches('/');
+        if api_url != getrich_core::contracts::FRANKFURTER_PUBLIC_API {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "仅支持 Frankfurter 官方公开 API 地址。",
+            );
+        }
         let mut next = FrankfurterSettings {
+            api_url: api_url.into(),
             enabled: patch.enabled.unwrap_or(prev_settings.enabled),
             base_currency: patch
                 .base_currency
@@ -460,22 +422,24 @@ pub async fn patch_frankfurter(
             last_checked_at: None,
         };
 
-        if next.enabled {
+        let connection_settings_changed = patch.base_currency.is_some()
+            || patch.enabled_assets.is_some()
+            || patch.api_url.is_some();
+        if next.enabled || connection_settings_changed {
             let probe = verify_frankfurter_rates(
                 &state.http_client,
-                None,
+                Some(&next.api_url),
                 &next.base_currency,
                 &next.enabled_assets,
             )
             .await;
-            next.last_status = match probe.state {
-                getrich_core::contracts::FrankfurterTestState::Healthy => {
-                    FrankfurterLastStatus::Healthy
-                }
-                getrich_core::contracts::FrankfurterTestState::Error => {
-                    FrankfurterLastStatus::Error
-                }
-            };
+            if matches!(
+                probe.state,
+                getrich_core::contracts::FrankfurterTestState::Error
+            ) {
+                return json_error(StatusCode::UNPROCESSABLE_ENTITY, &probe.message);
+            }
+            next.last_status = FrankfurterLastStatus::Healthy;
             next.last_checked_at = Some(probe.checked_at);
         }
 
@@ -516,16 +480,13 @@ pub async fn post_frankfurter_test(
             Ok(v) => v,
             Err(r) => return r,
         };
-    if state.config.production_admin && state.config.frankfurter_defaults.is_none() {
-        return json_error(StatusCode::NOT_FOUND, "not_available");
-    }
     let Ok(input) = parse_json_body::<FrankfurterTestRequest>(&headers, &body, 4096) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
     if !input.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let subject = frankfurter_subject(&state, &session.email);
+    let subject = frankfurter_subject(state.config.production_admin, &session.email);
     let Ok(current) = read_frankfurter_state(&state, &subject).await else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
     };
@@ -539,7 +500,18 @@ pub async fn post_frankfurter_test(
         .as_deref()
         .map(normalize_assets)
         .unwrap_or(current.enabled_assets);
-    let res = verify_frankfurter_rates(&state.http_client, None, &base, &quotes).await;
+    let api_url = input
+        .api_url
+        .as_deref()
+        .unwrap_or(&current.api_url)
+        .trim_end_matches('/');
+    if api_url != getrich_core::contracts::FRANKFURTER_PUBLIC_API {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "仅支持 Frankfurter 官方公开 API 地址。",
+        );
+    }
+    let res = verify_frankfurter_rates(&state.http_client, Some(api_url), &base, &quotes).await;
     json_ok(StatusCode::OK, &res)
 }
 

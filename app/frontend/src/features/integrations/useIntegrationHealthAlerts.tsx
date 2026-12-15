@@ -7,7 +7,7 @@ import {
   integrationStatuses,
   type IntegrationStatusEntry,
 } from '@/services/integrations/connection-state';
-import { canUseLocalNylasEndpoint, readNylasMailAccounts } from '@/services/integrations/nylas';
+import { canUseNylasEndpoint, readNylasMailAccounts } from '@/services/integrations/nylas';
 
 const INTEGRATION_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
 const INTEGRATION_ALERT_STORAGE_PREFIX = 'getrich-integration-alert:';
@@ -131,7 +131,7 @@ export function useIntegrationHealthAlerts({
       try {
         const probes: Array<Promise<unknown>> = [integrationStatuses.refresh('frankfurter')];
         if (isSuperAdmin) probes.push(integrationStatuses.refresh('zernio'));
-        if (canUseLocalNylasEndpoint()) probes.push(readNylasMailAccounts(signal).then(({ accounts }) => {
+        if (canUseNylasEndpoint()) probes.push(readNylasMailAccounts(signal).then(({ accounts }) => {
           if (signal.aborted) return;
           for (const account of accounts ?? []) {
             const accountExtra = account as { grantStatus?: string | null; status?: string | null };

@@ -4,17 +4,11 @@
 
 ## 启用与验收
 
-1. 按[生产部署说明](production-https.md)启动应用。只处理当前 Nylas 应用、区域和搞钱办工作区下**已授权绑定的邮箱**。配置 `NYLAS_CLIENT_ID`、`NYLAS_REGION`、`NYLAS_API_KEY`，并分别设置接收与同步角色的独立数据库口令 `GETRICH_WEBHOOK_DB_PASSWORD` / `GETRICH_SYNC_DB_PASSWORD`。
-2. 在宿主机 HTTPS 反代中，将 `GETRICH_PUBLIC_ORIGIN` 下的 **`/webhooks/nylas` 精确路径**转给同一个应用端口。保留原始 Host、请求体和 `X-Nylas-Signature`；不重写 JSON、不解压、不记录请求体和查询参数。入口独立处理鉴权，不关闭工作台登录保护。
-3. 在私有 `.env` 中设置 `GETRICH_MAIL_WEBHOOK_ENABLED=1`，再从部署目录运行 `docker compose up -d --wait app`。Nylas 在回调建立时可以 GET 验证。在未配置签名密钥时，接收端拒绝 POST，不入队。
-4. 在对应 Nylas 应用登记 `https://你的正式域名/webhooks/nylas`，订阅 `message.created`、`message.updated`、`message.deleted`。将 Nylas 提供的 **Webhook Secret（不是 API Key）** 写到私有 `.env` 的 `NYLAS_WEBHOOK_SECRET`，把目标标识写入 `NYLAS_WEBHOOK_DESTINATION_ID`，再设置 `GETRICH_MAIL_SYNC_ENABLED=1` 并重新创建应用：
-
-   ```sh
-   cd /opt/GetRich
-   docker compose up -d --wait app
-   ```
-
-5. 在经授权的测试邮箱验证「已验签 → 已入队 → 已消费 → 邮件已落库」，再测重复投递、失败重试和应用重启后的续跑。仅 GET 验证通过不代表真实投递成功。若原来有独立 worker，切换前停止旧 worker；不要让开发预览和生产同步同时消费同一数据库、同一邮箱的任务。
+1. 按[生产部署说明](production-https.md)启动应用，用管理员账号进入真实数据模式，从「设置 → 集成 → Nylas → 配置」填写区域、应用 ID 和 API Key。先「测试连接」再保存；在 Nylas 中登记界面显示的 OAuth 回调，并单独授权测试邮箱。收信入口只处理本应用身份下、已绑定的邮箱。接收与同步的独立 PostgreSQL 角色已由启动任务配置。
+2. 在现有 HTTPS 反代中，将正式域名下的 **`/webhooks/nylas` 精确路径**转给同一个应用。保留原始 Host、请求体和 `X-Nylas-Signature`；不重写 JSON、不解压、不记录请求体和查询参数。不关闭工作台登录保护。
+3. 在 Nylas 配置中打开「接收 Nylas Webhook」，然后在 Nylas 控制台登记 `https://你的正式域名/webhooks/nylas`，订阅 `message.created`、`message.updated`、`message.deleted`。Nylas 可以用 GET 做挑战验证；没有签名密钥时，接收端拒绝 POST、不入队。
+4. 将对应目标的 **Webhook Secret（不是 API Key）**和通知目标 ID 填到同一个 Nylas 配置中，按需开启「后台增量同步」并保存。凭据由应用加密保存；不改 Compose 或长期环境文件，也无需重新创建应用容器。
+5. 用经授权的测试邮箱验证「已验签 → 已入队 → 已消费 → 邮件已落库」，再测重复投递、失败重试和应用重启后的续跑。仅 GET 验证通过不代表真实投递成功。若原来有独立 worker，切换前停止旧 worker；不要让开发预览和生产同步同时消费同一数据库、同一邮箱的任务。
 
 Webhook 和同步开关相互独立：只需要定时增量而不需要公开接收入口时，仅启用同步；只开接收而没有同步，事件可以入队但不会被同步任务消费。打开应用或只配置目标 ID 都不会自动启用这两个功能。
 
@@ -39,9 +33,9 @@ Webhook 和同步开关相互独立：只需要定时增量而不需要公开接
 
 ## 邮箱设置里的 Webhook 状态
 
-- 在 `.env` 中将 `NYLAS_WEBHOOK_DESTINATION_ID` 设为**当前部署自己**在 Nylas 控制台里的通知目标 ID。更新私有 `.env` 后重新创建 `app`；变量留空时，界面显示「未配置」，同步使用 30 秒间隔。这项配置只读取状态并选择兜底间隔，不启用或修改接收端。
+- 在「设置 → 集成 → Nylas → 配置」填写当前 Nylas 应用架构下属于本部署的通知目标 ID。未填写时界面显示「未配置」，同步使用 30 秒兜底间隔。填写目标 ID 本身不会在 Nylas 控制台创建目标，也不会开启接收。
 - 后端通过 [Nylas 目标详情 API](https://developer.nylas.com/docs/reference/api/webhook-notifications/get-webhook-by-id/) 读取该目标的状态和邮件事件订阅。使用受限 IAM API Key 时，需要 `webhook_destinations.read` 权限。查询失败或 ID 不匹配时显示无法读取，不推断授权过期，也不读取其他目标。
-- 此状态属于 Nylas 应用下的通知目标。即使目标处于启用状态，也不能证明此邮箱的通知已经成功投递或入库；仍按上面的端到端步骤验收。界面不返回目标 ID、目标 URL 或密钥。
+- 此状态属于 Nylas 应用下的通知目标。即使目标处于启用状态，也不能证明此邮箱的通知已经成功投递或入库；仍按上面的端到端步骤验收。普通邮箱连接详情不返回目标 ID、目标 URL 或密钥；管理员在配置页可以核对保存的目标 ID，但不能取回密钥。
 
 浏览器后台通知单独见 [邮件 Web Push](mail-web-push.md)：它在邮件已落库后才会投递，不需要额外开放本机端口。
 

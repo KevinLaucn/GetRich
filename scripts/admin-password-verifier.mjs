@@ -1,4 +1,4 @@
-// Reads the password from stdin; prints only the salted verifier for private .env.
+// Reads the password from stdin; prints only the salted verifier for private config/app.env in production.
 import { randomBytes, scryptSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 

@@ -20,5 +20,9 @@ BEGIN
   IF (SELECT enabled FROM facai.frankfurter_settings WHERE subject = 'fixture:workspace-settings') IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'Frankfurter settings update did not persist';
   END IF;
+  IF (SELECT api_url FROM facai.frankfurter_settings WHERE subject = 'fixture:workspace-settings')
+    IS DISTINCT FROM 'https://api.frankfurter.dev/v2' THEN
+    RAISE EXCEPTION 'Frankfurter default endpoint did not persist';
+  END IF;
 END $$;
 ROLLBACK;

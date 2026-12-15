@@ -1,16 +1,17 @@
-import { requestApi, type ApiErrorResponse, type FrankfurterSettings, type FrankfurterTestRequest, type FrankfurterTestResponse, type FrankfurterUpdateRequest } from '../http-client.ts';
 import {
-  checkZernioConnection,
-  mapZernioStatus,
-  type ZernioCheckResult,
-} from './zernio.ts';
+  requestAccountOperation,
+  requestApi,
+  type NylasIntegrationConfigurationResponse,
+  type ApiErrorResponse,
+  type FrankfurterSettings,
+  type FrankfurterTestRequest,
+  type FrankfurterTestResponse,
+  type FrankfurterUpdateRequest,
+} from '../http-client.ts';
+import { checkZernioConnection, mapZernioStatus, type ZernioCheckResult } from './zernio.ts';
 
 export type IntegrationConnectionStatus =
-  | 'not_connected'
-  | 'healthy'
-  | 'error'
-  | 'unverified'
-  | 'auth_expired';
+  'not_connected' | 'healthy' | 'error' | 'unverified' | 'auth_expired';
 
 export interface IntegrationReader<TData> {
   read: (signal: AbortSignal) => Promise<TData>;
@@ -57,6 +58,7 @@ export type IntegrationAppSummary<TApp extends IntegrationAppSummaryInput> = TAp
 
 type BuiltinIntegrationDataMap = {
   zernio: ZernioCheckResult;
+  nylas: NylasIntegrationConfigurationResponse;
   frankfurter: FrankfurterSettings;
 };
 
@@ -69,9 +71,7 @@ export function mapFrankfurterStatus(
   return 'unverified';
 }
 
-async function fetchFrankfurterConfig(
-  signal: AbortSignal,
-): Promise<FrankfurterSettings> {
+async function fetchFrankfurterConfig(signal: AbortSignal): Promise<FrankfurterSettings> {
   const { response, data } = await requestApi<FrankfurterSettings>('frankfurterRead', {
     signal,
   });
@@ -177,6 +177,15 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
 
 export const integrationStatuses = createIntegrationStatusStore<BuiltinIntegrationDataMap>({
   zernio: { read: checkZernioConnection, map: mapZernioStatus },
+  nylas: {
+    read: (signal) => requestAccountOperation('nylasConfigurationRead', { signal }),
+    map: (data) =>
+      !data?.configured
+        ? 'not_connected'
+        : data.callbackState === 'registered'
+          ? 'healthy'
+          : 'unverified',
+  },
   frankfurter: { read: fetchFrankfurterConfig, map: mapFrankfurterStatus },
 });
 
@@ -185,10 +194,18 @@ export function summarizeIntegration<TApp extends IntegrationAppSummaryInput>(
   entry?: IntegrationStatusEntry<unknown>,
 ): IntegrationAppSummary<TApp> {
   const status: IntegrationConnectionStatus =
-    entry?.status ?? (app.id === 'zernio' || app.id === 'frankfurter' ? 'unverified' : 'not_connected');
+    entry?.status ??
+    (['zernio', 'nylas', 'frankfurter'].includes(app.id) ? 'unverified' : 'not_connected');
   const result = entry?.data;
   let connected = false;
-  if (app.id === 'frankfurter' && result && typeof result === 'object' && 'enabled' in result) {
+  if (app.id === 'nylas' && result && typeof result === 'object' && 'configured' in result) {
+    connected = result.configured === true && status === 'healthy';
+  } else if (
+    app.id === 'frankfurter' &&
+    result &&
+    typeof result === 'object' &&
+    'enabled' in result
+  ) {
     connected = (result as FrankfurterSettings).enabled === true;
   } else if (
     app.id === 'zernio' &&
@@ -207,13 +224,12 @@ export function summarizeIntegration<TApp extends IntegrationAppSummaryInput>(
   return { ...app, connectionStatus: status, connected };
 }
 
-export async function readFrankfurterConfig(
-  signal?: AbortSignal,
-): Promise<FrankfurterSettings> {
+export async function readFrankfurterConfig(signal?: AbortSignal): Promise<FrankfurterSettings> {
   const generation = integrationStatuses.getGeneration();
   const refreshed = await integrationStatuses.refresh('frankfurter', { force: true });
   signal?.throwIfAborted();
-  if (generation !== integrationStatuses.getGeneration()) throw new Error('会话已变更，请重新打开配置。');
+  if (generation !== integrationStatuses.getGeneration())
+    throw new Error('会话已变更，请重新打开配置。');
   // A successful write can invalidate the GET while the dialog is opening.
   const entry = refreshed ?? integrationStatuses.getSnapshot().frankfurter;
   if (!entry?.data && !entry?.error) throw new Error('无法读取 Frankfurter 配置');
@@ -231,9 +247,10 @@ export function updateFrankfurterConfig(
   const operation = Promise.resolve(previous).then(async () => {
     signal?.throwIfAborted();
     if (generation !== integrationStatuses.getGeneration()) throw new Error('会话已变更，请重试。');
-    const { response, data } = await requestApi<
-      FrankfurterSettings | ApiErrorResponse
-    >('frankfurterUpdate', { payload: patch, signal });
+    const { response, data } = await requestApi<FrankfurterSettings | ApiErrorResponse>(
+      'frankfurterUpdate',
+      { payload: patch, signal },
+    );
     if (generation !== integrationStatuses.getGeneration()) throw new Error('会话已变更，请重试。');
     if (!response.ok || !data || 'error' in data) {
       const errorMessage = data && 'error' in data ? data.error : undefined;
@@ -243,7 +260,13 @@ export function updateFrankfurterConfig(
     return data;
   });
   // Within a tab, keep card and dialog writes in click order; other tabs are guarded by the DB.
-  frankfurterWrite = { generation, done: operation.then(() => undefined, () => undefined) };
+  frankfurterWrite = {
+    generation,
+    done: operation.then(
+      () => undefined,
+      () => undefined,
+    ),
+  };
   return operation;
 }
 
@@ -251,9 +274,10 @@ export async function testFrankfurterConnection(
   payload: FrankfurterTestRequest,
   signal?: AbortSignal,
 ): Promise<FrankfurterTestResponse> {
-  const { response, data } = await requestApi<
-    FrankfurterTestResponse | ApiErrorResponse
-  >('frankfurterTest', { payload, signal });
+  const { response, data } = await requestApi<FrankfurterTestResponse | ApiErrorResponse>(
+    'frankfurterTest',
+    { payload, signal },
+  );
   if (!response.ok || !data || 'error' in data) {
     const errorMessage = data && 'error' in data ? data.error : undefined;
     throw new Error(errorMessage || '无法测试 Frankfurter 连接');

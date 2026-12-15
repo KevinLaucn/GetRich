@@ -189,6 +189,7 @@ const mailWrite = (path, body, result, bodyError = 'invalid_mail_input') =>
   n('POST', '/mail/' + path, { query: account, body, response: result, bodyError });
 
 const frankfurterSettings = z.strictObject({
+  apiUrl: s.optional(),
   enabled: z.boolean(),
   baseCurrency: z.string().regex(/^[A-Z0-9]{2,10}$/),
   enabledAssets: z.array(z.string().regex(/^[A-Z0-9]{2,10}$/)).max(32),
@@ -245,12 +246,13 @@ export const routes = Object.freeze({
   frankfurterRead: a('GET', '/integrations/frankfurter', response(frankfurterSettings)),
   frankfurterUpdate: a('PATCH', '/integrations/frankfurter', {
     body: frankfurterSettings.pick({
-      enabled: true, baseCurrency: true, enabledAssets: true, syncFrequency: true,
+      enabled: true, apiUrl: true, baseCurrency: true, enabledAssets: true, syncFrequency: true,
     }).partial(),
     response: frankfurterSettings,
   }),
   frankfurterTest: a('POST', '/integrations/frankfurter/test', {
     body: z.strictObject({
+      apiUrl: s.optional(),
       baseCurrency: z.string().regex(/^[A-Z0-9]{2,10}$/).optional(),
       enabledAssets: z.array(z.string().regex(/^[A-Z0-9]{2,10}$/)).max(32).optional(),
     }),

@@ -78,16 +78,234 @@
         }
       }
     },
+    "/api/account/integrations/nylas/configuration": {
+      "get": {
+        "operationId": "nylasConfigurationRead",
+        "responses": {
+          "200": {
+            "description": "Configuration metadata (never secrets)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NylasIntegrationConfigurationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "nylasConfigurationUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationNylasDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified and saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NylasIntegrationConfigurationResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configuration changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Provider did not verify candidate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/nylas/test": {
+      "post": {
+        "operationId": "nylasConfigurationTest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationNylasDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Read-only candidate check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NylasIntegrationTestResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/zernio/configuration": {
+      "get": {
+        "operationId": "zernioConfigurationRead",
+        "responses": {
+          "200": {
+            "description": "Configuration metadata (never secrets)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZernioIntegrationConfigurationResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "zernioConfigurationUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationZernioDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified and saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZernioIntegrationConfigurationResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configuration changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Provider did not verify candidate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/integrations/zernio/status": {
       "get": {
         "operationId": "zernioStatus",
         "responses": {
           "200": {
-            "description": "zernioStatus",
+            "description": "Zernio connection state",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ZernioStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/zernio/test": {
+      "post": {
+        "operationId": "zernioConfigurationTest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationZernioDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Read-only candidate check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZernioStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -1682,6 +1900,7 @@
       "FrankfurterSettings": {
         "type": "object",
         "required": [
+          "apiUrl",
           "enabled",
           "baseCurrency",
           "enabledAssets",
@@ -1689,6 +1908,9 @@
           "lastStatus"
         ],
         "properties": {
+          "apiUrl": {
+            "type": "string"
+          },
           "baseCurrency": {
             "type": "string"
           },
@@ -1728,6 +1950,12 @@
       "FrankfurterTestRequest": {
         "type": "object",
         "properties": {
+          "apiUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "baseCurrency": {
             "type": [
               "string",
@@ -1787,6 +2015,12 @@
       "FrankfurterUpdateRequest": {
         "type": "object",
         "properties": {
+          "apiUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "baseCurrency": {
             "type": [
               "string",
@@ -1817,6 +2051,92 @@
                 "$ref": "#/components/schemas/FrankfurterSyncFrequency"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "IntegrationCallbackState": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "registered",
+          "not_registered"
+        ]
+      },
+      "IntegrationNylasDraft": {
+        "type": "object",
+        "required": [
+          "applicationId",
+          "region"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "applicationId": {
+            "type": "string"
+          },
+          "region": {
+            "$ref": "#/components/schemas/NylasRegion"
+          },
+          "syncEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "trackingEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "webhookDestinationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "webhookEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "webhookSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "IntegrationNylasTestState": {
+        "type": "string",
+        "enum": [
+          "verified",
+          "invalid_key",
+          "application_mismatch",
+          "unavailable",
+          "insufficient_access",
+          "rate_limited"
+        ]
+      },
+      "IntegrationZernioDraft": {
+        "type": "object",
+        "properties": {
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
           }
         },
         "additionalProperties": false
@@ -3347,6 +3667,94 @@
         },
         "additionalProperties": false
       },
+      "NylasIntegrationConfigurationResponse": {
+        "type": "object",
+        "required": [
+          "configured",
+          "hasApiKey",
+          "hasWebhookSecret",
+          "webhookEnabled",
+          "syncEnabled",
+          "trackingEnabled",
+          "trackingAvailable",
+          "callbackUrl",
+          "webhookUrl",
+          "callbackState"
+        ],
+        "properties": {
+          "applicationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "callbackState": {
+            "$ref": "#/components/schemas/IntegrationCallbackState"
+          },
+          "callbackUrl": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "hasApiKey": {
+            "type": "boolean"
+          },
+          "hasWebhookSecret": {
+            "type": "boolean"
+          },
+          "region": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NylasRegion"
+              }
+            ]
+          },
+          "syncEnabled": {
+            "type": "boolean"
+          },
+          "trackingAvailable": {
+            "type": "boolean"
+          },
+          "trackingEnabled": {
+            "type": "boolean"
+          },
+          "webhookDestinationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "webhookEnabled": {
+            "type": "boolean"
+          },
+          "webhookUrl": {
+            "type": "string"
+          }
+        }
+      },
+      "NylasIntegrationTestResponse": {
+        "type": "object",
+        "required": [
+          "state",
+          "callbackState",
+          "callbackUrl"
+        ],
+        "properties": {
+          "callbackState": {
+            "$ref": "#/components/schemas/IntegrationCallbackState"
+          },
+          "callbackUrl": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/IntegrationNylasTestState"
+          }
+        }
+      },
       "NylasPublicAccount": {
         "type": "object",
         "properties": {
@@ -3660,6 +4068,21 @@
           }
         },
         "additionalProperties": false
+      },
+      "ZernioIntegrationConfigurationResponse": {
+        "type": "object",
+        "required": [
+          "configured",
+          "hasApiKey"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "hasApiKey": {
+            "type": "boolean"
+          }
+        }
       },
       "ZernioStatusResponse": {
         "oneOf": [

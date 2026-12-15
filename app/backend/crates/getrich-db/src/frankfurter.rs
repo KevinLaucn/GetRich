@@ -9,8 +9,18 @@ use std::collections::HashSet;
 
 use crate::pool::DbError;
 
+pub fn frankfurter_subject(production_admin: bool, email: &str) -> String {
+    let namespace = if production_admin {
+        "production-admin"
+    } else {
+        "local-preview"
+    };
+    format!("{namespace}:{email}")
+}
+
 pub fn default_frankfurter_settings() -> FrankfurterSettings {
     FrankfurterSettings {
+        api_url: getrich_core::contracts::FRANKFURTER_PUBLIC_API.into(),
         enabled: false,
         base_currency: "CNY".to_string(),
         enabled_assets: vec![
@@ -58,7 +68,7 @@ impl FrankfurterStore {
 
     pub async fn read_record(&self, subject: &str) -> Result<Option<FrankfurterRecord>, DbError> {
         let row = sqlx::query(
-            "SELECT enabled, base_currency, enabled_assets, sync_frequency, last_status, last_checked_at,
+            "SELECT api_url, enabled, base_currency, enabled_assets, sync_frequency, last_status, last_checked_at,
                     updated_at::text AS revision
                FROM facai.frankfurter_settings WHERE subject = $1",
         )
@@ -105,10 +115,11 @@ impl FrankfurterStore {
 
         let row = sqlx::query(
             "INSERT INTO facai.frankfurter_settings AS settings (
-               subject, enabled, base_currency, enabled_assets, sync_frequency, last_status, last_checked_at, updated_at
-             ) VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, NOW())
+               subject, enabled, base_currency, enabled_assets, sync_frequency, last_status, last_checked_at, updated_at, api_url
+             ) VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, NOW(), $9)
              ON CONFLICT (subject) DO UPDATE SET
                enabled = EXCLUDED.enabled,
+               api_url = EXCLUDED.api_url,
                base_currency = EXCLUDED.base_currency,
                enabled_assets = EXCLUDED.enabled_assets,
                sync_frequency = EXCLUDED.sync_frequency,
@@ -116,7 +127,7 @@ impl FrankfurterStore {
                last_checked_at = EXCLUDED.last_checked_at,
                updated_at = GREATEST(clock_timestamp(), settings.updated_at + interval '1 microsecond')
              WHERE settings.updated_at = $8::timestamptz
-             RETURNING enabled, base_currency, enabled_assets, sync_frequency, last_status, last_checked_at",
+             RETURNING api_url, enabled, base_currency, enabled_assets, sync_frequency, last_status, last_checked_at",
         )
         .bind(subject)
         .bind(next.enabled)
@@ -126,6 +137,7 @@ impl FrankfurterStore {
         .bind(status_str)
         .bind(checked_at)
         .bind(previous_revision)
+        .bind(&next.api_url)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -177,6 +189,7 @@ fn row_to_record(row: &sqlx::postgres::PgRow) -> FrankfurterRecord {
 
     FrankfurterRecord {
         settings: FrankfurterSettings {
+            api_url: row.get("api_url"),
             enabled,
             base_currency,
             enabled_assets,

@@ -1,3 +1,4 @@
+use crate::integration_settings::SavedNylasSettings;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -9,8 +10,10 @@ use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::pool::{DbRole, open_role_pool};
 use regex::Regex;
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
+use tokio::sync::watch;
 use url::{Host, Url};
 
 static PIXEL_PATH_RE: LazyLock<Regex> =
@@ -28,6 +31,7 @@ const PIXEL_PNG: &[u8] = &[
 struct PixelState {
     archive: MailArchiveStore,
     allowed_hosts: Option<Vec<String>>,
+    settings: Option<watch::Receiver<Option<SavedNylasSettings>>>,
 }
 
 fn not_found() -> Response {
@@ -45,6 +49,14 @@ async fn handle_pixel(
     headers: HeaderMap,
 ) -> Response {
     if !super::host_allowed(&headers, state.allowed_hosts.as_deref()) {
+        return not_found();
+    }
+    if state.settings.as_ref().is_some_and(|settings| {
+        !settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|settings| settings.tracking_enabled)
+    }) {
         return not_found();
     }
     let path = uri.path();
@@ -125,6 +137,7 @@ async fn configured_router(allowed_hosts: Option<Vec<String>>) -> Result<Router,
     Ok(router(PixelState {
         archive: MailArchiveStore::new(pool),
         allowed_hosts,
+        settings: None,
     }))
 }
 
@@ -134,9 +147,16 @@ fn router(state: PixelState) -> Router {
         .with_state(Arc::new(state))
 }
 
-pub async fn router_from_env(pixel_origin: &str, app_hosts: &[String]) -> Result<Router, String> {
-    let host = dedicated_host(pixel_origin, app_hosts)?;
-    configured_router(Some(vec![host])).await
+pub fn router_from_settings(
+    host: String,
+    pool: PgPool,
+    settings: watch::Receiver<Option<SavedNylasSettings>>,
+) -> Router {
+    router(PixelState {
+        archive: MailArchiveStore::new(pool),
+        allowed_hosts: Some(vec![host]),
+        settings: Some(settings),
+    })
 }
 
 pub async fn run_legacy() -> Result<(), String> {
@@ -198,6 +218,7 @@ mod tests {
         let app = router(PixelState {
             archive: MailArchiveStore::new(pool),
             allowed_hosts: Some(vec![host.into()]),
+            settings: None,
         });
         // A syntactically shaped but non-canonical base64url token does not
         // match any stored digest and skips the database.

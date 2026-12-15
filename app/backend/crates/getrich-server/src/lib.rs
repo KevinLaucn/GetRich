@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod config;
+pub mod integration_settings;
 pub mod mail_notifications;
 pub mod mail_reconciliation;
 pub mod mail_worker;

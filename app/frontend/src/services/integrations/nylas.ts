@@ -1,5 +1,7 @@
 import { requestApi, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailDisconnectedResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailTotalCountResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
-import { workspaceSettingsPath } from '../../config/page-paths.ts';
+import { usesLocalAccountApi } from '../auth/account-session.ts';
+
+declare const __GETRICH_PRODUCTION_BUILD__: boolean | undefined;
 import { retryAfterSeconds, retryMailRead } from './nylas-retry.ts';
 
 export interface NylasRequestError extends Error {
@@ -25,7 +27,6 @@ export interface MailRawMessageResult {
   blob: Blob;
 }
 
-export const localNylasSetupUrl = `http://localhost:4178${workspaceSettingsPath('mail')}`;
 const errorText: Record<string, string> = {
   mail_sync_unavailable: '此环境尚未启用后台邮件同步。',
   invalid_input: '请检查连接名称、区域和 API Key。',
@@ -52,8 +53,11 @@ const errorText: Record<string, string> = {
   mail_tracking_unavailable: '邮件跟踪暂不可用，邮件未发送。',
 };
 
-export function canUseLocalNylasEndpoint(): boolean {
-  return window.isSecureContext && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+export function canUseNylasEndpoint(): boolean {
+  if (!window.isSecureContext) return false;
+  if (['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) return true;
+  return usesLocalAccountApi && typeof __GETRICH_PRODUCTION_BUILD__ !== 'undefined' &&
+    __GETRICH_PRODUCTION_BUILD__ && window.location.protocol === 'https:';
 }
 
 async function requestOnce<T>(

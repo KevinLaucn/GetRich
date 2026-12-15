@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 static DATE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap());
-const API_BASE: &str = "https://api.frankfurter.dev/v2";
+use getrich_core::contracts::FRANKFURTER_PUBLIC_API;
 
 #[derive(Debug, Deserialize)]
 struct FrankfurterRateRow {
@@ -34,7 +34,7 @@ pub async fn fetch_frankfurter_rates(
     base: &str,
     quotes: &[String],
 ) -> Result<Vec<serde_json::Value>, reqwest::Error> {
-    let origin = base_url.unwrap_or(API_BASE);
+    let origin = base_url.unwrap_or(FRANKFURTER_PUBLIC_API);
     let url = format!("{origin}/rates");
     let quotes_param = quotes.join(",");
     let res = client

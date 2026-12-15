@@ -28,7 +28,7 @@ import { useQuietHours } from './useQuietHours';
 import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
 import { useMailNotifications } from '@/features/mail/useMailNotifications';
 import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
-import { canUseLocalNylasEndpoint } from '@/services/integrations/nylas';
+import { canUseNylasEndpoint } from '@/services/integrations/nylas';
 import { usesLocalAccountApi } from '@/services/auth/account-session';
 
 export interface WorkspaceRecord {
@@ -160,7 +160,7 @@ export function App({ route, accountEmail, isSuperAdmin, onSignOut: endSession }
   const updateNotificationPreferences = (patch: Partial<LocalProfile>): Promise<boolean> | boolean =>
     usesLocalAccountApi ? accountMailPreferences.update(patch) : updateProfile(patch);
   useMailNotifications(
-    usesLiveData(profile) && canUseLocalNylasEndpoint() && accountMailPreferences.ready,
+    usesLiveData(profile) && canUseNylasEndpoint() && accountMailPreferences.ready,
     profile,
   );
   useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesLocalAccountApi, isSuperAdmin, accountEmail });

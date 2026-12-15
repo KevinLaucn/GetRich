@@ -68,14 +68,16 @@ export async function requestApi<T = unknown>(
     // One adapter for the dynamic route-ID API: the compatibility schemas above
     // validate the heterogeneous input before dispatch to the matching operation.
     // The operation itself owns the URL, method and request serialization.
-    const operation = sdk[id as keyof typeof sdk] as unknown as (options: typeof transport & {
-      baseUrl: string;
-      query: Record<string, string>;
-      body: unknown;
-      parseAs: 'stream';
-      responseStyle: 'fields';
-      throwOnError: false;
-    }) => Promise<{ response?: Response; error?: unknown }>;
+    const operation = sdk[id as keyof typeof sdk] as unknown as (
+      options: typeof transport & {
+        baseUrl: string;
+        query: Record<string, string>;
+        body: unknown;
+        parseAs: 'stream';
+        responseStyle: 'fields';
+        throwOnError: false;
+      },
+    ) => Promise<{ response?: Response; error?: unknown }>;
     if (typeof operation !== 'function') throw invalid(400, 'invalid_request');
     const result = await operation({
       ...transport,
@@ -118,6 +120,46 @@ export async function requestApi<T = unknown>(
     throw invalid(502);
   }
   return { response, data: data as T };
+}
+
+type AccountOperationResponse<K extends keyof typeof sdk> = NonNullable<
+  Extract<Awaited<ReturnType<(typeof sdk)[K]>>, { data: unknown }>['data']
+>;
+
+// Rust-native operations have no legacy Node/Zod contract. The generated SDK
+// owns their request and response types; keep the same session and transport policy.
+export async function requestAccountOperation<K extends keyof typeof sdk>(
+  id: K,
+  options: {
+    signal?: AbortSignal;
+    body?: NonNullable<Parameters<(typeof sdk)[K]>[0]> extends { body: infer B } ? B : never;
+  } = {},
+): Promise<AccountOperationResponse<K>> {
+  const request = sdk[id] as unknown as (options: {
+    signal?: AbortSignal;
+    body?: unknown;
+    baseUrl: string;
+    credentials: 'same-origin';
+    cache: 'no-store';
+    redirect: 'error';
+    responseStyle: 'fields';
+    throwOnError: false;
+  }) => Promise<{ response?: Response; data?: unknown }>;
+  const { response, data } = await request({
+    ...options,
+    baseUrl: globalThis.location?.origin ?? 'http://localhost',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    responseStyle: 'fields',
+    throwOnError: false,
+  });
+  if (response?.status === 401 && !options.signal?.aborted) {
+    accountSessionRejected.dispatchEvent(new Event('rejected'));
+  }
+  if (!response?.ok || data == null)
+    throw invalid(response?.status ?? 502, 'connection_request_failed');
+  return data as AccountOperationResponse<K>;
 }
 
 export type ForegroundMailPayload = ForegroundMailEvent;

@@ -1,4 +1,5 @@
 pub mod account;
+pub mod integration_settings;
 pub mod mail;
 pub mod nylas;
 pub mod static_spa;
@@ -81,7 +82,17 @@ pub fn build_openapi_router(
                 account::get_preferences,
                 account::patch_preferences
             ))
-            .routes(routes!(account::get_zernio_status))
+            .routes(routes!(integration_settings::get_zernio_status))
+            .routes(routes!(
+                integration_settings::get_nylas,
+                integration_settings::put_nylas
+            ))
+            .routes(routes!(integration_settings::test_nylas))
+            .routes(routes!(
+                integration_settings::get_zernio,
+                integration_settings::put_zernio
+            ))
+            .routes(routes!(integration_settings::test_zernio))
             .routes(routes!(
                 account::get_frankfurter,
                 account::patch_frankfurter

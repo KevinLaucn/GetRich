@@ -1,0 +1,246 @@
+use getrich_core::contracts::{IntegrationCallbackState, NylasRegion};
+use getrich_db::integration_settings::{
+    IntegrationSettingsError, IntegrationSettingsStore, Provider,
+};
+use getrich_integrations::nylas::NylasSettings;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex, watch};
+
+// Secret-bearing types deliberately do not implement Debug.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedNylasSettings {
+    pub application_id: String,
+    pub region: NylasRegion,
+    pub api_key: String,
+    pub webhook_secret: Option<String>,
+    pub webhook_destination_id: Option<String>,
+    pub webhook_enabled: bool,
+    pub sync_enabled: bool,
+    pub tracking_enabled: bool,
+    pub callback_state: IntegrationCallbackState,
+    #[serde(default)]
+    pub callback_checked_url: Option<String>,
+}
+
+impl SavedNylasSettings {
+    pub fn callback_at(&self, url: &str) -> IntegrationCallbackState {
+        if self.callback_checked_url.as_deref() == Some(url) {
+            self.callback_state
+        } else {
+            IntegrationCallbackState::Unknown
+        }
+    }
+
+    pub fn settings(&self, override_origin: Option<String>) -> NylasSettings {
+        NylasSettings {
+            application_id: self.application_id.clone(),
+            region: self.region,
+            api_key: self.api_key.clone(),
+            base_url_override: override_origin,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedZernioSettings {
+    pub api_key: String,
+}
+
+/// The stored record is authoritative. A watch snapshot fans committed changes
+/// out immediately to the single app's mailbox, ingress and worker modules.
+pub struct IntegrationAdministration {
+    pub store: IntegrationSettingsStore,
+    pub nylas: watch::Sender<Option<SavedNylasSettings>>,
+    pub nylas_write: Mutex<()>,
+    pub nylas_origin_override: Option<String>,
+    pub zernio_origin_override: Option<String>,
+    pub tracking_available: bool,
+    pub webhook_available: bool,
+    pub sync_available: bool,
+}
+
+impl IntegrationAdministration {
+    pub async fn new(
+        store: IntegrationSettingsStore,
+        tracking_available: bool,
+        webhook_available: bool,
+        sync_available: bool,
+    ) -> Result<Self, IntegrationSettingsError> {
+        let nylas = store.read(Provider::Nylas).await?.map(|(_, value)| value);
+        let read_origin = |name| {
+            std::env::var(name)
+                .ok()
+                .map(|s| s.trim().trim_end_matches('/').to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        Ok(Self {
+            store,
+            nylas: watch::channel(nylas).0,
+            nylas_write: Mutex::new(()),
+            nylas_origin_override: read_origin("NYLAS_API_ORIGIN_OVERRIDE"),
+            // Zernio's mock URL is confined to explicitly isolated DB runs.
+            zernio_origin_override: std::env::var("FACAI_TEST_DB_URL")
+                .ok()
+                .and_then(|_| read_origin("ZERNIO_TEST_API_ORIGIN")),
+            tracking_available,
+            webhook_available,
+            sync_available,
+        })
+    }
+}
+
+pub fn valid_ident(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+pub fn valid_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 4096
+        && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+pub fn valid_webhook_secret(value: &str) -> bool {
+    value.len() >= 16 && valid_key(value)
+}
+
+/// Owner-run, one-shot import: validate local inputs only and never replace a
+/// saved configuration. No requests to a provider, no secret output.
+pub async fn import_legacy_environment(
+    store: &IntegrationSettingsStore,
+) -> Result<usize, &'static str> {
+    let has_nylas = [
+        "NYLAS_CLIENT_ID",
+        "NYLAS_REGION",
+        "NYLAS_API_KEY",
+        "NYLAS_API_KEY_FILE",
+    ]
+    .iter()
+    .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()));
+    let mut imported = 0;
+    if has_nylas
+        && store
+            .read::<SavedNylasSettings>(Provider::Nylas)
+            .await
+            .map_err(|_| "Could not read saved Nylas settings.")?
+            .is_none()
+    {
+        let settings =
+            NylasSettings::from_env().map_err(|_| "Invalid legacy Nylas configuration.")?;
+        let webhook_secret =
+            read_secret("NYLAS_WEBHOOK_SECRET", "NYLAS_WEBHOOK_SECRET_FILE").await?;
+        if webhook_secret
+            .as_deref()
+            .is_some_and(|value| !valid_webhook_secret(value))
+        {
+            return Err("Invalid legacy Nylas webhook secret.");
+        }
+        let webhook_destination_id = env_value("NYLAS_WEBHOOK_DESTINATION_ID")?;
+        if webhook_destination_id
+            .as_deref()
+            .is_some_and(|value| !valid_ident(value))
+        {
+            return Err("Invalid legacy Nylas webhook destination.");
+        }
+        let config = SavedNylasSettings {
+            application_id: settings.application_id,
+            region: settings.region,
+            api_key: settings.api_key,
+            webhook_secret,
+            webhook_destination_id,
+            webhook_enabled: env_flag("GETRICH_MAIL_WEBHOOK_ENABLED")?,
+            sync_enabled: env_flag("GETRICH_MAIL_SYNC_ENABLED")?,
+            tracking_enabled: env_flag("GETRICH_MAIL_TRACKING_ENABLED")?,
+            callback_state: IntegrationCallbackState::Unknown,
+            callback_checked_url: None,
+        };
+        if store
+            .write(Provider::Nylas, None, &config)
+            .await
+            .map_err(|_| "Could not import Nylas settings.")?
+        {
+            imported += 1;
+        }
+    }
+    if store
+        .read::<SavedZernioSettings>(Provider::Zernio)
+        .await
+        .map_err(|_| "Could not read saved Zernio settings.")?
+        .is_none()
+        && let Some(api_key) = read_secret("ZERNIO_API_KEY", "ZERNIO_API_KEY_FILE").await?
+    {
+        if !valid_key(&api_key) {
+            return Err("Invalid legacy Zernio key.");
+        }
+        if store
+            .write(Provider::Zernio, None, &SavedZernioSettings { api_key })
+            .await
+            .map_err(|_| "Could not import Zernio settings.")?
+        {
+            imported += 1;
+        }
+    }
+    Ok(imported)
+}
+
+fn env_value(name: &str) -> Result<Option<String>, &'static str> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value.trim().to_owned()).filter(|value| !value.is_empty())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err("Invalid legacy integration configuration encoding."),
+    }
+}
+
+fn env_flag(name: &str) -> Result<bool, &'static str> {
+    match env_value(name)?.as_deref() {
+        None | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => Err("Invalid legacy integration flag."),
+    }
+}
+
+async fn read_secret(direct: &str, file: &str) -> Result<Option<String>, &'static str> {
+    match (env_value(direct)?, env_value(file)?) {
+        (Some(_), Some(_)) => Err("Configure only one source for each integration secret."),
+        (None, Some(path)) => tokio::fs::read_to_string(path)
+            .await
+            .map(|value| Some(value.trim().to_owned()).filter(|value| !value.is_empty()))
+            .map_err(|_| "Could not read a legacy integration secret file."),
+        (value, None) => Ok(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_is_scoped_to_the_checked_callback() {
+        let config = SavedNylasSettings {
+            application_id: "fixture".into(),
+            region: NylasRegion::Us,
+            api_key: "fixture".into(),
+            webhook_secret: None,
+            webhook_destination_id: None,
+            webhook_enabled: false,
+            sync_enabled: false,
+            tracking_enabled: false,
+            callback_state: IntegrationCallbackState::Registered,
+            callback_checked_url: Some(
+                "https://desk.example.test/api/integrations/nylas/callback".into(),
+            ),
+        };
+        assert!(matches!(
+            config.callback_at("https://desk.example.test/api/integrations/nylas/callback"),
+            IntegrationCallbackState::Registered
+        ));
+        assert!(matches!(
+            config.callback_at("https://new.example.test/api/integrations/nylas/callback"),
+            IntegrationCallbackState::Unknown
+        ));
+    }
+}

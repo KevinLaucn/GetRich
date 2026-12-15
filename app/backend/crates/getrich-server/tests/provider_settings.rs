@@ -1,0 +1,291 @@
+use axum::{
+    Json, Router,
+    body::{Body, to_bytes},
+    http::{HeaderMap, Request, StatusCode, header},
+    routing::get,
+};
+use getrich_core::crypto::CredentialCrypto;
+use getrich_db::{integration_settings::IntegrationSettingsStore, pool::open_url_pool};
+use getrich_server::{
+    auth::AccountSessionStore,
+    config::{AppConfig, MailProviderMode, RuntimeMode},
+    integration_settings::IntegrationAdministration,
+    routes::build_router,
+    state::AppState,
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tower::ServiceExt;
+use url::Url;
+
+const HOST: &str = "desk.example.test";
+const ORIGIN: &str = "https://desk.example.test";
+const NYLAS_CONFIG: &str = "/api/account/integrations/nylas/configuration";
+const ZERNIO_CONFIG: &str = "/api/account/integrations/zernio/configuration";
+const NYLAS_TEST: &str = "/api/account/integrations/nylas/test";
+const ZERNIO_TEST: &str = "/api/account/integrations/zernio/test";
+const NYLAS_KEY: &str = "fixture-nylas-only-1c";
+const ZERNIO_KEY: &str = "fixture-zernio-only-2c";
+const WEBHOOK_KEY: &str = "fixture-webhook-only-3c";
+
+fn bearer(headers: &HeaderMap, expected: &str) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        == Some(format!("Bearer {expected}").as_str())
+}
+
+async fn request(
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    origin: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, origin);
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    let body = if body.is_null() {
+        Body::empty()
+    } else {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        Body::from(body.to_string())
+    };
+    let result = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+    let status = result.status();
+    let body = to_bytes(result.into_body(), 24 * 1024).await.unwrap();
+    let value = serde_json::from_slice(&body).unwrap();
+    (status, value)
+}
+
+#[tokio::test]
+#[ignore = "requires a freshly migrated, isolated local PostgreSQL fixture"]
+async fn provider_settings_are_verified_encrypted_and_admin_only() {
+    let url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").expect("fixture database URL");
+    let parsed = Url::parse(&url).unwrap();
+    assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+    assert!(parsed.port().is_some_and(|p| p > 1023 && p != 5432));
+    assert_eq!(parsed.username(), "getrich_mail_app");
+    let pool = open_url_pool(&url, 3).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.integration_settings")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let fixture = Router::new()
+        .route(
+            "/v3/applications",
+            get(|headers: HeaderMap| async move {
+                if bearer(&headers, NYLAS_KEY) {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"data":{"application_id":"fixture-app","region":"us"}})),
+                    )
+                } else {
+                    (StatusCode::UNAUTHORIZED, Json(json!({})))
+                }
+            }),
+        )
+        .route(
+            "/v3/applications/redirect-uris",
+            get(|| async { Json(json!({"data": []})) }),
+        )
+        .route(
+            "/v2/accounts",
+            get(|headers: HeaderMap| async move {
+                if bearer(&headers, ZERNIO_KEY) {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"data": [], "pagination":{"hasMore":false}})),
+                    )
+                } else {
+                    (StatusCode::UNAUTHORIZED, Json(json!({})))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+
+    let email = "admin@example.test";
+    let password = "correct-horse-battery-staple";
+    const VERIFIER: &str = "0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036";
+    let config = AppConfig {
+        runtime: RuntimeMode::Docker,
+        mail_provider: MailProviderMode::None,
+        dev_mode: false,
+        port: 4180,
+        public_port: 4180,
+        public_origin: ORIGIN.to_owned(),
+        allowed_hosts: vec![HOST.to_owned()],
+        admin_email: Some(email.to_owned()),
+        admin_verifier: Some(VERIFIER.to_owned()),
+        production_admin: true,
+        write_enabled: false,
+        local_mail_sync: false,
+        frankfurter_defaults: None,
+        web_push_enabled: false,
+        web_push_vapid_file: String::new(),
+        mail_pixel_origin: None,
+        webhook_destination_id: None,
+        app_data_dir: Default::default(),
+        dist_dir: Default::default(),
+    };
+    let sessions = Arc::new(AccountSessionStore::new(
+        config.admin_verifier.clone(),
+        config.admin_email.clone(),
+        true,
+        443,
+    ));
+    let (token, _) = sessions.authenticate(email, password, None).await.unwrap();
+    let cookie = sessions.cookie_header(&token, 600);
+    let cookie = Some(cookie.split(';').next().unwrap());
+    let crypto =
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+    let store = IntegrationSettingsStore::new(pool.clone(), crypto);
+    let mut admin = IntegrationAdministration::new(store, false, true, true)
+        .await
+        .unwrap();
+    admin.nylas_origin_override = Some(mock.clone());
+    admin.zernio_origin_override = Some(format!("{mock}/v2"));
+    let current = admin.nylas.subscribe();
+    let app = build_router(Arc::new(AppState {
+        config,
+        crypto: None,
+        sessions: Some(sessions),
+        prefs_store: None,
+        frankfurter_store: None,
+        frankfurter_mem: Mutex::default(),
+        http_client: reqwest::Client::new(),
+        nylas: None,
+        push: None,
+        integrations: Some(admin),
+    }));
+    let failed_origin = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        "https://other.example.test",
+        json!({}),
+    )
+    .await;
+    assert_eq!(failed_origin.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        request(&app, "GET", NYLAS_CONFIG, None, ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let draft = json!({"applicationId":"fixture-app","region":"us","apiKey":NYLAS_KEY,
+                       "webhookSecret":WEBHOOK_KEY,"webhookEnabled":true,"syncEnabled":true});
+    let (status, preflight) =
+        request(&app, "POST", NYLAS_TEST, cookie, ORIGIN, draft.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preflight["state"], "verified");
+    assert_eq!(preflight["callbackState"], "not_registered");
+    assert_eq!(
+        preflight["callbackUrl"],
+        ORIGIN.to_owned() + "/api/integrations/nylas/callback"
+    );
+    assert!(
+        current.borrow().is_none(),
+        "candidate test must not save or activate configuration"
+    );
+    let (status, saved) = request(&app, "PUT", NYLAS_CONFIG, cookie, ORIGIN, draft).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["hasApiKey"], true);
+    assert_eq!(saved["hasWebhookSecret"], true);
+    assert_eq!(saved["callbackState"], "not_registered");
+    assert!(!saved.to_string().contains(NYLAS_KEY));
+    assert!(!saved.to_string().contains(WEBHOOK_KEY));
+    assert!(current.borrow().as_ref().unwrap().sync_enabled);
+
+    let (status, result) = request(
+        &app,
+        "POST",
+        ZERNIO_TEST,
+        cookie,
+        ORIGIN,
+        json!({"apiKey": ZERNIO_KEY}),
+    )
+    .await;
+    assert_eq!(
+        (status, &result["state"]),
+        (StatusCode::OK, &json!("verified"))
+    );
+    assert_eq!(
+        request(&app, "GET", ZERNIO_CONFIG, cookie, ORIGIN, Value::Null)
+            .await
+            .1["configured"],
+        false
+    );
+    let (status, saved) = request(
+        &app,
+        "PUT",
+        ZERNIO_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"apiKey": ZERNIO_KEY}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["hasApiKey"], true);
+    assert!(!saved.to_string().contains(ZERNIO_KEY));
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            ZERNIO_CONFIG,
+            cookie,
+            ORIGIN,
+            json!({"apiKey": "fixture-invalid"})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    let (status, connected) = request(
+        &app,
+        "GET",
+        "/api/account/integrations/zernio/status",
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (status, &connected["state"]),
+        (StatusCode::OK, &json!("verified"))
+    );
+
+    let encrypted: Vec<String> =
+        sqlx::query_scalar("SELECT encrypted_config FROM facai.integration_settings")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(encrypted.len(), 2);
+    assert!(encrypted.iter().all(|value| {
+        value.starts_with("v1.")
+            && ![NYLAS_KEY, ZERNIO_KEY, WEBHOOK_KEY]
+                .iter()
+                .any(|key| value.contains(key))
+    }));
+    task.abort();
+}

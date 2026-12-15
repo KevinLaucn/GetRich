@@ -42,7 +42,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert';
 import {
   archiveNylasThread,
-  canUseLocalNylasEndpoint,
+  canUseNylasEndpoint,
   readNylasMailAccounts,
   readNylasInbox,
   readNylasThread,
@@ -1457,11 +1457,11 @@ export function LiveMailWorkspace({
   blockedSenders,
   onUpdateBlockedSenders,
 }: LiveMailWorkspaceProps) {
-  if (!canUseLocalNylasEndpoint()) {
+  if (!canUseNylasEndpoint()) {
     return (
       <MailState
-        title="真实邮件仅供 Mac mini 本机访问"
-        description="请在 Mac mini 的 localhost:4178 打开邮件。局域网预览不会读取真实邮件。"
+        title="当前入口不支持真实邮件"
+        description="请从正式 HTTPS 地址或本机预览打开邮件。"
       />
     );
   }

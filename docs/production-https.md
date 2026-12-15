@@ -1,27 +1,36 @@
 # 生产 HTTPS 部署
 
-搞钱办采用单管理员模式。全新服务器只需在 `/opt/GetRich/` 准备 **`docker-compose.yml` 和私有 `.env`**，不需要克隆仓库、手工建数据库目录或复制 SQL。默认长期运行的只有 `app` 和 `postgres`；`migrate` 是用同一应用镜像运行的一次性初始化任务，成功即退出。
+搞钱办采用单管理员模式。生产服务器不需要克隆仓库、手工建数据库目录或复制 SQL。默认长期运行的只有 `app` 和 `postgres`；`migrate` 是用同一应用镜像运行的一次性初始化任务，成功即退出。
 
 ## 1. 准备配置
 
-使用同一发布版本的 `docker-compose.example.yml` 和 `.env.example`，分别保存为 `docker-compose.yml` 和 `.env`。确保部署账号能运行 Docker Compose，`.env` 权限为 `0600`。只在私有 `.env` 填真实凭据，不要提交 Git、发到聊天或打印完整的 `docker compose config` 输出。
+使用同一发布版本的部署示例，放到 `/opt/GetRich/`：
 
-| 配置 | 用途 |
+```text
+/opt/GetRich/
+├── docker-compose.yml    # 复制 docker-compose.example.yml
+├── .env                  # 复制 .env.example，只配镜像和端口
+├── config/
+│   ├── app.env           # 复制 config/app.env.example
+│   ├── postgres.env      # 复制 config/postgres.env.example
+│   └── database-roles.env # 复制 config/database-roles.env.example
+└── data/postgres/        # 第一次启动创建；已安装的站点始终保留原目录
+```
+
+使用支持 `env_file.format: raw`、`--env-from-file` 和 `gw_priority` 的 Docker Compose。让部署账号可以读这些配置，建议 `config/` 权限为 `0700`、所有私有环境文件为 `0600`；复制时用 `umask 077`。不要提交、转发真实配置，也不要打印完整的 `docker compose config`。服务配置文件一行一个 `KEY=value`，不加引号或行尾注释。
+
+| 文件 | 配置与使用者 |
 | --- | --- |
-| `GETRICH_IMAGE` | 固定到验证过的镜像 digest，例如 `ghcr.io/kevinlaucn/getrich@sha256:<digest>`。应用与初始化任务使用同一个镜像。 |
-| `GETRICH_PUBLIC_ORIGIN` | 正式 HTTPS origin，例如 `https://getrich.example.com`；不带路径、查询、片段或用户信息。应用用它校验站点并生成 OAuth 回调。仅本机或 SSH 预览可留空。 |
-| `GETRICH_HOST_PORT` / `PORT` | 前者是宿主机映射端口，默认 `4178`；后者是容器内端口。绑定地址 `GETRICH_HOST_BIND` 默认 `127.0.0.1`，不要改成公网地址。这些值不改变正式 HTTPS 地址或回调。 |
-| `GETRICH_ADMIN_EMAIL` / `GETRICH_ADMIN_VERIFIER` | 管理员邮箱与 scrypt 密码校验串。不填明文登录密码。生产模板要求配齐。 |
-| `GETRICH_MASTER_KEY` | 32 个随机字节的无填充 base64url（43 个字符）。只在新部署生成，不能在升级、重启或换镜像时重生成。 |
-| `POSTGRES_PASSWORD` 和 `GETRICH_{MAIL,WEBHOOK,SYNC,PIXEL}_DB_PASSWORD` | 独立的数据库所有者与各角色口令。每项用独立随机值（64 个十六进制字符），不复用管理员、第三方 Key 或其他角色的密码。所有者口令不注入长期运行的应用。 |
-| `GETRICH_MAIL_PROVIDER` | 默认 `none`。启用 Nylas 时改为 `nylas`，另填 `NYLAS_CLIENT_ID`、`NYLAS_REGION` 和 `NYLAS_API_KEY`。仅设置 Key 不绑定任何邮箱。 |
+| `.env` | Compose 用 `GETRICH_IMAGE` 固定已验证的镜像 digest；应用与初始化任务使用同一镜像。宿主机默认从 `127.0.0.1:4178` 访问（`GETRICH_HOST_BIND` / `GETRICH_HOST_PORT`）；容器监听由 `PORT` 指定。端口不改变正式 HTTPS 地址或 OAuth 回调。 |
+| `config/app.env` | 只给应用：`GETRICH_PUBLIC_ORIGIN` 为正式 HTTPS origin，不带路径、查询、片段或用户信息；仅本机或 SSH 预览可留空。配置 `GETRICH_ADMIN_EMAIL`、`GETRICH_ADMIN_VERIFIER`（不要写明文密码）、`GETRICH_MASTER_KEY`（32 个随机字节的无填充 base64url），以及可选的专用像素域名。 |
+| `config/postgres.env` | 只给 PostgreSQL 和初始化任务：`POSTGRES_PASSWORD`，应用不会得到数据库所有者口令。 |
+| `config/database-roles.env` | 只给应用和初始化任务：`GETRICH_{MAIL,WEBHOOK,SYNC,PIXEL}_DB_PASSWORD`；每项用独立随机值（64 个十六进制字符），不复用所有者或其他角色密码。 |
 
-如需一次性生成所有内部凭据，**仅首次部署**可用镜像自带的命令。先拉取已验证的镜像，再将输出直接写入尚不存在的 `.env`，不会在终端显示，也不会覆盖旧文件。若使用这种方式，不用再复制空 `.env` 模板，参照模板补齐域名、管理员等其余项即可。
+**仅首次部署**可使用固定镜像中的 `--generate-deployment-secrets`。先拉取已验证镜像，把生成结果写入仅部署账号可读的临时文件；按变量名分别填入上表的三个私有配置文件，再移除临时文件。不要把结果整体写进 `.env` 或 `app.env`，也不要在升级时重生成现有主密钥或数据库密码。
 
 ```sh
-# IMAGE 是你固定的正式镜像 digest / 不可变发布标签。
 docker pull "$IMAGE"
-(umask 077; set -C; docker run --rm --network none "$IMAGE" /usr/local/bin/getrich-app --generate-deployment-secrets > .env)
+(umask 077; set -C; docker run --rm --network none "$IMAGE" /usr/local/bin/getrich-app --generate-deployment-secrets > config/generated.env)
 ```
 
 管理员校验串可从同版本源码的可信工作站生成，不需要把源码或 Node 安装到服务器：
@@ -32,7 +41,7 @@ printf '%s' "$password" | node scripts/admin-password-verifier.mjs admin@example
 unset password
 ```
 
-运行时兼容文档列出的旧 `FACAI_*` 配置键，新的生产模板只使用 `GETRICH_*`。更换配置键名不是轮换密码。不要把不同值同时写入新旧键；文件式旧密钥切到 `.env` 时，应在受保护的环境中保留原值。数据库 schema、邮箱绑定和加密记录不会因为配置改名而搬迁。
+业务集成的凭据在后台集成设置中保存，运行时应用从数据库读取。Nylas API 凭据不等于授权邮箱；新站点还需主动完成邮箱 OAuth，或用项目支持的方式连接邮箱。由旧环境迁入集成设置见下方升级步骤。
 
 ## 2. 首次启动
 
@@ -52,10 +61,35 @@ docker compose ps -a
 
 生产编排不启动 Caddy、Nginx 或第二套路由入口。现有宿主机反代继续管理公网 `80/443`、HTTPS、证书和续期：
 
-- 反代运行在宿主机时，把正式域名转给 `127.0.0.1:<GETRICH_HOST_PORT>`。保留请求的 `Host` 和 `Origin`；不要把任意 Host 改写成正式域名。应用不盲信 `Forwarded` 或 `X-Forwarded-*`。
-- 反代也运行在容器中时，使用部署明确配置的共享应用网络（反代转到应用容器的 `PORT`），或仅绑定反代可达的私有宿主机地址；不要把反代加入数据库网络，也不要使用写死的 Docker 桥接 IP。避免暴露应用内部端口来绕过反代。
+宿主机 Caddy 可以直接指向回环映射。把此站点块加入现有 Caddy 配置，不要启动第二个反代。替换域名和宿主机绑定端口，保留原始 HTTP `Host`、`Origin`；应用不以代理头推导公开地址。
+
+```caddyfile
+getrich.example.com {
+    reverse_proxy 127.0.0.1:4178 {
+        header_up -Forwarded
+    }
+}
+```
+
+如果现有 Caddy **本身在容器内**，它的 `127.0.0.1` 不是宿主机。优先在它的持久编排和 GetRich 的私有 `docker-compose.override.yml` 中同时接入一个明确的外部代理网络，只把 GetRich 的应用加入，不把数据库或迁移任务加入。应用保留回环映射作维护入口；Caddy 上游改为共享网络内的 `getrich-app:<PORT>`。不要使用写死的 Docker 桥接 IP，也不要为此把应用端口绑定公网。
+
+```yaml
+services:
+  app:
+    networks:
+      edge:
+        aliases:
+          - getrich-app
+networks:
+  edge:
+    name: getrich-proxy
+    external: true
+```
+
+这个例子要求外部网络 `getrich-proxy` 已创建，并已在 Caddy 自身的编排中配置；先用 `docker compose config --quiet` 检查合并后的配置。保留默认应用出口网络和内部数据库网络。复用 Caddy 只新增 GetRich 专属站点，不改已有应用的域名、证书和路由。
+
 - 关闭 OAuth 回调路径上的访问日志或移除查询参数，避免记录授权码。启用 Nylas 时，在控制台登记 **`GETRICH_PUBLIC_ORIGIN` + `/api/integrations/nylas/callback`**。只修改内部端口不需要重新登记。
-- [Nylas Webhook](nylas-webhook.md)、后台同步和[邮件像素](nylas-local.md#图片与邮件打开跟踪)默认关闭，只在确实需要且验收通过时开启。Webhook 和像素在同一个 Rust 应用内各用独立路由和数据库角色；像素使用专用 HTTPS 域名且只对外开放 `/mail-open/` 路径，不可把该域名转为应用的通用入口。
+- [Nylas Webhook](nylas-webhook.md)、后台同步和[邮件像素](nylas-local.md#图片与邮件打开跟踪)默认关闭，只在确实需要且验收通过时通过 Nylas 集成设置开启。Webhook 和像素在同一个 Rust 应用内各用独立路由和数据库角色；像素使用专用 HTTPS 域名且只对外开放 `/mail-open/` 路径，不可把该域名转为应用的通用入口。
 
 至少从公网验证证书可信、登录页能访问、未登录的受保护 API 被拒绝。仅容器健康不等于公网证书、正式邮箱授权、Webhook 投递或像素已验收。启用邮件能力应另做测试邮箱端到端验收。把公开入口和同步任务合并进生产应用，不会自动开启发信或开发模式的邮箱写入。
 
@@ -63,21 +97,34 @@ docker compose ps -a
 
 ### 从老编排一次性接管
 
-老编排已经能运行时，用**副本**准备新的 `.env` 和 Compose；先安全备份旧文件与数据库，验收前不要删除。保留原 Compose 项目名（若用 `COMPOSE_PROJECT_NAME` 设置则继续保留）、实际的反代入口和私有数据目录，避免启动第二套容器或在原端口起冲突。原先使用容器反代的部署，确认 `GETRICH_HOST_BIND` 沿用反代能到达的原私有地址，或先接好共享应用网络，再更新编排；模板的回环默认值不是要求你临时换反代。
+老编排已经能运行时，用**副本**准备新的配置；先安全备份旧文件与数据库，验收前不要删除。保留原 Compose 项目名（包括现有 `COMPOSE_PROJECT_NAME`）、实际反代入口和持久数据目录。不改旧库密码，不重新初始化已有库。
 
-把既有凭据逐项复制至下列新变量，值保持不变。仅旧变量不存在且相应角色此前未配置口令时，生成该角色独立新值；不要把整组新生成的凭据覆盖到旧部署。
-
-| 既有配置 | 新模板 |
+| 既有配置 | 新模板位置 |
 | --- | --- |
-| `FACAI_PUBLIC_ORIGIN`、`FACAI_PUBLIC_PORT` | `GETRICH_PUBLIC_ORIGIN`、`GETRICH_HOST_PORT`（保留原 `PORT`） |
-| `FACAI_SUPER_ADMIN_EMAIL`、`FACAI_SUPER_ADMIN_VERIFIER` | `GETRICH_ADMIN_EMAIL`、`GETRICH_ADMIN_VERIFIER` |
-| `FACAI_MASTER_KEY`（或原密钥文件内容） | `GETRICH_MASTER_KEY` |
-| `FACAI_PG_PASSWORD`（或原数据库所有者密码文件内容） | `POSTGRES_PASSWORD` |
-| `FACAI_MAIL_DB_PASSWORD`、`FACAI_WEBHOOK_DB_PASSWORD`、`FACAI_SYNC_DB_PASSWORD`、`FACAI_PIXEL_DB_PASSWORD`（或各自原密码文件内容） | `GETRICH_MAIL_DB_PASSWORD`、`GETRICH_WEBHOOK_DB_PASSWORD`、`GETRICH_SYNC_DB_PASSWORD`、`GETRICH_PIXEL_DB_PASSWORD` |
-| `FACAI_MAIL_PROVIDER`，`FACAI_MAIL_PIXEL_ORIGIN`，`FACAI_FRANKFURTER_*` | `GETRICH_MAIL_PROVIDER`、`GETRICH_MAIL_PIXEL_ORIGIN`、`GETRICH_FRANKFURTER_*` |
-| 既有 Nylas 配置与密钥 | 继续使用 `NYLAS_CLIENT_ID`、`NYLAS_REGION`、`NYLAS_API_KEY`、`NYLAS_WEBHOOK_SECRET`、`NYLAS_WEBHOOK_DESTINATION_ID`；如果老配置引用文件，仅复制原值，不提交文件。 |
+| `GETRICH_IMAGE`、`PORT`、`GETRICH_HOST_BIND`、`GETRICH_HOST_PORT`（旧 `FACAI_PUBLIC_PORT`） | `.env` |
+| `GETRICH_PUBLIC_ORIGIN`（旧 `FACAI_PUBLIC_ORIGIN`）、管理员邮箱/校验串（旧 `FACAI_SUPER_ADMIN_EMAIL`、`FACAI_SUPER_ADMIN_VERIFIER`） | `config/app.env` |
+| `GETRICH_MASTER_KEY`（旧 `FACAI_MASTER_KEY`，或旧密钥文件原值）、像素域名 | `config/app.env` |
+| `POSTGRES_PASSWORD`（旧 `FACAI_PG_PASSWORD`，或旧密码文件原值） | `config/postgres.env` |
+| 邮件各角色口令 `GETRICH_{MAIL,WEBHOOK,SYNC,PIXEL}_DB_PASSWORD`（旧 `FACAI_` 同后缀，或各自旧密码文件原值） | `config/database-roles.env` |
+| 旧 Nylas / Zernio 凭据及邮件开关 | 后台集成设置，或走下方一次性导入；不要放进长期环境文件 |
+| Frankfurter 等旧业务参数 | 如仅旧环境配置过汇率，用一次性导入；数据库已有设置优先，不要把原环境变量整份注入新容器 |
 
-旧数据库的内容、工作区、邮箱授权和 SQL 历史原样保留，不重新授权或重新导入。未启用的邮件开关默认继续关闭；有旧的独立同步进程时，按切换窗口先停旧进程，再开启新的应用内同步。
+只在旧角色从未配置口令且新版本需要时，生成该角色的独立新口令；不要整组覆盖。旧 PostgreSQL 库中的工作区、邮箱授权和 SQL 历史原样保留。切换时若有旧版独立同步进程，先停旧进程再启用应用内同步。不要让新旧进程同时处理相同邮箱。
+
+#### 一次性导入旧集成凭据（可选）
+
+从 `config/integration-import.env.example` 复制一份临时私有文件 `config/integration-import.env`（权限 `0600`），只填写该示例允许的集成变量。若旧版通过 `*_FILE` 读取密钥，复制原值到临时配置，不把旧文件路径带进新容器。不要将整个旧 `.env` 交给导入命令。
+
+先确认现有 PostgreSQL 实际挂载源与备份，参照下节先拉同镜像，确认数据库和初始化任务成功后再导入：
+
+```sh
+docker compose up -d --wait postgres
+docker compose run --rm --no-deps migrate
+docker compose run --rm --no-deps --env-from-file config/integration-import.env app \
+  /usr/local/bin/getrich-app --import-integration-settings
+```
+
+导入只填补尚未保存的提供商设置，不覆盖数据库中已有的配置，不请求第三方服务，也不导入历史业务数据或重新授权邮箱。成功后清理临时文件，再正常启动应用。若已经在后台配置过账号、或没有旧集成凭据，跳过这一步。
 
 ### 启动新版与回退
 

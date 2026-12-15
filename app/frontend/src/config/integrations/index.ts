@@ -92,6 +92,14 @@ const ups: IntegrationProvider = {
   homepage: 'https://www.ups.com/',
 };
 
+const nylas: IntegrationProvider = {
+  id: 'nylas',
+  category: 'social',
+  name: 'Nylas',
+  purpose: '连接 Gmail、Outlook 和 IMAP 邮箱。',
+  homepage: 'https://www.nylas.com/',
+};
+
 const zernio: IntegrationProvider = {
   id: 'zernio',
   category: 'social',
@@ -107,6 +115,7 @@ export const integrationProviders: IntegrationProvider[] = [
   siteAnalytics,
   fedex,
   ups,
+  nylas,
   zernio,
   wechatBot,
   openaiCodex,

@@ -42,6 +42,7 @@ const mockPath = join(scratch, 'mock.mjs');
 const proxyPath = join(scratch, 'Caddyfile');
 const composeFile = join(scratch, 'docker-compose.yml');
 const envFile = join(scratch, 'fixture.env');
+const integrationImportEnv = join(scratch, 'integration-import.env');
 const ownerPassword = randomBytes(32).toString('hex');
 const rolePasswords = Object.fromEntries(['MAIL', 'WEBHOOK', 'SYNC', 'PIXEL'].map(role => [
   'GETRICH_' + role + '_DB_PASSWORD', randomBytes(32).toString('hex'),
@@ -130,13 +131,10 @@ function writeFixture(port) {
         image,
         pull_policy: 'never',
         environment: {
-          GETRICH_RUNTIME: 'docker', GETRICH_MAIL_PROVIDER: 'nylas', PORT: String(port),
+          GETRICH_RUNTIME: 'docker', PORT: String(port),
           GETRICH_PUBLIC_ORIGIN: origin, GETRICH_ADMIN_EMAIL: email, GETRICH_ADMIN_VERIFIER: verifier,
           GETRICH_MASTER_KEY: masterKey, ...rolePasswords,
-          GETRICH_MAIL_WEBHOOK_ENABLED: '1', GETRICH_MAIL_SYNC_ENABLED: '1',
-          GETRICH_MAIL_TRACKING_ENABLED: '1', GETRICH_MAIL_PIXEL_ORIGIN: 'https://' + pixelHost,
-          NYLAS_WEBHOOK_SECRET: webhookSecret,
-          NYLAS_CLIENT_ID: 'getrich-https-fixture', NYLAS_REGION: 'us', NYLAS_API_KEY: 'fixture-key',
+          GETRICH_MAIL_PIXEL_ORIGIN: 'https://' + pixelHost,
           NYLAS_API_ORIGIN_OVERRIDE: 'http://mock:9033',
         },
         user: process.getuid() + ':' + process.getgid(),
@@ -255,6 +253,16 @@ function checkCallback(response, disposition) {
 try {
   writeFileSync(envFile, '');
   writeFileSync(mockPath, mock);
+  const integrationFixture = [
+    'NYLAS_CLIENT_ID=getrich-https-fixture', 'NYLAS_REGION=us', 'NYLAS_API_KEY=fixture-key',
+    'NYLAS_WEBHOOK_SECRET=' + webhookSecret,
+    'GETRICH_MAIL_WEBHOOK_ENABLED=1', 'GETRICH_MAIL_SYNC_ENABLED=1', 'GETRICH_MAIL_TRACKING_ENABLED=1',
+    'ZERNIO_API_KEY=fixture-zernio-key', 'GETRICH_FRANKFURTER_ENABLED=1',
+    'GETRICH_FRANKFURTER_BASE=EUR', 'GETRICH_FRANKFURTER_QUOTES=USD,JPY', '',
+  ].join('\n');
+  const importSettings = () => compose('run', '--rm', '--no-deps', '--env-from-file', integrationImportEnv,
+    'app', '/usr/local/bin/getrich-app', '--import-integration-settings');
+  writeFileSync(integrationImportEnv, integrationFixture, { mode: 0o600 });
   writeFileSync(proxyPath, caddyfile.replace(site, '$1\n  tls internal') + `
 https://${pixelHost} {
   tls internal
@@ -264,6 +272,11 @@ https://${pixelHost} {
   writeFixture(18480);
   compose('up', '-d', '--wait', '--wait-timeout', '65', 'postgres', 'mock');
   assert.match(compose('run', '--rm', '--no-deps', 'migrate'), new RegExp(`${migrationCount} migrations applied`));
+  importSettings();
+  // Import must not overwrite the stored key. The mock rejects this replacement if it takes effect.
+  writeFileSync(integrationImportEnv, integrationFixture.replace('NYLAS_API_KEY=fixture-key', 'NYLAS_API_KEY=wrong-repeat-import-key'), { mode: 0o600 });
+  assert.match(importSettings(), /0 provider\(s\)/);
+  rmSync(integrationImportEnv);
   compose('up', '-d', '--wait', '--wait-timeout', '40', 'app', 'proxy');
   await waitForProxy();
   await checkHttpRedirect();
@@ -278,6 +291,23 @@ https://${pixelHost} {
   const cookie = await session();
   requireStatus(await call(sessionPath, { cookie }), 200, 'Authenticated session');
   requireStatus(await call(statusPath), 401, 'Unauthorized integration status');
+  for (const provider of ['nylas', 'zernio']) {
+    const settingsPath = `/api/account/integrations/${provider}/configuration`;
+    requireStatus(await call(settingsPath), 401, 'Anonymous provider configuration');
+    const settings = requireStatus(await call(settingsPath, { cookie }), 200, 'Admin provider configuration');
+    assert.equal(JSON.parse(settings.body).hasApiKey, true);
+    assert.doesNotMatch(settings.body, /fixture-key|fixture-zernio-key|webhookSecret/);
+  }
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.integration_settings WHERE encrypted_config NOT LIKE '%fixture-key%' AND encrypted_config NOT LIKE '%fixture-zernio-key%'"), '2');
+  const frankfurterPath = '/api/account/integrations/frankfurter';
+  const frankfurter = JSON.parse(requireStatus(await call(frankfurterPath, { cookie }), 200, 'Imported Frankfurter configuration').body);
+  assert.equal(frankfurter.apiUrl, 'https://api.frankfurter.dev/v2');
+  assert.equal(frankfurter.baseCurrency, 'EUR');
+  assert.deepEqual(frankfurter.enabledAssets, ['USD', 'JPY']);
+  assert.equal(frankfurter.lastStatus, 'unverified');
+  requireStatus(await call(frankfurterPath, {
+    method: 'PATCH', browserOrigin: origin, cookie, body: { apiUrl: 'https://other.example.test/v2' },
+  }), 400, 'Reject unsanctioned Frankfurter endpoint');
   requireStatus(await authorize(undefined), 401, 'Unauthorized OAuth initiation');
   const first = requireStatus(await call(statusPath, { cookie, headers: { 'X-Forwarded-Host': 'other.example.test', 'X-Forwarded-Proto': 'http' } }), 200, 'OAuth status ignores forwarder-supplied public origin');
   assert.equal(JSON.parse(first.body).callbackUrl, callbackUrl);
@@ -346,7 +376,7 @@ https://${pixelHost} {
   assert.equal(JSON.parse(changedPort.body).callbackUrl, callbackUrl);
   assert.equal(JSON.parse(changedPort.body).configured.accounts[0].email, mailbox);
   await beginOAuth(freshCookie);
-  console.log('HTTPS image: trusted TLS, Host/Origin and cookie guards, one-shot Nylas OAuth with isolated DB, webhook-to-worker archival, isolated tracking pixel and callback invariance across PORT changes.');
+  console.log('HTTPS image: trusted TLS, Host/Origin and cookie guards, one-shot Nylas OAuth with encrypted integration settings, webhook-to-worker archival, isolated tracking pixel and callback invariance across PORT changes.');
 } finally {
   try {
     compose('down', '--volumes', '--remove-orphans');

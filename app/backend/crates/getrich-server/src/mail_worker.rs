@@ -1,4 +1,5 @@
 //! The production mailbox worker runs inside GetRich's Tokio runtime.
+use crate::integration_settings::SavedNylasSettings;
 use crate::mail_reconciliation::MailReconciliation;
 use chrono::{Duration as ChronoDuration, Utc};
 use getrich_db::{
@@ -50,6 +51,71 @@ async fn poll_after(shutdown: &mut watch::Receiver<bool>, delay: Duration) -> bo
         biased;
         _ = shutdown.wait_for(|stop| *stop) => false,
         _ = tokio::time::sleep(delay) => true,
+    }
+}
+
+async fn stop_requested(stopping: &mut watch::Receiver<bool>) {
+    let _ = stopping.wait_for(|stop| *stop).await;
+}
+
+/// Adopt durable configuration changes without restarting HTTP. Keep a single
+/// worker and let its in-flight operation finish before adopting the next key.
+pub async fn supervise_persisted(
+    pool: PgPool,
+    mut settings: watch::Receiver<Option<SavedNylasSettings>>,
+    override_origin: Option<String>,
+    mut stopping: watch::Receiver<bool>,
+) {
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        if *stopping.borrow() {
+            return;
+        }
+        let snapshot = settings.borrow_and_update().clone();
+        let Some(snapshot) = snapshot.filter(|config| config.sync_enabled) else {
+            tokio::select! {
+                _ = stop_requested(&mut stopping) => return,
+                changed = settings.changed() => if changed.is_err() { return; },
+            }
+            continue;
+        };
+        let (stop_worker, worker_rx) = watch::channel(false);
+        let config = snapshot.settings(override_origin.clone());
+        let destination = snapshot
+            .webhook_enabled
+            .then_some(snapshot.webhook_destination_id)
+            .flatten();
+        let job = run(pool.clone(), config, destination, worker_rx);
+        tokio::pin!(job);
+        let started = Instant::now();
+        tokio::select! {
+            biased;
+            _ = stop_requested(&mut stopping) => {
+                let _ = stop_worker.send(true);
+                let _ = job.await;
+                return;
+            }
+            changed = settings.changed() => {
+                let _ = stop_worker.send(true);
+                let _ = job.await;
+                if changed.is_err() { return; }
+                backoff = Duration::from_secs(1);
+            }
+            result = &mut job => {
+                if result.is_err() {
+                    tracing::error!("Mail worker exited unexpectedly; retrying after backoff.");
+                }
+                if started.elapsed() >= Duration::from_secs(60) {
+                    backoff = Duration::from_secs(1);
+                }
+                tokio::select! {
+                    _ = stop_requested(&mut stopping) => return,
+                    changed = settings.changed() => if changed.is_err() { return; },
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        }
     }
 }
 

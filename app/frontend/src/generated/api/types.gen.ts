@@ -48,6 +48,7 @@ export type FrankfurterSampleRate = {
 };
 
 export type FrankfurterSettings = {
+    apiUrl: string;
     baseCurrency: string;
     enabled: boolean;
     enabledAssets: Array<string>;
@@ -59,6 +60,7 @@ export type FrankfurterSettings = {
 export type FrankfurterSyncFrequency = '15m' | 'hourly' | '6h' | 'daily';
 
 export type FrankfurterTestRequest = {
+    apiUrl?: string | null;
     baseCurrency?: string | null;
     enabledAssets?: Array<string> | null;
 };
@@ -74,10 +76,28 @@ export type FrankfurterTestResponse = {
 export type FrankfurterTestState = 'healthy' | 'error';
 
 export type FrankfurterUpdateRequest = {
+    apiUrl?: string | null;
     baseCurrency?: string | null;
     enabled?: boolean | null;
     enabledAssets?: Array<string> | null;
     syncFrequency?: null | FrankfurterSyncFrequency;
+};
+
+export type IntegrationCallbackState = 'unknown' | 'registered' | 'not_registered';
+
+export type IntegrationNylasDraft = {
+    applicationId: string;
+    region: NylasRegion;
+    syncEnabled?: boolean | null;
+    trackingEnabled?: boolean | null;
+    webhookDestinationId?: string | null;
+    webhookEnabled?: boolean | null;
+};
+
+export type IntegrationNylasTestState = 'verified' | 'invalid_key' | 'application_mismatch' | 'unavailable' | 'insufficient_access' | 'rate_limited';
+
+export type IntegrationZernioDraft = {
+    apiKey?: string | null;
 };
 
 export type LoginRequest = {
@@ -447,6 +467,28 @@ export type NylasAuthorizeResponse = {
     url: string;
 };
 
+export type NylasIntegrationConfigurationResponse = {
+    applicationId?: string | null;
+    callbackState: IntegrationCallbackState;
+    callbackUrl: string;
+    configured: boolean;
+    hasApiKey: boolean;
+    hasWebhookSecret: boolean;
+    region?: null | NylasRegion;
+    syncEnabled: boolean;
+    trackingAvailable: boolean;
+    trackingEnabled: boolean;
+    webhookDestinationId?: string | null;
+    webhookEnabled: boolean;
+    webhookUrl: string;
+};
+
+export type NylasIntegrationTestResponse = {
+    callbackState: IntegrationCallbackState;
+    callbackUrl: string;
+    state: IntegrationNylasTestState;
+};
+
 export type NylasPublicAccount = {
     email?: string | null;
     provider?: string | null;
@@ -536,6 +578,11 @@ export type SessionResponse = {
     isSuperAdmin: boolean;
 };
 
+export type ZernioIntegrationConfigurationResponse = {
+    configured: boolean;
+    hasApiKey: boolean;
+};
+
 export type ZernioStatusResponse = {
     accountCount: number;
     connectedCount: number;
@@ -554,6 +601,17 @@ export type ZernioStatusResponse = {
     state: 'billing_required';
 } | {
     state: 'rate_limited';
+};
+
+export type IntegrationNylasDraftWritable = {
+    apiKey?: string | null;
+    applicationId: string;
+    region: NylasRegion;
+    syncEnabled?: boolean | null;
+    trackingEnabled?: boolean | null;
+    webhookDestinationId?: string | null;
+    webhookEnabled?: boolean | null;
+    webhookSecret?: string | null;
 };
 
 export type FrankfurterReadData = {
@@ -604,6 +662,134 @@ export type FrankfurterTestResponses = {
 
 export type FrankfurterTestResponse2 = FrankfurterTestResponses[keyof FrankfurterTestResponses];
 
+export type NylasConfigurationReadData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/nylas/configuration';
+};
+
+export type NylasConfigurationReadErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Administrator required
+     */
+    403: ApiErrorResponse;
+};
+
+export type NylasConfigurationReadError = NylasConfigurationReadErrors[keyof NylasConfigurationReadErrors];
+
+export type NylasConfigurationReadResponses = {
+    /**
+     * Configuration metadata (never secrets)
+     */
+    200: NylasIntegrationConfigurationResponse;
+};
+
+export type NylasConfigurationReadResponse = NylasConfigurationReadResponses[keyof NylasConfigurationReadResponses];
+
+export type NylasConfigurationUpdateData = {
+    body: IntegrationNylasDraftWritable;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/nylas/configuration';
+};
+
+export type NylasConfigurationUpdateErrors = {
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Provider did not verify candidate
+     */
+    422: ApiErrorResponse;
+};
+
+export type NylasConfigurationUpdateError = NylasConfigurationUpdateErrors[keyof NylasConfigurationUpdateErrors];
+
+export type NylasConfigurationUpdateResponses = {
+    /**
+     * Verified and saved
+     */
+    200: NylasIntegrationConfigurationResponse;
+};
+
+export type NylasConfigurationUpdateResponse = NylasConfigurationUpdateResponses[keyof NylasConfigurationUpdateResponses];
+
+export type NylasConfigurationTestData = {
+    body: IntegrationNylasDraftWritable;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/nylas/test';
+};
+
+export type NylasConfigurationTestErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+};
+
+export type NylasConfigurationTestError = NylasConfigurationTestErrors[keyof NylasConfigurationTestErrors];
+
+export type NylasConfigurationTestResponses = {
+    /**
+     * Read-only candidate check
+     */
+    200: NylasIntegrationTestResponse;
+};
+
+export type NylasConfigurationTestResponse = NylasConfigurationTestResponses[keyof NylasConfigurationTestResponses];
+
+export type ZernioConfigurationReadData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/zernio/configuration';
+};
+
+export type ZernioConfigurationReadResponses = {
+    /**
+     * Configuration metadata (never secrets)
+     */
+    200: ZernioIntegrationConfigurationResponse;
+};
+
+export type ZernioConfigurationReadResponse = ZernioConfigurationReadResponses[keyof ZernioConfigurationReadResponses];
+
+export type ZernioConfigurationUpdateData = {
+    body: IntegrationZernioDraft;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/zernio/configuration';
+};
+
+export type ZernioConfigurationUpdateErrors = {
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Provider did not verify candidate
+     */
+    422: ApiErrorResponse;
+};
+
+export type ZernioConfigurationUpdateError = ZernioConfigurationUpdateErrors[keyof ZernioConfigurationUpdateErrors];
+
+export type ZernioConfigurationUpdateResponses = {
+    /**
+     * Verified and saved
+     */
+    200: ZernioIntegrationConfigurationResponse;
+};
+
+export type ZernioConfigurationUpdateResponse = ZernioConfigurationUpdateResponses[keyof ZernioConfigurationUpdateResponses];
+
 export type ZernioStatusData = {
     body?: never;
     path?: never;
@@ -613,12 +799,37 @@ export type ZernioStatusData = {
 
 export type ZernioStatusResponses = {
     /**
-     * zernioStatus
+     * Zernio connection state
      */
     200: ZernioStatusResponse;
 };
 
 export type ZernioStatusResponse2 = ZernioStatusResponses[keyof ZernioStatusResponses];
+
+export type ZernioConfigurationTestData = {
+    body: IntegrationZernioDraft;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/zernio/test';
+};
+
+export type ZernioConfigurationTestErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+};
+
+export type ZernioConfigurationTestError = ZernioConfigurationTestErrors[keyof ZernioConfigurationTestErrors];
+
+export type ZernioConfigurationTestResponses = {
+    /**
+     * Read-only candidate check
+     */
+    200: ZernioStatusResponse;
+};
+
+export type ZernioConfigurationTestResponse = ZernioConfigurationTestResponses[keyof ZernioConfigurationTestResponses];
 
 export type AccountLoginData = {
     body: LoginRequest;

@@ -28,7 +28,8 @@ import { usesLocalAccountApi } from '@/services/auth/account-session';
 import { Switch } from '@/components/ui/switch';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
-import { ZernioIntegrationCard } from '@/features/integrations/ZernioIntegrationCard';
+import { ProviderConnectionCard } from '@/features/integrations/ProviderConnectionCard';
+import type { NylasIntegrationConfigurationResponse } from '@/services/http-client';
 import type { ZernioCheckResult } from '@/services/integrations/zernio';
 import { readNylasAuthOutcome } from '@/features/mail/mailbox-auth-outcome';
 import { settingsSectionPath } from '../settings-sections';
@@ -127,6 +128,7 @@ interface FrankfurterConfig {
 interface IntegrationSnapshot {
   frankfurter?: IntegrationStatusEntry<FrankfurterConfig>;
   zernio?: IntegrationStatusEntry<ZernioCheckResult>;
+  nylas?: IntegrationStatusEntry<NylasIntegrationConfigurationResponse>;
   [key: string]: IntegrationStatusEntry<unknown> | undefined;
 }
 
@@ -169,6 +171,17 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const [frankfurterError, setFrankfurterError] = useState<string>('');
   const frankfurterConfig = live ? snapshot.frankfurter?.data ?? null : null;
   const zernioEntry = live && isSuperAdmin ? snapshot.zernio : undefined;
+  const nylasEntry = live && isSuperAdmin ? snapshot.nylas : undefined;
+  const targetService = new URLSearchParams(search).get('service');
+  const nylasDetail = nylasEntry?.error ? '无法读取配置'
+    : nylasEntry?.pending ? '正在读取配置…'
+    : nylasEntry?.data?.configured
+      ? nylasEntry.data.callbackState === 'registered' ? 'OAuth 回调已登记'
+        : nylasEntry.data.callbackState === 'not_registered' ? 'OAuth 回调未登记' : '凭据已保存，回调待核实'
+      : '尚未配置凭据';
+  const zernioDetail = zernioEntry?.pending ? '正在检测连接…'
+    : zernioEntry?.data?.state === 'verified' ? `已授权 ${zernioEntry.data.connectedCount} 个社媒账号`
+    : zernioEntry?.data?.state === 'not_configured' ? '尚未配置 API Key' : undefined;
 
   async function toggleFrankfurter(enabled: boolean): Promise<void> {
     if (frankfurterBusy || !live || !frankfurterConfig) return;
@@ -195,14 +208,17 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   useEffect(() => {
     if (!live || legacyMailbox) return;
     void integrationStatuses.refresh('frankfurter');
-    if (isSuperAdmin) void integrationStatuses.refresh('zernio');
+    if (isSuperAdmin) {
+      void integrationStatuses.refresh('nylas');
+      void integrationStatuses.refresh('zernio');
+    }
   }, [live, legacyMailbox, isSuperAdmin]);
 
   const selected = integrationCategoryFromLocation(section, search);
   const allApps: IntegrationAppSummary[] = listIntegrationCatalog().map((app: { id: string }) =>
     summarizeIntegration(
       app,
-      app.id === 'zernio' ? zernioEntry : live ? snapshot[app.id] : undefined,
+      app.id === 'zernio' ? zernioEntry : app.id === 'nylas' ? nylasEntry : live ? snapshot[app.id] : undefined,
     ) as IntegrationAppSummary,
   );
   const totalCount = allApps.length;
@@ -350,13 +366,14 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
               ) : (
                 <div className="grid grid-cols-1 gap-5 @sm:grid-cols-2 @2xl:grid-cols-3">
                   {filteredApps.map((app) =>
-                    app.id === 'zernio' ? (
-                      <ZernioIntegrationCard
-                        key={dataSource + app.id}
+                    app.id === 'zernio' || app.id === 'nylas' ? (
+                      <ProviderConnectionCard
+                        key={dataSource + app.id + (targetService ?? '')}
                         app={app}
-                        live={live}
-                        isSuperAdmin={isSuperAdmin}
-                        entry={zernioEntry}
+                        provider={app.id}
+                        canManage={live && isSuperAdmin}
+                        initiallyOpen={targetService === app.id}
+                        statusDetail={app.id === 'nylas' ? nylasDetail : zernioDetail}
                       />
                     ) : app.id === 'frankfurter' ? (
                       <IntegrationCard

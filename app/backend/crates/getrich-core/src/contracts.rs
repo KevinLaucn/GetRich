@@ -330,6 +330,81 @@ impl MailPreferencesPatch {
 // Zernio & Frankfurter
 // ============================================================================
 
+#[derive(Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrationNylasDraft {
+    pub application_id: String,
+    pub region: NylasRegion,
+    #[schema(write_only = true)]
+    pub api_key: Option<String>,
+    #[schema(write_only = true)]
+    pub webhook_secret: Option<String>,
+    pub webhook_destination_id: Option<String>,
+    pub webhook_enabled: Option<bool>,
+    pub sync_enabled: Option<bool>,
+    pub tracking_enabled: Option<bool>,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationCallbackState {
+    #[default]
+    Unknown,
+    Registered,
+    NotRegistered,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationNylasTestState {
+    Verified,
+    InvalidKey,
+    ApplicationMismatch,
+    Unavailable,
+    InsufficientAccess,
+    RateLimited,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NylasIntegrationConfigurationResponse {
+    pub configured: bool,
+    pub application_id: Option<String>,
+    pub region: Option<NylasRegion>,
+    pub has_api_key: bool,
+    pub has_webhook_secret: bool,
+    pub webhook_destination_id: Option<String>,
+    pub webhook_enabled: bool,
+    pub sync_enabled: bool,
+    pub tracking_enabled: bool,
+    pub tracking_available: bool,
+    pub callback_url: String,
+    pub webhook_url: String,
+    pub callback_state: IntegrationCallbackState,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NylasIntegrationTestResponse {
+    pub state: IntegrationNylasTestState,
+    pub callback_state: IntegrationCallbackState,
+    pub callback_url: String,
+}
+
+#[derive(Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrationZernioDraft {
+    #[schema(write_only = true)]
+    pub api_key: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ZernioIntegrationConfigurationResponse {
+    pub configured: bool,
+    pub has_api_key: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ZernioStatusResponse {
@@ -371,9 +446,13 @@ pub enum FrankfurterLastStatus {
     Unverified,
 }
 
+pub const FRANKFURTER_PUBLIC_API: &str = "https://api.frankfurter.dev/v2";
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FrankfurterSettings {
+    #[serde(rename = "apiUrl")]
+    pub api_url: String,
     pub enabled: bool,
     #[serde(rename = "baseCurrency")]
     pub base_currency: String,
@@ -390,6 +469,8 @@ pub struct FrankfurterSettings {
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FrankfurterUpdateRequest {
+    #[serde(rename = "apiUrl")]
+    pub api_url: Option<String>,
     pub enabled: Option<bool>,
     #[serde(rename = "baseCurrency")]
     pub base_currency: Option<String>,
@@ -418,6 +499,8 @@ impl FrankfurterUpdateRequest {
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FrankfurterTestRequest {
+    #[serde(rename = "apiUrl")]
+    pub api_url: Option<String>,
     #[serde(rename = "baseCurrency")]
     pub base_currency: Option<String>,
     #[serde(rename = "enabledAssets")]
