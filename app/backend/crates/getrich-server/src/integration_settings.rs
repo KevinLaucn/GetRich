@@ -1,8 +1,8 @@
-use getrich_core::contracts::{IntegrationCallbackState, NylasRegion};
+use getrich_core::contracts::{IntegrationCallbackState, IntegrationWebhookState, NylasRegion};
 use getrich_db::integration_settings::{
     IntegrationSettingsError, IntegrationSettingsStore, Provider,
 };
-use getrich_integrations::nylas::NylasSettings;
+use getrich_integrations::nylas::{NylasSettings, resolve_isolated_test_nylas_origin};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 
@@ -23,6 +23,20 @@ pub struct SavedNylasSettings {
 }
 
 impl SavedNylasSettings {
+    pub fn webhook_state(&self) -> IntegrationWebhookState {
+        if !self.webhook_enabled {
+            IntegrationWebhookState::Disabled
+        } else if self.webhook_secret.is_some() {
+            IntegrationWebhookState::Enabled
+        } else {
+            IntegrationWebhookState::PendingSecret
+        }
+    }
+
+    pub fn webhook_active(&self) -> bool {
+        self.webhook_state() == IntegrationWebhookState::Enabled
+    }
+
     pub fn callback_at(&self, url: &str) -> IntegrationCallbackState {
         if self.callback_checked_url.as_deref() == Some(url) {
             self.callback_state
@@ -73,11 +87,18 @@ impl IntegrationAdministration {
                 .map(|s| s.trim().trim_end_matches('/').to_owned())
                 .filter(|s| !s.is_empty())
         };
+        let isolated_test_mode =
+            std::env::var("GETRICH_ISOLATED_TEST_MODE").ok().as_deref() == Some("1");
+        let nylas_origin_override = resolve_isolated_test_nylas_origin(
+            isolated_test_mode,
+            read_origin("GETRICH_TEST_NYLAS_API_ORIGIN").as_deref(),
+        )
+        .map_err(|_| IntegrationSettingsError::Unavailable)?;
         Ok(Self {
             store,
             nylas: watch::channel(nylas).0,
             nylas_write: Mutex::new(()),
-            nylas_origin_override: read_origin("NYLAS_API_ORIGIN_OVERRIDE"),
+            nylas_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.
             zernio_origin_override: std::env::var("FACAI_TEST_DB_URL")
                 .ok()
@@ -162,6 +183,7 @@ pub async fn import_legacy_environment(
             .write(Provider::Nylas, None, &config)
             .await
             .map_err(|_| "Could not import Nylas settings.")?
+            .is_some()
         {
             imported += 1;
         }
@@ -180,6 +202,7 @@ pub async fn import_legacy_environment(
             .write(Provider::Zernio, None, &SavedZernioSettings { api_key })
             .await
             .map_err(|_| "Could not import Zernio settings.")?
+            .is_some()
         {
             imported += 1;
         }

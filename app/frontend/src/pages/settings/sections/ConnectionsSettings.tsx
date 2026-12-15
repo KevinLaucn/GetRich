@@ -176,8 +176,13 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const nylasDetail = nylasEntry?.error ? '无法读取配置'
     : nylasEntry?.pending ? '正在读取配置…'
     : nylasEntry?.data?.configured
-      ? nylasEntry.data.callbackState === 'registered' ? 'OAuth 回调已登记'
-        : nylasEntry.data.callbackState === 'not_registered' ? 'OAuth 回调未登记' : '凭据已保存，回调待核实'
+      ? nylasEntry.data.webhookState === 'pending_secret'
+        ? 'Webhook 待配置密钥'
+        : nylasEntry.data.callbackState === 'registered'
+          ? 'OAuth 回调已登记'
+          : nylasEntry.data.callbackState === 'not_registered'
+            ? 'OAuth 回调未登记'
+            : '凭据已保存，回调待核实'
       : '尚未配置凭据';
   const zernioDetail = zernioEntry?.pending ? '正在检测连接…'
     : zernioEntry?.data?.state === 'verified' ? `已授权 ${zernioEntry.data.connectedCount} 个社媒账号`

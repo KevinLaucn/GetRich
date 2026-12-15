@@ -8,7 +8,7 @@ use getrich_core::contracts::{
     NylasTestResponse,
 };
 use getrich_db::nylas_bindings::PostgresNylasStore;
-use getrich_integrations::nylas::{NylasError, NylasSettings};
+use getrich_integrations::nylas::{NylasError, NylasSettings, resolve_isolated_test_nylas_origin};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -114,10 +114,13 @@ pub async fn load_current_nylas_config(
                     application_id: parsed.application_id,
                     region: parsed.region,
                     api_key: parsed.api_key,
-                    base_url_override: std::env::var("NYLAS_API_ORIGIN_OVERRIDE")
-                        .ok()
-                        .map(|s| s.trim().trim_end_matches('/').to_string())
-                        .filter(|s| !s.is_empty()),
+                    base_url_override: resolve_isolated_test_nylas_origin(
+                        std::env::var("GETRICH_ISOLATED_TEST_MODE").ok().as_deref() == Some("1"),
+                        std::env::var("GETRICH_TEST_NYLAS_API_ORIGIN")
+                            .ok()
+                            .as_deref(),
+                    )
+                    .map_err(|_| "invalid_configuration".to_string())?,
                 },
                 name: parsed.name,
                 environment: parsed.environment,
@@ -304,14 +307,19 @@ pub async fn post_test(
     };
 
     *nylas.draft.lock().await = None;
+    let Ok(base_url_override) = resolve_isolated_test_nylas_origin(
+        std::env::var("GETRICH_ISOLATED_TEST_MODE").ok().as_deref() == Some("1"),
+        std::env::var("GETRICH_TEST_NYLAS_API_ORIGIN")
+            .ok()
+            .as_deref(),
+    ) else {
+        return json_error(StatusCode::CONFLICT, "invalid_configuration");
+    };
     let temp_settings = NylasSettings {
         application_id: String::new(),
         region,
         api_key: api_key.clone(),
-        base_url_override: std::env::var("NYLAS_API_ORIGIN_OVERRIDE")
-            .ok()
-            .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| !s.is_empty()),
+        base_url_override,
     };
 
     let app_info = match nylas.client.application(&temp_settings).await {

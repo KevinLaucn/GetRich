@@ -14,8 +14,9 @@ use axum::{
     response::Response,
 };
 use getrich_core::contracts::{
-    ApiErrorResponse, IntegrationCallbackState as Callback, IntegrationNylasDraft,
-    IntegrationNylasTestState as Test, IntegrationZernioDraft,
+    ApiErrorResponse, IntegrationCallbackState as Callback, IntegrationNylasDisableRequest,
+    IntegrationNylasDraft, IntegrationNylasTestState as Test, IntegrationNylasUpdateRequest,
+    IntegrationWebhookState, IntegrationZernioDraft, IntegrationZernioUpdateRequest,
     NylasIntegrationConfigurationResponse, NylasIntegrationTestResponse,
     ZernioIntegrationConfigurationResponse, ZernioStatusResponse,
 };
@@ -69,25 +70,35 @@ fn normal_text(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+struct NylasCandidateInput<'a> {
+    application_id: &'a str,
+    region: getrich_core::contracts::NylasRegion,
+    api_key: Option<String>,
+    webhook_secret: Option<String>,
+    webhook_destination_id: Option<Option<String>>,
+    webhook_enabled: Option<bool>,
+    sync_enabled: Option<bool>,
+    tracking_enabled: Option<bool>,
+}
+
 fn make_nylas_candidate(
-    draft: IntegrationNylasDraft,
-    previous: Option<SavedNylasSettings>,
+    input: NylasCandidateInput<'_>,
+    previous: Option<&SavedNylasSettings>,
     admin: &IntegrationAdministration,
 ) -> Result<SavedNylasSettings, Response> {
-    let id = draft.application_id.trim().to_owned();
+    let id = input.application_id.trim().to_owned();
     if !valid_ident(&id) {
         return Err(invalid());
     }
     // Webhooks and credentials are application/region-specific. Never silently
     // carry a previously saved secret into a different Nylas application's scope.
-    let same_scope = previous
-        .as_ref()
-        .filter(|config| config.application_id == id && config.region == draft.region);
-    let api_key = normal_text(draft.api_key)
+    let same_scope =
+        previous.filter(|config| config.application_id == id && config.region == input.region);
+    let api_key = normal_text(input.api_key)
         .or_else(|| same_scope.map(|config| config.api_key.clone()))
         .filter(|value| valid_key(value))
         .ok_or_else(invalid)?;
-    let webhook_secret = normal_text(draft.webhook_secret)
+    let webhook_secret = normal_text(input.webhook_secret)
         .or_else(|| same_scope.and_then(|config| config.webhook_secret.clone()));
     if webhook_secret
         .as_deref()
@@ -95,8 +106,9 @@ fn make_nylas_candidate(
     {
         return Err(invalid());
     }
-    let webhook_destination_id = match draft.webhook_destination_id {
-        Some(value) => normal_text(Some(value)),
+    let webhook_destination_id = match input.webhook_destination_id {
+        Some(Some(value)) => normal_text(Some(value)),
+        Some(None) => None,
         None => same_scope.and_then(|config| config.webhook_destination_id.clone()),
     };
     if webhook_destination_id
@@ -105,13 +117,13 @@ fn make_nylas_candidate(
     {
         return Err(invalid());
     }
-    let webhook_enabled = draft
+    let webhook_enabled = input
         .webhook_enabled
         .unwrap_or_else(|| same_scope.is_some_and(|config| config.webhook_enabled));
-    let sync_enabled = draft
+    let sync_enabled = input
         .sync_enabled
         .unwrap_or_else(|| same_scope.is_some_and(|config| config.sync_enabled));
-    let tracking_enabled = draft
+    let tracking_enabled = input
         .tracking_enabled
         .unwrap_or_else(|| same_scope.is_some_and(|config| config.tracking_enabled));
     if tracking_enabled && !admin.tracking_available {
@@ -128,7 +140,7 @@ fn make_nylas_candidate(
     }
     Ok(SavedNylasSettings {
         application_id: id,
-        region: draft.region,
+        region: input.region,
         api_key,
         webhook_secret,
         webhook_destination_id,
@@ -140,20 +152,72 @@ fn make_nylas_candidate(
     })
 }
 
+fn verify_expected_revision(
+    submitted: &Option<Option<String>>,
+    current: Option<Uuid>,
+) -> Result<Option<Uuid>, Response> {
+    match (current, submitted) {
+        (Some(expected), Some(Some(raw))) => {
+            let parsed = Uuid::parse_str(raw.trim()).map_err(|_| changed())?;
+            if parsed == expected {
+                Ok(Some(expected))
+            } else {
+                Err(changed())
+            }
+        }
+        (Some(_), _) => Err(changed()),
+        (None, None | Some(None)) => Ok(None),
+        (None, Some(Some(_))) => Err(changed()),
+    }
+}
+
+fn is_nylas_disable_only(
+    req: &IntegrationNylasUpdateRequest,
+    previous: Option<&SavedNylasSettings>,
+    candidate: &SavedNylasSettings,
+) -> bool {
+    let Some(prev) = previous else {
+        return false;
+    };
+    if prev.application_id != candidate.application_id || prev.region != candidate.region {
+        return false;
+    }
+    if normal_text(req.api_key.clone()).is_some()
+        || normal_text(req.webhook_secret.clone()).is_some()
+        || candidate.webhook_destination_id != prev.webhook_destination_id
+    {
+        return false;
+    }
+    let no_enable = (!candidate.webhook_enabled || prev.webhook_enabled)
+        && (!candidate.sync_enabled || prev.sync_enabled)
+        && (!candidate.tracking_enabled || prev.tracking_enabled);
+    let any_disabled = (!candidate.webhook_enabled && prev.webhook_enabled)
+        || (!candidate.sync_enabled && prev.sync_enabled)
+        || (!candidate.tracking_enabled && prev.tracking_enabled);
+    no_enable && any_disabled
+}
+
 fn nylas_public(
     state: &AppState,
     admin: &IntegrationAdministration,
     origin: &str,
-    saved: Option<&SavedNylasSettings>,
+    row: Option<(Uuid, &SavedNylasSettings)>,
 ) -> NylasIntegrationConfigurationResponse {
     let callback_url = state.config.integration_callback_url(origin, CALLBACK_PATH);
+    let revision = row.map(|(rev, _)| rev.to_string());
+    let saved = row.map(|(_, settings)| settings);
     NylasIntegrationConfigurationResponse {
         configured: saved.is_some(),
+        revision,
         application_id: saved.map(|settings| settings.application_id.clone()),
         region: saved.map(|settings| settings.region),
         has_api_key: saved.is_some(),
         has_webhook_secret: saved.is_some_and(|settings| settings.webhook_secret.is_some()),
         webhook_destination_id: saved.and_then(|settings| settings.webhook_destination_id.clone()),
+        webhook_state: saved.map_or(
+            IntegrationWebhookState::Disabled,
+            SavedNylasSettings::webhook_state,
+        ),
         webhook_enabled: saved.is_some_and(|settings| settings.webhook_enabled),
         sync_enabled: saved.is_some_and(|settings| settings.sync_enabled),
         tracking_enabled: saved.is_some_and(|settings| settings.tracking_enabled),
@@ -213,34 +277,50 @@ pub async fn get_nylas(
         Ok(value) => value,
         Err(error) => return error,
     };
-    match admin.store.read(Provider::Nylas).await {
+    match admin
+        .store
+        .read::<SavedNylasSettings>(Provider::Nylas)
+        .await
+    {
         Ok(row) => json_ok(
             StatusCode::OK,
             &nylas_public(
                 &state,
                 admin,
                 &origin,
-                row.as_ref().map(|(_, settings)| settings),
+                row.as_ref().map(|(rev, settings)| (*rev, settings)),
             ),
         ),
         Err(_) => unavailable(),
     }
 }
 
-async fn nylas_candidate(
+async fn nylas_test_candidate(
     admin: &IntegrationAdministration,
     headers: &HeaderMap,
     body: &Bytes,
-) -> Result<(Option<Uuid>, SavedNylasSettings), Response> {
-    let draft = parse_json_body(headers, body, NYLAS_MAX_CONFIG_BYTES).map_err(|_| invalid())?;
+) -> Result<SavedNylasSettings, Response> {
+    let draft: IntegrationNylasDraft =
+        parse_json_body(headers, body, NYLAS_MAX_CONFIG_BYTES).map_err(|_| invalid())?;
     let row = admin
         .store
         .read::<SavedNylasSettings>(Provider::Nylas)
         .await
         .map_err(|_| unavailable())?;
-    let revision = row.as_ref().map(|(revision, _)| *revision);
-    let candidate = make_nylas_candidate(draft, row.map(|(_, settings)| settings), admin)?;
-    Ok((revision, candidate))
+    make_nylas_candidate(
+        NylasCandidateInput {
+            application_id: &draft.application_id,
+            region: draft.region,
+            api_key: draft.api_key,
+            webhook_secret: draft.webhook_secret,
+            webhook_destination_id: draft.webhook_destination_id,
+            webhook_enabled: draft.webhook_enabled,
+            sync_enabled: draft.sync_enabled,
+            tracking_enabled: draft.tracking_enabled,
+        },
+        row.as_ref().map(|(_, settings)| settings),
+        admin,
+    )
 }
 
 #[utoipa::path(post, path = "/api/account/integrations/nylas/test", operation_id = "nylasConfigurationTest", request_body = IntegrationNylasDraft,
@@ -257,7 +337,7 @@ pub async fn test_nylas(
         Ok(value) => value,
         Err(error) => return error,
     };
-    let (_, candidate) = match nylas_candidate(admin, &headers, &body).await {
+    let candidate = match nylas_test_candidate(admin, &headers, &body).await {
         Ok(value) => value,
         Err(error) => return error,
     };
@@ -265,7 +345,7 @@ pub async fn test_nylas(
     json_ok(StatusCode::OK, &result)
 }
 
-#[utoipa::path(put, path = "/api/account/integrations/nylas/configuration", operation_id = "nylasConfigurationUpdate", request_body = IntegrationNylasDraft,
+#[utoipa::path(put, path = "/api/account/integrations/nylas/configuration", operation_id = "nylasConfigurationUpdate", request_body = IntegrationNylasUpdateRequest,
     responses((status = 200, description = "Verified and saved", body = NylasIntegrationConfigurationResponse),
               (status = 409, description = "Configuration changed", body = ApiErrorResponse),
               (status = 422, description = "Provider did not verify candidate", body = ApiErrorResponse))
@@ -280,24 +360,65 @@ pub async fn put_nylas(
         Ok(value) => value,
         Err(error) => return error,
     };
-    let (revision, mut candidate) = match nylas_candidate(admin, &headers, &body).await {
+    let req: IntegrationNylasUpdateRequest =
+        match parse_json_body(&headers, &body, NYLAS_MAX_CONFIG_BYTES) {
+            Ok(value) => value,
+            Err(_) => return invalid(),
+        };
+    let row = match admin
+        .store
+        .read::<SavedNylasSettings>(Provider::Nylas)
+        .await
+    {
+        Ok(row) => row,
+        Err(_) => return unavailable(),
+    };
+    let expected_revision =
+        match verify_expected_revision(&req.revision, row.as_ref().map(|(rev, _)| *rev)) {
+            Ok(rev) => rev,
+            Err(error) => return error,
+        };
+    let previous = row.map(|(_, settings)| settings);
+    let mut candidate = match make_nylas_candidate(
+        NylasCandidateInput {
+            application_id: &req.application_id,
+            region: req.region,
+            api_key: req.api_key.clone(),
+            webhook_secret: req.webhook_secret.clone(),
+            webhook_destination_id: req.webhook_destination_id.clone(),
+            webhook_enabled: req.webhook_enabled,
+            sync_enabled: req.sync_enabled,
+            tracking_enabled: req.tracking_enabled,
+        },
+        previous.as_ref(),
+        admin,
+    ) {
         Ok(value) => value,
         Err(error) => return error,
     };
-    let tested = probe_nylas(&state, admin, &origin, &candidate).await;
-    let error = match tested.state {
-        Test::Verified => None,
-        Test::InvalidKey => Some("invalid_key"),
-        Test::ApplicationMismatch => Some("application_mismatch"),
-        Test::Unavailable => Some("provider_unavailable"),
-        Test::InsufficientAccess => Some("insufficient_access"),
-        Test::RateLimited => Some("provider_limit"),
-    };
-    if let Some(error) = error {
-        return json_error(StatusCode::UNPROCESSABLE_ENTITY, error);
+
+    if is_nylas_disable_only(&req, previous.as_ref(), &candidate) {
+        if let Some(prev) = previous.as_ref() {
+            candidate.callback_state = prev.callback_state;
+            candidate.callback_checked_url = prev.callback_checked_url.clone();
+        }
+    } else {
+        let tested = probe_nylas(&state, admin, &origin, &candidate).await;
+        let error = match tested.state {
+            Test::Verified => None,
+            Test::InvalidKey => Some("invalid_key"),
+            Test::ApplicationMismatch => Some("application_mismatch"),
+            Test::Unavailable => Some("provider_unavailable"),
+            Test::InsufficientAccess => Some("insufficient_access"),
+            Test::RateLimited => Some("provider_limit"),
+        };
+        if let Some(error) = error {
+            return json_error(StatusCode::UNPROCESSABLE_ENTITY, error);
+        }
+        candidate.callback_state = tested.callback_state;
+        candidate.callback_checked_url = Some(tested.callback_url);
     }
-    candidate.callback_state = tested.callback_state;
-    candidate.callback_checked_url = Some(tested.callback_url);
+
     let _guard = admin.nylas_write.lock().await;
     // A settings rotation and an OAuth bind may not commit concurrently.
     let _mail_guard = match state.nylas.as_ref() {
@@ -309,23 +430,99 @@ pub async fn put_nylas(
     };
     match admin
         .store
-        .write(Provider::Nylas, revision, &candidate)
+        .write(Provider::Nylas, expected_revision, &candidate)
         .await
     {
-        Ok(true) => {
-            let result = nylas_public(&state, admin, &origin, Some(&candidate));
+        Ok(Some(new_revision)) => {
+            let result = nylas_public(&state, admin, &origin, Some((new_revision, &candidate)));
             admin.nylas.send_replace(Some(candidate));
             json_ok(StatusCode::OK, &result)
         }
-        Ok(false) => changed(),
+        Ok(None) => changed(),
         Err(_) => unavailable(),
     }
 }
 
-fn zernio_public(configured: bool) -> ZernioIntegrationConfigurationResponse {
+#[utoipa::path(post, path = "/api/account/integrations/nylas/disable", operation_id = "nylasConfigurationDisable", request_body = IntegrationNylasDisableRequest,
+    responses((status = 200, description = "Runtime flags disabled locally without calling Nylas", body = NylasIntegrationConfigurationResponse),
+              (status = 400, description = "Invalid request", body = ApiErrorResponse),
+              (status = 409, description = "Configuration changed or not configured", body = ApiErrorResponse))
+)]
+pub async fn post_nylas_disable(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (admin, origin) = match require_admin(&state, &headers, "POST", &uri).await {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    let req: IntegrationNylasDisableRequest =
+        match parse_json_body(&headers, &body, NYLAS_MAX_CONFIG_BYTES) {
+            Ok(value) => value,
+            Err(_) => return invalid(),
+        };
+    let disable_webhook = req.disable_webhook.unwrap_or(false);
+    let disable_sync = req.disable_sync.unwrap_or(false);
+    let disable_tracking = req.disable_tracking.unwrap_or(false);
+    if !disable_webhook && !disable_sync && !disable_tracking {
+        return invalid();
+    }
+    let expected_revision = match Uuid::parse_str(req.revision.trim()) {
+        Ok(rev) => rev,
+        Err(_) => return changed(),
+    };
+    let _guard = admin.nylas_write.lock().await;
+    let _mail_guard = match state.nylas.as_ref() {
+        Some(nylas) => match nylas.op_lock.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => return json_error(StatusCode::CONFLICT, "integration_busy"),
+        },
+        None => None,
+    };
+    let row = match admin
+        .store
+        .read::<SavedNylasSettings>(Provider::Nylas)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return changed(),
+        Err(_) => return unavailable(),
+    };
+    if row.0 != expected_revision {
+        return changed();
+    }
+    let mut updated = row.1;
+    if disable_webhook {
+        updated.webhook_enabled = false;
+    }
+    if disable_sync {
+        updated.sync_enabled = false;
+    }
+    if disable_tracking {
+        updated.tracking_enabled = false;
+    }
+    match admin
+        .store
+        .write(Provider::Nylas, Some(expected_revision), &updated)
+        .await
+    {
+        Ok(Some(new_revision)) => {
+            let result = nylas_public(&state, admin, &origin, Some((new_revision, &updated)));
+            admin.nylas.send_replace(Some(updated));
+            json_ok(StatusCode::OK, &result)
+        }
+        Ok(None) => changed(),
+        Err(_) => unavailable(),
+    }
+}
+
+fn zernio_public(revision: Option<Uuid>) -> ZernioIntegrationConfigurationResponse {
     ZernioIntegrationConfigurationResponse {
-        configured,
-        has_api_key: configured,
+        configured: revision.is_some(),
+        revision: revision.map(|rev| rev.to_string()),
+        has_api_key: revision.is_some(),
     }
 }
 
@@ -375,7 +572,7 @@ pub async fn get_zernio(
         .read::<SavedZernioSettings>(Provider::Zernio)
         .await
     {
-        Ok(row) => json_ok(StatusCode::OK, &zernio_public(row.is_some())),
+        Ok(row) => json_ok(StatusCode::OK, &zernio_public(row.map(|(rev, _)| rev))),
         Err(_) => unavailable(),
     }
 }
@@ -427,7 +624,7 @@ pub async fn test_zernio(
     )
 }
 
-#[utoipa::path(put, path = "/api/account/integrations/zernio/configuration", operation_id = "zernioConfigurationUpdate", request_body = IntegrationZernioDraft,
+#[utoipa::path(put, path = "/api/account/integrations/zernio/configuration", operation_id = "zernioConfigurationUpdate", request_body = IntegrationZernioUpdateRequest,
     responses((status = 200, description = "Verified and saved", body = ZernioIntegrationConfigurationResponse),
               (status = 409, description = "Configuration changed", body = ApiErrorResponse), (status = 422, description = "Provider did not verify candidate", body = ApiErrorResponse))
 )]
@@ -441,10 +638,31 @@ pub async fn put_zernio(
         Ok(value) => value,
         Err(error) => return error,
     };
-    let (revision, candidate) = match zernio_candidate(admin, &headers, &body).await {
-        Ok(value) => value,
-        Err(error) => return error,
+    let req: IntegrationZernioUpdateRequest =
+        match parse_json_body(&headers, &body, ZERNIO_MAX_CONFIG_BYTES) {
+            Ok(value) => value,
+            Err(_) => return invalid(),
+        };
+    let row = match admin
+        .store
+        .read::<SavedZernioSettings>(Provider::Zernio)
+        .await
+    {
+        Ok(row) => row,
+        Err(_) => return unavailable(),
     };
+    let expected_revision =
+        match verify_expected_revision(&req.revision, row.as_ref().map(|(rev, _)| *rev)) {
+            Ok(rev) => rev,
+            Err(error) => return error,
+        };
+    let Some(api_key) = normal_text(req.api_key)
+        .or_else(|| row.map(|(_, settings)| settings.api_key))
+        .filter(|value| valid_key(value))
+    else {
+        return invalid();
+    };
+    let candidate = SavedZernioSettings { api_key };
     let error = match probe_zernio(admin, &candidate.api_key).await {
         ZernioStatusResponse::Verified { .. } => None,
         ZernioStatusResponse::InvalidKey => Some("invalid_key"),
@@ -458,11 +676,11 @@ pub async fn put_zernio(
     }
     match admin
         .store
-        .write(Provider::Zernio, revision, &candidate)
+        .write(Provider::Zernio, expected_revision, &candidate)
         .await
     {
-        Ok(true) => json_ok(StatusCode::OK, &zernio_public(true)),
-        Ok(false) => changed(),
+        Ok(Some(new_revision)) => json_ok(StatusCode::OK, &zernio_public(Some(new_revision))),
+        Ok(None) => changed(),
         Err(_) => unavailable(),
     }
 }

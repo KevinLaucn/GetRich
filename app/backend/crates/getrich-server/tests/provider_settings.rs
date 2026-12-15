@@ -14,7 +14,10 @@ use getrich_server::{
     state::AppState,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 use url::Url;
@@ -87,23 +90,42 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         0
     );
 
+    let nylas_down = Arc::new(AtomicBool::new(false));
+    let nylas_down_app = Arc::clone(&nylas_down);
+    let nylas_down_redir = Arc::clone(&nylas_down);
+
     let fixture = Router::new()
         .route(
             "/v3/applications",
-            get(|headers: HeaderMap| async move {
-                if bearer(&headers, NYLAS_KEY) {
-                    (
-                        StatusCode::OK,
-                        Json(json!({"data":{"application_id":"fixture-app","region":"us"}})),
-                    )
-                } else {
-                    (StatusCode::UNAUTHORIZED, Json(json!({})))
+            get(move |headers: HeaderMap| {
+                let down = Arc::clone(&nylas_down_app);
+                async move {
+                    if down.load(Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                    }
+                    if bearer(&headers, NYLAS_KEY) {
+                        (
+                            StatusCode::OK,
+                            Json(json!({"data":{"application_id":"fixture-app","region":"us"}})),
+                        )
+                    } else {
+                        (StatusCode::UNAUTHORIZED, Json(json!({})))
+                    }
                 }
             }),
         )
         .route(
             "/v3/applications/redirect-uris",
-            get(|| async { Json(json!({"data": []})) }),
+            get(move || {
+                let down = Arc::clone(&nylas_down_redir);
+                async move {
+                    if down.load(Ordering::SeqCst) {
+                        (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                    } else {
+                        (StatusCode::OK, Json(json!({"data": []})))
+                    }
+                }
+            }),
         )
         .route(
             "/v2/accounts",
@@ -193,10 +215,24 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         StatusCode::UNAUTHORIZED
     );
 
-    let draft = json!({"applicationId":"fixture-app","region":"us","apiKey":NYLAS_KEY,
-                       "webhookSecret":WEBHOOK_KEY,"webhookEnabled":true,"syncEnabled":true});
-    let (status, preflight) =
-        request(&app, "POST", NYLAS_TEST, cookie, ORIGIN, draft.clone()).await;
+    let pending_secret_draft = json!({
+        "revision": null,
+        "applicationId": "fixture-app",
+        "region": "us",
+        "apiKey": NYLAS_KEY,
+        "webhookDestinationId": "dest-initial",
+        "webhookEnabled": true,
+        "syncEnabled": true
+    });
+    let (status, preflight) = request(
+        &app,
+        "POST",
+        NYLAS_TEST,
+        cookie,
+        ORIGIN,
+        json!({"applicationId":"fixture-app","region":"us","apiKey":NYLAS_KEY}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(preflight["state"], "verified");
     assert_eq!(preflight["callbackState"], "not_registered");
@@ -208,14 +244,131 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         current.borrow().is_none(),
         "candidate test must not save or activate configuration"
     );
-    let (status, saved) = request(&app, "PUT", NYLAS_CONFIG, cookie, ORIGIN, draft).await;
+    let (status, saved_pending) = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        ORIGIN,
+        pending_secret_draft,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(saved["hasApiKey"], true);
-    assert_eq!(saved["hasWebhookSecret"], true);
-    assert_eq!(saved["callbackState"], "not_registered");
-    assert!(!saved.to_string().contains(NYLAS_KEY));
-    assert!(!saved.to_string().contains(WEBHOOK_KEY));
-    assert!(current.borrow().as_ref().unwrap().sync_enabled);
+    assert_eq!(saved_pending["hasApiKey"], true);
+    assert_eq!(saved_pending["hasWebhookSecret"], false);
+    assert_eq!(saved_pending["webhookState"], "pending_secret");
+    assert_eq!(saved_pending["webhookDestinationId"], "dest-initial");
+    assert_eq!(saved_pending["callbackState"], "not_registered");
+    let rev1 = saved_pending["revision"].as_str().unwrap().to_string();
+
+    // Stale revision must be rejected with 409 without overwriting.
+    let (status, conflict) = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": "00000000-0000-0000-0000-000000000000",
+            "applicationId": "fixture-app",
+            "region": "us",
+            "webhookEnabled": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(conflict["error"], "integration_changed");
+
+    // Add webhook secret (omit webhookDestinationId => preserved).
+    let (status, saved_with_secret) = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": rev1,
+            "applicationId": "fixture-app",
+            "region": "us",
+            "webhookSecret": WEBHOOK_KEY,
+            "webhookEnabled": true,
+            "syncEnabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved_with_secret["hasWebhookSecret"], true);
+    assert_eq!(saved_with_secret["webhookState"], "enabled");
+    assert_eq!(saved_with_secret["webhookDestinationId"], "dest-initial");
+    let rev2 = saved_with_secret["revision"].as_str().unwrap().to_string();
+    assert_ne!(rev1, rev2);
+
+    // Explicitly clearing webhookDestinationId with null removes it without clearing webhookSecret.
+    let (status, cleared_dest) = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": rev2,
+            "applicationId": "fixture-app",
+            "region": "us",
+            "webhookDestinationId": null
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared_dest["webhookDestinationId"], Value::Null);
+    assert_eq!(cleared_dest["hasWebhookSecret"], true);
+    let (_, reread) = request(&app, "GET", NYLAS_CONFIG, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(reread["webhookDestinationId"], Value::Null);
+    assert_eq!(reread["hasWebhookSecret"], true);
+    let rev3 = reread["revision"].as_str().unwrap().to_string();
+
+    // When Nylas is unavailable, disabling switches via PUT or /disable still succeeds locally.
+    nylas_down.store(true, Ordering::SeqCst);
+    let (status, disabled_via_put) = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": rev3,
+            "applicationId": "fixture-app",
+            "region": "us",
+            "syncEnabled": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(disabled_via_put["syncEnabled"], false);
+    assert_eq!(disabled_via_put["webhookEnabled"], true);
+    assert_eq!(disabled_via_put["callbackState"], "not_registered");
+    let rev4 = disabled_via_put["revision"].as_str().unwrap().to_string();
+
+    let (status, disabled_via_endpoint) = request(
+        &app,
+        "POST",
+        "/api/account/integrations/nylas/disable",
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": rev4,
+            "disableWebhook": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(disabled_via_endpoint["webhookEnabled"], false);
+    assert_eq!(disabled_via_endpoint["webhookState"], "disabled");
+    assert!(!disabled_via_endpoint.to_string().contains(NYLAS_KEY));
+    assert!(!disabled_via_endpoint.to_string().contains(WEBHOOK_KEY));
+    assert!(!current.borrow().as_ref().unwrap().sync_enabled);
+    assert!(!current.borrow().as_ref().unwrap().webhook_enabled);
+
+    nylas_down.store(false, Ordering::SeqCst);
 
     let (status, result) = request(
         &app,
@@ -230,24 +383,23 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         (status, &result["state"]),
         (StatusCode::OK, &json!("verified"))
     );
-    assert_eq!(
-        request(&app, "GET", ZERNIO_CONFIG, cookie, ORIGIN, Value::Null)
-            .await
-            .1["configured"],
-        false
-    );
+    let (_, initial_zernio) =
+        request(&app, "GET", ZERNIO_CONFIG, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(initial_zernio["configured"], false);
+    assert_eq!(initial_zernio["revision"], Value::Null);
     let (status, saved) = request(
         &app,
         "PUT",
         ZERNIO_CONFIG,
         cookie,
         ORIGIN,
-        json!({"apiKey": ZERNIO_KEY}),
+        json!({"revision": null, "apiKey": ZERNIO_KEY}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(saved["hasApiKey"], true);
     assert!(!saved.to_string().contains(ZERNIO_KEY));
+    let zernio_rev = saved["revision"].as_str().unwrap().to_string();
     assert_eq!(
         request(
             &app,
@@ -255,7 +407,20 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             ZERNIO_CONFIG,
             cookie,
             ORIGIN,
-            json!({"apiKey": "fixture-invalid"})
+            json!({"revision": "00000000-0000-0000-0000-000000000000", "apiKey": ZERNIO_KEY})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+    );
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            ZERNIO_CONFIG,
+            cookie,
+            ORIGIN,
+            json!({"revision": zernio_rev, "apiKey": "fixture-invalid"})
         )
         .await
         .0,

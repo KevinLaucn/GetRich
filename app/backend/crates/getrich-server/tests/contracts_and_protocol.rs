@@ -59,7 +59,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
 }
 
 #[test]
-fn openapi_covers_all_55_contract_routes() {
+fn openapi_covers_all_56_contract_routes() {
     let doc = build_openapi();
     let mut op_count = 0usize;
     for path_item in doc.paths.paths.values() {
@@ -77,7 +77,7 @@ fn openapi_covers_all_55_contract_routes() {
             op_count += 1;
         }
     }
-    assert_eq!(op_count, 55);
+    assert_eq!(op_count, 56);
     for provider in ["nylas", "zernio"] {
         let configuration =
             &doc.paths.paths[&format!("/api/account/integrations/{provider}/configuration")];

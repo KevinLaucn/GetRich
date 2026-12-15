@@ -219,7 +219,8 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
         .env("NYLAS_API_KEY", "synthetic-history-key")
         .env("NYLAS_CLIENT_ID", APP)
         .env("NYLAS_REGION", REGION)
-        .env("NYLAS_API_ORIGIN_OVERRIDE", &base)
+        .env("GETRICH_ISOLATED_TEST_MODE", "1")
+        .env("GETRICH_TEST_NYLAS_API_ORIGIN", &base)
         .kill_on_drop(true)
         .spawn()
         .unwrap();

@@ -88,8 +88,8 @@ try {
       window.zernioStatus={state:'not_configured'};
       window.integrationRequests=[];
       window.frankfurter={apiUrl:'https://api.frankfurter.dev/v2',enabled:false,baseCurrency:'CNY',enabledAssets:['USD','EUR'],syncFrequency:'hourly',lastStatus:'unverified',lastCheckedAt:null};
-      window.nylas={configured:false,hasApiKey:false,hasWebhookSecret:false,callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
-      window.zernio={configured:false,hasApiKey:false};
+      window.nylas={configured:false,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookState:'disabled',callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
+      window.zernio={configured:false,revision:null,hasApiKey:false};
       const now='2026-12-14T07:20:00.000Z';
       window.fetch=async (uri,init) => {
         const req = uri instanceof Request ? uri : new Request(new URL(uri,location.origin),init);
@@ -108,7 +108,7 @@ try {
           if(method==='PUT'){
             const {applicationId,apiKey}=await readBody();
             if(applicationId!=='fixture-app'||apiKey!=='fixture-nylas-key') throw Error('Wrong Nylas draft');
-            window.nylas={...window.nylas,applicationId,region:'us',configured:true,hasApiKey:true,callbackState:'not_registered'};
+            window.nylas={...window.nylas,applicationId,region:'us',configured:true,revision:'rev-1',hasApiKey:true,callbackState:'not_registered'};
           }
           return Promise.resolve(Response.json(window.nylas));
         }
@@ -117,7 +117,7 @@ try {
         if(pathname==='/api/account/integrations/zernio/configuration'){
           if(method==='PUT'){
             if((await readBody()).apiKey!=='fixture-zernio-key') throw Error('Wrong Zernio draft');
-            window.zernio={configured:true,hasApiKey:true};
+            window.zernio={configured:true,revision:'rev-z1',hasApiKey:true};
             window.zernioStatus={state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0};
           }
           return Promise.resolve(Response.json(window.zernio));

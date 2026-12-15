@@ -32,13 +32,67 @@ static DIGITS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{1,64}$").u
 static WEBHOOK_ID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,128}$").unwrap());
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NylasSettings {
     pub application_id: String,
     pub region: NylasRegion,
     pub api_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     pub base_url_override: Option<String>,
+}
+
+impl std::fmt::Debug for NylasSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NylasSettings")
+            .field("application_id", &self.application_id)
+            .field("region", &self.region)
+            .field("api_key", &"[REDACTED]")
+            .field("base_url_override", &self.base_url_override)
+            .finish()
+    }
+}
+
+pub fn validate_isolated_test_api_origin(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed = Url::parse(trimmed).map_err(|_| "invalid_test_origin")?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.port() == Some(0)
+    {
+        return Err("invalid_test_origin");
+    }
+    let host_ok = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            lower == "localhost"
+                || lower == "mock"
+                || lower.ends_with(".test")
+                || lower.ends_with(".invalid")
+        }
+        None => false,
+    };
+    if !host_ok {
+        return Err("invalid_test_origin");
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn resolve_isolated_test_nylas_origin(
+    isolated_test_mode: bool,
+    raw_test_origin: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(raw) = raw_test_origin.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !isolated_test_mode {
+        return Err("test_origin_forbidden");
+    }
+    validate_isolated_test_api_origin(raw).map(Some)
 }
 
 impl NylasSettings {
@@ -62,6 +116,10 @@ impl NylasSettings {
         }
     }
 
+    /// Loads Nylas credentials from environment variables. Legacy
+    /// `NYLAS_API_ORIGIN_OVERRIDE` is ignored so residual environment keys can
+    /// never redirect production traffic. Mock origins require explicit
+    /// `GETRICH_ISOLATED_TEST_MODE=1` plus `GETRICH_TEST_NYLAS_API_ORIGIN`.
     pub fn from_env() -> Result<Self, NylasError> {
         let direct = std::env::var("NYLAS_API_KEY")
             .ok()
@@ -99,10 +157,12 @@ impl NylasSettings {
             return Err(NylasError::new("invalid_input", None));
         }
 
-        let base_url_override = std::env::var("NYLAS_API_ORIGIN_OVERRIDE")
-            .ok()
-            .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| !s.is_empty());
+        let isolated_test_mode =
+            std::env::var("GETRICH_ISOLATED_TEST_MODE").ok().as_deref() == Some("1");
+        let raw_test_origin = std::env::var("GETRICH_TEST_NYLAS_API_ORIGIN").ok();
+        let base_url_override =
+            resolve_isolated_test_nylas_origin(isolated_test_mode, raw_test_origin.as_deref())
+                .map_err(|_| NylasError::new("invalid_input", None))?;
 
         Ok(Self {
             application_id,
@@ -1277,5 +1337,44 @@ impl NylasClient {
             )])));
         };
         self.contact_picture(settings, grant, uid).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_test_origin_requires_explicit_test_mode_and_safe_host() {
+        assert_eq!(resolve_isolated_test_nylas_origin(false, None), Ok(None));
+        assert_eq!(
+            resolve_isolated_test_nylas_origin(false, Some("http://127.0.0.1:9033")),
+            Err("test_origin_forbidden")
+        );
+        assert_eq!(
+            resolve_isolated_test_nylas_origin(true, Some("http://127.0.0.1:9033/")),
+            Ok(Some("http://127.0.0.1:9033".to_string()))
+        );
+        assert_eq!(
+            resolve_isolated_test_nylas_origin(true, Some("http://mock:9033")),
+            Ok(Some("http://mock:9033".to_string()))
+        );
+        assert_eq!(
+            resolve_isolated_test_nylas_origin(true, Some("https://evil.example.com")),
+            Err("invalid_test_origin")
+        );
+    }
+
+    #[test]
+    fn nylas_settings_debug_redacts_api_key() {
+        let settings = NylasSettings {
+            application_id: "app-1".into(),
+            region: NylasRegion::Us,
+            api_key: "secret-api-key-value".into(),
+            base_url_override: None,
+        };
+        let rendered = format!("{settings:?}");
+        assert!(!rendered.contains("secret-api-key-value"));
+        assert!(rendered.contains("[REDACTED]"));
     }
 }

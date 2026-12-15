@@ -144,8 +144,8 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
     redirect: 'error';
     responseStyle: 'fields';
     throwOnError: false;
-  }) => Promise<{ response?: Response; data?: unknown }>;
-  const { response, data } = await request({
+  }) => Promise<{ response?: Response; data?: unknown; error?: unknown }>;
+  const { response, data, error } = await request({
     ...options,
     baseUrl: globalThis.location?.origin ?? 'http://localhost',
     credentials: 'same-origin',
@@ -157,8 +157,16 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
   if (response?.status === 401 && !options.signal?.aborted) {
     accountSessionRejected.dispatchEvent(new Event('rejected'));
   }
-  if (!response?.ok || data == null)
-    throw invalid(response?.status ?? 502, 'connection_request_failed');
+  if (!response?.ok || data == null) {
+    const errorCode =
+      error &&
+      typeof error === 'object' &&
+      'error' in error &&
+      typeof (error as { error?: unknown }).error === 'string'
+        ? (error as { error: string }).error
+        : 'connection_request_failed';
+    throw invalid(response?.status ?? 502, errorCode);
+  }
   return data as AccountOperationResponse<K>;
 }
 
