@@ -31,7 +31,7 @@ pub fn nylas_error_status(code: &str) -> StatusCode {
         | "invalid_mail_signature"
         | "invalid_mail_input"
         | "mail_confirmation_mismatch" => StatusCode::BAD_REQUEST,
-        "mail_write_disabled" | "forbidden" => StatusCode::FORBIDDEN,
+        "forbidden" => StatusCode::FORBIDDEN,
         "mail_size_limit" => StatusCode::PAYLOAD_TOO_LARGE,
         "provider_auth" => StatusCode::UNAUTHORIZED,
         "provider_limit" => StatusCode::TOO_MANY_REQUESTS,

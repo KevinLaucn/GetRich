@@ -96,6 +96,6 @@ export function MailPage({
   return workspace(
     usesEmptyData(profile) || example
       ? undefined
-      : '请从正式 HTTPS 地址或本机预览打开邮件。',
+      : '请使用安全连接打开邮件。',
   );
 }

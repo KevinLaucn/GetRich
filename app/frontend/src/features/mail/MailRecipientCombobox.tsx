@@ -1,6 +1,7 @@
 import {
   Fragment,
   useId,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -62,25 +63,30 @@ export function MailRecipientCombobox({
   const [invalid, setInvalid] = useState(false);
   const [open, setOpen] = useState(false);
   const highlighted = useRef<string | undefined>(undefined);
-  const addresses = mailRecipients(value);
-  const existing = new Set(addresses.map(addressKey));
-  const identities: Record<string, string> = { ...directory, ...names };
+  // Base UI synchronizes controlled collections in a layout effect.
+  // Keep their identity stable when preselected recipients mount in a reply.
+  const addresses = useMemo(() => mailRecipients(value), [value]);
+  const identities = useMemo(() => ({ ...directory, ...names }), [directory, names]);
   const inputText = pending.trim();
-  const query = inputText.toLowerCase();
-  const known = Object.keys(directory);
-  const candidate = inputText && addMailRecipients('', inputText) === inputText ? inputText : '';
-  const items = [...new Set([...known, ...addresses, ...(candidate ? [candidate] : [])])];
-  const suggestions = known.filter(
-    (email) =>
-      !existing.has(email) && `${identities[email] ?? ''} ${email}`.toLowerCase().includes(query),
-  );
-  if (
-    candidate &&
-    !existing.has(addressKey(candidate)) &&
-    !suggestions.some((address) => addressKey(address) === addressKey(candidate))
-  ) {
-    suggestions.unshift(candidate);
-  }
+  const { items, suggestions } = useMemo(() => {
+    const existing = new Set(addresses.map(addressKey));
+    const query = inputText.toLowerCase();
+    const known = Object.keys(directory);
+    const candidate = inputText && addMailRecipients('', inputText) === inputText ? inputText : '';
+    const options = [...new Set([...known, ...addresses, ...(candidate ? [candidate] : [])])];
+    const filtered = known.filter(
+      (email) =>
+        !existing.has(email) && `${identities[email] ?? ''} ${email}`.toLowerCase().includes(query),
+    );
+    if (
+      candidate &&
+      !existing.has(addressKey(candidate)) &&
+      !filtered.some((address) => addressKey(address) === addressKey(candidate))
+    ) {
+      filtered.unshift(candidate);
+    }
+    return { items: options, suggestions: filtered };
+  }, [addresses, directory, identities, inputText]);
 
   function reset(): void {
     setPending('');

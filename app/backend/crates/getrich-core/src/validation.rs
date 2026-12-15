@@ -12,7 +12,13 @@ pub static LOGIN_EMAIL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^@\s]+@[^@\s]+$").unwrap());
 pub static CONTACT_EMAIL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]+@[^\s@]+\.[^\s@]+$").unwrap());
-pub static CID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w.@+-]{1,256}$").unwrap());
+// Keep the Unicode character check and length bound separate: repeating
+// the Unicode class 256 times exceeds the regex compiler's size limit.
+static CID_CHARS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\w.@+-]+\z").unwrap());
+
+pub fn is_valid_content_id(value: &str) -> bool {
+    value.chars().take(257).count() <= 256 && CID_CHARS_RE.is_match(value)
+}
 pub static NYLAS_API_KEY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\x21-\x7e]{1,4096}$").unwrap());
 
@@ -46,5 +52,20 @@ pub fn normalize_login_email(value: &str) -> Option<String> {
         Some(normalized)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_content_id;
+
+    #[test]
+    fn content_id_preserves_character_allowlist_and_length_bound() {
+        assert!(is_valid_content_id("image.1+photo@example.test"));
+        assert!(is_valid_content_id(&"图".repeat(256)));
+        assert!(!is_valid_content_id(&"图".repeat(257)));
+        for invalid in ["", "a/b", "a b", "a\n", "<a>", "a%b"] {
+            assert!(!is_valid_content_id(invalid), "accepted {invalid:?}");
+        }
     }
 }

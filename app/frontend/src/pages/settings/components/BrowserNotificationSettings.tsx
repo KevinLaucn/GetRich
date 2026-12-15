@@ -26,7 +26,7 @@ export const mailPreviewMessages = {
   empty: '当前收件箱暂无可预览的邮件。',
   scope_unavailable: '所选邮箱已不可用，请重新选择通知范围。',
   unavailable: '暂时读不到最新邮件，请重试。',
-  unsupported: '请从正式 HTTPS 地址或本机预览读取真实邮件。',
+  unsupported: '暂时无法预览最新邮件。',
 } as const;
 
 export type MailPreviewResult<T extends LatestMailRecord = LatestMailRecord> =
@@ -42,7 +42,7 @@ export interface BrowserNotificationSettingsProps {
 
 const switchId = 'browser-notification-toggle';
 const descriptions: Record<string, string | undefined> = {
-  insecure: '请通过 HTTPS 或本机地址打开工作台，以启用桌面通知。',
+  insecure: '桌面通知需要安全连接。',
   unsupported: '当前浏览器不支持桌面通知。',
   denied: '浏览器已阻止通知，请在此站点的权限设置中改为允许。',
 };

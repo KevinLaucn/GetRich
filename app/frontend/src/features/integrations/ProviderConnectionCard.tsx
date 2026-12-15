@@ -50,9 +50,9 @@ const apiErrorMessages: Record<string, string> = {
   billing_required: '请先检查 Zernio 工作区的账单状态。',
   provider_limit: '请求过于频繁，请稍后重试。',
   provider_unavailable: '暂时无法连接服务商，请稍后重试。',
-  mail_tracking_unavailable: '当前环境未配置专用追踪域名，无法开启邮件打开跟踪。',
-  mail_webhook_unavailable: '当前环境未启用 Webhook 接收能力。',
-  mail_sync_unavailable: '当前环境未启用后台同步能力。',
+  mail_tracking_unavailable: '请先配置邮件跟踪域名。',
+  mail_webhook_unavailable: 'Webhook 接收尚未启用。',
+  mail_sync_unavailable: '邮件同步尚未启用。',
   integration_busy: '正在进行邮箱授权操作，请稍后再试。',
   invalid_request: '输入格式有误（请检查应用 ID、目标 ID 或长度不少于 16 位的签名密钥）。',
 };

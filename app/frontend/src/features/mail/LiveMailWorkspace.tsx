@@ -387,6 +387,7 @@ interface LiveThreadProps {
   canWrite: boolean;
   setUnread: (thread: BaseThread) => Promise<void> | void;
   onTrash?: (thread: BaseThread) => Promise<void>;
+  onArchive?: (thread: BaseThread) => Promise<void>;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
   sentVersion: number;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
@@ -411,6 +412,7 @@ function LiveThread({
   canWrite,
   setUnread,
   onTrash,
+  onArchive,
   onCompose,
   sentVersion,
   remoteImages,
@@ -522,13 +524,14 @@ function LiveThread({
         allowedActions={[
           ...(isMailThreadId(thread.id) ? ['popout'] : []),
           ...(canWrite
-            ? ['unread', 'trash', ...(!preparing && latest ? ['reply', 'forward'] : [])]
+            ? ['unread', 'trash', ...(onArchive ? ['archive'] : []), ...(!preparing && latest ? ['reply', 'forward'] : [])]
             : []),
         ]}
         onAction={(action) => {
           if (action === 'popout') onPopout(thread.id);
           else if (action === 'unread') void setUnread(thread);
           else if (action === 'trash') void onTrash?.(thread);
+          else if (action === 'archive') void onArchive?.(thread);
           else void respond(action);
         }}
       />
@@ -751,7 +754,7 @@ function LiveInbox({
 
   async function moveThread(
     thread: BaseThread,
-    kind: 'trash' | 'restore' | 'spam',
+    kind: 'trash' | 'restore' | 'spam' | 'archive',
   ): Promise<boolean> {
     if (!canWrite || updating.current.has(thread.id)) return false;
     updating.current.add(thread.id);
@@ -759,6 +762,8 @@ function LiveInbox({
     try {
       if (kind === 'trash' || kind === 'restore') {
         await trashNylasThread(account, thread.id, kind === 'restore');
+      } else if (kind === 'archive') {
+        await archiveNylasThread(account, thread.id);
       } else {
         await spamNylasThread(account, thread.id);
       }
@@ -900,6 +905,9 @@ function LiveInbox({
             folder={folder}
             canWrite={canWrite}
             setUnread={setUnread}
+            onArchive={view === 'inbox' && canWrite ? async (item) => {
+              if (await moveThread(item, 'archive')) toast.success('已归档');
+            } : undefined}
             onTrash={async (item) => {
               const restoring = folder === '废纸篓';
               const ok = await moveThread(item, restoring ? 'restore' : 'trash');
@@ -1431,7 +1439,6 @@ function LocalInbox({
           selectView?.(defaultMailView);
         }}
         onConnect={goSettings}
-        status={account.canWrite ? undefined : '真实邮箱 · 只读'}
         unreadCount={unread.count}
         totalCount={total.count}
       />
@@ -1576,7 +1583,7 @@ export function LiveMailWorkspace({
     return (
       <MailState
         title="当前入口不支持真实邮件"
-        description="请从正式 HTTPS 地址或本机预览打开邮件。"
+        description="请使用安全连接打开邮件。"
       />
     );
   }

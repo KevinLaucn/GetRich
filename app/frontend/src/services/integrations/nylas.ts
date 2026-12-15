@@ -2,7 +2,6 @@ import { requestApi, type ApiRouteId, type MailAccountsResponse, type MailAliase
 import { usesLocalAccountApi } from '../auth/account-session.ts';
 import { binaryApiHref } from '../http-client.ts';
 
-declare const __GETRICH_PRODUCTION_BUILD__: boolean | undefined;
 import { retryAfterSeconds, retryMailRead } from './nylas-retry.ts';
 
 export interface NylasRequestError extends Error {
@@ -29,7 +28,7 @@ export interface MailRawMessageResult {
 }
 
 const errorText: Record<string, string> = {
-  mail_sync_unavailable: '此环境尚未启用后台邮件同步。',
+  mail_sync_unavailable: '邮件同步未启用。',
   invalid_input: '请检查连接名称、区域和 API Key。',
   invalid_sender_name: '发件昵称最多 100 个字符，不能包含换行。',
   invalid_mail_signature: '签名内容过长或包含无效字符，请缩短后保存。',
@@ -47,7 +46,7 @@ const errorText: Record<string, string> = {
   provider_not_found: 'Nylas 找不到这封邮件或该邮箱已断开。',
   invalid_mail_input: '请检查收件人格式、主题和附件。',
   mail_confirmation_mismatch: '请输入当前邮箱的完整地址。',
-  mail_write_disabled: '当前环境未启用真实邮箱写入。',
+  login_required: '登录已失效，请重新登录后重试。',
   mail_size_limit: '邮件和附件超过当前可发送的大小。请减少附件。',
   mail_reply_unavailable: '邮箱服务未返回原邮件的回复标识，无法在线程中回复。',
   mail_send_expired: '发送确认已过期。请先查看已发送，避免重复发送。',
@@ -57,8 +56,7 @@ const errorText: Record<string, string> = {
 export function canUseNylasEndpoint(): boolean {
   if (!window.isSecureContext) return false;
   if (['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) return true;
-  return usesLocalAccountApi && typeof __GETRICH_PRODUCTION_BUILD__ !== 'undefined' &&
-    __GETRICH_PRODUCTION_BUILD__ && window.location.protocol === 'https:';
+  return usesLocalAccountApi && window.location.protocol === 'https:';
 }
 
 async function requestOnce<T>(

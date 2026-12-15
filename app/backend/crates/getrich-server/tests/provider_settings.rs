@@ -192,6 +192,18 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             }),
         )
         .route(
+            "/v3/grants/fixture-grant/messages/send",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert!(bearer(&headers, NYLAS_KEY));
+                assert_eq!(body["to"][0]["email"], "recipient@example.test");
+                assert_eq!(body["subject"], "Production-mode fixture");
+                assert_eq!(body["body"], "<p>Fixture only</p>");
+                assert_eq!(body["attachments"][0]["content_id"], "fixture-image@example.test");
+                assert!(headers.contains_key("idempotency-key"));
+                Json(json!({"data":{"id":"fixture-sent","thread_id":"fixture-thread"}}))
+            }),
+        )
+        .route(
             "/v3/grants/fixture-grant/folders",
             get(|Query(query): Query<HashMap<String, String>>| async move {
                 if query.get("page_token").is_some_and(|value| value == "page-2") {
@@ -313,7 +325,6 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         admin_email: Some(email.to_owned()),
         admin_verifier: Some(VERIFIER.to_owned()),
         production_admin: true,
-        write_enabled: false,
         local_mail_sync: false,
         frankfurter_defaults: None,
         web_push_enabled: false,
@@ -344,7 +355,6 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     let nylas_runtime = Arc::new(NylasRuntime {
         client: NylasClient::new(),
         managed: true,
-        write_enabled: false,
         tracking_available: false,
         sync_available: true,
         persisted: Some(PersistedNylasRuntime {
@@ -577,6 +587,26 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .as_str()
         .unwrap()
         .to_string();
+    assert_eq!(accounts_list["accounts"][0]["canWrite"], true);
+    assert_eq!(accounts_list["accounts"][0]["canSetSenderDefaults"], true);
+    let send_path = format!("/api/integrations/nylas/mail/send?account={account_id}");
+    let send_body = json!({
+        "kind": "new",
+        "requestKey": format!("{}.00000000-0000-4000-8000-000000000001", chrono::Utc::now().timestamp_millis()),
+        "subject": "Production-mode fixture",
+        "body": "<p>Fixture only</p>",
+        "to": [{"email":"recipient@example.test"}],
+        "files": [{"filename":"fixture.png","content_type":"image/png","content":"eA==","content_id":"fixture-image@example.test"}]
+    });
+    for (session, origin, expected) in [
+        (None, ORIGIN, StatusCode::UNAUTHORIZED),
+        (cookie, "https://other.example.test", StatusCode::FORBIDDEN),
+        (cookie, ORIGIN, StatusCode::OK),
+    ] {
+        let (status, response) =
+            request(&app, "POST", &send_path, session, origin, send_body.clone()).await;
+        assert_eq!(status, expected, "fixture send response: {response}");
+    }
     let (status, unread) = request(
         &app,
         "GET",
@@ -839,6 +869,40 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .unwrap()
         .remove("thread-local-1")
         .unwrap();
+    bindings
+        .bind_account(
+            "fixture-second-grant",
+            Some("second@example.test"),
+            Some("google"),
+            &binding_rev,
+        )
+        .await
+        .unwrap();
+    let other_thread = bindings
+        .index_threads("fixture-second-grant", &["thread-local-1".to_string()])
+        .await
+        .unwrap()
+        .remove("thread-local-1")
+        .unwrap();
+    let crossed =
+        format!("/api/integrations/nylas/mail/thread?account={account_id}&thread={other_thread}");
+    assert_ne!(other_thread, local_thread_id);
+    let (status, response) = request(&app, "GET", &crossed, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(response["error"], "provider_not_found");
+    let unread_path = format!("/api/integrations/nylas/mail/unread?account={account_id}");
+    let (status, response) = request(
+        &app,
+        "POST",
+        &unread_path,
+        cookie,
+        ORIGIN,
+        json!({"thread":other_thread,"unread":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(response["error"], "provider_not_found");
+
     nylas_down.store(true, Ordering::SeqCst);
     let (status, local_thread) = request(
         &app,

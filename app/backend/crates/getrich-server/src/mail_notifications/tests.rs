@@ -195,7 +195,6 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
     let nylas = NylasRuntime {
         client: NylasClient::new(),
         managed: true,
-        write_enabled: false,
         tracking_available: false,
         sync_available: false,
         persisted: Some(PersistedNylasRuntime {

@@ -21,6 +21,7 @@ use getrich_core::contracts::{
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
+use getrich_core::validation::is_valid_content_id;
 use getrich_db::nylas_bindings::StoredNylasAccount;
 use getrich_integrations::nylas::{NylasError, NylasSettings};
 use hmac::{Hmac, Mac};
@@ -46,7 +47,6 @@ static EMAIL_ADDR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;.]+$").unwrap());
 static MIME_TYPE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\w.+-]+\/[\w.+-]+$").unwrap());
-static CID_CLEAN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w.@+-]{1,256}$").unwrap());
 
 fn account_opaque_id(
     crypto: Option<&CredentialCrypto>,
@@ -65,13 +65,12 @@ async fn guard_mail_request(
     state: &AppState,
     headers: &HeaderMap,
     method: &str,
-    write: bool,
     uri: &Uri,
 ) -> Result<(Arc<NylasRuntime>, LoadedNylasConfig), Response> {
     let Some(origin) = resolve_allowed_origin(headers, &state.config) else {
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
-    if state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
+    if method != "GET" || state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
         let tok = state
             .sessions
             .as_ref()
@@ -93,9 +92,6 @@ async fn guard_mail_request(
     let Some(nylas) = state.nylas.as_ref() else {
         return Err(json_error(StatusCode::NOT_FOUND, "missing_route"));
     };
-    if write && !nylas.write_enabled {
-        return Err(json_error(StatusCode::FORBIDDEN, "mail_write_disabled"));
-    }
     // Check no duplicate query keys
     if let Some(q) = uri.query() {
         let mut keys = HashSet::new();
@@ -295,6 +291,7 @@ async fn resolve_thread_ref(
     nylas: &NylasRuntime,
     cfg: &LoadedNylasConfig,
     scope: &str,
+    account_grant: &str,
     thread_id: &str,
 ) -> Result<String, NylasError> {
     if is_mail_thread_id(thread_id)
@@ -304,7 +301,7 @@ async fn resolve_thread_ref(
             .resolve_thread(thread_id)
             .await
             .map_err(|_| NylasError::new("mail_cursor_expired", None))?;
-        if let Some(r) = resolved {
+        if let Some(r) = resolved.filter(|r| r.grant_ref == account_grant) {
             return Ok(r.external_id);
         }
         return Err(NylasError::new("provider_not_found", None));
@@ -328,10 +325,11 @@ async fn resolve_message_ref(
     nylas: &NylasRuntime,
     cfg: &LoadedNylasConfig,
     scope: &str,
+    account_grant: &str,
     message_id: &str,
     thread_id: &str,
 ) -> Result<(String, String), NylasError> {
-    let provider_thread = resolve_thread_ref(nylas, cfg, scope, thread_id).await?;
+    let provider_thread = resolve_thread_ref(nylas, cfg, scope, account_grant, thread_id).await?;
     let handles = nylas.handles.read().await;
     let now = chrono::Utc::now().timestamp_millis();
     if let Some(HandleEntry::Message {
@@ -401,7 +399,7 @@ async fn project_message(
             let is_inline =
                 att.get("is_inline").and_then(|v| v.as_bool()) == Some(true) || !cid.is_empty();
             if is_inline {
-                if !cid.is_empty() && CID_CLEAN_RE.is_match(cid) {
+                if is_valid_content_id(cid) {
                     inline_ids.push(cid.to_string());
                 }
                 continue;
@@ -439,6 +437,42 @@ async fn project_message(
         attachments,
         files,
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn projects_message_with_inline_content_ids_and_regular_attachment() {
+    let nylas = NylasRuntime {
+        client: getrich_integrations::nylas::NylasClient::new(),
+        managed: false,
+        tracking_available: false,
+        sync_available: false,
+        persisted: None,
+        archive: None,
+        local_json_path: Default::default(),
+        draft: Default::default(),
+        authorization: Default::default(),
+        op_lock: Default::default(),
+        handles: Default::default(),
+        handle_secret: [0; 32],
+        picture_cache: Default::default(),
+    };
+    let row = serde_json::json!({
+        "id": "fixture-message",
+        "body": "<p>Fixture message</p><img src=\"cid:image.1@example.test\">",
+        "attachments": [
+            {"id": "inline-1", "content_id": "<image.1@example.test>"},
+            {"id": "invalid", "content_id": "<image with spaces>"},
+            {"id": "over-limit", "content_id": "a".repeat(257)},
+            {"id": "regular", "filename": "fixture.pdf", "content_type": "application/pdf"},
+        ],
+    });
+    let projected = project_message(&nylas, "scope", &row, "fixture-thread", None).await;
+    assert!(!projected.body_missing);
+    assert_eq!(projected.body, row["body"].as_str().unwrap());
+    assert_eq!(projected.inline_ids, ["image.1@example.test"]);
+    assert_eq!(projected.attachments.len(), 1);
+    assert_eq!(projected.attachments[0].filename, "fixture.pdf");
 }
 
 pub(crate) async fn find_folder_id(
@@ -553,7 +587,7 @@ pub async fn get_accounts(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -565,6 +599,9 @@ pub async fn get_accounts(
         Err(r) => return r,
     };
 
+    // The read guard already checks the admin cookie when configured.
+    // Sessionless local previews may read, but must never mutate a real mailbox.
+    let can_write = state.sessions.as_ref().is_some_and(|s| s.is_configured());
     let list = accounts
         .into_iter()
         .map(|a| {
@@ -581,18 +618,18 @@ pub async fn get_accounts(
                 id,
                 email,
                 provider,
-                can_write: Some(nylas.write_enabled),
-                can_disconnect: Some(has_pg && nylas.write_enabled),
-                can_set_sender_name: Some(has_pg && nylas.write_enabled),
+                can_write: Some(can_write),
+                can_disconnect: Some(has_pg && can_write),
+                can_set_sender_name: Some(has_pg && can_write),
                 sender_name: a.sender_name,
                 signature_html: a.signature_html,
-                can_set_signature: Some(has_pg && nylas.write_enabled),
+                can_set_signature: Some(has_pg && can_write),
                 reply_to: a.reply_to,
                 aliases: a.aliases,
                 default_new_signature: a.default_new_signature,
                 default_reply_signature: a.default_reply_signature,
-                can_set_sender_defaults: Some(has_pg && nylas.write_enabled),
-                can_track: Some(cfg.tracking_enabled && nylas.write_enabled),
+                can_set_sender_defaults: Some(has_pg && can_write),
+                can_track: Some(cfg.tracking_enabled && can_write),
             }
         })
         .collect();
@@ -613,7 +650,7 @@ pub async fn get_contact_picture(
     uri: Uri,
     Query(q): Query<MailContactPictureQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -711,7 +748,7 @@ pub async fn get_inbox(
     uri: Uri,
     Query(q): Query<MailInboxQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1017,7 +1054,7 @@ pub async fn get_thread(
     uri: Uri,
     Query(q): Query<MailThreadQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1028,7 +1065,7 @@ pub async fn get_thread(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &q.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &q.thread).await {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -1245,7 +1282,7 @@ pub async fn get_thread_route(
     uri: Uri,
     Query(q): Query<MailThreadRouteQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1354,7 +1391,7 @@ pub async fn get_message(
     uri: Uri,
     Query(q): Query<MailMessageQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1366,7 +1403,7 @@ pub async fn get_message(
         Err(r) => return r,
     };
     let (pid, pthread) =
-        match resolve_message_ref(&nylas, &cfg, &scope, &q.message, &q.thread).await {
+        match resolve_message_ref(&nylas, &cfg, &scope, &acc.id, &q.message, &q.thread).await {
             Ok(v) => v,
             Err(e) => return nylas_error_response(e),
         };
@@ -1395,7 +1432,7 @@ pub async fn get_inline_image(
     uri: Uri,
     Query(q): Query<MailInlineImageQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1407,7 +1444,7 @@ pub async fn get_inline_image(
         Err(r) => return r,
     };
     let (pid, pthread) =
-        match resolve_message_ref(&nylas, &cfg, &scope, &q.message, &q.thread).await {
+        match resolve_message_ref(&nylas, &cfg, &scope, &acc.id, &q.message, &q.thread).await {
             Ok(v) => v,
             Err(e) => return nylas_error_response(e),
         };
@@ -1476,7 +1513,7 @@ pub async fn get_raw_message(
     uri: Uri,
     Query(q): Query<MailMessageQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1487,10 +1524,11 @@ pub async fn get_raw_message(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let (pid, _) = match resolve_message_ref(&nylas, &cfg, &scope, &q.message, &q.thread).await {
-        Ok(v) => v,
-        Err(e) => return nylas_error_response(e),
-    };
+    let (pid, _) =
+        match resolve_message_ref(&nylas, &cfg, &scope, &acc.id, &q.message, &q.thread).await {
+            Ok(v) => v,
+            Err(e) => return nylas_error_response(e),
+        };
     let decoded = match nylas.client.raw_message(&cfg.settings, &acc.id, &pid).await {
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
@@ -1534,7 +1572,7 @@ pub async fn get_attachment(
     uri: Uri,
     Query(q): Query<MailAttachmentQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1546,7 +1584,7 @@ pub async fn get_attachment(
         Err(r) => return r,
     };
     let (pid, pthread) =
-        match resolve_message_ref(&nylas, &cfg, &scope, &q.message, &q.thread).await {
+        match resolve_message_ref(&nylas, &cfg, &scope, &acc.id, &q.message, &q.thread).await {
             Ok(v) => v,
             Err(e) => return nylas_error_response(e),
         };
@@ -1661,7 +1699,7 @@ pub async fn get_unread_count(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1698,7 +1736,7 @@ pub async fn get_total_count(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1740,7 +1778,7 @@ pub async fn get_notification_preview(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1828,7 +1866,7 @@ pub async fn get_sync_status(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1940,7 +1978,7 @@ pub async fn post_sync_retry(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1985,7 +2023,7 @@ pub async fn post_resync(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2036,7 +2074,7 @@ pub async fn get_connection_check(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2072,7 +2110,7 @@ pub async fn get_connection_details(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2102,7 +2140,7 @@ pub async fn get_connection_test(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2157,7 +2195,7 @@ pub async fn get_webhook_status(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2245,7 +2283,7 @@ pub async fn get_aliases(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2281,7 +2319,7 @@ pub async fn post_unread(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2302,7 +2340,8 @@ pub async fn post_unread(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &req.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &req.thread).await
+    {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -2344,7 +2383,7 @@ pub async fn post_archive(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2365,7 +2404,8 @@ pub async fn post_archive(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &req.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &req.thread).await
+    {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -2415,7 +2455,7 @@ pub async fn post_spam(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2436,7 +2476,8 @@ pub async fn post_spam(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &req.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &req.thread).await
+    {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -2469,7 +2510,7 @@ pub async fn post_trash(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2490,7 +2531,8 @@ pub async fn post_trash(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &req.thread).await {
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &req.thread).await
+    {
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
@@ -2538,7 +2580,7 @@ pub async fn post_send(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2675,7 +2717,7 @@ pub async fn post_send(
             m.insert("content_type".to_string(), Value::String(ct.to_string()));
             if let Some(ref cid) = f.content_id {
                 let clean = cid.trim().trim_start_matches('<').trim_end_matches('>');
-                if !CID_CLEAN_RE.is_match(clean) {
+                if !is_valid_content_id(clean) {
                     return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
                 }
                 m.insert("content_id".to_string(), Value::String(clean.to_string()));
@@ -2690,7 +2732,7 @@ pub async fn post_send(
             return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
         };
         let (pid, pthread) =
-            match resolve_message_ref(&nylas, &cfg, &scope, msg_id, thread_id).await {
+            match resolve_message_ref(&nylas, &cfg, &scope, &acc.id, msg_id, thread_id).await {
                 Ok(v) => v,
                 Err(e) => return nylas_error_response(e),
             };
@@ -2842,7 +2884,7 @@ pub async fn post_sender_name(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2894,7 +2936,7 @@ pub async fn post_signature(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2947,7 +2989,7 @@ pub async fn post_sender_defaults(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -3010,7 +3052,7 @@ pub async fn post_disconnect(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };

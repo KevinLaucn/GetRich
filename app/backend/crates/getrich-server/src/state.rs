@@ -207,7 +207,6 @@ pub struct LocalNylasJsonConfig {
 pub struct NylasRuntime {
     pub client: NylasClient,
     pub managed: bool,
-    pub write_enabled: bool,
     pub tracking_available: bool,
     pub sync_available: bool,
     pub persisted: Option<PersistedNylasRuntime>,

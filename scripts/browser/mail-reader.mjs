@@ -103,13 +103,16 @@ regression: try {
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
  window.attachmentRequests=0;
  window.signatureSends=[];
+ window.threadActions=[];
  const clickAnchor=HTMLAnchorElement.prototype.click;
  HTMLAnchorElement.prototype.click=function() {
    if (this.download && this.href.startsWith('blob:')) { window.savedAttachment=this.download; return; }
    return clickAnchor.apply(this,arguments);
  };
  const native=window.fetch;
- window.fetch=(uri,init) => {
+ window.fetch=async (uri,init) => {
+   const method=init?.method ?? (uri instanceof Request ? uri.method : 'GET');
+   const readPayload=async () => init?.body ? JSON.parse(init.body) : uri.clone().json();
    const u=new URL(uri instanceof Request ? uri.url : uri,location.origin);
    if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:false}));
    if(u.pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
@@ -122,9 +125,17 @@ regression: try {
    }));
    if(u.pathname.endsWith('/mail/accounts'))
      return Promise.resolve(Response.json({accounts:[{id:account,email:'first@example.test',provider:'google',canWrite:true,signatureHtml:'<p><strong>Signature fixture</strong></p>',defaultNewSignature:sessionStorage.getItem('signature-mode')!=='reply',defaultReplySignature:sessionStorage.getItem('signature-mode')==='reply'},{id:'b'.repeat(64),email:'second@example.test',provider:'google'}]}));
+   if(u.pathname.endsWith('/mail/archive') || u.pathname.endsWith('/mail/unread')) {
+     if(method!=='POST'||u.searchParams.get('account')!==account) throw Error('Unscoped thread mutation');
+     const payload=await readPayload();
+     if(payload.thread!==thread) throw Error('Wrong thread in mutation');
+     const action=u.pathname.split('/').pop();
+     window.threadActions.push(action);
+     return Promise.resolve(Response.json(action==='archive'?{archived:true}:{unread:payload.unread}));
+   }
    if(u.pathname.endsWith('/mail/send')) {
-     if(init?.method!=='POST'||u.searchParams.get('account')!==account) throw Error('Unscoped test send');
-     window.signatureSends.push(JSON.parse(init.body));
+     if(method!=='POST'||u.searchParams.get('account')!==account) throw Error('Unscoped test send');
+     window.signatureSends.push(await readPayload());
      return Promise.resolve(Response.json({sent:true}));
    }
    if(u.pathname.endsWith('/mail/inbox')) {
@@ -193,6 +204,23 @@ regression: try {
     await click('.mx-thread-trigger');
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
+
+  if (process.argv.includes('--toolbar-only')) {
+    await openPath('/app/mail');
+    await click('.mx-row');
+    for (const action of ['reply', 'forward', 'archive', 'trash', 'unread', 'popout']) {
+      await check(`document.querySelector('[data-mail-action="${action}"]')?.disabled === false`);
+    }
+    await check(`document.querySelector('[data-mail-action="snooze"]')?.disabled === true`);
+    assert.equal(await evaluate("document.body.innerText.includes('真实邮箱 · 只读')"), false);
+    await click('[data-mail-action="unread"]');
+    await check("window.threadActions.join(',')==='unread'");
+    await click('[data-mail-action="archive"]');
+    await check("window.threadActions.join(',')==='unread,archive' && !document.querySelector('.mx-thread-letter')");
+    assert.equal(await evaluate('window.signatureSends.length'), 0);
+    console.log('Mailbox toolbar: authenticated capabilities, mark read and archive via mocked API; no mail sent.');
+    break regression;
+  }
 
   if (process.argv.includes('--thread-surface-only')) {
     await openPath('/app/mail');

@@ -268,7 +268,6 @@ async fn main() {
         Some(Arc::new(NylasRuntime {
             client: NylasClient::new(),
             managed: config.is_docker(),
-            write_enabled: config.write_enabled,
             tracking_available: pixel_pool.is_some(),
             sync_available: worker_pool.is_some(),
             persisted,

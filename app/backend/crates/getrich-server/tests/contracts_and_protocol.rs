@@ -28,7 +28,6 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         // scrypt verifier for ("admin@getrich.example", "correct-horse-battery")
         admin_verifier: Some("000102030405060708090a0b0c0d0e0f:".to_string() + &"0".repeat(64)),
         production_admin: false,
-        write_enabled: true,
         local_mail_sync: false,
         frankfurter_defaults: None,
         web_push_enabled: false,

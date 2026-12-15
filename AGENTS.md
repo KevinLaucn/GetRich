@@ -8,6 +8,7 @@
 - UI 任务先读 [UI 开发规范](docs/ui.md)，使用 `facai-ui` 技能；即使技能未自动加载，也要先读这份规范。所有 UI 优先用现有 ReUI 等组件库，包括基础控件和微交互；官方方案不满足时先说明缺口、征得用户确认再自定义。不在业务代码里硬编码视觉值、交互规则或复制组件。
 - 每次 UI 开发遵守 [UI 技能的硬性规则](.agents/skills/facai-ui/SKILL.md#硬性规则所有代理与-ide-一律执行)：不手搓或复制现成组件，不在业务层写死字体等视觉值，确需新增自定义组件先说明并获确认；异步区块按最终布局复用骨架。
 - 根目录使用 npm workspaces。统一执行 `npm run check`、`npm run build`；只维护根目录 `package-lock.json`。
+- 开发和生产共用业务权限规则，不按环境禁用已授权的业务操作。界面不展示开发／生产模式或内部部署状态，必要提示只说明实际能力、缺项和用户可采取的操作。
 - 所有颜色、字体和字号配置统一在 `app/frontend/src/styles/theme.css`。保留鸿蒙字体及官方 ReUI 骨架的视觉数值和 SVG 几何。
 - `app` 组装应用；`pages` 负责页面入口；`features` 负责业务；公共组件放 `components`。组件不反向引用 `pages`、`features` 或 `app`。
 - shadcn/ReUI 命令在 `app/frontend` 下运行。优先查看 CLI 差异，保留中文配置和业务插槽，不手抄另一套骨架。

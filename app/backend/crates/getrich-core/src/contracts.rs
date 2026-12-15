@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::validation::{
-    CID_RE, CONTACT_EMAIL_RE, NYLAS_API_KEY_RE, is_opaque_id, is_preference_text, is_thread_id,
-    is_uuid, is_valid_currency_code, is_valid_time, normalize_login_email,
+    CONTACT_EMAIL_RE, NYLAS_API_KEY_RE, is_opaque_id, is_preference_text, is_thread_id, is_uuid,
+    is_valid_content_id, is_valid_currency_code, is_valid_time, normalize_login_email,
 };
 
 pub const MAX_BLOCKED_SENDERS: usize = 500;
@@ -1674,7 +1674,7 @@ impl MailInlineImageQuery {
         is_opaque_id(&self.account)
             && is_thread_id(&self.thread)
             && is_opaque_id(&self.message)
-            && CID_RE.is_match(&self.cid)
+            && is_valid_content_id(&self.cid)
     }
 }
 

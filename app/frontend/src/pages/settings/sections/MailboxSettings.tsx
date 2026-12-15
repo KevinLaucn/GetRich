@@ -516,7 +516,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         </SettingsRow>
         <SettingsRow title="邮件打开跟踪" labelFor="mail-open-tracking" loading={preferencesLoading}
           description={!state.loading && !state.trackingAvailable
-            ? '当前为本地环境，需接入公网 HTTPS 跟踪域名后才可启用。'
+            ? '开启邮件跟踪需要先配置公网 HTTPS 跟踪域名。'
             : '启用后为新发邮件附带打开跟踪，并在已读时显示彩色对勾；图片加载不代表对方已阅读。'}>
           <Switch id="mail-open-tracking" aria-label="邮件打开跟踪"
             checked={state.trackingAvailable ? preferences.mailOpenTrackingEnabled === true : false}
