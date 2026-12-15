@@ -34,10 +34,11 @@
 │           ├── records.css       记录列表交互样式
 │           └── integration.css   内容与官方骨架的插槽衔接
 ├── backend/                      迁移和后端模块，详见 backend/README.md
-├── contracts/                    共享的 HTTP 契约与集成约定
+├── contracts/                    共享的 HTTP、页面路径和邮件通知运行代码
 ├── docs/                         架构、开发和主题说明
+│   ├── contracts/                接口与业务契约说明
+│   └── notices/                  第三方许可证及署名
 ├── scripts/                      校验和本机预览脚本
-├── notices/                      第三方许可证
 ├── dist/                         构建产物，继续供既有后台预览读取
 ├── preview.mjs                   已安装后台服务的兼容入口
 ├── package.json                  npm workspace 和统一命令
@@ -57,6 +58,10 @@
 - 网站消息的样例、旧会话状态兼容和浏览器持久化由 `services/chat-example-store.js` 负责，真实模式不读取样例消息或访客状态。
 - 颜色和字体值只在 `styles/theme.css` 编辑。功能 CSS 可以定义局部布局变量、引用主题变量，不能另建一套配色。
 - 前端源码不引用后端源码；共享的 HTTP 接口格式放 `contracts/http`。后端的 `core` 不导入具体业务模块。
+
+- CRM 的业务表单、表格字段、筛选规则及浏览器存储统一在 `frontend/src/features/crm/`。联系人页和设置页组合这些能力；`CrmDirectoryGrid` 从业务插槽接收数据、筛选与操作，不直接读取 CRM 状态。产品组件按实际职责命名；Registry 编号只记录来源，不作为业务组件名或目录名。
+- `frontend/src/components/editor/` 保持通用。邮件表格排版、引用专用处理和追踪像素规则由 `features/mail/` 提供；通用编辑器和聊天不加载它们。保留已有 Lexical 草稿的节点类型 `mail-image`。
+
 
 ## 当前运行流程
 
@@ -78,7 +83,7 @@ flowchart LR
 
 ## 后续接后端的流程
 
-1. 在 [共享契约目录](../contracts/README.md) 登记请求与响应，用统一客户端并补兼容性测试。
+1. 在 [共享契约目录](contracts/README.md) 登记请求与响应，用统一客户端并补兼容性测试。
 2. 后端实现 `modules → 业务服务 → 持久化或 integrations`；配置从后端环境读取。
 3. 前端在 `services` 新建真实接口适配器，替换当前 mock 入口，页面和基础组件不直接调用平台 API。
 4. 页面和功能显式处理加载、空结果、错误和权限；完成接口验证后才移除对应演示数据。
@@ -94,4 +99,4 @@ flowchart LR
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.jsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
 - 集成目录读取 `frontend/src/config/integrations/index.js`，分类保留在查询参数中。静态卡片不收凭据；真实配置复用现有 Dialog/Frame。连接结果由 `services/integrations/connection-state.js` 按会话共享。Frankfurter 支持配置、只读探测和启停，目前没有定时同步；Zernio 只开放本机管理员检测，外部授权和管理在服务商端。Nylas 只在「应用 → 邮件」授权管理。
 
-前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](../contracts/integrations.md)。本机预览的账号路由不是生产认证入口。
+前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](contracts/integrations.md)。本机预览的账号路由不是生产认证入口。

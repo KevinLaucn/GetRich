@@ -46,16 +46,16 @@ services:
       POSTGRES_PASSWORD: $test_db_password
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
     networks: [isolated]
+    ports: ['127.0.0.1::5432']
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U facai_owner -d facai']
       interval: 1s
       timeout: 3s
       retries: 45
 networks:
-  isolated:
-    internal: true
+  # This throwaway database only publishes a random IPv4 loopback port for Node tests.
+  isolated: {}
 YAML
-unset test_db_password
 
 index=1
 for file in "$scratch"/backend/migrations/*.sql; do
@@ -70,7 +70,7 @@ for file in "$scratch"/backend/migrations/*.sql; do
 done
 count=$((index - 1))
 "${compose[@]}" up -d --wait --wait-timeout 60 postgres
-runner=(bash "$scratch/scripts/facai-db.sh")
+runner=(env FACAI_DEPLOY_DIR="$scratch" bash "$scratch/scripts/facai-db.sh")
 
 "${runner[@]}" migrate > "$scratch/fresh.log" || { cat "$scratch/fresh.log"; exit 1; }
 "${runner[@]}" psql -At -c 'SELECT version, checksum FROM facai.schema_migrations ORDER BY version' > "$scratch/fresh-versions"
@@ -97,6 +97,12 @@ for file in "$root"/backend/tests/*-smoke.sql; do
   fi
   echo "Passed: $(basename "$file")"
 done
+
+fixture_bind="$("${compose[@]}" port postgres 5432)"
+[[ "$fixture_bind" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+GETRICH_JOB_FIXTURE_PORT="${BASH_REMATCH[1]}" GETRICH_JOB_FIXTURE_PASSWORD="$test_db_password" \
+  node "$root/backend/tests/background-jobs.mjs"
+unset test_db_password
 
 first_migration=("$scratch"/backend/migrations/0001_*.sql)
 printf '\n-- Checksum drift fixture.\n' >> "${first_migration[0]}"

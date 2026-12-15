@@ -103,9 +103,9 @@
   padding: var(--space-workspace-edge) var(--space-workspace-toolbar-inline);
 }
 
-.workspace-current-row:is([aria-current='page'], [aria-current='true']) {
-  background-color: var(--color-fill-soft);
-  background-image: var(--surface-frame-wash);
+.workspace-current-row:is([aria-current='page'], [aria-current='true'], [aria-pressed='true']) {
+  --surface-frame-tint: var(--nav-wash-active);
+  background: var(--surface-frame-wash) var(--color-surface);
 }
 
 .workspace-current-row:focus-visible {

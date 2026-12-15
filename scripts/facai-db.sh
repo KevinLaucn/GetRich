@@ -3,8 +3,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
-env_file="${FACAI_COMPOSE_ENV_FILE:-$root/.env}"
-compose=(docker compose --env-file "$env_file" -f "$root/docker-compose.yml")
+deploy_dir="${FACAI_DEPLOY_DIR:-$root}"
+if [[ -z "${FACAI_DEPLOY_DIR:-}" && ! -f "$root/docker-compose.yml" && -f "$HOME/get/docker-compose.yml" ]]; then
+  deploy_dir="$HOME/get"
+fi
+env_file="${FACAI_COMPOSE_ENV_FILE:-$deploy_dir/.env}"
+if [[ ! -f "$deploy_dir/docker-compose.yml" || ! -f "$env_file" ]]; then
+  echo 'Set FACAI_DEPLOY_DIR to the deployment directory containing docker-compose.yml and .env.' >&2
+  exit 2
+fi
+compose=(docker compose --project-directory "$deploy_dir" --env-file "$env_file" -f "$deploy_dir/docker-compose.yml")
 # Resolve the PostgreSQL secret source through Compose, without printing any key.
 postgres_secret_file() {
   "${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"]["facai_pg_password"]["file"])'
@@ -83,16 +91,32 @@ service_role() {
 case "${1:-}" in
   up)
     FACAI_PG_SECRET_FILE=$(postgres_secret_file)
+    # Only provision a named volume explicitly declared external in this deployment.
+    volume=$("${compose[@]}" config --format json | python3 -c '
+import json, sys
+config = json.load(sys.stdin)
+mounts = [m for m in config["services"]["postgres"].get("volumes", [])
+          if m["target"] == "/var/lib/postgresql/data"]
+if len(mounts) != 1 or mounts[0]["type"] not in ("bind", "volume"):
+    sys.exit("Expected one persistent PostgreSQL data mount.")
+mount = mounts[0]
+if mount["type"] == "volume":
+    volume = config.get("volumes", {}).get(mount["source"], {})
+    if volume.get("external"):
+        print(volume["name"])
+')
     if [[ ! -s "$FACAI_PG_SECRET_FILE" ]]; then
-      if docker volume inspect facai-db_pgdata >/dev/null 2>&1; then
-        echo 'Existing data volume requires its original PostgreSQL secret file.' >&2
+      if [[ -z "$volume" ]] || docker volume inspect "$volume" >/dev/null 2>&1; then
+        echo 'PostgreSQL requires its configured secret file; not replacing it.' >&2
         exit 1
       fi
       umask 077
       mkdir -p "$(dirname "$FACAI_PG_SECRET_FILE")"
       (set -o noclobber; openssl rand -hex 32 > "$FACAI_PG_SECRET_FILE")
     fi
-    docker volume inspect facai-db_pgdata >/dev/null 2>&1 || docker volume create facai-db_pgdata >/dev/null
+    if [[ -n "$volume" ]] && ! docker volume inspect "$volume" >/dev/null 2>&1; then
+      docker volume create "$volume" >/dev/null
+    fi
     "${compose[@]}" up -d --wait --wait-timeout 90 postgres
     migrate
     ;;

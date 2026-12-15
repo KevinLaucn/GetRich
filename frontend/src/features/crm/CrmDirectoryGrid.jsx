@@ -32,17 +32,16 @@ import {
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { CrmGridSurface } from './CrmGridSurface';
-import { matchesCRMQuery } from '@/lib/crm-filters';
-import { crmGridI18n, crmFilterLabels, crmOperatorLabels } from '@/config/crm-grid';
-import { ContactsSelectionBar } from './contacts-selection-bar';
+import { crmGridI18n, crmFilterLabels, crmOperatorLabels } from './crm-grid-labels';
+import { CrmBulkActions } from './CrmBulkActions';
 
 const defaultQuery = () =>
   createFilterQuery([
     createFilterRule({ id: 'name-1', path: ['name'], operator: 'contains', value: '' }),
   ]);
 
-// Official solution-crm-3 composition; data and working business actions are slots.
-export function ContactsGridView({
+// The directory layout receives its data and business actions through props.
+export function CrmDirectoryGrid({
   rows,
   columns,
   fields,
@@ -52,6 +51,7 @@ export function ContactsGridView({
   onView,
   onBulk,
   bulkFields,
+  matchesFilter,
 }) {
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const [sorting, setSorting] = useState([]);
@@ -60,8 +60,8 @@ export function ContactsGridView({
   const [query, setQuery] = useState(defaultQuery);
   const [error, setError] = useState('');
   const filtered = useMemo(
-    () => rows.filter((row) => matchesCRMQuery(row, query) !== false),
-    [rows, query],
+    () => matchesFilter ? rows.filter((row) => matchesFilter(row, query) !== false) : rows,
+    [rows, query, matchesFilter],
   );
   const table = useTable({
     features: dataGridFeatures,
@@ -172,7 +172,7 @@ export function ContactsGridView({
               </div>
             </div>
             {selectedCount ? (
-              <ContactsSelectionBar
+              <CrmBulkActions
                 selectedCount={selectedCount}
                 fields={bulkFields}
                 onApply={bulk}
@@ -206,4 +206,3 @@ export function ContactsGridView({
     </TooltipProvider>
   );
 }
-export { ContactsGridView as DataGridView };

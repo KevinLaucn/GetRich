@@ -1,16 +1,16 @@
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useTheme } from 'next-themes';
-import { PanelRightOpen } from 'lucide-react';
 import { AppShell } from '@/components/blocks/app-shell-31/components/app-shell';
-import { Button } from '@/components/ui/button';
+import { Toaster } from '@/components/ui/sonner';
+import { RecordContactPanel } from '@/features/records/RecordContactPanel';
 import { WorkbenchAssistant } from '@/features/assistant/WorkbenchAssistant';
 import { useWorkbenchAssistant } from '@/features/assistant/useWorkbenchAssistant';
 import { WorkspacePage } from '@/pages/WorkspacePage';
 import { GlobalSearch } from '@/features/search/GlobalSearch';
 import { RecordDetails } from '@/features/records/RecordDetails';
 import { quotes } from '@/services/demo-records';
-import { useCRM } from '@/hooks/useCRM';
-import { crmRows, crmStorageKey } from '@/services/crm-browser-store';
+import { useCRM } from '@/features/crm/useCRM';
+import { crmRows, crmStorageKey } from '@/features/crm/crm-browser-store';
 import { nav, views, isWorkspaceRoute } from '@/config/navigation';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { workspacePaths } from '@/config/page-paths';
@@ -32,8 +32,6 @@ import { canUseLocalNylasEndpoint } from '@/services/integrations/nylas';
 import { usesLocalAccountApi } from '@/services/auth/account-session';
 
 const noLiveMailboxes = [];
-// Match the shell's xl breakpoint: narrower windows can open the same assistant as a Sheet.
-const dockedAssistantQuery = '(min-width: 64rem)';
 const dbNotificationKeys = [
   'mailNotificationsEnabled',
   'mailNotificationScope',
@@ -105,26 +103,13 @@ export function App({ route, accountEmail, isSuperAdmin, onSignOut: endSession }
     if (profile.font !== defaultWorkspaceFont) document.documentElement.dataset.workspaceFont = profile.font;
     return () => delete document.documentElement.dataset.workspaceFont;
   }, [profile.font]);
-  const [desktopAssistant, setDesktopAssistant] = useState(
-      () => matchMedia(dockedAssistantQuery).matches,
-    ),
-    [assistantOverride, setAssistant] = useState(null),
-    [search, setSearch] = useState(false),
-    [detail, setDetail] = useState(null);
-  const assistant = assistantOverride ?? desktopAssistant;
-  const toggleAssistant = setAssistant;
+  const [assistant, setAssistant] = useState(false);
+  const [search, setSearch] = useState(false);
+  const [detail, setDetail] = useState(null);
   const assistantModel = useWorkbenchAssistant(route, example);
-  useEffect(() => {
-    if (route === 'home') assistantModel.setView('chat');
-  }, [route]);
   const [contactsByRoute, setContactsByRoute] = useState({});
   const activeContact = contactsByRoute[route];
-  const mailDetailId = route === 'mail' ? activeContact?.id : undefined;
-  useEffect(() => {
-    if (route !== 'mail') return;
-    const preferred = mailDetailId ? 'contact' : 'chat';
-    if (assistantModel.view !== preferred) assistantModel.setView(preferred);
-  }, [route, mailDetailId]);
+  const hasContactPanel = route === 'mail' || route === 'chat';
   const onContactChange = useCallback(
     (contact) => {
       setContactsByRoute((previous) =>
@@ -133,15 +118,6 @@ export function App({ route, accountEmail, isSuperAdmin, onSignOut: endSession }
     },
     [route],
   );
-  useEffect(() => {
-    const mq = matchMedia(dockedAssistantQuery);
-    const onChange = (e) => {
-      setDesktopAssistant(e.matches);
-      setAssistant(null);
-    };
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [focusId, setFocusId] = useState(null);
   useEffect(() => {
@@ -219,36 +195,8 @@ export function App({ route, accountEmail, isSuperAdmin, onSignOut: endSession }
         accountEmail={accountEmail}
         operatorProfile={profile}
         onSignOut={onSignOut}
-        toolbar={
-          !assistant && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              type="button"
-              className="absolute right-6 top-6 z-10 max-lg:right-18"
-              aria-expanded={false}
-              aria-label="打开招财 AI"
-              title="打开招财 AI"
-              onClick={() => toggleAssistant(true)}
-            >
-              <PanelRightOpen aria-hidden="true" />
-            </Button>
-          )
-        }
-        assistant={
-          <WorkbenchAssistant
-            open={assistant}
-            setOpen={toggleAssistant}
-            desktop={desktopAssistant}
-            model={assistantModel}
-            available={example}
-            contact={detail ?? activeContact}
-            openAlert={(alert) => {
-              openAlert(alert);
-              if (!desktopAssistant) toggleAssistant(false);
-            }}
-          />
-        }
+        toolbar={hasContactPanel && <RecordContactPanel key={route} route={route} source={activeContact} compact />}
+        assistant={hasContactPanel ? <RecordContactPanel route={route} source={activeContact} /> : null}
       >
         <WorkspacePage
           {...{
@@ -276,6 +224,30 @@ export function App({ route, accountEmail, isSuperAdmin, onSignOut: endSession }
           }}
         />
       </AppShell>
+      <WorkbenchAssistant
+        open={assistant}
+        setOpen={setAssistant}
+        model={assistantModel}
+        available={example}
+        openAlert={(alert) => {
+          openAlert(alert);
+          setAssistant(false);
+        }}
+      />
+      <Toaster
+        position="bottom-right"
+        closeButton
+        containerAriaLabel="工作台通知"
+        offset={{
+          right: 'var(--workspace-corner-right)',
+          bottom: 'var(--workspace-toast-bottom)',
+        }}
+        mobileOffset={{
+          left: 'var(--workspace-corner-edge)',
+          right: 'var(--workspace-corner-right)',
+          bottom: 'var(--workspace-toast-bottom)',
+        }}
+      />
       {search && (
         <GlobalSearch records={all} go={go} close={() => setSearch(false)} />
       )}

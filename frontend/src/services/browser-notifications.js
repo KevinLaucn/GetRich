@@ -1,4 +1,4 @@
-import { mailNotificationContent } from '../config/mail-notification-content.js';
+import { mailNotificationContent } from '../../../contracts/mail/notification-content.mjs';
 import { quietHoursActive } from './notification-preferences.js';
 
 export function browserNotificationState(browser = globalThis) {

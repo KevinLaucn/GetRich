@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { cleanRichHtml } from './safe-rich-html';
-import { wholeMailLink } from './rich-text-auto-link';
+import { wholeRichLink } from './rich-text-auto-link';
 import { $generateNodesFromDOM } from '@lexical/html';
 import { $createLinkNode } from '@lexical/link';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
@@ -27,12 +27,13 @@ export function isImageData(src) {
   return typeof src === 'string' && src.length <= MAX_IMAGE_DATA && imageData.test(src);
 }
 
-export class MailImageNode extends DecoratorNode {
+export class RichImageNode extends DecoratorNode {
   static getType() {
+    // Stored Lexical drafts depend on this type, regardless of the editor host.
     return 'mail-image';
   }
   static clone(node) {
-    return new MailImageNode(node.__src, node.__key);
+    return new RichImageNode(node.__src, node.__key);
   }
   static importJSON({ src }) {
     return createImage(src);
@@ -78,7 +79,7 @@ export class MailImageNode extends DecoratorNode {
 }
 
 function createImage(src) {
-  return $applyNodeReplacement(new MailImageNode(src));
+  return $applyNodeReplacement(new RichImageNode(src));
 }
 
 function readImage(file) {
@@ -112,7 +113,7 @@ export function RichTextPaste({ onPendingChange, onFiles }) {
         if (!html && !plain && !files.length) return false;
         event.preventDefault();
         setMessage('');
-        const href = wholeMailLink(plain);
+        const href = wholeRichLink(plain);
         if (html) {
           const { clean, omittedImage } = cleanRichHtml(html);
           const nodes = $generateNodesFromDOM(editor, clean);
@@ -138,7 +139,7 @@ export function RichTextPaste({ onPendingChange, onFiles }) {
           setMessage('请粘贴 PNG、JPEG、GIF 或 WebP 图片。');
           return true;
         }
-        const used = $nodesOfType(MailImageNode).reduce((sum, node) => sum + node.getDataSize(), 0);
+        const used = $nodesOfType(RichImageNode).reduce((sum, node) => sum + node.getDataSize(), 0);
         const added = files.reduce((sum, file) => sum + Math.ceil(file.size / 3) * 4 + 32, 0);
         if (used + added > MAX_IMAGE_DATA) {
           setMessage('本地草稿内的图片合计最多约 1 MB，请缩小图片后再粘贴。');

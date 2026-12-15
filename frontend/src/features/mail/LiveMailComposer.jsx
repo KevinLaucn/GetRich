@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Modal } from '@/components/common/Modal';
-import { cleanRichHtml } from '@/components/editor/safe-rich-html';
+import { cleanMailHtml } from './clean-mail-html';
 import { sendNylasMessage } from '@/services/integrations/nylas';
 import { MailComposeForm } from './MailComposeForm';
 import { ProviderMailBody } from './MailMessageBody';
@@ -58,8 +58,7 @@ function composeDraft(kind, original, account, replyMode = 'reply') {
 }
 
 function originalQuote(original) {
-  const { clean } = cleanRichHtml(original.body || '', {
-    keepMailLayout: true,
+  const { clean } = cleanMailHtml(original.body || '', {
     imageSource: (value) => {
       const cid = value.startsWith('cid:') && value.slice(4).replace(/^<|>$/g, '');
       return cid && original.inlineIds?.includes(cid) ? 'cid:' + cid : null;

@@ -8,9 +8,11 @@ import { chatIdentity, formatChatConversationNumber } from '@/lib/chat-identity'
 
 export function ContactProfile({ source, route }) {
   const name = source?.from ?? source?.customer ?? (route === 'contacts' ? source?.name : null);
-  const person = source?.crmSource ? source : source?.live
-    ? null
-    : people.find((item) => item.name === name || item.contact === name);
+  const person = source?.crmSource
+    ? source
+    : source?.live
+      ? null
+      : people.find((item) => item.name === name || item.contact === name);
   if (!name)
     return (
       <div className="m-auto flex flex-col items-center gap-3 text-center">
@@ -54,8 +56,11 @@ export function ContactProfile({ source, route }) {
           <h2 className="break-words text-sm font-medium">{name}</h2>
           {route !== 'chat' && (
             <p className="text-xs text-(--shell-ink-soft)">
-              {source.crmSource === 'browser' ? '客户资料仅保存在当前浏览器' :
-                source.live ? '来自当前邮件' : '本地演示资料'}
+              {source.crmSource === 'browser'
+                ? '客户资料仅保存在当前浏览器'
+                : source.live
+                  ? '来自当前邮件'
+                  : '本地演示资料'}
             </p>
           )}
         </div>

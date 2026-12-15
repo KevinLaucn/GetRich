@@ -1,6 +1,6 @@
 @layer components {
   /* Shell palette, tab shape and card accent adapted from Bricklane Robot Fleet.
-   Copyright (c) 2026 caovc, MIT. See notices/BRICKLANE-LICENSE.txt. */
+   Copyright (c) 2026 caovc, MIT. See docs/notices/BRICKLANE-LICENSE.txt. */
   .intro {
     display: flex;
     align-items: center;
@@ -43,6 +43,7 @@
     min-width: 0;
   }
   .panel-head {
+    --surface-frame-tint: var(--surface-title-tint);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -582,9 +583,12 @@
   }
 }
 @layer utilities {
-  [data-slot='frame'] {
+  [data-slot='frame'],
+  .workspace-card-surface {
+    --surface-frame-tint: var(--surface-card-shell-tint);
     background-color: var(--color-surface);
     background-image: var(--surface-frame-wash);
+    background-clip: padding-box;
   }
   .surface-wash {
     background-image: var(--surface-frame-wash);

@@ -1,16 +1,17 @@
 # 搞钱办 · PostgreSQL 初始化
 
-本机应用与数据库共用根目录的 `docker-compose.yml`，Compose 项目名为 `getrich`。PostgreSQL 使用原持久卷 `facai-db_pgdata`（外部卷，不随 Compose 删除）和内部 Docker 网络，不发布 5432。不与 Directus 或 Ops 共用库或凭据；本机 4178 的邮件授权连接到此库。Mac mini 上从项目根目录运行。
+Mac mini 当前使用 `~/get/docker-compose.yml`（Compose 项目 `getrich-local`），PostgreSQL 挂载宿主机 `~/get/data/postgres`，不发布 5432。迁移前的 Docker 数据卷已移除。应用日常启停在 `~/get`，源码及 SQL 迁移仍在仓库。
+
+从源码根目录使用数据库脚本。没有仓库内的部署编排时，脚本会使用 `~/get`。其他独立部署用 `FACAI_DEPLOY_DIR` 明确指定包含 `docker-compose.yml` 的目录，可选 `FACAI_COMPOSE_ENV_FILE` 指定环境文件。
 
 ```sh
-scripts/facai-db.sh up         # 首次生成本地私有密码、启动、应用缺少的迁移
-scripts/facai-db.sh status
-scripts/facai-db.sh migrate    # 只应用未执行的迁移
-scripts/facai-db.sh psql -c '\dt facai.*'
-scripts/facai-db.sh psql < backend/tests/schema-smoke.sql
+FACAI_DEPLOY_DIR="$HOME/get" scripts/facai-db.sh status
+FACAI_DEPLOY_DIR="$HOME/get" scripts/facai-db.sh psql -c '\dt facai.*'
+# 按需迁移，先确认目标并备份；不在每次应用启动时自动迁移。
+FACAI_DEPLOY_DIR="$HOME/get" scripts/facai-db.sh migrate
 ```
 
-编排默认读取已被 Git 忽略的项目根目录 `.env`，可用 `FACAI_COMPOSE_ENV_FILE` 为脚本另指定路径。本机数据库密码文件位于 `~/.facai-db/postgres-password`，不应进入项目、前端、日志或公开链接。可用 `FACAI_PG_SECRET_FILE` 指定另外的受保护绝对路径；修改文件本身不会替数据库轮换已初始化账号密码。
+数据库密码继续来自部署编排引用的私有文件。修改密码文件不会替数据库轮换已初始化账号的密码。
 
 ## 迁移与首次配置
 
@@ -28,6 +29,7 @@ scripts/facai-db.sh psql < backend/tests/schema-smoke.sql
 | `0014_nylas_mailbox_disconnect.sql` | 断开邮箱连接，停止同步并保留本地归档 |
 | `0015_mail_archive_repair.sql` | 精确识别缺失正文和本地删除的邮件归档 |
 | `0016_mail_resync_request.sql` | 按邮箱防重复调度手动增量补齐 |
+| `0029_background_jobs.sql` | 复用已有同步任务表，增加[后台任务](background-jobs.md)的租约和重试边界 |
 
 迁移按文件名顺序执行；每个文件在独立事务中运行，记录 SHA-256 并用数据库锁串行化。已应用的迁移不可改，变更写新编号。首次预设只填默认工作区一次；后续不覆盖改名或已归档的选项。将来开户页面应在创建工作区的同一事务中复制经确认的预设，不能从别的工作区读数据。
 
@@ -36,7 +38,7 @@ Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证
 
 ## 使用边界
 
-- CRM 仍用已有存储。启用本机邮件归档后，可将已授权邮箱的正文和附件描述写入 PostgreSQL；不下载附件本体。详见[邮件归档契约](../contracts/mail-archive.md)。
+- CRM 仍用已有存储。启用本机邮件归档后，可将已授权邮箱的正文和附件描述写入 PostgreSQL；不下载附件本体。详见[邮件归档契约](contracts/mail-archive.md)。
 
 ### 邮箱授权的存储边界
 
@@ -47,14 +49,14 @@ Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证
 已有部署的导入操作：
 
 ```sh
-# .env 先配置独立的 FACAI_MAIL_DB_PASSWORD_SOURCE，放在仓库之外。
+# 本段只用于采用发布模板的新部署；先设置 FACAI_DEPLOY_DIR，并在部署 .env 配置独立的角色密码文件。
 scripts/facai-db.sh migrate
 scripts/facai-db.sh mail-role
 # 已将 GETRICH_IMAGE 固定到发布版本。若用 getrich:local，按本机 Docker 文档先构建。
-docker compose pull --policy always app
+(cd "$FACAI_DEPLOY_DIR" && docker compose pull --policy always app)
 # 仅当旧私有 grants.json 含已有绑定时运行。没有则直接重新授权。
 scripts/facai-db.sh import-mail-bindings
-docker compose up -d --no-build --no-deps --wait app
+(cd "$FACAI_DEPLOY_DIR" && docker compose up -d --no-build --no-deps --wait app)
 scripts/facai-db.sh psql < backend/tests/nylas-bindings-smoke.sql
 ```
 

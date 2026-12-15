@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import { readCRM, subscribeCRM } from '@/services/crm-browser-store';
+import { readCRM, subscribeCRM } from './crm-browser-store.js';
 
 export function useCRM(key) {
   const snapshot = useCallback(() => readCRM(key), [key]);

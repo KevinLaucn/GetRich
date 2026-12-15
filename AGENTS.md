@@ -11,7 +11,7 @@
 - `app` 组装应用；`pages` 负责页面入口；`features` 负责业务；公共组件放 `components`。组件不反向引用 `pages`、`features` 或 `app`。
 - shadcn/ReUI 命令在 `frontend` 下运行。优先查看 CLI 差异，保留中文配置和业务插槽，不手抄另一套骨架。
 - 前端通过 `services` 访问业务数据。不要把 mock 描述成真实后端或外部连接。
-- 新增、修改或验收 API 先读 [API 契约技能](.agents/skills/facai-api-contracts/SKILL.md)。站内 JSON API 必须采用 [共享 Zod 契约](contracts/README.md)：服务端校验请求和响应，前端只通过共享客户端访问，CI 必须通过。非 JSON 操作按实际传输登记，不另开旁路。
+- 新增、修改或验收 API 先读 [API 契约技能](.agents/skills/facai-api-contracts/SKILL.md)。站内 JSON API 必须采用 [共享 Zod 契约](docs/contracts/README.md)：服务端校验请求和响应，前端只通过共享客户端访问，CI 必须通过。非 JSON 操作按实际传输登记，不另开旁路。
 - 凭据只保存在被忽略的环境文件或运行环境。ReUI key 不使用 `VITE_` 前缀，不进入源码、文档或日志。
 - `dist/` 是现有后台预览的构建入口。保留根目录 `preview.mjs` 兼容路径，不擅自改 LaunchAgent、端口或网络开放范围。
 - 修改文件优先使用 `apply_patch`；大规模移动、格式化和机械迁移可以使用脚本并说明原因。

@@ -4,10 +4,10 @@ import { registerAutoLink } from '@lexical/link';
 import { Link2 } from 'lucide-react';
 import { Popover, PopoverContent } from '@/components/ui/popover';
 import { safeRichLink } from './safe-rich-html';
-import { findMailAutoLink } from './rich-text-auto-link';
+import { findRichAutoLink } from './rich-text-auto-link';
 
 const linkConfig = {
-  matchers: [findMailAutoLink],
+  matchers: [findRichAutoLink],
   excludeParents: [],
   changeHandlers: [],
   separatorRegex: /[.,;!?()<>\[\]，。！？；、：（）【】《》“”‘’\s]/u,

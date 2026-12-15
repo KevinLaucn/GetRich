@@ -61,7 +61,7 @@ export function ChatWorkspace({ channel, onContactChange, showUnreadDot = true, 
   const current = visible.find((x) => x.id === selection) ?? visible[0];
   const messages = chatMessages(current, example ? exampleChatHistory(current) : []);
   const displayNumber = formatChatConversationNumber(current?.displayNumber);
-  // 后端接入约定（contracts/chat-conversations.md）：在线状态只用于独立站实时聊天，
+  // 后端接入约定（docs/contracts/chat-conversations.md）：在线状态只用于独立站实时聊天，
   // 由网站访客会话的心跳/连接状态提供；未提供就不显示，不能把未知当离线。
   // 社媒消息、已读回执或最后发送时间都不能推断访客在线。
   const presence = example ? exampleChatVisitorSession(current)?.presence : undefined;

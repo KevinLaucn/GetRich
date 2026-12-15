@@ -4,7 +4,7 @@ import { $generateHtmlFromNodes } from '@lexical/html';
 import { AutoLinkNode, LinkNode } from '@lexical/link';
 import { ListItemNode, ListNode } from '@lexical/list';
 import { HeadingNode, QuoteNode } from '@lexical/rich-text';
-import { isImageData, MailImageNode } from './RichTextPaste';
+import { isImageData, RichImageNode } from './RichTextPaste';
 import { cleanRichHtml } from './safe-rich-html';
 
 export const richTextEditorNodes = [
@@ -15,7 +15,7 @@ export const richTextEditorNodes = [
   HeadingNode,
   QuoteNode,
   CodeNode,
-  MailImageNode,
+  RichImageNode,
 ];
 
 export function decodeEditorHtml(editorState, imageSource) {

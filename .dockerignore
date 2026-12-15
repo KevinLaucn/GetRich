@@ -13,12 +13,11 @@
 !frontend/public/**
 !frontend/src
 !frontend/src/**
-!frontend/src/config
-!frontend/src/config/page-paths.js
 !backend
 !backend/src
 !backend/src/core
 !backend/src/core/credential-crypto.mjs
+!backend/src/core/background-jobs.mjs
 !backend/src/integrations
 !backend/src/integrations/nylas
 !backend/src/integrations/nylas/*.mjs
@@ -28,7 +27,6 @@
 !scripts/mail-open-pixel.mjs
 !scripts/nylas-webhook.mjs
 !scripts/nylas-mail-worker.mjs
-!frontend/src/config/mail-notification-content.js
 !backend/src/core/http-contract.mjs
 !backend/src/core/workspace-postgres.mjs
 !backend/src/integrations/zernio
@@ -45,6 +43,10 @@
 !contracts
 !contracts/http
 !contracts/http/*.mjs
+!contracts/mail
+!contracts/mail/*.mjs
+!contracts/navigation
+!contracts/navigation/*.mjs
 **/.env*
 **/*.pem
 **/*.key

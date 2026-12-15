@@ -6,12 +6,12 @@ import {
   workspacePaths,
   workspaceRoot,
   workspaceRedirectPath,
-  workspaceRouteKey,
   mailThreadIdFromPath,
   mailThreadPath,
   mailThreadIdFromLocation,
   mailDetailRedirect,
-} from '../../frontend/src/config/page-paths.js';
+} from '../../contracts/navigation/page-paths.mjs';
+import { workspaceRouteKey } from '../../frontend/src/config/page-paths.js';
 import {
   defaultSettingsSection,
   filterSettingsGroups,

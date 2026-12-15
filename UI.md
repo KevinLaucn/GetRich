@@ -53,7 +53,7 @@ WorkspaceSplit 可容纳由业务提供的可选导航栏。聊天当前使用�
 
 ## 2. 不在业务代码里硬编码设计和规则
 
-客户、询价报价这类“分类与渠道 + 记录”的双栏目录，复用 [WorkspaceDirectory](frontend/src/components/common/WorkspaceDirectory.jsx)，只传业务配置和内容。可排序、筛选的数据表优先用已安装的 ReUI Data Grid 及 DataGridColumnHeader；通过公开属性接入公共高亮，不复制官方表格渲染器。客户数据表的业务列定义见 [ContactsDataGrid](frontend/src/pages/contacts/components/ContactsDataGrid.jsx)。
+客户、询价报价这类“分类与渠道 + 记录”的双栏目录，复用 [WorkspaceDirectory](frontend/src/components/common/WorkspaceDirectory.jsx)，只传业务配置和内容。可排序、筛选的数据表优先用已安装的 ReUI Data Grid 及 DataGridColumnHeader；通过公开属性接入公共高亮，不复制官方表格渲染器。客户数据表的业务列定义见 [ContactsDataGrid](frontend/src/features/crm/ContactsDataGrid.jsx)。
 
 - **颜色与文字：** 正文、次要文字、未读、星标、成功、警告、危险均使用对应的语义变量或主题工具类；不要在 JSX、CSS、SVG 或内联样式里塞新色值，也不要为了调一个页面覆盖其他模块的主题。确需新增视觉变量时，放在 `theme.css` 并检查浅色、深色。
 - **尺寸与布局：** 字体、字号、字重、圆角、边框、阴影和可复用间距先用现有变量及组件规格。同一设计数值不要在多个文件里写不同版本。局部布局确无现成尺度时，在该组件样式中用语义变量或命名配置，说明用途；只影响一个部位就不要扩大成全局改动。运行时测量值和模板原有 SVG 路径不是任意设计常量，不为机械消灭数字改曲线。
@@ -68,10 +68,10 @@ WorkspaceSplit 可容纳由业务提供的可选导航栏。聊天当前使用�
 - 新增邮件、会话、询价等业务列表，默认复用 `RecordList` 或现有业务列表组合。滑动逻辑调用 `useMessageListGlide`（`hooks/useListGlide.js`），悬浮层使用 `ListGlide`；禁止在页面另写滑动状态、鼠标测量、过渡或独立悬浮背景。
 - 悬浮层按实际行的横纵坐标、宽高和滚动偏移定位，不在业务 CSS 手动补宽度、左右留白或移动距离。背景、圆角及动画统一引用 `styles/records.css` 和主题变量。
 - 悬浮或键盘聚焦时隐藏该行上下相邻分隔线，离开后恢复；选中的邮件、会话和记录保留选中状态，并使用公共规则隐藏相邻分隔线。分隔线颜色、淡出时长和延迟不得各自定义。
-- 数据表保留官方 ReUI Data Grid 的表格、排序和多选语义，默认使用 `WorkspaceDataGridSurface` 统一接入 `ListGlide` 与 `workspace-data-grid.css`；不复制官方渲染器，也不在业务表格重建悬浮动画。表头复用 TAB 轨道颜色和公共滑动层。联系人目录复用官方 `solution-crm-3` 的 Frame、Filters、多选工具栏和详情 Sheet，业务字段、创建与批量保存由页面传入。
+- 数据表保留官方 ReUI Data Grid 的表格、排序和多选语义，默认使用 `WorkspaceDataGridSurface` 统一接入 `ListGlide` 与 `workspace-data-grid.css`；不复制官方渲染器，也不在业务表格重建悬浮动画。表头复用 TAB 轨道颜色和公共滑动层。联系人目录由 `features/crm/CrmDirectoryGrid.jsx` 组合现有的 Frame、Filters、多选工具栏和详情 Sheet，业务字段、创建与批量保存由业务层传入。Registry 编号只记在来源说明。
 - 筛选、搜索、分页、切换记录和滚动后清理过期悬浮位置；触屏不依赖悬浮，减少动态效果使用公共降级规则。验收至少覆盖桌面/窄屏、深浅主题、键盘、选中状态和相邻分隔线，不以“同样用了某个类名”代替实测。
 
-- **骨架：** 保留官方文件夹页签的曲线、激活接缝和玻璃层。默认保留右侧助手的现有入口；改一个区域，不连带重铺整个界面。
+- **骨架：** 保留官方文件夹页签的曲线、激活接缝和玻璃层。邮件和网站消息的宽屏右栏留给联系人；招财 AI 由右下角入口打开非模态对话窗，通知在入口或对话窗上方排列。改一个区域，不连带重铺整个界面。
 - **列表与菜单：** 悬浮层滑过去，不给每一行再叠独立背景动画。选中、悬浮、键盘焦点要能区分；触屏不能依赖悬浮，尊重系统「减少动态效果」。菜单沿用列表主题文字，删除用危险色。 业务下拉统一通过 `WorkspaceMenuContent` 复用开合动效，普通行用 `WorkspaceMenuItem`；官方账户玻璃面板和横排富文本按钮只复用开合，不替换内部布局。Combobox、时间选择器、信息 Popover、Dialog 不套菜单动效。
 - **鼠标光标：** 按钮、页签、菜单项和列表操作沿用组件及浏览器默认光标，以悬浮、选中和焦点样式提示可操作。不要给可点击元素统一加小手，也不要全局强制箭头；正文链接、输入和可选文字保留原生光标。
 - **操作提示：** 简短说明放 Tooltip，不用浏览器 `title` 的默认延迟。邮件详情现有提示朝上、即时显示。邮件详情和写信窗的小操作图标统一为透明背景，不加底影；悬浮沿用加深和轻微放大，选中或展开只加深图标颜色，保留键盘焦点轮廓。右键菜单用于行操作，行尾 `⋯` 给触屏和键盘同样的入口。

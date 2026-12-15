@@ -12,11 +12,11 @@ npm run build
 npm run serve
 ```
 
-### 本机 Docker 开发入口
+### Mac mini 本机运行入口
 
-Mac mini 本机默认使用 `http://localhost:4178`。Vite 热更新和原有 Nylas API 共用这一个端口，PostgreSQL 仍仅在 Docker 内部网络。修改 `frontend/src` 内的 React、CSS 等文件会热更新，不需要重建镜像。后端入口使用 Node 的监视模式；如果宿主机没有传播文件变化，执行 `docker compose restart app`，不重启数据库。依赖或镜像配置变更才执行 `docker compose up -d --build app`；数据库迁移仍单独执行。
+Mac mini 的应用和数据库由 `~/get/docker-compose.yml` 与 `~/get/.env` 管理。运行生产镜像，不挂载源码、不启用热更新。访问 `http://localhost:4178/app`，PostgreSQL 不发布端口，数据放在 `~/get/data/postgres`。
 
-本机忽略的 `docker-compose.yml` 使用 Dockerfile 的 `development` 目标，挂载前端源码和本机演示登录配置、后端源码，只在本机 4178 发布端口。部署到线上使用 `docker-compose.example.yml`，不带这些挂载，运行 Dockerfile 的默认 `production` 目标和 `dist/`。不要把带源码读取和热更新的开发服务公开到互联网。
+源码根目录只保留生产编排和环境变量的示例文件。不从源码目录启动 4178，也不要重启已停用的旧开发容器。需要改前端时，从源码目录运行 `npm run dev` 并使用 Vite 提示的开发地址；它不替代 4178 的单用户生产镜像。旧的根目录 `preview.mjs` 与 `dist/` 保留供兼容。
 
 `npm run format` 统一前端、脚本和文档格式；编辑器遵循根目录 `.editorconfig` 与 `.prettierrc.json`。
 
@@ -55,7 +55,7 @@ docker compose up -d --no-build --no-deps app
 
 使用中的邮件服务也要一起拉取并重建，避免应用和 worker 混用不同版。Webhook 部署用 `docker compose --profile mail-webhook pull --policy always app mail-webhook mail-worker`，然后 `docker compose --profile mail-webhook up -d --no-build --no-deps app mail-webhook mail-worker`。如已启用跟踪再加 `--profile mail-tracking` 和 `mail-pixel`。将拉取与启动分开，`up` 不会自行拉取应用镜像。具体启用、迁移和验收见 [Webhook 部署说明](nylas-webhook.md)。回滚时把 `GETRICH_IMAGE` 换回旧 digest 并执行同组命令；如变更含数据库迁移，先确认旧版兼容。
 
-生产模板只绑定回环，不启用开发登录、邮件写入、开发归档或后台通知。已有私有本机开发编排可继续使用 `--build` 和源码挂载。若要在本机用生产模板验证自建镜像，运行 `docker build --target production -t getrich:local .`，无需预先生成主机 `dist/`。
+生产模板只绑定回环，不启用开发登录、邮件写入、开发归档或后台通知。本机 4178 按上面的独立运行目录管理，不使用旧源码挂载编排。若要在本机用生产模板验证自建镜像，运行 `docker build --target production -t getrich:local .`，无需预先生成主机 `dist/`。
 
 工作台统一以 `/app` 为入口（例如 `/app/mail`、`/app/settings/account`）。登录页保留 `/sign-in`，API 保留 `/api/`。打开 `/` 或 `/app` 时，登录后按个人落地页进入，默认是 `/app/home`。旧的无前缀页面链接会跳到新路径并保留查询参数；旧 Hash 路由不再解析。预览服务不对未知资源或 API 返回入口 HTML。
 
@@ -81,7 +81,7 @@ npx shadcn@latest add @reui/<组件名>
 
 助手的模拟流式协议和验收项见 [助手说明](assistant.md)。ReUI 扩展状态色统一维护在 `theme.css`，后续执行初始化或更新主题时必须保留，校验脚本会阻止遗漏。
 
-首页当前只显示订单总览；日期、币种和空状态口径见 [首页说明](dashboard.md)。首页数据统一经 `services/dashboard.js` 读取。
+首页展示运营总览；日期、币种、模块和空状态口径见 [首页说明](dashboard.md)。首页数据统一经 `services/dashboard.js` 读取。
 
 订单与邮箱列表复用 `hooks/useListGlide.js`、`components/common/ListGlide.jsx` 和 `styles/records.css`：首次进入淡入，同一列表换行滑动 280ms，相邻分隔线随高亮隐藏。滚动、筛选和切换视图会清除旧位置；触屏不触发悬停，系统减少动态效果时关闭位移动画。邮件分组标题不参与高亮。
 
@@ -115,17 +115,13 @@ npx shadcn@latest add @reui/<组件名>
 
 邮件详情的翻译入口显示当前邮件的本地中文演示译文，不替换原文、不发送正文；没有对应译文时显示未接入。已发送邮件的打开跟踪入口仅说明未启用，不把没有跟踪数据误报为「未打开」。收件侧的防追踪提示不变。
 
-## 首页订单总览
+## 首页运营总览
 
-首页第一轮只展示订单总览。按 ReUI Chart 13 的分层标题、控制条、圆环与渠道列表组合现有组件，不引入官方演示页面或其假数据。官方 Frame 维护在 `frontend/src/components/reui/frame.jsx`；业务展示在 `frontend/src/pages/dashboard/components/OrderOverview*.jsx`，美元汇总和等长对比区间在 `frontend/src/services/dashboard.js`。
-
-只统计原币为 USD 的订单，不做汇率转换。圆环按美元销售额计算渠道占比，圆心是这批美元订单的总单数。图表颜色从项目静态样式读取，不依赖预览的 CSP 会拦截的内联样式；圆环采用 Recharts 原生动效，尊重系统「减少动态效果」。
-
-订单与生产、库存管理和独立站访客不再有独立页面，这些页面不再提供路由。对应的订单、库存和访客统计演示数据已移除；首页仍保留订单总览的空状态，未接入时不显示虚构的销售额、单量或更新时间。网站消息、询价、邮件和客户是独立模块。
+首页保留 App Shell，复用 ReUI Frame、Badge、Chart、Sheet 及现有分段切换。布局和数据口径见 [首页说明](dashboard.md)。仅模拟模式填充样本，不额外创建订单、库存、任务或访客独立路由。邮件、网站消息、询价和客户仍使用各自的业务页面。
 
 ## 应用内双栏
 
-联系人/公司目录已接入 `@reui/solution-crm-3`（`components/blocks/solution-crm-3`），沿用官方 Frame、Filters、Data Grid、多选操作条和详情 Sheet。`pages/contacts/components/ContactsDataGrid.jsx` 只提供中文字段、来源/等级选项、创建/编辑回调及本地批量保存；原有左侧客户类型、来源、搜索保留。表格顶部支持新建、字段显隐、排序与中文分页；高级条件通过 `lib/crm-filters.js` 编译官方查询树，保留 AND/OR 和取反语义，未完成条件不隐藏数据，不模拟网络延迟。
+联系人/公司目录由 `features/crm/CrmDirectoryGrid.jsx` 维护，保留 ReUI Frame、Filters、Data Grid、多选操作条和详情 Sheet 的组合。设计来源：`@reui/solution-crm-3`；产品代码不保留 registry 演示页或模拟数据。`features/crm/ContactsDataGrid.jsx` 只提供中文字段、来源/等级选项、创建/编辑回调及本地批量保存；原有左侧客户类型、来源、搜索保留。表格顶部支持新建、字段显隐、排序与中文分页；高级条件通过 `features/crm/crm-filters.js` 编译官方查询树，保留 AND/OR 和取反语义，未完成条件不隐藏数据，不模拟网络延迟。
 
 批量负责人可选当前账号或未分配；来源和等级读取工作区 CRM 配置，通过稳定 ID 更新当前选中的联系人/公司，失败不清除选择、不报成功。没有实现真实团队目录、外部邮件记录或名单服务，不沿用官方示例中的假成功 toast。表格调用 `CrmGridSurface` 复用公共滑动背景及分隔线，不复制一份动画。原有交易字段继续在无数据时显示“—”。
 
@@ -139,7 +135,7 @@ npx shadcn@latest add @reui/<组件名>
 
 “客户”右侧使用官方 ReUI Data Grid（TanStack v9）和 DataGridColumnHeader，保留排序、中文分页与查看详情。联系人表包含联系人（附联系方式）、公司、来源、订单、销售额、客户等级、上次沟通、状态和备注；公司表将公司关系列改为联系人数。未接入的交易、等级和沟通数据显示“—”，不生成假统计。表格按官方固定列宽在栏内横向滚动，避免多字段挤压姓名。
 
-客户侧栏分“客户类型”和“来源”，新建菜单分别创建联系人和公司，联系人可关联已有公司。表格行的编辑复用新建表单，可调整名称、联系方式、公司、来源和备注，保留记录 ID 与原状态。搜索覆盖名称、公司、联系方式、编号、来源、状态与备注。工作区新增 `/app/settings/crm`，使用官方 Sortable 管理来源的新增、改名、删除与顺序；客户侧栏读取同一来源列表，“所有来源”是固定聚合入口。来源通过稳定 ID 关联，改名/重排不丢关联；有客户引用的来源不可删除。初始“邮件”来源保留历史样例。CRM 数据由 `services/crm-browser-store.js` 提供，当前保存在浏览器 `fcj-crm-v1`，不连接真实后端。写入失败不更新界面快照。全局搜索共用该数据入口，新增记录可直接打开。客户右侧助手仍仅显示 AI 对话。
+客户侧栏分“客户类型”和“来源”，新建菜单分别创建联系人和公司，联系人可关联已有公司。表格行的编辑复用新建表单，可调整名称、联系方式、公司、来源和备注，保留记录 ID 与原状态。搜索覆盖名称、公司、联系方式、编号、来源、状态与备注。工作区新增 `/app/settings/crm`，使用官方 Sortable 管理来源的新增、改名、删除与顺序；客户侧栏读取同一来源列表，“所有来源”是固定聚合入口。来源通过稳定 ID 关联，改名/重排不丢关联；有客户引用的来源不可删除。初始“邮件”来源保留历史样例。CRM 数据由 `features/crm/crm-browser-store.js` 提供，当前保存在浏览器 `fcj-crm-v1`，不连接真实后端。写入失败不更新界面快照。全局搜索共用该数据入口，新增记录可直接打开。招财 AI 从工作台右下角打开。
 
 询价页左侧保留全部询价、待报价、跟进中，并增加等设计稿和已报价的直接入口；渠道和搜索可组合。右侧复用 RecordList 和原详情，客户、需求、编号、渠道、时间、状态及备注仍可查看，不发送真实报价。空结果提供清除入口。
 
@@ -160,3 +156,7 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 弹窗、侧栏及确认框沿用 Base UI 的 Esc 关闭机制，关闭按钮与帮助共用按键配置。工作台禁止在打开、关闭、切页或异步加载后自动移动焦点，搜索和新建表单同样不自动聚焦。用户点击、Tab 和方向键导航仍提供正常焦点；未聚焦的弹窗只在用户按 Tab 时进入最上层，Esc 仍只关闭最上层。
 
 焦点审查、实测落点及浏览器回归入口见 [焦点审查与回归](focus-audit.md)。
+
+## 可选：用 CodeGraph 辅助重构
+
+已安装本机 CLI 时，在仓库执行 `codegraph init --local-only` 生成本地索引；不提交 `.codegraph/`，也不把工具作为构建依赖。变更后用 `codegraph sync`，用 `codegraph callers <符号>` 核对调用方，用 `codegraph affected --filter 'scripts/tests/*.test.mjs' <文件>` 找受影响的单测。图索引是线索，动态导入、配置与浏览器行为仍需核对源码和跑回归。

@@ -1,3 +1,5 @@
+import { useId } from 'react';
+
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 import { WORKSPACE_TABS } from './data';
@@ -57,13 +59,8 @@ function tabCard(seams, index, tucked = false) {
   return `M${left} 0${edge}H${round(left + RUN)}${earUp(left)}Z`;
 }
 
-const TAB_TINTS = [
-  'fill-(--shell-tab-front)',
-  'fill-(--shell-tab-middle)',
-  'fill-(--shell-tab-rear)',
-  'fill-(--shell-tab-deeper)',
-  'fill-(--shell-tab-farthest)',
-];
+const TAB_PALETTE = ['violet', 'mint', 'yellow', 'rose', 'lilac', 'blue', 'green'];
+const TAB_DEPTHS = [0, 1, 2, 3];
 
 // The raised silhouette per tab: the others mirror the ear onto their left,
 // over the same seam, so a tab keeps its width when it rises.
@@ -89,6 +86,8 @@ const svgTrackClass = (extended, balanced) =>
       : 'lg:w-(--workspace-track)');
 
 function StackedTabs({ activeIndex, seams, track, extended, balanced }) {
+  const tintId = useId();
+  const inactive = seams.map((_, index) => index).filter((index) => index !== activeIndex);
   return (
     <svg
       viewBox={`0 0 ${track} 45`}
@@ -97,17 +96,40 @@ function StackedTabs({ activeIndex, seams, track, extended, balanced }) {
       preserveAspectRatio="none"
       className={svgTrackClass(extended, balanced)}
     >
-      {/* The raised tab is drawn over the track, so its own card leaves it,
-          and the card on its left tucks up to it. */}
-      {seams
-        .map((_, index) => index)
-        .filter((index) => index !== activeIndex)
+      <defs>
+        {TAB_DEPTHS.slice(0, inactive.length).map((depth) => (
+          <linearGradient
+            key={depth}
+            id={`${tintId}-tab-${depth}`}
+            data-shell-tab-depth=""
+            style={{ '--shell-tab-index': depth }}
+            gradientUnits="userSpaceOnUse"
+            x1={0}
+            x2={track}
+            y1={0}
+            y2={0}
+          >
+            {TAB_PALETTE.map((tone, index) => (
+              <stop
+                key={tone}
+                data-shell-tab-stop=""
+                offset={index / (TAB_PALETTE.length - 1)}
+                style={{ '--shell-tab-stop-pastel': `var(--shell-pastel-${tone})` }}
+              />
+            ))}
+          </linearGradient>
+        ))}
+      </defs>
+      {/* Keep the template contour. Inactive steps are relative to one another,
+          and each gradient is sampled on the same coordinate system. */}
+      {inactive
+        .map((index, position) => [index, Math.min(position, TAB_DEPTHS.length - 1)])
         .reverse()
-        .map((index) => (
+        .map(([index, depth]) => (
           <path
             key={index}
             d={tabCard(seams, index, index === activeIndex - 1)}
-            className={TAB_TINTS[Math.min(index, TAB_TINTS.length - 1)]}
+            fill={`url(#${tintId}-tab-${depth})`}
           />
         ))}
     </svg>
@@ -194,7 +216,7 @@ export function WorkspacePanel({
             // The trigger is a cut tab, so a ring on its box would hang off the
             // shape. The focus ring moves onto the label instead.
             className={
-              'group/tab cursor-pointer h-full! w-[calc(var(--tab-f)*100%)] min-w-0 flex-none truncate rounded-md px-0.5 text-xs font-medium text-(--shell-ink-soft) shadow-none! after:hidden focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none data-active:border-transparent data-active:bg-transparent data-active:text-(--shell-ink) sm:text-sm dark:text-(--shell-ink-soft) dark:data-active:border-transparent dark:data-active:bg-transparent dark:data-active:text-(--shell-ink) ' +
+              'group/tab cursor-pointer h-full! w-[calc(var(--tab-f)*100%)] min-w-0 flex-none truncate rounded-md px-0.5 text-xs font-medium text-(--shell-tab-label) shadow-none! after:hidden focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none data-active:border-transparent data-active:bg-transparent data-active:text-(--shell-ink) sm:text-sm dark:text-(--shell-tab-label) dark:data-active:border-transparent dark:data-active:bg-transparent dark:data-active:text-(--shell-ink) ' +
               (extended ? '' : balanced ? 'sm:px-2 lg:px-5' : 'sm:px-2 lg:w-(--tab-w) lg:px-5')
             }
           >

@@ -2,11 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { abortableDelay, streamAssistantReply } from '@/services/assistant-demo';
 import { assistantContext } from './context';
 
-const emptySession = (route) => ({
+const emptySession = () => ({
   thread: [],
   prompt: '',
   files: [],
-  view: route === 'mail' ? 'chat' : 'contact',
   dictating: false,
   notice: '',
 });
@@ -17,12 +16,12 @@ export function useWorkbenchAssistant(route = 'home', enabled = true) {
   const controllers = useRef(new Map());
   const dictation = useRef(null);
   const mounted = useRef(true);
-  const session = sessions[route] ?? emptySession(route);
+  const session = sessions[route] ?? emptySession();
   const context = assistantContext(route);
 
   function patchSession(key, change) {
     if (!mounted.current) return;
-    setSessions((current) => ({ ...current, [key]: change(current[key] ?? emptySession(key)) }));
+    setSessions((current) => ({ ...current, [key]: change(current[key] ?? emptySession()) }));
   }
   function patchTurn(key, id, change, run) {
     if (run && controllers.current.get(key) !== run) return;
@@ -155,7 +154,7 @@ export function useWorkbenchAssistant(route = 'home', enabled = true) {
     stopDictation();
     controllers.current.get(route)?.controller.abort();
     controllers.current.delete(route);
-    patchSession(route, (current) => ({ ...emptySession(route), view: current.view }));
+    patchSession(route, emptySession);
   }
   function retry(id) {
     if (!enabled || controllers.current.has(route)) return;
@@ -237,10 +236,6 @@ export function useWorkbenchAssistant(route = 'home', enabled = true) {
         ...current,
         files: current.files.filter((_, i) => i !== index),
       })),
-    setView: (view) => {
-      stopDictation();
-      patchSession(route, (current) => ({ ...current, view }));
-    },
     dismiss: (id) => setDismissed((current) => [...new Set([...current, id])]),
   };
 }

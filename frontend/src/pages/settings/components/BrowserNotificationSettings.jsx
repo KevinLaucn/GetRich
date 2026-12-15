@@ -9,7 +9,7 @@ import {
 import {
   activeMailPush, disableMailPush, prepareMailPush, subscribeMailPush, testMailPush,
 } from '@/services/mail-web-push';
-import { mailNotificationContent } from '@/config/mail-notification-content';
+import { mailNotificationContent } from '../../../../../contracts/mail/notification-content.mjs';
 import { mailThreadPath } from '@/config/page-paths';
 import { quietHoursActive } from '@/services/notification-preferences';
 import { SettingsRow } from './SettingsGroup';

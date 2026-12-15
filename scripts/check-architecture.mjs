@@ -2,26 +2,84 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative, resolve } from 'node:path';
 import assert from 'node:assert/strict';
+import { parse } from '@babel/parser';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const src = join(root, 'frontend/src');
+const frontendSrc = join(root, 'frontend/src');
+const backendSrc = join(root, 'backend/src');
+const contractsDir = join(root, 'contracts');
+const scriptsDir = join(root, 'scripts');
+
 const json = (path) => JSON.parse(readFileSync(join(root, path), 'utf8'));
+const toPosix = (path) => path.replaceAll('\\', '/');
+const relRoot = (file) => toPosix(relative(root, file));
+const inside = (target, dir) =>
+  target === dir || target.startsWith(dir + '/') || target.startsWith(dir + '\\');
+
 const walk = (dir) =>
-  readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)],
   );
-const resolveImport = (path) =>
+
+const resolveImport = (target) =>
   [
-    path,
-    ...['.js', '.jsx', '.css', '.json'].map((ext) => path + ext),
-    join(path, 'index.js'),
-    join(path, 'index.jsx'),
+    target,
+    ...['.js', '.jsx', '.mjs', '.css', '.json'].map((ext) => target + ext),
+    join(target, 'index.js'),
+    join(target, 'index.jsx'),
+    join(target, 'index.mjs'),
   ].find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
+
+function collectSpecifiers(file) {
+  const text = readFileSync(file, 'utf8');
+  if (file.endsWith('.css')) {
+    return {
+      imports: [...text.matchAll(/@import\s+['"]([^'"]+)['"]/g)].map((match) => match[1]),
+      urls: [],
+    };
+  }
+  const ast = parse(text, { sourceType: 'module', plugins: ['jsx'] });
+  const imports = [];
+  const urls = [];
+  function visit(node) {
+    if (!node || typeof node !== 'object') return;
+    if (
+      (node.type === 'ImportDeclaration' ||
+        node.type === 'ExportNamedDeclaration' ||
+        node.type === 'ExportAllDeclaration') &&
+      node.source?.type === 'StringLiteral'
+    ) {
+      imports.push(node.source.value);
+    } else if (
+      node.type === 'CallExpression' &&
+      node.callee?.type === 'Import' &&
+      node.arguments[0]?.type === 'StringLiteral'
+    ) {
+      imports.push(node.arguments[0].value);
+    } else if (
+      node.type === 'NewExpression' &&
+      node.callee?.type === 'Identifier' &&
+      node.callee.name === 'URL' &&
+      node.arguments[0]?.type === 'StringLiteral' &&
+      node.arguments[1]?.type === 'MemberExpression' &&
+      node.arguments[1].object?.type === 'MetaProperty'
+    ) {
+      urls.push(node.arguments[0].value);
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(visit);
+      else if (value && typeof value === 'object') visit(value);
+    }
+  }
+  visit(ast.program);
+  return { imports, urls };
+}
 
 assert.deepEqual(json('package.json').workspaces, ['frontend']);
 assert(!existsSync(join(root, 'src')), 'Old root src/ must not remain as a second source tree');
 assert(!existsSync(join(root, 'pnpm-lock.yaml')), 'Use the single npm lockfile');
 assert(existsSync(join(root, 'package-lock.json')));
+
 for (const dir of [
   'app',
   'pages',
@@ -35,7 +93,7 @@ for (const dir of [
   'assets/fonts',
   'styles',
 ]) {
-  assert(existsSync(join(src, dir)), 'Missing frontend layer: ' + dir);
+  assert(existsSync(join(frontendSrc, dir)), 'Missing frontend layer: ' + dir);
 }
 for (const dir of [
   'backend/src/modules',
@@ -44,15 +102,18 @@ for (const dir of [
   'backend/src/integrations',
   'backend/tests',
   'backend/migrations',
-  'contracts',
+  'contracts/http',
+  'contracts/mail',
+  'contracts/navigation',
   'docs',
 ]) {
   assert(existsSync(join(root, dir)), 'Missing project layer: ' + dir);
 }
 assert(
   !existsSync(join(root, 'backend/package.json')),
-  'Backend is reserved, not an implemented runtime',
+  'Backend shares root dependencies; keep a single root package-lock.json without a nested backend package.json',
 );
+
 const registry = json('frontend/components.json');
 assert.equal(registry.tailwind.css, 'src/styles/theme.css');
 assert.equal(
@@ -64,43 +125,231 @@ assert.deepEqual(json('frontend/jsconfig.json').compilerOptions.paths['@/*'], ['
 assert.match(readFileSync(join(root, 'frontend/.env.example'), 'utf8'), /^REUI_LICENSE_KEY=$/m);
 assert.match(readFileSync(join(root, '.gitignore'), 'utf8'), /^\.env\.local$/m);
 
+const runtimeEntries = new Set([
+  'preview.mjs',
+  'scripts/preview.mjs',
+  'scripts/docker-network.mjs',
+  'scripts/mail-open-pixel.mjs',
+  'scripts/nylas-webhook.mjs',
+  'scripts/nylas-mail-worker.mjs',
+]);
+const toolingScripts = new Set([
+  'scripts/check-api-contracts.mjs',
+  'scripts/check-architecture.mjs',
+  'scripts/check-release-compose.mjs',
+  'scripts/check-release-image.mjs',
+  'scripts/check-tokens.mjs',
+  'scripts/create-web-push-vapid.mjs',
+  'scripts/migrate-nylas-docker.mjs',
+]);
+
+for (const entry of readdirSync(scriptsDir, { withFileTypes: true })) {
+  if (!entry.isFile() || !/\.(?:m?js)$/.test(entry.name)) continue;
+  const scriptPath = 'scripts/' + entry.name;
+  assert(
+    runtimeEntries.has(scriptPath) || toolingScripts.has(scriptPath),
+    `${scriptPath}: classify top-level script as runtime entry or tooling script`,
+  );
+}
+
 let count = 0;
-for (const file of walk(src).filter((file) => /\.(jsx?|css)$/.test(file))) {
-  const name = relative(src, file).replaceAll('\\', '/');
-  const text = readFileSync(file, 'utf8');
-  for (const [, specifier] of text.matchAll(/(?:\bfrom\s*|^\s*import\s*|\bimport\(\s*)['"]([^'"]+)['"]/gm)) {
+
+// 1. Frontend boundaries
+for (const file of walk(frontendSrc).filter((item) => /\.(?:m?jsx?|css)$/.test(item))) {
+  const name = toPosix(relative(frontendSrc, file));
+  const { imports } = collectSpecifiers(file);
+  for (const specifier of imports) {
     const spec = specifier.split('?')[0];
     if (!spec.startsWith('@/') && !spec.startsWith('.')) continue;
-    const target = spec.startsWith('@/') ? join(src, spec.slice(2)) : resolve(dirname(file), spec);
+    const target = spec.startsWith('@/')
+      ? join(frontendSrc, spec.slice(2))
+      : resolve(dirname(file), spec);
     const found = resolveImport(target);
-    assert(found, `${name}: unresolved import ${specifier}`);
-    if (name === 'services/http-client.js' && found === join(root, 'contracts/http/routes.mjs')) {
+    assert(found, `frontend/src/${name}: unresolved import ${specifier}`);
+
+    if (!inside(found, frontendSrc)) {
+      assert(
+        inside(found, contractsDir),
+        `frontend/src/${name}: frontend imports outside frontend/src and contracts (${relRoot(found)})`,
+      );
+      if (inside(found, join(contractsDir, 'http'))) {
+        assert.equal(
+          name,
+          'services/http-client.js',
+          `frontend/src/${name}: only services/http-client.js may import contracts/http (${relRoot(found)})`,
+        );
+      }
       count++;
       continue;
     }
-    assert(found.startsWith(src + '/'), `${name}: frontend imports outside its source tree`);
-    const destination = relative(src, found).replaceAll('\\', '/');
-    if (name.startsWith('components/'))
+
+    const destination = toPosix(relative(frontendSrc, found));
+    if (name.startsWith('components/')) {
       assert(
-        !/^(app|pages|features)\//.test(destination),
-        `${name}: component depends on upper layer ${destination}`,
+        !/^(app|pages|features|services)\//.test(destination),
+        `frontend/src/${name}: component depends on upper/service layer ${destination}`,
       );
-    if (name.startsWith('features/'))
+    }
+    if (/^components\/(ui|reui)\//.test(name)) {
+      assert(
+        !/^components\/(blocks|common|editor)\//.test(destination),
+        `frontend/src/${name}: base UI primitive depends on composite component ${destination}`,
+      );
+    }
+    if (name.startsWith('features/')) {
       assert(
         !/^(app|pages)\//.test(destination),
-        `${name}: feature depends on upper layer ${destination}`,
+        `frontend/src/${name}: feature depends on upper layer ${destination}`,
       );
-    if (name.startsWith('features/') && destination.startsWith('features/'))
-      assert.equal(name.split('/')[1], destination.split('/')[1],
-        `${name}: move shared behavior out of other feature ${destination}`);
-    if (name.startsWith('services/'))
+    }
+    if (name.startsWith('features/') && destination.startsWith('features/')) {
+      assert.equal(
+        name.split('/')[1],
+        destination.split('/')[1],
+        `frontend/src/${name}: move shared behavior out of other feature ${destination}`,
+      );
+    }
+    if (/^(services|hooks|lib|config)\//.test(name)) {
       assert(
         !/^(app|pages|features|components)\//.test(destination),
-        `${name}: data layer depends on UI ${destination}`,
+        `frontend/src/${name}: non-UI layer depends on UI ${destination}`,
       );
+    }
+    if (/^(lib|config)\//.test(name)) {
+      assert(
+        !/^(services|hooks)\//.test(destination),
+        `frontend/src/${name}: foundation layer depends on stateful layer ${destination}`,
+      );
+    }
     count++;
   }
 }
+
+// 2. Shared contracts boundaries
+for (const file of walk(contractsDir).filter((item) => /\.(?:m?js)$/.test(item))) {
+  const label = relRoot(file);
+  const { imports, urls } = collectSpecifiers(file);
+  for (const specifier of imports) {
+    assert(
+      !specifier.startsWith('@/'),
+      `${label}: shared contract must not use frontend alias ${specifier}`,
+    );
+    const spec = specifier.split('?')[0];
+    if (!spec.startsWith('.')) continue;
+    const found = resolveImport(resolve(dirname(file), spec));
+    assert(found, `${label}: unresolved import ${specifier}`);
+    assert(
+      inside(found, contractsDir),
+      `${label}: shared contract depends outside contracts/ (${relRoot(found)})`,
+    );
+    count++;
+  }
+  for (const urlPath of urls) {
+    if (!urlPath.startsWith('.')) continue;
+    const target = resolve(dirname(file), urlPath);
+    assert(
+      inside(target, contractsDir),
+      `${label}: shared contract URL escapes contracts/ (${urlPath})`,
+    );
+  }
+}
+
+// 3. Backend boundaries
+for (const file of walk(backendSrc).filter((item) => /\.(?:m?js)$/.test(item))) {
+  const label = relRoot(file);
+  const name = toPosix(relative(backendSrc, file));
+  const { imports, urls } = collectSpecifiers(file);
+  for (const specifier of imports) {
+    assert(
+      !specifier.startsWith('@/'),
+      `${label}: backend must not use frontend alias ${specifier}`,
+    );
+    const spec = specifier.split('?')[0];
+    if (!spec.startsWith('.')) continue;
+    const found = resolveImport(resolve(dirname(file), spec));
+    assert(found, `${label}: unresolved import ${specifier}`);
+    assert(
+      inside(found, backendSrc) || inside(found, contractsDir),
+      `${label}: backend depends outside backend/src and contracts (${relRoot(found)})`,
+    );
+    if (inside(found, backendSrc)) {
+      const destination = toPosix(relative(backendSrc, found));
+      if (/^(core|config)\//.test(name)) {
+        assert(
+          !/^(modules|integrations)\//.test(destination),
+          `${label}: backend ${name.split('/')[0]} must not depend on ${destination}`,
+        );
+      }
+      if (name.startsWith('integrations/')) {
+        assert(
+          !destination.startsWith('modules/'),
+          `${label}: provider integration must not depend on business module ${destination}`,
+        );
+      }
+    }
+    count++;
+  }
+  for (const urlPath of urls) {
+    if (!urlPath.startsWith('.')) continue;
+    const target = resolve(dirname(file), urlPath);
+    assert(
+      !inside(target, frontendSrc),
+      `${label}: backend must not reference frontend/src via URL (${urlPath})`,
+    );
+  }
+}
+
+// 4. Runtime entry scripts vs engineering tooling/test scripts
+for (const entry of runtimeEntries) {
+  const file = join(root, entry);
+  assert(existsSync(file), `Missing runtime entry: ${entry}`);
+  const { imports, urls } = collectSpecifiers(file);
+  for (const specifier of imports) {
+    assert(
+      !specifier.startsWith('@/'),
+      `${entry}: runtime entry must not use frontend alias ${specifier}`,
+    );
+    const spec = specifier.split('?')[0];
+    if (!spec.startsWith('.')) continue;
+    const found = resolveImport(resolve(dirname(file), spec));
+    assert(found, `${entry}: unresolved import ${specifier}`);
+    const targetRel = relRoot(found);
+    assert(
+      runtimeEntries.has(targetRel) || inside(found, backendSrc) || inside(found, contractsDir),
+      `${entry}: runtime entry depends on non-runtime or frontend module (${targetRel})`,
+    );
+    count++;
+  }
+  for (const urlPath of urls) {
+    if (!urlPath.startsWith('.')) continue;
+    const target = resolve(dirname(file), urlPath);
+    assert(
+      !inside(target, frontendSrc),
+      `${entry}: runtime entry must not reference frontend/src via URL (${urlPath})`,
+    );
+  }
+}
+
+const nonRuntimeFiles = [
+  ...[...toolingScripts].map((entry) => join(root, entry)),
+  ...['tests', 'browser']
+    .map((sub) => join(scriptsDir, sub))
+    .filter((dir) => existsSync(dir))
+    .flatMap((dir) => walk(dir).filter((item) => /\.(?:m?js)$/.test(item))),
+];
+
+for (const file of nonRuntimeFiles) {
+  const label = relRoot(file);
+  const { imports } = collectSpecifiers(file);
+  for (const specifier of imports) {
+    const spec = specifier.split('?')[0];
+    if (!spec.startsWith('.')) continue;
+    const found = resolveImport(resolve(dirname(file), spec));
+    assert(found, `${label}: unresolved import ${specifier}`);
+    count++;
+  }
+}
+
 console.log(
-  `Architecture: workspace, layer boundaries, registry and ${count} local imports verified.`,
+  `Architecture: workspace, frontend/backend/contracts/runtime boundaries, registry and ${count} local imports verified.`,
 );

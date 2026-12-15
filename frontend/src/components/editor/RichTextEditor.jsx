@@ -79,7 +79,7 @@ export default function RichTextEditor({
   bodyLabel = '邮件正文',
   onSubmit,
   onPasteFiles,
-  namespace = 'facai-mail',
+  namespace = 'getrich-editor',
   editable,
 }) {
   return (

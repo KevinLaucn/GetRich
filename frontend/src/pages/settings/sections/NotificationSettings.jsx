@@ -5,7 +5,10 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
 import { isMailThreadId, mailThreadPath } from '@/config/page-paths';
-import { mailNotificationContent, newestMailNotification } from '@/config/mail-notification-content';
+import {
+  mailNotificationContent,
+  newestMailNotification,
+} from '../../../../../contracts/mail/notification-content.mjs';
 import { quietHourOptions } from '@/services/notification-preferences';
 import { inboxMailAccounts } from '@/features/mail/data/mail-accounts';
 import { mailSeed } from '@/features/mail/data/mail-fixtures';

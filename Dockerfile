@@ -7,9 +7,11 @@ FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4f
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY scripts/preview.mjs scripts/docker-network.mjs scripts/mail-open-pixel.mjs scripts/nylas-webhook.mjs scripts/nylas-mail-worker.mjs ./scripts/
-COPY frontend/src/config/page-paths.js frontend/src/config/mail-notification-content.js ./frontend/src/config/
+COPY backend/src/core/background-jobs.mjs ./backend/src/core/
 COPY backend/src/core/credential-crypto.mjs backend/src/core/http-contract.mjs backend/src/core/workspace-postgres.mjs ./backend/src/core/
 COPY contracts/http ./contracts/http
+COPY contracts/mail ./contracts/mail
+COPY contracts/navigation ./contracts/navigation
 COPY backend/src/integrations/nylas ./backend/src/integrations/nylas
 COPY backend/src/modules/integrations/nylas-*.mjs ./backend/src/modules/integrations/
 COPY backend/src/modules/integrations/mail-open-pixel.mjs ./backend/src/modules/integrations/
@@ -46,6 +48,8 @@ COPY frontend/index.html frontend/vite.config.js ./frontend/
 COPY frontend/src ./frontend/src
 COPY frontend/public ./frontend/public
 COPY contracts/http ./contracts/http
+COPY contracts/mail ./contracts/mail
+COPY contracts/navigation ./contracts/navigation
 RUN npm run build --workspace @getrich/frontend
 
 # Default target for normal deployments. Build tools and source stay out of the runtime.

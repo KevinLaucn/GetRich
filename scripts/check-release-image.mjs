@@ -19,12 +19,15 @@ docker('run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'node'
       const result = spawnSync(process.execPath, ['--check', file], { stdio: 'inherit' });
       if (result.status !== 0) process.exit(1);
     }
+    await import('./contracts/navigation/page-paths.mjs');
+    await import('./contracts/mail/notification-content.mjs');
     await import('./backend/src/core/workspace-postgres.mjs');
+    await import('./backend/src/core/background-jobs.mjs');
     await import('./backend/src/modules/integrations/nylas-local.mjs');
     await import('./backend/src/modules/integrations/nylas-webhook.mjs');
     await import('./backend/src/modules/integrations/nylas-webhook-worker.mjs');
     await import('./backend/src/modules/integrations/mail-open-pixel.mjs');
-    for (const forbidden of ['/app/frontend/.env.local','/app/frontend/.env.demo.local','/app/frontend/src/main.jsx']) {
+    for (const forbidden of ['/app/frontend','/app/frontend/.env.local','/app/frontend/.env.demo.local','/app/frontend/src/main.jsx']) {
       if (await access(forbidden).then(() => true, () => false)) throw new Error('Unexpected local source in release image: ' + forbidden);
     }
   `);

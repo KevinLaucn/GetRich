@@ -1,9 +1,13 @@
 import {
   dashboardChannels,
   dashboardFixtures,
+  dashboardOrderFixtures,
+  dashboardWorkspaceFixtures,
   dashboardDay,
   shiftDashboardDay,
 } from './mock/dashboard-fixtures.js';
+import { usesExampleData } from '../config/data-source.js';
+
 export const HOME_RANGES = ['今天', '近 7 天', '本月'];
 export const HOME_CHANNELS = ['总览', ...dashboardChannels];
 export { dashboardFixtures };
@@ -48,14 +52,16 @@ export function dashboardUsdOrders(
     cents: current.get(channel)?.cents ?? 0,
     orders: current.get(channel)?.count ?? 0,
     previousCents: previous.get(channel)?.cents ?? 0,
+    previousOrders: previous.get(channel)?.count ?? 0,
   }));
   const totals = channels.reduce(
     (total, row) => ({
       cents: total.cents + row.cents,
       orders: total.orders + row.orders,
       previousCents: total.previousCents + row.previousCents,
+      previousOrders: total.previousOrders + row.previousOrders,
     }),
-    { cents: 0, orders: 0, previousCents: 0 },
+    { cents: 0, orders: 0, previousCents: 0, previousOrders: 0 },
   );
   return { window, channels, ...totals };
 }
@@ -188,5 +194,47 @@ export function dashboardSummary(
     formCount: forms.length,
     latestForms: forms.slice(0, 3),
     communicationGroups,
+  };
+}
+
+export function dashboardWorkspace(range, profile, now = new Date()) {
+  if (!usesExampleData(profile)) return null;
+  const fixtures = dashboardOrderFixtures(now);
+  const orders = dashboardUsdOrders(range, { now, fixtures });
+  const { start, end, previousStart, previousEnd, length } = orders.window;
+  const { forms, customerCreated, tasks, sections } = dashboardWorkspaceFixtures(now);
+  const countIn = (rows, from, to) =>
+    rows.reduce((total, row) => total + (inRange(row.date, from, to) ? (row.count ?? 1) : 0), 0);
+  const periodCount = (rows) => ({
+    current: countIn(rows, start, end),
+    previous: countIn(rows, previousStart, previousEnd),
+  });
+  const centsForDay = (date) =>
+    [...usdTotals(fixtures.sales, date, date).values()].reduce((sum, row) => sum + row.cents, 0);
+  const trend = Array.from({ length }, (_, index) => {
+    const date = shiftDashboardDay(start, index);
+    return {
+      date,
+      label: date.slice(5).replace('-', '/'),
+      value: centsForDay(date),
+      previous: centsForDay(shiftDashboardDay(previousStart, index)),
+    };
+  });
+  return {
+    orders,
+    trend,
+    tasks,
+    sections,
+    backlogs: {
+      quotes: sections.quotes.slice(0, 2).reduce((total, [, value]) => total + value, 0),
+      messages: sections.messages.reduce((total, [, value]) => total + value, 0),
+      customers: sections.customers.reduce((total, [, value]) => total + value, 0),
+    },
+    metrics: {
+      sales: { current: orders.cents, previous: orders.previousCents },
+      orders: { current: orders.orders, previous: orders.previousOrders },
+      inquiries: periodCount(forms),
+      newCustomers: periodCount(customerCreated),
+    },
   };
 }

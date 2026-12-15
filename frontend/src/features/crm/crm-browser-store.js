@@ -1,5 +1,5 @@
-import { people } from './demo-records.js';
-import { usesEmptyData, usesExampleData } from '../config/data-source.js';
+import { people } from '../../services/demo-records.js';
+import { usesEmptyData, usesExampleData } from '../../config/data-source.js';
 
 export const defaultSources = [
   { id: 'etsy', name: 'ETSY' },

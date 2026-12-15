@@ -31,7 +31,7 @@ const linkifier = new LinkifyIt({ fuzzyLink: true }).tlds(
 const safeSchemas = new Set(['', '//', 'http:', 'https:', 'mailto:']);
 const prosePunctuation = /[。，、！？；：）】》”’]/u;
 
-export function findMailAutoLink(text) {
+export function findRichAutoLink(text) {
   for (const match of linkifier.match(text) || []) {
     if (!safeSchemas.has(match.schema)) continue;
     // A Chinese sentence may have no space after its punctuation. Keep that
@@ -50,8 +50,8 @@ export function findMailAutoLink(text) {
   return null;
 }
 
-export function wholeMailLink(value) {
+export function wholeRichLink(value) {
   const text = value.trim();
-  const match = findMailAutoLink(text);
+  const match = findRichAutoLink(text);
   return match?.index === 0 && match.length === text.length ? match.url : null;
 }

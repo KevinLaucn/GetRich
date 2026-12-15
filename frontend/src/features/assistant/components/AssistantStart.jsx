@@ -3,8 +3,8 @@ import { ArrowRight, Sparkles } from 'lucide-react';
 
 export function AssistantStart({ context, onAsk }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-y-auto text-center">
-      <div aria-hidden="true" className="relative h-24 w-48">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-5 overflow-y-auto text-center">
+      <div aria-hidden="true" className="relative h-24 w-48 shrink-0">
         <div className="absolute top-1 right-2 flex h-9 w-26 flex-col justify-center gap-1.5 rounded-(--radius-assistant-message) rounded-br-sm bg-(--assistant-bubble) px-3">
           <span className="h-1.5 w-full rounded-full bg-(--assistant-empty-line)" />
           <span className="h-1.5 w-2/3 rounded-full bg-(--assistant-empty-line)" />

@@ -7,16 +7,16 @@
 .mx-action-tip {
   padding: var(--spacing) calc(var(--spacing) * 2);
   border-radius: var(--radius-tip);
-  border: 1px solid var(--color-mail-tip-line);
-  background: var(--color-mail-tip-surface);
-  color: var(--color-mail-tip-ink);
+  border: 1px solid var(--color-action-tip-line);
+  background: var(--color-action-tip-surface);
+  color: var(--color-action-tip-ink);
   font-size: var(--font-size-aux);
   white-space: nowrap;
 }
 .mx-action-tip kbd {
   margin-inline-start: calc(var(--spacing) * 0.75);
   padding-inline: calc(var(--spacing) * 0.75);
-  border: 1px solid var(--color-mail-tip-line);
+  border: 1px solid var(--color-action-tip-line);
   border-radius: var(--radius-tip);
   font: inherit;
   opacity: 0.75;

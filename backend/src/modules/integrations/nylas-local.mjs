@@ -1,6 +1,6 @@
 import { findRoute } from '../../../../contracts/http/routes.mjs';
 import { contractResponder, queryMatches } from '../../core/http-contract.mjs';
-import { workspaceSettingsPath } from '../../../../frontend/src/config/page-paths.js';
+import { workspaceSettingsPath } from '../../../../contracts/navigation/page-paths.mjs';
 import { randomBytes } from 'node:crypto';
 import { createNylasClient, NylasError } from '../../integrations/nylas/client.mjs';
 import { createNylasMailApi, mailReadPaths, mailWritePaths } from './nylas-mail-api.mjs';

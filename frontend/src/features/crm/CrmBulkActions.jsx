@@ -10,7 +10,7 @@ import {
   SelectGroup,
 } from '@/components/ui/select';
 
-export function ContactsSelectionBar({ selectedCount, fields, onApply, onClear }) {
+export function CrmBulkActions({ selectedCount, fields, onApply, onClear }) {
   const [fieldId, setFieldId] = useState(fields[0].id);
   const [value, setValue] = useState('');
   const field = fields.find((item) => item.id === fieldId) ?? fields[0];

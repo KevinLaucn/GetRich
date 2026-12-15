@@ -243,10 +243,10 @@ export function AccountSettings({ email, profile, updateProfile, assistant, setA
             type="button"
             size="sm"
             variant="outline"
-            aria-label={assistant ? '收起招财 AI' : '展开招财 AI'}
+            aria-label={assistant ? '收起招财 AI' : '打开招财 AI 弹窗'}
             onClick={() => setAssistant(!assistant)}
           >
-            {assistant ? '收起' : '展开'}
+            {assistant ? '收起' : '打开'}
           </Button>
         </SettingsRow>
       </SettingsGroup>

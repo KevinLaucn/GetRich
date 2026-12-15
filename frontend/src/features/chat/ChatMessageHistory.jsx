@@ -54,7 +54,7 @@ function ChatMessageMeta({ message, channel }) {
 }
 
 // 访客小部件：不要复用后台的本地文件/便签数据。只渲染访客 API 返回的公开消息附件，
-// 先显示有尺寸的缩略图，点开再用会话授权的原图 URL；完整约定见 contracts/chat-conversations.md。
+// 先显示有尺寸的缩略图，点开再用会话授权的原图 URL；完整约定见 docs/contracts/chat-conversations.md。
 export function ChatMessageHistory({ messages, contact, identity, channel }) {
   const groups = groupChatMessages(messages);
   const headings = chatDayHeadings(groups);

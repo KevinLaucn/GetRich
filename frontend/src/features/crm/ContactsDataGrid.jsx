@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { ContactsGridView } from '@/components/blocks/solution-crm-3/components/contacts-grid';
-import { ContactDetailSheet } from '@/components/blocks/solution-crm-3/components/contact-detail-sheet';
+import { CrmDirectoryGrid } from './CrmDirectoryGrid';
+import { ContactDetailSheet } from './ContactDetailSheet';
 import { DataGridColumnHeader } from '@/components/reui/data-grid/data-grid-column-header';
 import {
   DataGridTableRowSelect,
@@ -11,8 +11,9 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/reui/badge';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
-import { useCRM } from '@/hooks/useCRM';
-import { readCRM, saveCRM, patchCRMRecords } from '@/services/crm-browser-store';
+import { useCRM } from './useCRM';
+import { matchesCRMQuery } from './crm-filters';
+import { readCRM, saveCRM, patchCRMRecords } from './crm-browser-store';
 
 export function ContactsDataGrid({
   rows,
@@ -192,7 +193,8 @@ export function ContactsDataGrid({
   };
   return (
     <>
-      <ContactsGridView
+      <CrmDirectoryGrid
+        matchesFilter={matchesCRMQuery}
         rows={rows}
         columns={columns}
         fields={fields}

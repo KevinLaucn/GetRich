@@ -57,7 +57,7 @@ import { Popover, PopoverContent } from '@/components/ui/popover';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
-import { wholeMailLink } from './rich-text-auto-link';
+import { wholeRichLink } from './rich-text-auto-link';
 
 const textTools = [
   ['bold', '粗体', Bold, 'Ctrl+B'],
@@ -82,7 +82,7 @@ const blockOptions = [
   blockTools[3],
 ];
 const revealDelay = 100;
-const menuScope = '[data-mail-selection-menu]';
+const menuScope = '[data-editor-selection-menu]';
 const keepSelection = (event) => event.preventDefault();
 
 function activeBlock(selection) {
@@ -322,7 +322,7 @@ export function RichTextFormatting({ id, docked }) {
   }
 
   function saveLink() {
-    const href = wholeMailLink(url);
+    const href = wholeRichLink(url);
     if (!href) {
       setLinkError(true);
       return;
@@ -360,7 +360,7 @@ export function RichTextFormatting({ id, docked }) {
             align="start"
             initialFocus={false}
             finalFocus={false}
-            data-mail-selection-menu=""
+            data-editor-selection-menu=""
             className={linkEntry ? 'w-72' : 'w-fit p-1'}
           >
             {linkEntry ? (
@@ -444,7 +444,7 @@ export function RichTextFormatting({ id, docked }) {
                     <Ellipsis className="size-3.5" aria-hidden="true" />
                   </DropdownMenuTrigger>
                   <WorkspaceMenuContent
-                    data-mail-selection-menu=""
+                    data-editor-selection-menu=""
                     className="min-w-0 w-max p-1"
                     glide={false}
                     aria-label="更多文本格式"
@@ -469,7 +469,7 @@ export function RichTextFormatting({ id, docked }) {
                     {type} <ChevronDown className="size-3.5" aria-hidden="true" />
                   </DropdownMenuTrigger>
                   <WorkspaceMenuContent
-                    data-mail-selection-menu=""
+                    data-editor-selection-menu=""
                     className="w-max"
                     aria-label="段落格式"
                   >

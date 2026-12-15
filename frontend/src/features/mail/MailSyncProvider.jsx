@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Toaster } from '@/components/ui/sonner';
 import { createMailSendQueue } from './mail-send-queue';
 import {
   readNylasMailSync,
@@ -210,7 +209,6 @@ export function MailSyncProvider({ children }) {
       value={{ watchAccounts, entries, retry, resync: (id) => retry(id, 'resync'), sendQueue }}
     >
       {children}
-      <Toaster position="bottom-right" closeButton containerAriaLabel="工作台通知" />
     </MailSyncContext.Provider>
   );
 }

@@ -2,8 +2,8 @@ import { createECDH, createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import * as webPush from 'web-push';
 import { createMailForeground } from './mail-foreground.mjs';
-import { mailNotificationContent } from '../../../../frontend/src/config/mail-notification-content.js';
-import { mailThreadPath } from '../../../../frontend/src/config/page-paths.js';
+import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
+import { mailThreadPath } from '../../../../contracts/navigation/page-paths.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const interval = 30_000;

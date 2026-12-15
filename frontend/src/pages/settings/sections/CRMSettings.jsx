@@ -8,11 +8,11 @@ import { Button } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
 import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { Separator } from '@/components/ui/separator';
-import { useCRM } from '@/hooks/useCRM';
+import { useCRM } from '@/features/crm/useCRM';
 import { createId } from '@/lib/id';
 import {
   crmStorageKey, levelInUse, readCRM, replaceCRMClassification, saveCRM, sourceInUse,
-} from '@/services/crm-browser-store';
+} from '@/features/crm/crm-browser-store';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 
 const classifications = {

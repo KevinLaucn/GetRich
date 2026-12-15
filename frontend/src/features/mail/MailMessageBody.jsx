@@ -1,5 +1,5 @@
 import { createElement, useEffect, useMemo, useState } from 'react';
-import { cleanRichHtml } from '@/components/editor/safe-rich-html';
+import { cleanMailHtml } from './clean-mail-html';
 import { Download, Ellipsis } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -113,8 +113,7 @@ export function ProviderMailBody({ body, snippet, truncated, remoteImages = fals
   const rendered = useMemo(() => {
     // Parse detached, keep only allowed markup, and never pass through an image source.
     try {
-      const { clean, omittedImage } = cleanRichHtml(body ?? '', {
-        keepMailLayout: true,
+      const { clean, omittedImage } = cleanMailHtml(body ?? '', {
         imageSource: (src) => {
           if (src.startsWith('cid:')) return inlineImages?.[src.slice(4).replace(/^<|>$/g, '')];
           if (/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/]+=*$/i.test(src) && src.length <= 2_800_000)

@@ -18,11 +18,11 @@ import {
   SelectItem,
   SelectGroup,
 } from '@/components/ui/select';
-import { useCRM } from '@/hooks/useCRM';
-import { readCRM, saveCRM } from '@/services/crm-browser-store';
+import { useCRM } from './useCRM';
+import { readCRM, saveCRM } from './crm-browser-store';
 import { createId } from '@/lib/id';
 
-export function CreateCustomer({ type, existing, close, onCreated, storageKey, example }) {
+export function CustomerEditor({ type, existing, close, onCreated, storageKey, example }) {
   const crm = useCRM(storageKey);
   const [sourceId, setSourceId] = useState(existing?.sourceId ?? crm.sources[0]?.id ?? '');
   const [companyId, setCompanyId] = useState(existing?.companyId ?? 'none');

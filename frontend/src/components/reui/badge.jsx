@@ -30,6 +30,7 @@ const badgeVariants = cva(
           'border-success/15 bg-success/10 text-success-foreground dark:border-success/25 dark:bg-success/15 dark:text-success',
         'info-light':
           'border-info/15 bg-info/10 text-info-foreground dark:border-info/25 dark:bg-info/15 dark:text-info',
+        'trend-down': '',
         'destructive-light':
           'border-destructive/15 bg-destructive/10 text-destructive-foreground dark:border-destructive/25 dark:bg-destructive/15 dark:text-destructive',
         'invert-light':
@@ -69,6 +70,7 @@ const badgeVariants = cva(
 function Badge({ className, variant, size, radius, render, ...props }) {
   const defaultProps = {
     'data-slot': 'badge',
+    'data-badge-variant': variant ?? 'default',
     className: cn(badgeVariants({ variant, size, radius, className })),
   };
 

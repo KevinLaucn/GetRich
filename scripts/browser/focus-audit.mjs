@@ -485,56 +485,93 @@ audit: try {
   }
   if (process.argv.includes('--assistant-layout-only')) {
     const resize = (width) => call('Emulation.setDeviceMetricsOverride', {
-      width, height: 900, deviceScaleFactor: 1, mobile: false,
+      width, height: 850, deviceScaleFactor: 1, mobile: false,
     });
-    const docked = '!!document.querySelector("aside#workspace-assistant")?.getClientRects().length';
-    const toggle = 'button[aria-label="打开招财 AI"]';
-    const collapse = '#workspace-assistant header > button[aria-label="收起招财 AI"]';
-    const sheet = '!!document.querySelector("#workspace-assistant[role=dialog][data-open]")';
-    const path = '/app/settings/notifications';
-    await resize(1203);
-    await openPath(path);
-    await routeCheck(path);
-    await check(docked);
-    await resize(1023);
-    await check('!document.querySelector("#workspace-assistant")');
-    await click(toggle);
-    await check(sheet);
-    await key('Escape', 'Escape', 27);
-    await check('!(' + sheet + ')');
-    await resize(1024);
-    await check(docked);
-    await check(`(() => {
-      const button=document.querySelector(${JSON.stringify(collapse)});
-      return button && button.nextElementSibling &&
-        button.getBoundingClientRect().right <= button.nextElementSibling.getBoundingClientRect().left;
+    const contact = 'aside#workspace-contact';
+    const launcher = 'button[aria-label="打开招财 AI"]';
+    const toggleOpen = 'button[aria-label="收起招财 AI 弹窗"]';
+    const close = '#workspace-assistant button[aria-label="收起招财 AI"]';
+    const popup = '#workspace-assistant[role=dialog][data-open]';
+    const toast = '[data-sonner-toast][data-front="true"]';
+    const q = (selector) => 'document.querySelector(' + JSON.stringify(selector) + ')';
+    const shown = (selector) => '!!' + q(selector) + '?.getClientRects().length';
+    const noOverlap = (upper, lower) =>
+      q(upper) + '?.getBoundingClientRect().bottom <= ' + q(lower) + '?.getBoundingClientRect().top + 1';
+    const nearTop = q(popup) + '?.getBoundingClientRect().top < 20';
+    const notice = async (message) => evaluate(`(async () => {
+      const url=performance.getEntriesByType('resource').map(x=>x.name).find(path=>/\\/sonner\\.js(?:\\?|$)/.test(path));
+      if (!url) throw new Error('Cannot resolve the loaded Sonner module');
+      const { toast }=await import(url);
+      toast(${JSON.stringify(message)}, { duration: Infinity });
     })()`);
-    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:0,y:0});
-    const collapseButton = `document.querySelector(${JSON.stringify(collapse)})`;
-    await check(`getComputedStyle(${collapseButton}).backgroundColor === 'rgba(0, 0, 0, 0)'`);
-    assert.notEqual(await evaluate(`getComputedStyle(${collapseButton}.parentElement).backgroundImage`),'none');
-    assert.equal(await evaluate(`${collapseButton}.querySelector('svg').getBoundingClientRect().width`),20);
-    assert.ok(await evaluate(`getComputedStyle(${collapseButton}.parentElement).backgroundColor.includes('oklab')`));
-
-    const pos = await evaluate(`(() => { const r=${collapseButton}.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
-    await call('Input.dispatchMouseEvent',{type:'mouseMoved',...pos});
-    await check(`getComputedStyle(${collapseButton}).backgroundColor !== 'rgba(0, 0, 0, 0)'`);
-    assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(toggle)})`), false);
-    await click(collapse);
-    await check('!(' + docked + ')');
-    await click(toggle);
-    await check(docked);
-    await resize(1023);
-    await check('!(' + docked + ') && !(' + sheet + ')');
-    await resize(390);
-    await openPath(path);
-    await routeCheck(path);
-    await check('!document.querySelector("#workspace-assistant")');
-    await click(toggle);
-    await check(sheet);
+    await resize(1440);
+    await openPath('/app/mail');
+    await routeCheck('/app/mail');
+    await check(shown(contact) + ' && ' + shown(launcher) + ' && !' + q(popup));
+    await check(q(launcher + ' img') + '?.naturalWidth > 0');
+    assert.equal(await evaluate(q(launcher) + '?.textContent.includes("问问招财 AI")'), true);
+    const launcherWidth = await evaluate(q(launcher) + '.getBoundingClientRect().width');
+    assert.ok(launcherWidth >= 420, 'Desktop launcher should be a wide banner');
+    const workspace = '[data-slot=tabs-content][data-open], [role=tabpanel][data-open], [role=tabpanel]';
+    await click('button[aria-label*="Maya Chen"][aria-label*="Quote for square cotton"]');
+    await check(q(contact) + '?.innerText.includes("Maya Chen")');
+    const before = await evaluate(q(workspace) + '?.getBoundingClientRect().width');
+    await click(launcher);
+    await check(nearTop);
+    await click(toggleOpen);
+    await check('!' + q(popup));
+    await notice('第一条模拟通知');
+    await check(shown(toast));
+    await check(noOverlap(toast, launcher));
+    await evaluate(q(launcher) + '.focus()');
+    await click(launcher);
+    await check(shown(popup));
+    await check('Math.abs(' + q(popup) + '.getBoundingClientRect().width - ' + launcherWidth + ') < 1');
+    await check(noOverlap(toast, popup));
+    assert.equal(await evaluate(q(popup) + '.contains(document.activeElement)'), false);
+    assert.equal(await evaluate(q(workspace) + '?.getBoundingClientRect().width'), before);
+    assert.equal(await evaluate(shown(contact)), true);
+    await key('Tab', 'Tab', 9);
+    await check(q(popup) + '.contains(document.activeElement)');
+    const input = popup + ' textarea';
+    await evaluate(q(input) + '.focus()');
+    await call('Input.insertText', { text: '备用草稿' });
+    await notice('第二条模拟通知');
+    await check('document.querySelectorAll("[data-sonner-toast]").length === 2');
+    await check(noOverlap(toast, popup));
     await key('Escape', 'Escape', 27);
-    await check('!(' + sheet + ')');
-    console.log('Assistant: docked at 1024px and 1203px; closed below 1024px, with manual opening available.');
+    await check('!' + q(popup));
+    assert.notEqual(await evaluate('document.activeElement.getAttribute("aria-label")'), '打开招财 AI');
+    await check(noOverlap(toast, launcher));
+    await click(launcher);
+    await check(q(input) + '?.value === "备用草稿"');
+    await click(toggleOpen);
+    await check('!' + q(popup));
+    await click(launcher);
+    await click(close);
+    await check('!' + q(popup));
+
+    await resize(390);
+    await check('!' + shown(contact));
+    await check(q(launcher) + '.getBoundingClientRect().width < innerWidth');
+    const contactTrigger = 'button[aria-label="联系人信息"]';
+    await check(shown(contactTrigger));
+    await click(contactTrigger);
+    await check('!!document.querySelector("[data-slot=sheet-content][data-open]")');
+    await key('Escape', 'Escape', 27);
+    await check('!document.querySelector("[data-slot=sheet-content][data-open]")');
+    await click(launcher);
+    await check(shown(popup));
+    await check(noOverlap(toast, popup));
+    await check(q(popup) + '.getBoundingClientRect().width < innerWidth');
+    await check('Math.abs(' + q(popup) + '.getBoundingClientRect().width - ' + q(toggleOpen) + '.getBoundingClientRect().width) < 1');
+    assert.ok(await evaluate(q(toast) + '.getBoundingClientRect().top >= 0'), 'Front notice stays in the viewport');
+    await evaluate('[...document.querySelectorAll("[data-sonner-toast] [data-close-button]")].forEach(button => button.click())');
+    await check('!document.querySelector("[data-sonner-toast]")');
+    await check(nearTop);
+    await key('Escape', 'Escape', 27);
+    await check('!' + q(popup));
+    console.log('Assistant: floating without layout shift, stable mail contact panel, narrow contact sheet, draft, no auto-focus, keyboard, and both notification offsets verified.');
     break audit;
   }
   if (process.argv.includes('--workspace-fonts-only')) {
@@ -593,7 +630,7 @@ audit: try {
           return {
             available:pane.clientWidth, usable, group:group.clientWidth, groupScroll:group.scrollWidth,
             paneScroll:pane.scrollWidth, columns:rowStyle.gridTemplateColumns.trim().split(/ +/).length,
-            assistant:!!document.querySelector('aside#workspace-assistant')?.getClientRects().length,
+            assistant:!!document.querySelector('#workspace-assistant[data-open]')?.getClientRects().length,
             rowOverflow:rows.some(item=>item.scrollWidth>item.clientWidth+1 && getComputedStyle(item).display==='grid'),
             titleAligned:Math.abs(group.getBoundingClientRect().left-pane.querySelector('h1').getBoundingClientRect().left)<1,
           };
@@ -604,7 +641,7 @@ audit: try {
         assert.ok(metrics.titleAligned, JSON.stringify({width,route,...metrics}));
         if (width>=1268) assert.equal(metrics.columns,2,JSON.stringify({width,route,...metrics}));
         if (width===390) assert.equal(metrics.columns,1);
-        assert.equal(metrics.assistant,width>=1024);
+        assert.equal(metrics.assistant,false);
         console.log(JSON.stringify({width,route,...metrics}));
       }
     }
@@ -790,7 +827,7 @@ audit: try {
   await call('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
   await ok('reply typing R and composing Escape do not fire shortcuts');
   if (process.argv.includes('--link-controls-only')) {
-    const linkInput = '[data-mail-selection-menu] [aria-label=链接地址]';
+    const linkInput = '[data-editor-selection-menu] [aria-label=链接地址]';
     const selectForLink = async () => {
       await pointer(reply + ' [contenteditable=true]');
       await evaluate(`(() => {
@@ -802,12 +839,12 @@ audit: try {
         selection.addRange(range);
         document.dispatchEvent(new Event('selectionchange'));
       })()`);
-      await pointer('[data-mail-selection-menu] button[aria-label=添加链接]');
+      await pointer('[data-editor-selection-menu] button[aria-label=添加链接]');
       await check(`!!document.querySelector(${JSON.stringify(linkInput)})`);
     };
     const linkAction = (label) =>
       evaluate(
-        `[...document.querySelectorAll('[data-mail-selection-menu] [data-slot=item-actions] [data-slot=button]')].find(e=>e.textContent.trim()===${JSON.stringify(label)}).click()`,
+        `[...document.querySelectorAll('[data-editor-selection-menu] [data-slot=item-actions] [data-slot=button]')].find(e=>e.textContent.trim()===${JSON.stringify(label)}).click()`,
       );
     await selectForLink();
     assert.equal(

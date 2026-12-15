@@ -4,7 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, sep } from 'node:path';
 import { homedir, networkInterfaces } from 'node:os';
-import { isAppPagePath, mailDetailRedirect, workspaceRedirectPath } from '../frontend/src/config/page-paths.js';
+import {
+  isAppPagePath,
+  mailDetailRedirect,
+  workspaceRedirectPath,
+} from '../contracts/navigation/page-paths.mjs';
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const runtime = process.env.FACAI_RUNTIME || 'host';
 const mailProvider = process.env.FACAI_MAIL_PROVIDER || 'none';
@@ -235,7 +239,15 @@ async function start(bind, accept, allowed) {
         /^\/(?:src\/|assets\/|@id\/|@fs\/(?:app\/(?:frontend|node_modules)\/|tmp\/getrich-vite\/))/.test(
           p,
         ) ||
-        ['/index.html', '/@vite/client', '/@react-refresh', '/@fs/app/contracts/http/routes.mjs'].includes(p)
+        [
+          '/index.html',
+          '/@vite/client',
+          '/@react-refresh',
+          // Only expose shared modules imported by the browser, not all of contracts/.
+          '/@fs/app/contracts/http/routes.mjs',
+          '/@fs/app/contracts/navigation/page-paths.mjs',
+          '/@fs/app/contracts/mail/notification-content.mjs',
+        ].includes(p)
       ) {
         vite.middlewares(req, res, () => res.writeHead(404).end());
       } else {
@@ -307,7 +319,7 @@ async function start(bind, accept, allowed) {
         middlewareMode: true,
         cors: false,
         hmr: { server, path: hmrPath, clientPort: publicPort },
-        fs: { allow: [root, resolve(root, '../node_modules'), resolve(root, '../contracts/http'), cacheDir] },
+        fs: { allow: [root, resolve(root, '../node_modules'), resolve(root, '../contracts'), cacheDir] },
         watch: { usePolling: true, interval: 300 },
       },
     });

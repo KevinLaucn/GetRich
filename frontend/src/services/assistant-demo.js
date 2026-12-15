@@ -24,7 +24,7 @@ export function assistantPlan({ question = '', route = 'home', files = [] }) {
     orders: {
       title: '订单数据未接入',
       steps: ['检查订单来源'],
-      text: '工作台目前没有接入订单数据，无法查看发货、生产进度或成交金额。首页保留了订单总览的位置。',
+      text: '工作台目前没有接入订单数据，无法查看发货、生产进度或成交金额。首页模拟模式可预览订单总览，不代表真实成交。',
       records: [],
     },
     inventory: {
@@ -70,7 +70,7 @@ export function assistantPlan({ question = '', route = 'home', files = [] }) {
       title: '近 7 天经营总览',
       page: 'home',
       steps: ['检查订单数据来源', '分开核对沟通积压与表单'],
-      text: `首页订单数据尚未接入，暂不显示销售额或订单数。\n\n当前有 ${summary.communicationGroups[0].items.length} 条邮件待我回复、${summary.communicationGroups[1].items.length} 条已报价等待客户回复；这些积压不受日期筛选影响。近 7 天独立站新提交 ${summary.formCount} 份表单，与邮件等待回复分别计数。以上为本地演示数据。`,
+      text: `真实订单数据尚未接入，首页订单总览中的模拟数据不代表真实成交。\n\n当前有 ${summary.communicationGroups[0].items.length} 条邮件待我回复、${summary.communicationGroups[1].items.length} 条已报价等待客户回复；这些积压不受日期筛选影响。近 7 天独立站新提交 ${summary.formCount} 份表单，与邮件等待回复分别计数。以上为本地演示数据。`,
       records: [],
     };
   }

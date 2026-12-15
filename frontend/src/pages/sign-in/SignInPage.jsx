@@ -43,17 +43,17 @@ export function SignInPage({ authenticate }) {
 
   return (
     <main
-      className={`bg-background relative isolate grid min-h-svh place-items-center overflow-clip px-4 py-8 ${SHELL_TOKENS}`}
+      className={`shell-page-background relative isolate grid min-h-svh place-items-center overflow-clip px-4 py-8 ${SHELL_TOKENS}`}
     >
       <PageWash />
       <section
         aria-labelledby="sign-in-title"
         data-slot="sign-in-glass"
-        className="relative w-full max-w-[26rem] rounded-(--radius-auth-frame) bg-(--shell-auth-glass) p-1.5 text-(--shell-ink) shadow-(--shell-auth-shadow) backdrop-blur-xl"
+        className="relative w-full max-w-[26rem] rounded-(--radius-auth-frame) p-1.5 text-(--shell-ink) shadow-(--shell-auth-shadow)"
       >
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 rounded-[inherit] shadow-(--shell-rim) ${GLASS_LEAN}`}
+          className={`pointer-events-none absolute inset-0 hidden rounded-[inherit] shadow-(--shell-rim) dark:block ${GLASS_LEAN}`}
         />
         <div
           data-slot="sign-in-sheet"

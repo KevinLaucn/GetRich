@@ -1,6 +1,6 @@
 import { frankfurterProvider } from './frankfurter.js';
 
-// 目录声明只描述服务，不代表已授权或已连通。接入边界见 contracts/integrations.md。
+// 目录声明只描述服务，不代表已授权或已连通。接入边界见 docs/contracts/integrations.md。
 const openaiCodex = {
   id: 'openai-codex',
   category: 'ai',

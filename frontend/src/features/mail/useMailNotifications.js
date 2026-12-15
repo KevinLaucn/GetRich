@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
 import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath } from '@/config/page-paths';
-import { mailNotificationContent } from '@/config/mail-notification-content';
+import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
 import {
   acknowledgeForegroundMail, activeMailPush, isMailForeground, mailForegroundLock,
   mailPushChange, reserveForegroundMail, watchForegroundMail,

@@ -18,7 +18,7 @@ export const nav = [
   ['settings', '设置', Settings],
 ];
 export const views = {
-  home: ['经营总览'],
+  home: ['运营总览'],
   quotes: ['询价与报价'],
   mail: mailViews,
   chat: chatChannelTabs,

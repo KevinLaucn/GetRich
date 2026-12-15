@@ -62,7 +62,7 @@ test('mail source survives reload without touching sample mail or other accounts
 });
 
 test('real CRM starts empty, stores separate records and does not inherit sample options', async () => {
-  const { crmStorageKey, readCRM, saveCRM } = await import('../../frontend/src/services/crm-browser-store.js');
+  const { crmStorageKey, readCRM, saveCRM } = await import('../../frontend/src/features/crm/crm-browser-store.js');
   const email = 'ops@example.test';
   const example = crmStorageKey({ dataSource: 'sample' }, email);
   const real = crmStorageKey({ dataSource: 'live' }, email);

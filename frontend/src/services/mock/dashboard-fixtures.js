@@ -7,6 +7,24 @@ export const dashboardDay = (now) =>
 export const shiftDashboardDay = (day, delta) =>
   new Date(Date.parse(day + 'T00:00:00Z') + delta * DAY).toISOString().slice(0, 10);
 
+// Cover the longest month-to-date window and its preceding comparison period.
+export function dashboardOrderFixtures(now = new Date()) {
+  const today = dashboardDay(now);
+  const sales = Array.from({ length: 62 }, (_, daysAgo) => {
+    const date = shiftDashboardDay(today, -daysAgo);
+    return dashboardChannels.flatMap((channel, channelIndex) => {
+      const orderCount = ((daysAgo + channelIndex) % 4) + (channelIndex === 0 ? 2 : 1);
+      return Array.from({ length: orderCount }, (_, index) => ({
+        date,
+        channel,
+        currency: 'USD',
+        amount: (2_450 + channelIndex * 1_750 + ((daysAgo * 391 + index * 674) % 4_500)) / 100,
+      }));
+    });
+  }).flat();
+  return { sales };
+}
+
 export function dashboardFixtures(now = new Date()) {
   const today = dashboardDay(now);
   const forms = [
@@ -89,4 +107,68 @@ export function dashboardFixtures(now = new Date()) {
     note: '本地沟通状态样例，未连接真实邮箱或聊天服务。',
   }));
   return { sales: [], traffic: [], forms, communications };
+}
+
+// Additional homepage examples. Never used by the real-data adapters.
+export function dashboardWorkspaceFixtures(now) {
+  const today = dashboardDay(now);
+  const date = (offset) => shiftDashboardDay(today, offset);
+  const customerCreated = Array.from({ length: 62 }, (_, ago) => ({
+    date: date(-ago),
+    count: (ago * 7 + 2) % 5,
+  }));
+  const { forms } = dashboardFixtures(now);
+  return {
+    customerCreated,
+    forms,
+    tasks: [
+      ['回复定制印刷询价', 0],
+      ['确认 500 件生产订单', 0],
+      ['跟进已发送的报价', 1],
+      ['检查 FedEx 物流状态', 4],
+      ['整理下周生产排期', 5],
+      ['核对纸张库存', 6],
+    ].map(([title, offset]) => ({ title, due: date(offset), offset })),
+    sections: {
+      quotes: [
+        ['待报价', 5],
+        ['跟进中', 7],
+        ['本周已成交', 9],
+      ],
+      messages: [
+        ['邮件', 4],
+        ['网站聊天', 2],
+        ['Instagram', 1],
+        ['WhatsApp', 1],
+      ],
+      customers: [
+        ['潜在客户', 786],
+        ['老客户', 500],
+      ],
+      inventory: [
+        ['400 g 白色手工纸', '剩余 6 包'],
+        ['C6 米白信封', '剩余 12 个'],
+      ],
+      rates: [
+        ['USD / CNY', '7.12'],
+        ['EUR / CNY', '7.83'],
+        ['GBP / CNY', '9.26'],
+      ],
+      traffic: [
+        ['独立站访客', 842],
+        ['浏览次数', 1426],
+        ['独立站表单', forms.length],
+      ],
+      products: [
+        ['手工纸套装', 18],
+        ['烫金名片', 12],
+        ['活版邀请函', 9],
+      ],
+      integrations: [
+        ['邮件', '已连接'],
+        ['订单渠道', '待接入'],
+        ['物流', '待接入'],
+      ],
+    },
+  };
 }

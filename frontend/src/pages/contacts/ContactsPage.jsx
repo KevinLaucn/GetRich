@@ -4,13 +4,13 @@ import { UsersRound, Building2, Globe2, Layers, Settings2 } from 'lucide-react';
 import { WorkspaceDirectory } from '@/components/common/WorkspaceDirectory';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useCRM } from '@/hooks/useCRM';
-import { crmRows, crmStorageKey } from '@/services/crm-browser-store';
+import { useCRM } from '@/features/crm/useCRM';
+import { crmRows, crmStorageKey } from '@/features/crm/crm-browser-store';
 import { usesExampleData } from '@/config/data-source';
 import { navigateTo } from '@/lib/browser-navigation';
-import { CreateCustomer } from './components/CreateCustomer';
+import { CustomerEditor } from '@/features/crm/CustomerEditor';
 const ContactsDataGrid = lazy(() =>
-  import('./components/ContactsDataGrid').then((module) => ({ default: module.ContactsDataGrid })),
+  import('@/features/crm/ContactsDataGrid').then((module) => ({ default: module.ContactsDataGrid })),
 );
 const categories = [
   { id: 'contact', name: '联系人', icon: UsersRound },
@@ -129,7 +129,7 @@ export function ContactsPage({ focusId, onFocusHandled, onContactChange, account
         </Suspense>
       </WorkspaceDirectory>
       {creating && (
-        <CreateCustomer
+        <CustomerEditor
           type={creating}
           storageKey={storageKey}
           example={example}
@@ -141,7 +141,7 @@ export function ContactsPage({ focusId, onFocusHandled, onContactChange, account
         />
       )}
       {editing && (
-        <CreateCustomer
+        <CustomerEditor
           type={editing.type}
           existing={editing}
           storageKey={storageKey}

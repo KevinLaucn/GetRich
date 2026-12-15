@@ -1,4 +1,4 @@
-import { cleanRichHtml } from '@/components/editor/safe-rich-html';
+import { cleanMailHtml } from './clean-mail-html';
 
 // Reading and composing intentionally use different policies. CSS rules are
 // parsed while detached, then only formatting declarations reach the shadow.
@@ -181,8 +181,7 @@ export function prepareMailReaderDocument(
   { remoteImages = false, inlineImages, blockTrackers = true } = {},
 ) {
   const candidates = [];
-  const { clean, source, omittedImage, blockedTrackers } = cleanRichHtml(body || '', {
-    keepMailLayout: true,
+  const { clean, source, omittedImage, blockedTrackers } = cleanMailHtml(body || '', {
     blockTrackers,
     decorateMailElement: (sourceElement, target, imageUrl) => {
       decorate(sourceElement, target, imageUrl);

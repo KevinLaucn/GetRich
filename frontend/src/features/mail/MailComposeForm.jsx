@@ -265,6 +265,7 @@ export function MailComposeForm({
           }
         >
           <RichTextEditor
+            namespace="facai-mail"
             initialText={draft.body}
             initialState={draft.editorState}
             onChange={(patch) => { if (!draft.saving) onChange(patch); }}

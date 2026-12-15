@@ -3,8 +3,8 @@ import { projectArchiveSyncStatus, usesFolderArchiveEnumeration } from './nylas-
 import { createHmac, randomBytes } from 'node:crypto';
 import { NylasError } from '../../integrations/nylas/client.mjs';
 import { sendScopedMail } from './nylas-mail-send.mjs';
-import { newestMailNotification } from '../../../../frontend/src/config/mail-notification-content.js';
-import { isMailThreadId } from '../../../../frontend/src/config/page-paths.js';
+import { newestMailNotification } from '../../../../contracts/mail/notification-content.mjs';
+import { isMailThreadId } from '../../../../contracts/navigation/page-paths.mjs';
 
 export const mailReadPaths = new Set([
   '/mail/accounts',
