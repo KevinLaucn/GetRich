@@ -1,18 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assistantPlan } from '../../frontend/src/services/assistant-demo.js';
+import { assistantPlan } from '../../frontend/src/services/assistant-demo.ts';
 import {
   dashboardSummary,
   dashboardWorkspace,
   dashboardWindow,
   dashboardFixtures,
   HOME_RANGES,
-} from '../../frontend/src/services/dashboard.js';
+} from '../../frontend/src/services/dashboard.ts';
 import {
   dashboardModules,
   defaultDashboardModules,
   normalizeDashboardModules,
-} from '../../frontend/src/pages/dashboard/dashboard-layout.js';
+} from '../../frontend/src/pages/dashboard/dashboard-layout.ts';
 const now = new Date('2026-12-12T04:00:00Z');
 test('home assistant keeps form counts but no longer reports synthetic order counts', () => {
   const summary = dashboardSummary('近 7 天');

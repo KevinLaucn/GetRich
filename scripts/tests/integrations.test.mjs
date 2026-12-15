@@ -8,12 +8,12 @@ import {
   integrationCategories,
   integrationCategoryFromLocation,
   listIntegrationCatalog,
-} from '../../frontend/src/config/integrations/index.js';
+} from '../../frontend/src/config/integrations/index.ts';
 import {
   createIntegrationStatusStore, integrationStatuses, mapFrankfurterStatus, summarizeIntegration,
   readFrankfurterConfig, testFrankfurterConnection, updateFrankfurterConfig,
-} from '../../frontend/src/services/integrations/connection-state.js';
-import { mapZernioStatus } from '../../frontend/src/services/integrations/zernio.js';
+} from '../../frontend/src/services/integrations/connection-state.ts';
+import { mapZernioStatus } from '../../frontend/src/services/integrations/zernio.ts';
 
 test('integration directory contains each service once and excludes managed mail', () => {
   const all = listIntegrationCatalog();

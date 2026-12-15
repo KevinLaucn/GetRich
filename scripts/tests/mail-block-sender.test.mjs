@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveMailBlockSender } from '../../frontend/src/features/mail/mail-block-sender.js';
+import { resolveMailBlockSender } from '../../frontend/src/features/mail/mail-block-sender.ts';
 
 const own = 'own@example.test';
 const recipient = 'recipient@example.test';

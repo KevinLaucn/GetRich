@@ -1,0 +1,477 @@
+import { requestApi, type ApiRouteId, type ApiSchemas } from '../http-client.ts';
+import { workspaceSettingsPath } from '../../config/page-paths.ts';
+import { retryAfterSeconds, retryMailRead } from './nylas-retry.ts';
+
+export interface NylasRequestError extends Error {
+  code: string;
+  retryAfter?: number;
+}
+
+interface NylasErrorPayload {
+  error?: string;
+  retryAfter?: number;
+}
+
+interface AccountDirectorySlot {
+  controller: AbortController;
+  expiresAt: number;
+  consumers: number;
+  pending: boolean;
+  promise?: Promise<ApiSchemas['MailAccountsResponse']>;
+}
+
+export interface MailRawMessageResult {
+  kind: 'message' | 'mime';
+  blob: Blob;
+}
+
+export const localNylasSetupUrl = `http://localhost:4178${workspaceSettingsPath('mail')}`;
+const errorText: Record<string, string> = {
+  mail_sync_unavailable: '此环境尚未启用后台邮件同步。',
+  invalid_input: '请检查连接名称、区域和 API Key。',
+  invalid_sender_name: '发件昵称最多 100 个字符，不能包含换行。',
+  invalid_mail_signature: '签名内容过长或包含无效字符，请缩短后保存。',
+  provider_auth: 'Nylas 拒绝了凭据。请确认 API Key、区域及权限。',
+  provider_limit: 'Nylas 限流，请稍后再试。',
+  application_mismatch: '测试的应用和已保存的应用不同，原配置没有更改。',
+  callback_unavailable: 'Nylas 尚未确认此回调地址。请在控制台登记后重试。',
+  missing_configuration: '邮箱服务尚未完成服务端配置。',
+  stale_test: '测试已过期，请重新测试。',
+  busy: '有操作正在进行，请稍后重试。',
+  mail_not_connected: '没有已授权的邮箱，请先添加邮箱。',
+  mail_inbox_unavailable: 'Nylas 未识别到该邮箱的收件箱。',
+  mail_folder_unavailable: '邮箱服务商没有提供独立的此类文件夹。',
+  mail_cursor_expired: '这个列表已过期，请刷新收件箱后重试。',
+  provider_not_found: 'Nylas 找不到这封邮件或该邮箱已断开。',
+  invalid_mail_input: '请检查收件人格式、主题和附件。',
+  mail_confirmation_mismatch: '请输入当前邮箱的完整地址。',
+  mail_write_disabled: '当前环境未启用真实邮箱写入。',
+  mail_size_limit: '邮件和附件超过当前可发送的大小。请减少附件。',
+  mail_reply_unavailable: '邮箱服务未返回原邮件的回复标识，无法在线程中回复。',
+  mail_send_expired: '发送确认已过期。请先查看已发送，避免重复发送。',
+  mail_tracking_unavailable: '邮件跟踪暂不可用，邮件未发送。',
+};
+
+export function canUseLocalNylasEndpoint(): boolean {
+  return window.isSecureContext && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+}
+
+async function requestOnce<T>(
+  id: ApiRouteId,
+  query?: Record<string, string>,
+  payload?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const { response, data } = await requestApi<T & NylasErrorPayload>(id, {
+    query,
+    payload: payload ?? undefined,
+    signal,
+  }).catch((error: unknown) => {
+    const code =
+      error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : undefined;
+    if (code && code !== 'invalid_response')
+      throw Object.assign(new Error(errorText[code] ?? '请求格式不正确。'), {
+        code,
+      });
+    if (signal?.aborted || id !== 'mailSend') throw error;
+    throw Object.assign(new Error('未能确认发送结果。请先查看已发送，重试会沿用同一个发送编号。'), {
+      code: 'provider_unavailable',
+    });
+  });
+  if (!response.ok || !data) {
+    const errCode = data?.error;
+    const error = new Error(
+      (errCode ? errorText[errCode] : undefined) ?? '连接暂未完成，请稍后重试。',
+    ) as NylasRequestError;
+    error.code = errCode || 'invalid_response';
+    error.retryAfter =
+      typeof data?.retryAfter === 'number' && Number.isInteger(data.retryAfter) && data.retryAfter >= 0
+        ? data.retryAfter
+        : retryAfterSeconds(response.headers.get('Retry-After'));
+    throw error;
+  }
+  return data;
+}
+
+function request<T>(
+  id: ApiRouteId,
+  query?: Record<string, string>,
+  payload?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const operation = () => requestOnce<T>(id, query, payload, signal);
+  return !payload && id.startsWith('mail') ? retryMailRead(operation, signal) : operation();
+}
+
+export const readNylasConnection = (
+  signal?: AbortSignal,
+): Promise<ApiSchemas['NylasStatusResponse']> =>
+  request<ApiSchemas['NylasStatusResponse']>('nylasStatus', undefined, null, signal);
+
+export const testNylasConnection = (
+  values: ApiSchemas['NylasTestRequest'],
+): Promise<ApiSchemas['NylasTestResponse']> =>
+  request<ApiSchemas['NylasTestResponse']>('nylasTest', undefined, values);
+
+// Only the account directory is shared. Paging, unread counts and sync have separate lifecycles.
+let accountDirectory: AccountDirectorySlot | undefined;
+export function invalidateMailAccountDirectory(): void {
+  const previous = accountDirectory;
+  accountDirectory = undefined;
+  previous?.controller.abort();
+}
+
+export function readNylasMailAccounts(
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailAccountsResponse']> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  if (!accountDirectory || accountDirectory.expiresAt <= Date.now()) {
+    const controller = new AbortController();
+    const slot: AccountDirectorySlot = {
+      controller,
+      expiresAt: Infinity,
+      consumers: 0,
+      pending: true,
+    };
+    accountDirectory = slot;
+    slot.promise = request<ApiSchemas['MailAccountsResponse']>(
+      'mailAccounts',
+      undefined,
+      null,
+      controller.signal,
+    )
+      .then((value) => {
+        controller.signal.throwIfAborted();
+        slot.expiresAt = Date.now() + 3000;
+        return value;
+      })
+      .finally(() => {
+        slot.pending = false;
+        if (accountDirectory === slot && slot.expiresAt === Infinity) accountDirectory = undefined;
+      });
+  }
+  const slot = accountDirectory;
+  slot.consumers++;
+  return new Promise<ApiSchemas['MailAccountsResponse']>((resolve, reject) => {
+    const done = () => {
+      signal?.removeEventListener('abort', onAbort);
+      slot.consumers--;
+      if (slot.pending && slot.consumers === 0 && accountDirectory === slot)
+        invalidateMailAccountDirectory();
+    };
+    const onAbort = () => {
+      done();
+      reject(signal?.reason);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    slot.promise!.then(
+      (value) => {
+        if (!signal?.aborted) {
+          done();
+          resolve(value);
+        }
+      },
+      (error: unknown) => {
+        if (!signal?.aborted) {
+          done();
+          reject(error);
+        }
+      },
+    );
+  });
+}
+
+async function updateAccountDirectory<T>(
+  id: ApiRouteId,
+  query?: Record<string, string>,
+  payload?: unknown,
+): Promise<T> {
+  const result = await request<T>(id, query, payload);
+  invalidateMailAccountDirectory();
+  return result;
+}
+
+export const saveNylasConnection = (
+  testId: string,
+): Promise<ApiSchemas['NylasSaveResponse']> =>
+  updateAccountDirectory<ApiSchemas['NylasSaveResponse']>('nylasSave', undefined, { testId });
+
+export const readNylasMailSync = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailSyncStatus']> =>
+  request<ApiSchemas['MailSyncStatus']>('mailSync', { account }, null, signal);
+
+export const retryNylasMailSync = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailSyncStatus']> =>
+  request<ApiSchemas['MailSyncStatus']>('mailSyncRetry', { account }, {}, signal);
+
+export const resyncNylasMail = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailSyncStatus']> =>
+  request<ApiSchemas['MailSyncStatus']>('mailResync', { account }, {}, signal);
+
+export const readNylasContactPicture = (
+  account: string,
+  email: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailContactPictureResponse']> =>
+  request<ApiSchemas['MailContactPictureResponse']>(
+    'mailContactPicture',
+    { account, email },
+    null,
+    signal,
+  );
+
+export const setNylasSenderName = (account: string, name: string): Promise<unknown> =>
+  updateAccountDirectory<unknown>('mailSenderName', { account }, { name });
+
+export const setNylasSenderDefaults = (
+  account: string,
+  defaults: Record<string, unknown>,
+): Promise<unknown> =>
+  updateAccountDirectory<unknown>('mailSenderDefaults', { account }, defaults);
+
+export const archiveNylasThread = (
+  account: string,
+  thread: string,
+): Promise<ApiSchemas['MailArchivedResponse']> =>
+  request<ApiSchemas['MailArchivedResponse']>('mailArchive', { account }, { thread });
+
+export const spamNylasThread = (
+  account: string,
+  thread: string,
+): Promise<ApiSchemas['MailSpammedResponse']> =>
+  request<ApiSchemas['MailSpammedResponse']>('mailSpam', { account }, { thread });
+
+export const trashNylasThread = (
+  account: string,
+  thread: string,
+  restore = false,
+): Promise<ApiSchemas['MailTrashResponse']> =>
+  request<ApiSchemas['MailTrashResponse']>(
+    'mailTrash',
+    { account },
+    {
+      thread,
+      ...(restore ? { restore: true } : {}),
+    },
+  );
+
+export const readNylasMailboxAliases = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailAliasesResponse']> =>
+  request<ApiSchemas['MailAliasesResponse']>('mailAliases', { account }, null, signal);
+
+export const setNylasMailboxSignature = (
+  account: string,
+  signatureHtml: string,
+): Promise<ApiSchemas['MailSignatureResponse']> =>
+  updateAccountDirectory<ApiSchemas['MailSignatureResponse']>(
+    'mailSignature',
+    { account },
+    { signatureHtml },
+  );
+
+export const readNylasThreadRoute = (
+  thread: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailThreadRouteResponse']> =>
+  request<ApiSchemas['MailThreadRouteResponse']>('mailThreadRoute', { thread }, null, signal);
+
+export const readNylasUnreadCount = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailUnreadCountResponse']> =>
+  request<ApiSchemas['MailUnreadCountResponse']>('mailUnreadCount', { account }, null, signal);
+
+export const readNylasNotificationPreview = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<unknown> => request<unknown>('mailNotificationPreview', { account }, null, signal);
+
+export const readNylasMailTotal = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailTotalCountResponse']> =>
+  request<ApiSchemas['MailTotalCountResponse']>('mailTotalCount', { account }, null, signal);
+
+export const readNylasInbox = (
+  account: string,
+  cursor?: string | null,
+  signal?: AbortSignal,
+  view: ApiSchemas['MailView'] = 'inbox',
+): Promise<unknown> =>
+  request<unknown>(
+    'mailInbox',
+    { account, view, ...(cursor ? { cursor } : {}) },
+    null,
+    signal,
+  );
+
+export const readNylasThread = (
+  account: string,
+  thread: string,
+  cursor?: string | null,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailThreadResponse']> =>
+  request<ApiSchemas['MailThreadResponse']>(
+    'mailThread',
+    { account, thread, ...(cursor ? { cursor } : {}) },
+    null,
+    signal,
+  );
+
+export const readNylasMessage = (
+  account: string,
+  thread: string,
+  message: string,
+  signal?: AbortSignal,
+): Promise<unknown> =>
+  request<unknown>('mailMessage', { account, thread, message }, null, signal);
+
+export const readNylasInlineImage = (
+  account: string,
+  thread: string,
+  message: string,
+  cid: string,
+  signal?: AbortSignal,
+): Promise<unknown> =>
+  request<unknown>('mailInlineImage', { account, thread, message, cid }, null, signal);
+
+export async function readNylasRawMessage(
+  account: string,
+  thread: string,
+  message: string,
+  signal?: AbortSignal,
+): Promise<MailRawMessageResult> {
+  const { response } = await requestApi('mailRawMessage', {
+    query: { account, thread, message },
+    signal,
+  });
+  if (response.status === 413) throw new Error('原文超过下载上限，请从原邮箱下载。');
+  if (!response.ok) throw new Error('无法读取此邮件的原始 MIME，请从原邮箱查看。');
+  const kind = response.headers.get('X-GetRich-Mail-Source');
+  if (
+    (kind !== 'message' && kind !== 'mime') ||
+    response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream'
+  )
+    throw new Error('邮件原文格式无效。');
+  return { kind, blob: await response.blob() };
+}
+
+export async function readNylasAttachment(
+  account: string,
+  thread: string,
+  message: string,
+  attachment: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const { response, data } = await requestApi<NylasErrorPayload>('mailAttachment', {
+    query: { account, thread, message, attachment },
+    signal,
+  });
+  if (!response.ok) {
+    const { error } = data ?? {};
+    throw new Error(
+      error === 'mail_size_limit' || response.status === 413
+        ? '附件超过当前下载上限，请从原邮箱下载。'
+        : '暂时无法下载附件，请确认原邮件和邮箱授权仍可用。',
+    );
+  }
+  return response.blob();
+}
+
+export const updateNylasUnread = (
+  account: string,
+  thread: string,
+  unread: boolean,
+): Promise<ApiSchemas['MailUnreadResponse']> =>
+  request<ApiSchemas['MailUnreadResponse']>('mailUnread', { account }, { thread, unread });
+
+export const sendNylasMessage = (
+  account: string,
+  payload: Record<string, unknown>,
+): Promise<unknown> => request<unknown>('mailSend', { account }, payload);
+
+export const checkNylasMailboxConnection = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailConnectionCheckResponse']> =>
+  request<ApiSchemas['MailConnectionCheckResponse']>(
+    'mailConnectionCheck',
+    { account },
+    null,
+    signal,
+  );
+
+export const readNylasMailboxConnectionDetails = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailConnectionDetailsResponse']> =>
+  request<ApiSchemas['MailConnectionDetailsResponse']>(
+    'mailConnectionDetails',
+    { account },
+    null,
+    signal,
+  );
+
+export const testNylasMailboxConnection = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailConnectionTestResponse']> =>
+  request<ApiSchemas['MailConnectionTestResponse']>(
+    'mailConnectionTest',
+    { account },
+    null,
+    signal,
+  );
+
+export const readNylasMailboxWebhook = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<ApiSchemas['MailWebhookStatusResponse']> =>
+  request<ApiSchemas['MailWebhookStatusResponse']>('mailWebhookStatus', { account }, null, signal);
+
+export const disconnectNylasMailbox = (
+  account: string,
+  confirmEmail: string,
+): Promise<ApiSchemas['MailDisconnectedResponse']> =>
+  updateAccountDirectory<ApiSchemas['MailDisconnectedResponse']>(
+    'mailDisconnect',
+    { account },
+    { confirmEmail },
+  );
+
+export async function authorizeNylasMailbox(
+  region: ApiSchemas['NylasRegion'],
+  returnTo?: string,
+  provider?: ApiSchemas['NylasAuthProvider'],
+  reauthorizeEmail?: string,
+): Promise<void> {
+  const { url } = await request<ApiSchemas['NylasAuthorizeResponse']>('nylasAuthorize', undefined, {
+    ...(returnTo ? { returnTo } : {}),
+    ...(provider ? { provider } : {}),
+    ...(reauthorizeEmail ? { reauthorizeEmail } : {}),
+  });
+  const target = new URL(url);
+  const origins: Record<ApiSchemas['NylasRegion'], string> = {
+    us: 'https://api.us.nylas.com',
+    eu: 'https://api.eu.nylas.com',
+  };
+  if (
+    target.origin !== origins[region] ||
+    target.pathname !== '/v3/connect/auth' ||
+    target.username ||
+    target.password
+  ) {
+    throw new Error('授权地址无效。');
+  }
+  window.location.assign(target.href);
+}

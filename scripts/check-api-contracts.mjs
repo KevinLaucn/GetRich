@@ -82,7 +82,7 @@ function scan(node, file, parent) {
       !parent.shorthand
     )
   )
-    throw new Error(here + ': use services/http-client.js instead of ' + node.name);
+    throw new Error(here + ': use services/http-client.ts instead of ' + node.name);
   if (node.type === 'StringLiteral' || node.type === 'TemplateElement') {
     const value = node.type === 'StringLiteral' ? node.value : node.value.cooked;
     if (
@@ -112,7 +112,12 @@ function walk(dir) {
     if (entry.isDirectory()) walk(path);
     else if (/\.[cm]?[jt]sx?$/.test(path)) {
       const file = relative(root, path);
-      if (file === 'frontend/src/services/http-client.js') continue;
+      if (
+        file === 'frontend/src/services/http-client.ts' ||
+        file.endsWith('.d.ts') ||
+        file.endsWith('.d.mts')
+      )
+        continue;
       scan(
         parse(readFileSync(path, 'utf8'), {
           sourceType: 'unambiguous',
@@ -125,4 +130,12 @@ function walk(dir) {
 }
 walk(join(root, 'frontend/src'));
 walk(join(root, 'frontend/public'));
-console.log('Checked ' + seen.size + ' API contracts and frontend network boundaries.');
+
+const openapi = JSON.parse(readFileSync(join(root, 'contracts/openapi.json'), 'utf8'));
+for (const [id, route] of Object.entries(routes)) {
+  const pathSpec = openapi.paths?.[route.path];
+  assert(pathSpec, `${id}: missing OpenAPI path ${route.path} in contracts/openapi.json`);
+  const methodKey = route.method.toLowerCase();
+  assert(pathSpec[methodKey], `${id}: missing OpenAPI method ${route.method} ${route.path}`);
+}
+console.log('Checked ' + seen.size + ' API contracts, OpenAPI parity, and frontend network boundaries.');

@@ -6,7 +6,7 @@ import {
   readMailThread,
   splitThreadCards,
   demoThreadRouteId,
-} from '../../frontend/src/features/mail/mail-threads.js';
+} from '../../frontend/src/features/mail/mail-threads.ts';
 
 const base = {
   accountId: 'one',

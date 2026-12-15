@@ -1,0 +1,2628 @@
+use axum::body::{Body, Bytes};
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::Response;
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64_STD};
+use chrono::Utc;
+use getrich_core::contracts::{
+    AccountQuery, BaseThread, MailAccountsResponse, MailArchivedResponse, MailAttachmentMeta,
+    MailAttachmentQuery, MailConnectionCheckResponse, MailConnectionTestResponse, MailContact,
+    MailContactPictureQuery, MailContactPictureResponse, MailDisconnectRequest,
+    MailDisconnectedResponse, MailHealthState, MailInboxQuery, MailInboxResponse,
+    MailInlineImageQuery, MailInlineImageResponse, MailMessageDetail, MailMessageQuery,
+    MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem, MailSendKind,
+    MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch, MailSenderNameRequest,
+    MailSenderNameResponse, MailSentResponse, MailSignatureRequest, MailSignatureResponse,
+    MailSpammedResponse, MailSyncStatus, MailThread, MailThreadActionRequest, MailThreadQuery,
+    MailThreadResponse, MailThreadRouteQuery, MailThreadRouteResponse, MailTotalCountResponse,
+    MailTrackingState, MailTrashRequest, MailTrashResponse, MailUnreadCountResponse,
+    MailUnreadRequest, MailUnreadResponse, MailView, Mailbox,
+};
+use getrich_core::crypto::CredentialCrypto;
+use getrich_core::navigation::is_mail_thread_id;
+use getrich_db::nylas_bindings::StoredNylasAccount;
+use getrich_integrations::nylas::{NylasError, NylasSettings};
+use hmac::{Hmac, Mac};
+use regex::Regex;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+
+use crate::auth::{SESSION_COOKIE_NAME, check_same_origin, read_cookie, resolve_allowed_origin};
+use crate::routes::nylas::{LoadedNylasConfig, load_current_nylas_config, nylas_error_response};
+use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
+use crate::state::{AppState, HandleEntry, NylasRuntime};
+
+const MAX_MAIL_SEND_BYTES: usize = 2_900_000;
+const MAX_BODY_BYTES: usize = 8192;
+const HANDLE_TTL_MS: i64 = 15 * 60_000;
+
+static REQUEST_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\d{13})\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$").unwrap()
+});
+static EMAIL_ADDR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;.]+$").unwrap());
+static MIME_TYPE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\w.+-]+\/[\w.+-]+$").unwrap());
+static CID_CLEAN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w.@+-]{1,256}$").unwrap());
+
+fn account_opaque_id(
+    crypto: Option<&CredentialCrypto>,
+    nylas: &NylasRuntime,
+    app_id: &str,
+    grant_id: &str,
+) -> String {
+    if let Some(c) = crypto {
+        c.stable_id("mail-account", &[app_id, grant_id])
+    } else {
+        nylas.opaque_handle(&["account", app_id, grant_id])
+    }
+}
+
+async fn guard_mail_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &str,
+    write: bool,
+    uri: &Uri,
+) -> Result<(Arc<NylasRuntime>, LoadedNylasConfig), Response> {
+    let Some(origin) = resolve_allowed_origin(headers, &state.config.allowed_hosts) else {
+        return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
+    };
+    if state.config.production_admin {
+        let tok = read_cookie(headers, SESSION_COOKIE_NAME);
+        let valid = match (state.sessions.as_ref(), tok.as_deref()) {
+            (Some(s), Some(t)) => s.is_admin_session(t).await,
+            _ => false,
+        };
+        if !valid {
+            return Err(json_error(StatusCode::UNAUTHORIZED, "login_required"));
+        }
+    }
+    if !check_same_origin(headers, method, &origin) {
+        return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    if headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) != Some("same-origin") {
+        return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    let Some(nylas) = state.nylas.as_ref() else {
+        return Err(json_error(StatusCode::NOT_FOUND, "missing_route"));
+    };
+    if write && !nylas.write_enabled {
+        return Err(json_error(StatusCode::FORBIDDEN, "mail_write_disabled"));
+    }
+    // Check no duplicate query keys
+    if let Some(q) = uri.query() {
+        let mut keys = HashSet::new();
+        for pair in q.split('&').filter(|s| !s.is_empty()) {
+            let k = pair.split('=').next().unwrap_or("");
+            if !keys.insert(k) {
+                return Err(json_error(StatusCode::BAD_REQUEST, "invalid_input"));
+            }
+        }
+    }
+    let cfg = match load_current_nylas_config(nylas).await {
+        Ok(Some(c)) => c,
+        Ok(None) => return Err(json_error(StatusCode::CONFLICT, "mail_not_connected")),
+        Err(_) => {
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage_error",
+            ));
+        }
+    };
+    Ok((nylas.clone(), cfg))
+}
+
+async fn load_accounts_full(
+    nylas: &NylasRuntime,
+    cfg: &LoadedNylasConfig,
+) -> Result<Vec<StoredNylasAccount>, Response> {
+    if let Some(ref pg) = nylas.pg_store {
+        pg.list_accounts()
+            .await
+            .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"))
+    } else {
+        Ok(cfg
+            .accounts
+            .iter()
+            .map(|a| StoredNylasAccount {
+                id: a.id.clone(),
+                email: a.email.clone(),
+                provider: a.provider.clone(),
+                sender_name: None,
+                signature_html: None,
+                reply_to: None,
+                aliases: None,
+                default_new_signature: None,
+                default_reply_signature: None,
+            })
+            .collect())
+    }
+}
+
+async fn resolve_scoped_account(
+    state: &AppState,
+    nylas: &NylasRuntime,
+    cfg: &LoadedNylasConfig,
+    account_id: &str,
+) -> Result<(StoredNylasAccount, String), Response> {
+    let accounts = load_accounts_full(nylas, cfg).await?;
+    for acc in accounts {
+        let local_id = account_opaque_id(
+            state.crypto.as_ref(),
+            nylas,
+            &cfg.settings.application_id,
+            &acc.id,
+        );
+        if local_id == account_id {
+            let scope = nylas.opaque_handle(&["scope", &cfg.settings.application_id, &acc.id]);
+            return Ok((acc, scope));
+        }
+    }
+    Err(json_error(StatusCode::CONFLICT, "mail_not_connected"))
+}
+
+fn parse_mail_body<T: serde::de::DeserializeOwned>(
+    headers: &HeaderMap,
+    body: &Bytes,
+    limit: usize,
+    error_code: &str,
+) -> Result<T, Response> {
+    if !is_json_content_type(headers) {
+        return Err(json_error(StatusCode::BAD_REQUEST, error_code));
+    }
+    if body.len() > limit {
+        let code = if limit == MAX_MAIL_SEND_BYTES {
+            "mail_size_limit"
+        } else {
+            error_code
+        };
+        let status = if code == "mail_size_limit" {
+            StatusCode::PAYLOAD_TOO_LARGE
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return Err(json_error(status, code));
+    }
+    serde_json::from_slice::<T>(body).map_err(|_| json_error(StatusCode::BAD_REQUEST, error_code))
+}
+
+fn trunc_text(val: Option<&Value>, max_chars: usize) -> String {
+    val.and_then(|v| v.as_str())
+        .map(|s| s.chars().take(max_chars).collect())
+        .unwrap_or_default()
+}
+
+fn valid_ts(val: Option<&Value>) -> Option<u64> {
+    val.and_then(|v| v.as_u64())
+        .filter(|&v| v > 0 && v < 253_402_300_800)
+}
+
+fn parse_contacts(val: Option<&Value>, max: usize) -> Vec<MailContact> {
+    val.and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(max)
+                .filter_map(|item| {
+                    let name = trunc_text(item.get("name"), 400);
+                    let email = trunc_text(item.get("email"), 320);
+                    if name.is_empty() && email.is_empty() {
+                        None
+                    } else {
+                        Some(MailContact { name, email })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn resolve_thread_ref(
+    nylas: &NylasRuntime,
+    scope: &str,
+    thread_id: &str,
+) -> Result<String, NylasError> {
+    if is_mail_thread_id(thread_id)
+        && let Some(ref pg) = nylas.pg_store
+    {
+        let resolved = pg
+            .resolve_thread(thread_id)
+            .await
+            .map_err(|_| NylasError::new("mail_cursor_expired", None))?;
+        if let Some(r) = resolved {
+            return Ok(r.external_id);
+        }
+        return Err(NylasError::new("provider_not_found", None));
+    }
+    let handles = nylas.handles.read().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    if let Some(HandleEntry::Thread {
+        scope: h_scope,
+        provider_id,
+        expires_ms,
+    }) = handles.get(thread_id)
+        && h_scope == scope
+        && *expires_ms >= now
+    {
+        return Ok(provider_id.clone());
+    }
+    Err(NylasError::new("mail_cursor_expired", None))
+}
+
+async fn resolve_message_ref(
+    nylas: &NylasRuntime,
+    scope: &str,
+    message_id: &str,
+    thread_id: &str,
+) -> Result<(String, String), NylasError> {
+    let provider_thread = resolve_thread_ref(nylas, scope, thread_id).await?;
+    let handles = nylas.handles.read().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    if let Some(HandleEntry::Message {
+        scope: h_scope,
+        provider_id,
+        provider_thread: h_thread,
+        expires_ms,
+    }) = handles.get(message_id)
+        && h_scope == scope
+        && h_thread == &provider_thread
+        && *expires_ms >= now
+    {
+        return Ok((provider_id.clone(), h_thread.clone()));
+    }
+    Err(NylasError::new("mail_cursor_expired", None))
+}
+
+async fn project_message(
+    nylas: &NylasRuntime,
+    scope: &str,
+    row: &Value,
+    provider_thread: &str,
+    tracking: Option<MailTrackingState>,
+) -> MailMessageDetail {
+    let msg_provider_id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let opaque_msg_id = nylas.opaque_handle(&["message", scope, provider_thread, msg_provider_id]);
+    let now = chrono::Utc::now().timestamp_millis();
+    nylas
+        .keep_handle(
+            opaque_msg_id.clone(),
+            HandleEntry::Message {
+                scope: scope.to_string(),
+                provider_id: msg_provider_id.to_string(),
+                provider_thread: provider_thread.to_string(),
+                expires_ms: now + HANDLE_TTL_MS,
+            },
+        )
+        .await;
+
+    let raw_body = row.get("body").and_then(|v| v.as_str());
+    let body_missing = raw_body.is_none();
+    let full_body = raw_body.unwrap_or("");
+    let max_body_chars = 64_000;
+    let char_count = full_body.chars().count();
+    let truncated = char_count > max_body_chars;
+    let body: String = if truncated {
+        full_body.chars().take(max_body_chars).collect()
+    } else {
+        full_body.to_string()
+    };
+
+    let mut inline_ids = Vec::new();
+    let mut attachments = Vec::new();
+    let mut files = Vec::new();
+
+    if let Some(arr) = row.get("attachments").and_then(|v| v.as_array()) {
+        for att in arr {
+            let att_id = att.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if att_id.is_empty() || att_id.len() > 1024 {
+                continue;
+            }
+            let cid = att
+                .get("content_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'))
+                .unwrap_or("");
+            let is_inline =
+                att.get("is_inline").and_then(|v| v.as_bool()) == Some(true) || !cid.is_empty();
+            if is_inline {
+                if !cid.is_empty() && CID_CLEAN_RE.is_match(cid) {
+                    inline_ids.push(cid.to_string());
+                }
+                continue;
+            }
+            let filename = trunc_text(att.get("filename"), 255);
+            let display_name = if filename.is_empty() {
+                "attachment".to_string()
+            } else {
+                filename
+            };
+            files.push(display_name.clone());
+            attachments.push(MailAttachmentMeta {
+                id: nylas.opaque_handle(&["attachment", scope, msg_provider_id, att_id]),
+                filename: display_name,
+                content_type: trunc_text(att.get("content_type"), 128),
+                byte_size: att.get("size").and_then(|v| v.as_u64()),
+            });
+        }
+    }
+
+    MailMessageDetail {
+        id: opaque_msg_id,
+        from: parse_contacts(row.get("from"), 50),
+        to: parse_contacts(row.get("to"), 50),
+        cc: parse_contacts(row.get("cc"), 50),
+        reply_to: parse_contacts(row.get("reply_to"), 50),
+        subject: trunc_text(row.get("subject"), 2048),
+        timestamp: valid_ts(row.get("date")),
+        snippet: trunc_text(row.get("snippet"), 512),
+        body,
+        body_missing,
+        truncated,
+        tracking,
+        inline_ids,
+        attachments,
+        files,
+    }
+}
+
+async fn find_folder_id(
+    nylas: &NylasRuntime,
+    settings: &NylasSettings,
+    grant_id: &str,
+    attribute: &str,
+) -> Result<String, NylasError> {
+    let mut page_token: Option<String> = None;
+    let target_attr = format!("\\{}", attribute.to_lowercase());
+    let mut all_roles = Vec::new();
+    let mut found = None;
+
+    for _ in 0..10 {
+        let page = nylas
+            .client
+            .folders(settings, grant_id, page_token.as_deref())
+            .await?;
+        let data = page
+            .get("data")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        for folder in data {
+            let fid = folder.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let attrs = folder
+                .get("attributes")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !fid.is_empty() && !attrs.is_empty() {
+                all_roles.push(serde_json::json!({ "id": fid, "attributes": attrs }));
+            }
+            if found.is_none()
+                && (attrs.iter().any(|a| a == &target_attr) || fid.eq_ignore_ascii_case(attribute))
+            {
+                found = Some(fid.to_string());
+            }
+        }
+        let next = page
+            .get("next_cursor")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        if found.is_some() || next.is_none() || next == page_token {
+            break;
+        }
+        page_token = next;
+    }
+
+    if let (Some(archive), Some(roles)) = (
+        nylas.archive.as_ref(),
+        if all_roles.is_empty() {
+            None
+        } else {
+            Some(Value::Array(all_roles))
+        },
+    ) {
+        let _ = archive
+            .save_folder_roles(
+                &settings.application_id,
+                settings.region_str(),
+                grant_id,
+                &roles,
+            )
+            .await;
+    }
+
+    found.ok_or_else(|| NylasError::new("mail_folder_unavailable", None))
+}
+
+fn validate_image_magic(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+// ============================================================================
+// Route Handlers
+// ============================================================================
+
+pub async fn get_accounts(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if uri.query().is_some_and(|q| !q.is_empty()) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let accounts = match load_accounts_full(&nylas, &cfg).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+
+    let list = accounts
+        .into_iter()
+        .map(|a| {
+            let id = account_opaque_id(
+                state.crypto.as_ref(),
+                &nylas,
+                &cfg.settings.application_id,
+                &a.id,
+            );
+            let email = a.email.unwrap_or_default();
+            let provider = a.provider.unwrap_or_default();
+            let has_pg = nylas.pg_store.is_some();
+            Mailbox {
+                id,
+                email,
+                provider,
+                can_write: Some(nylas.write_enabled),
+                can_disconnect: Some(has_pg && nylas.write_enabled),
+                can_set_sender_name: Some(has_pg && nylas.write_enabled),
+                sender_name: a.sender_name,
+                signature_html: a.signature_html,
+                can_set_signature: Some(has_pg && nylas.write_enabled),
+                reply_to: a.reply_to,
+                aliases: a.aliases,
+                default_new_signature: a.default_new_signature,
+                default_reply_signature: a.default_reply_signature,
+                can_set_sender_defaults: Some(has_pg && nylas.write_enabled),
+                can_track: Some(nylas.tracking_available && nylas.write_enabled),
+            }
+        })
+        .collect();
+
+    json_ok(StatusCode::OK, &MailAccountsResponse { accounts: list })
+}
+
+pub async fn get_contact_picture(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailContactPictureQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let target_email = q.email.trim().to_lowercase();
+
+    for source in ["address_book", "inbox"] {
+        let mut page_token: Option<String> = None;
+        for _ in 0..3 {
+            let page = match nylas
+                .client
+                .contacts(
+                    &cfg.settings,
+                    &acc.id,
+                    &target_email,
+                    source,
+                    page_token.as_deref(),
+                )
+                .await
+            {
+                Ok(p) => p,
+                Err(_) => break,
+            };
+            if let Some(contacts) = page.get("data").and_then(|v| v.as_array()) {
+                for contact in contacts {
+                    let Some(cid) = contact.get("id").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let email_match = contact
+                        .get("emails")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|arr| {
+                            arr.iter().any(|item| {
+                                item.get("email")
+                                    .and_then(|e| e.as_str())
+                                    .is_some_and(|e| e.eq_ignore_ascii_case(&target_email))
+                            })
+                        });
+                    if !email_match {
+                        continue;
+                    }
+                    if let Ok(pic) = nylas
+                        .client
+                        .contact_picture(&cfg.settings, &acc.id, cid)
+                        .await
+                        && let Some(raw_url) = pic.pointer("/data/picture").and_then(|v| v.as_str())
+                        && !raw_url.is_empty()
+                    {
+                        return json_ok(
+                            StatusCode::OK,
+                            &MailContactPictureResponse {
+                                url: Some(raw_url.to_string()),
+                                source: Some("contact".to_string()),
+                            },
+                        );
+                    }
+                }
+            }
+            page_token = page
+                .get("next_cursor")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if page_token.is_none() {
+                break;
+            }
+        }
+    }
+
+    json_ok(
+        StatusCode::OK,
+        &MailContactPictureResponse {
+            url: None,
+            source: None,
+        },
+    )
+}
+
+pub async fn get_inbox(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailInboxQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let view = q.view.unwrap_or(MailView::Inbox);
+    let view_str = view.as_str();
+
+    // Check cursor if present
+    let mut prev_page_token: Option<String> = None;
+    let mut prev_folder: Option<String> = None;
+    let mut prev_before: Option<(Option<i64>, Option<String>)> = None;
+
+    if let Some(ref cur_id) = q.cursor {
+        let handles = nylas.handles.read().await;
+        let now = chrono::Utc::now().timestamp_millis();
+        match handles.get(cur_id) {
+            Some(HandleEntry::Page {
+                kind,
+                scope: h_scope,
+                folder,
+                page_token,
+                before_sort_at,
+                before_local_id,
+                expires_ms,
+                ..
+            }) if kind == view_str && h_scope == &scope && *expires_ms >= now => {
+                prev_folder = folder.clone();
+                prev_page_token = page_token.clone();
+                if before_sort_at.is_some() || before_local_id.is_some() {
+                    prev_before = Some((*before_sort_at, before_local_id.clone()));
+                }
+            }
+            _ => return json_error(StatusCode::CONFLICT, "mail_cursor_expired"),
+        }
+    }
+
+    // Try archive first
+    if (q.cursor.is_none() || prev_before.is_some())
+        && let Some(ref archive) = nylas.archive
+    {
+        let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
+        if let Ok(Some(local_val)) = archive
+            .list_threads(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                view_str,
+                b_sort,
+                b_id.as_deref(),
+            )
+            .await
+        {
+            let items = local_val
+                .get("threads")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if !items.is_empty() || prev_before.is_some() {
+                let next_cursor = if items.len() > 15 {
+                    let c_id = NylasRuntime::new_random_id();
+                    let sort_at = items[14].get("sortAt").and_then(|v| v.as_i64());
+                    let local_id = items[14]
+                        .get("localId")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    nylas
+                        .keep_handle(
+                            c_id.clone(),
+                            HandleEntry::Page {
+                                kind: view_str.to_string(),
+                                scope: scope.clone(),
+                                thread: None,
+                                folder: None,
+                                page_token: None,
+                                before_sort_at: sort_at,
+                                before_local_id: local_id,
+                                expires_ms: chrono::Utc::now().timestamp_millis() + HANDLE_TTL_MS,
+                            },
+                        )
+                        .await;
+                    Some(c_id)
+                } else {
+                    None
+                };
+
+                let threads: Vec<MailThread> = items
+                    .into_iter()
+                    .take(15)
+                    .map(|item| MailThread {
+                        id: item
+                            .get("localId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        subject: trunc_text(item.get("subject"), 2048),
+                        unread: item.get("unread").and_then(|v| v.as_bool()) == Some(true),
+                        starred: item.get("starred").and_then(|v| v.as_bool()) == Some(true),
+                        snippet: trunc_text(item.get("snippet"), 512),
+                        participants: parse_contacts(item.get("participants"), 8),
+                        has_attachments: item.get("hasAttachments").and_then(|v| v.as_bool())
+                            == Some(true),
+                        timestamp: valid_ts(item.get("date")),
+                        count: item.get("count").and_then(|v| v.as_u64()),
+                        tracking: None,
+                    })
+                    .collect();
+
+                return json_ok(
+                    StatusCode::OK,
+                    &MailInboxResponse {
+                        threads,
+                        next_cursor,
+                        source: Some("archive".to_string()),
+                    },
+                );
+            }
+        }
+        if prev_before.is_some() {
+            return json_error(StatusCode::CONFLICT, "mail_cursor_expired");
+        }
+    }
+
+    // Fallback to live Nylas API
+    let (attr, filters): (Option<&str>, Vec<(&str, &str)>) = match view {
+        MailView::Inbox => (Some("inbox"), vec![]),
+        MailView::Unread => (Some("inbox"), vec![("unread", "true")]),
+        MailView::Starred => (None, vec![("starred", "true")]),
+        MailView::Sent => (Some("sent"), vec![]),
+        MailView::All => (None, vec![]),
+        MailView::Archive => (Some("archive"), vec![]),
+        MailView::Junk => (Some("junk"), vec![]),
+        MailView::Trash => (Some("trash"), vec![]),
+    };
+
+    let folder = if let Some(a) = attr {
+        if let Some(pf) = prev_folder {
+            Some(pf)
+        } else {
+            match find_folder_id(&nylas, &cfg.settings, &acc.id, a).await {
+                Ok(fid) => Some(fid),
+                Err(e) => return nylas_error_response(e),
+            }
+        }
+    } else {
+        None
+    };
+
+    let page = match nylas
+        .client
+        .inbox_threads(
+            &cfg.settings,
+            &acc.id,
+            folder.as_deref(),
+            prev_page_token.as_deref(),
+            &filters,
+        )
+        .await
+    {
+        Ok(p) => p,
+        Err(e) => return nylas_error_response(e),
+    };
+
+    let items = page
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let provider_ids: Vec<String> = items
+        .iter()
+        .take(15)
+        .filter_map(|t| {
+            t.get("id")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        })
+        .collect();
+
+    let durable_map = if let Some(ref pg) = nylas.pg_store {
+        pg.index_threads(&acc.id, &provider_ids)
+            .await
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+
+    let mut threads = Vec::new();
+    let now = chrono::Utc::now().timestamp_millis();
+    for t in items.into_iter().take(15) {
+        let Some(pid) = t.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let local_id = if let Some(d) = durable_map.get(pid) {
+            d.clone()
+        } else {
+            let oid = nylas.opaque_handle(&["thread", &scope, pid]);
+            nylas
+                .keep_handle(
+                    oid.clone(),
+                    HandleEntry::Thread {
+                        scope: scope.clone(),
+                        provider_id: pid.to_string(),
+                        expires_ms: now + HANDLE_TTL_MS,
+                    },
+                )
+                .await
+        };
+        let ts = valid_ts(t.get("latest_message_received_date"))
+            .or_else(|| valid_ts(t.get("latest_message_sent_date")));
+        threads.push(MailThread {
+            id: local_id,
+            subject: trunc_text(t.get("subject"), 2048),
+            unread: t.get("unread").and_then(|v| v.as_bool()) == Some(true),
+            starred: t.get("starred").and_then(|v| v.as_bool()) == Some(true),
+            snippet: trunc_text(t.get("snippet"), 512),
+            participants: parse_contacts(t.get("participants"), 8),
+            has_attachments: t.get("has_attachments").and_then(|v| v.as_bool()) == Some(true),
+            timestamp: ts,
+            count: t
+                .get("message_ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len() as u64),
+            tracking: None,
+        });
+    }
+
+    let next_token = page
+        .get("next_cursor")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let next_cursor = if let Some(nt) = next_token {
+        let c_id = NylasRuntime::new_random_id();
+        nylas
+            .keep_handle(
+                c_id.clone(),
+                HandleEntry::Page {
+                    kind: view_str.to_string(),
+                    scope,
+                    thread: None,
+                    folder,
+                    page_token: Some(nt),
+                    before_sort_at: None,
+                    before_local_id: None,
+                    expires_ms: now + HANDLE_TTL_MS,
+                },
+            )
+            .await;
+        Some(c_id)
+    } else {
+        None
+    };
+
+    json_ok(
+        StatusCode::OK,
+        &MailInboxResponse {
+            threads,
+            next_cursor,
+            source: None,
+        },
+    )
+}
+
+pub async fn get_thread(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailThreadQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let provider_thread = match resolve_thread_ref(&nylas, &scope, &q.thread).await {
+        Ok(t) => t,
+        Err(e) => return nylas_error_response(e),
+    };
+
+    let mut prev_page_token: Option<String> = None;
+    let mut prev_before: Option<(Option<i64>, Option<String>)> = None;
+    if let Some(ref cur_id) = q.cursor {
+        let handles = nylas.handles.read().await;
+        let now = chrono::Utc::now().timestamp_millis();
+        match handles.get(cur_id) {
+            Some(HandleEntry::Page {
+                kind,
+                scope: h_scope,
+                thread: h_thread,
+                page_token,
+                before_sort_at,
+                before_local_id,
+                expires_ms,
+                ..
+            }) if kind == "detail"
+                && h_scope == &scope
+                && h_thread.as_deref() == Some(q.thread.as_str())
+                && *expires_ms >= now =>
+            {
+                prev_page_token = page_token.clone();
+                if before_sort_at.is_some() || before_local_id.is_some() {
+                    prev_before = Some((*before_sort_at, before_local_id.clone()));
+                }
+            }
+            _ => return json_error(StatusCode::CONFLICT, "mail_cursor_expired"),
+        }
+    }
+
+    if (q.cursor.is_none() || prev_before.is_some())
+        && let Some(ref archive) = nylas.archive
+    {
+        let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
+        if let Ok(Some(local)) = archive
+            .thread_page(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                &provider_thread,
+                b_sort,
+                b_id.as_deref(),
+            )
+            .await
+        {
+            let items = local
+                .get("messages")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if !items.is_empty() || prev_before.is_some() {
+                let next_cursor = if items.len() > 15 {
+                    let c_id = NylasRuntime::new_random_id();
+                    let sort_at = items[14].get("sortAt").and_then(|v| v.as_i64());
+                    let local_id = items[14]
+                        .get("localId")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    nylas
+                        .keep_handle(
+                            c_id.clone(),
+                            HandleEntry::Page {
+                                kind: "detail".to_string(),
+                                scope: scope.clone(),
+                                thread: Some(q.thread.clone()),
+                                folder: None,
+                                page_token: None,
+                                before_sort_at: sort_at,
+                                before_local_id: local_id,
+                                expires_ms: chrono::Utc::now().timestamp_millis() + HANDLE_TTL_MS,
+                            },
+                        )
+                        .await;
+                    Some(c_id)
+                } else {
+                    None
+                };
+                let mut messages = Vec::new();
+                for row in items.iter().take(15) {
+                    messages
+                        .push(project_message(&nylas, &scope, row, &provider_thread, None).await);
+                }
+                return json_ok(
+                    StatusCode::OK,
+                    &MailThreadResponse {
+                        messages,
+                        next_cursor,
+                        source: Some("archive".to_string()),
+                        refreshing: None,
+                    },
+                );
+            }
+        }
+        if prev_before.is_some() {
+            return json_error(StatusCode::CONFLICT, "mail_cursor_expired");
+        }
+    }
+
+    let page = match nylas
+        .client
+        .thread_messages(
+            &cfg.settings,
+            &acc.id,
+            &provider_thread,
+            prev_page_token.as_deref(),
+            nylas.archive.is_some(),
+        )
+        .await
+    {
+        Ok(p) => p,
+        Err(e) => return nylas_error_response(e),
+    };
+
+    let items: Vec<Value> = page
+        .get("data")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|r| {
+                    r.get("thread_id").and_then(|v| v.as_str()) == Some(provider_thread.as_str())
+                        && r.get("id").and_then(|v| v.as_str()).is_some()
+                })
+                .take(15)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut messages = Vec::new();
+    for row in &items {
+        messages.push(project_message(&nylas, &scope, row, &provider_thread, None).await);
+    }
+
+    let next_token = page
+        .get("next_cursor")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let next_cursor = if let Some(nt) = next_token {
+        let c_id = NylasRuntime::new_random_id();
+        nylas
+            .keep_handle(
+                c_id.clone(),
+                HandleEntry::Page {
+                    kind: "detail".to_string(),
+                    scope,
+                    thread: Some(q.thread),
+                    folder: None,
+                    page_token: Some(nt),
+                    before_sort_at: None,
+                    before_local_id: None,
+                    expires_ms: chrono::Utc::now().timestamp_millis() + HANDLE_TTL_MS,
+                },
+            )
+            .await;
+        Some(c_id)
+    } else {
+        None
+    };
+
+    json_ok(
+        StatusCode::OK,
+        &MailThreadResponse {
+            messages,
+            next_cursor,
+            source: None,
+            refreshing: None,
+        },
+    )
+}
+
+pub async fn get_thread_route(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailThreadRouteQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let Some(ref pg) = nylas.pg_store else {
+        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+    };
+    let resolved = match pg.resolve_thread(&q.thread).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "provider_not_found"),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
+    let t_res = match nylas
+        .client
+        .thread(&cfg.settings, &resolved.grant_ref, &resolved.external_id)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return nylas_error_response(e),
+    };
+    let data = t_res.get("data").cloned().unwrap_or(Value::Null);
+    let account_id = account_opaque_id(
+        state.crypto.as_ref(),
+        &nylas,
+        &cfg.settings.application_id,
+        &resolved.grant_ref,
+    );
+    json_ok(
+        StatusCode::OK,
+        &MailThreadRouteResponse {
+            account: account_id,
+            thread: BaseThread {
+                id: q.thread,
+                subject: trunc_text(data.get("subject"), 2048),
+                unread: data.get("unread").and_then(|v| v.as_bool()) == Some(true),
+                starred: data.get("starred").and_then(|v| v.as_bool()) == Some(true),
+            },
+        },
+    )
+}
+
+async fn load_scoped_message(
+    nylas: &NylasRuntime,
+    cfg: &LoadedNylasConfig,
+    acc: &StoredNylasAccount,
+    provider_id: &str,
+    provider_thread: &str,
+) -> Result<Value, NylasError> {
+    if let Some(ref archive) = nylas.archive
+        && let Ok(Some(cached)) = archive
+            .read_message(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                provider_thread,
+                provider_id,
+            )
+            .await
+        && cached.get("body").and_then(|v| v.as_str()).is_some()
+    {
+        return Ok(cached);
+    }
+    let res = nylas
+        .client
+        .message(&cfg.settings, &acc.id, provider_id)
+        .await?;
+    let data = res
+        .get("data")
+        .cloned()
+        .ok_or_else(|| NylasError::new("provider_not_found", None))?;
+    if data.get("id").and_then(|v| v.as_str()) != Some(provider_id)
+        || data.get("thread_id").and_then(|v| v.as_str()) != Some(provider_thread)
+    {
+        return Err(NylasError::new("provider_not_found", None));
+    }
+    if let Some(ref archive) = nylas.archive
+        && data.get("body").and_then(|v| v.as_str()).is_some()
+    {
+        let _ = archive
+            .write_message(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                acc.email.as_deref(),
+                &data,
+                Utc::now(),
+                None,
+            )
+            .await;
+    }
+    Ok(data)
+}
+
+pub async fn get_message(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailMessageQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (pid, pthread) = match resolve_message_ref(&nylas, &scope, &q.message, &q.thread).await {
+        Ok(v) => v,
+        Err(e) => return nylas_error_response(e),
+    };
+    let data = match load_scoped_message(&nylas, &cfg, &acc, &pid, &pthread).await {
+        Ok(d) => d,
+        Err(e) => return nylas_error_response(e),
+    };
+    let msg = project_message(&nylas, &scope, &data, &pthread, None).await;
+    json_ok(StatusCode::OK, &MailMessageResponse { message: msg })
+}
+
+pub async fn get_inline_image(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailInlineImageQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (pid, pthread) = match resolve_message_ref(&nylas, &scope, &q.message, &q.thread).await {
+        Ok(v) => v,
+        Err(e) => return nylas_error_response(e),
+    };
+    let data = match load_scoped_message(&nylas, &cfg, &acc, &pid, &pthread).await {
+        Ok(d) => d,
+        Err(e) => return nylas_error_response(e),
+    };
+    let att = data
+        .get("attachments")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find(|entry| {
+                entry
+                    .get("content_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'))
+                    == Some(q.cid.as_str())
+            })
+        });
+    let Some(att) = att else {
+        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+    };
+    let mime = att
+        .get("content_type")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(
+        mime.as_str(),
+        "image/png" | "image/gif" | "image/jpeg" | "image/webp"
+    ) {
+        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+    }
+    let Some(att_id) = att.get("id").and_then(|v| v.as_str()) else {
+        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+    };
+    let limit = 768 * 1024;
+    if att.get("size").and_then(|v| v.as_u64()).unwrap_or(0) > limit as u64 {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
+    }
+    let bytes = match nylas
+        .client
+        .download_attachment(&cfg.settings, &acc.id, &pid, att_id, limit)
+        .await
+    {
+        Ok(b) => b,
+        Err(e) => return nylas_error_response(e),
+    };
+    if !validate_image_magic(&mime, &bytes) {
+        return json_error(StatusCode::BAD_GATEWAY, "invalid_response");
+    }
+    let url = format!("data:{mime};base64,{}", B64_STD.encode(&bytes));
+    json_ok(StatusCode::OK, &MailInlineImageResponse { url })
+}
+
+pub async fn get_raw_message(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailMessageQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (pid, _) = match resolve_message_ref(&nylas, &scope, &q.message, &q.thread).await {
+        Ok(v) => v,
+        Err(e) => return nylas_error_response(e),
+    };
+    let decoded = match nylas.client.raw_message(&cfg.settings, &acc.id, &pid).await {
+        Ok(d) => d,
+        Err(e) => return nylas_error_response(e),
+    };
+
+    let ext = if decoded.kind == "message" {
+        "eml"
+    } else {
+        "mime"
+    };
+    let mut res = Response::new(Body::from(decoded.bytes));
+    *res.status_mut() = StatusCode::OK;
+    apply_api_headers(res.headers_mut());
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=original.{ext}")) {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, disp);
+    }
+    if let Ok(src) = HeaderValue::from_str(decoded.kind) {
+        res.headers_mut().insert(
+            header::HeaderName::from_static("x-getrich-mail-source"),
+            src,
+        );
+    }
+    res
+}
+
+pub async fn get_attachment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailAttachmentQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (pid, pthread) = match resolve_message_ref(&nylas, &scope, &q.message, &q.thread).await {
+        Ok(v) => v,
+        Err(e) => return nylas_error_response(e),
+    };
+    let data = match load_scoped_message(&nylas, &cfg, &acc, &pid, &pthread).await {
+        Ok(d) => d,
+        Err(e) => return nylas_error_response(e),
+    };
+    let file = data
+        .get("attachments")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find(|entry| {
+                let Some(eid) = entry.get("id").and_then(|v| v.as_str()) else {
+                    return false;
+                };
+                if eid.is_empty() || eid.len() > 1024 {
+                    return false;
+                }
+                let is_inline = entry.get("is_inline").and_then(|v| v.as_bool()) == Some(true)
+                    || entry
+                        .get("content_id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty());
+                !is_inline
+                    && nylas.opaque_handle(&["attachment", &scope, &pid, eid]) == q.attachment
+            })
+        });
+    let Some(file) = file else {
+        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+    };
+    let att_id = file.get("id").and_then(|v| v.as_str()).unwrap();
+    let limit = 32 * 1024 * 1024;
+    if file.get("size").and_then(|v| v.as_u64()).unwrap_or(0) > limit as u64 {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
+    }
+    let bytes = match nylas
+        .client
+        .download_attachment(&cfg.settings, &acc.id, &pid, att_id, limit)
+        .await
+    {
+        Ok(b) => b,
+        Err(e) => return nylas_error_response(e),
+    };
+    let filename = trunc_text(file.get("filename"), 255);
+    let safe_name: String = if filename.is_empty() {
+        "attachment".to_string()
+    } else {
+        filename
+            .chars()
+            .map(|c| {
+                if c.is_control() || c == '/' || c == '\\' {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect()
+    };
+    let encoded: String = url::form_urlencoded::byte_serialize(safe_name.as_bytes()).collect();
+    let mut res = Response::new(Body::from(bytes));
+    *res.status_mut() = StatusCode::OK;
+    apply_api_headers(res.headers_mut());
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(disp) = HeaderValue::from_str(&format!(
+        "attachment; filename=attachment; filename*=UTF-8''{encoded}"
+    )) {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, disp);
+    }
+    res
+}
+
+pub async fn get_unread_count(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(page) = nylas.client.folders(&cfg.settings, &acc.id, None).await else {
+        return json_ok(
+            StatusCode::OK,
+            &MailUnreadCountResponse { unread_count: None },
+        );
+    };
+    let unread = page
+        .get("data")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find(|f| {
+                f.get("attributes")
+                    .and_then(|a| a.as_array())
+                    .is_some_and(|attrs| {
+                        attrs.iter().any(|x| {
+                            x.as_str()
+                                .is_some_and(|s| s.eq_ignore_ascii_case("\\inbox"))
+                        })
+                    })
+                    || f.get("id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("inbox"))
+            })
+        })
+        .and_then(|f| f.get("unread_count"))
+        .and_then(|v| v.as_u64());
+
+    json_ok(
+        StatusCode::OK,
+        &MailUnreadCountResponse {
+            unread_count: unread,
+        },
+    )
+}
+
+pub async fn get_total_count(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if let Some(ref archive) = nylas.archive
+        && let Ok(st) = archive
+            .status(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+            )
+            .await
+        && let Some(cnt) = st.get("syncedCount").and_then(|v| v.as_u64())
+    {
+        return json_ok(
+            StatusCode::OK,
+            &MailTotalCountResponse {
+                total_count: Some(cnt),
+            },
+        );
+    }
+    json_ok(
+        StatusCode::OK,
+        &MailTotalCountResponse { total_count: None },
+    )
+}
+
+pub async fn get_notification_preview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let folder = find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox")
+        .await
+        .ok();
+    let page = match nylas
+        .client
+        .inbox_threads(
+            &cfg.settings,
+            &acc.id,
+            folder.as_deref(),
+            None,
+            &[("unread", "true")],
+        )
+        .await
+    {
+        Ok(p) => p,
+        Err(e) => return nylas_error_response(e),
+    };
+    let items = page
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut messages = Vec::new();
+    for t in items.into_iter().take(5) {
+        let tid = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let first_p = t
+            .get("participants")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first());
+        let sender = first_p
+            .and_then(|p| p.get("name"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                first_p
+                    .and_then(|p| p.get("email"))
+                    .and_then(|v| v.as_str())
+            })
+            .unwrap_or("")
+            .to_string();
+        let sender_email = first_p
+            .and_then(|p| p.get("email"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let ts = valid_ts(t.get("latest_message_received_date"))
+            .or_else(|| valid_ts(t.get("latest_message_sent_date")))
+            .unwrap_or(0);
+        messages.push(MailPreviewItem {
+            id: nylas.opaque_handle(&["preview", &scope, tid]),
+            timestamp: ts,
+            sender,
+            sender_email,
+            subject: trunc_text(t.get("subject"), 2048),
+            snippet: trunc_text(t.get("snippet"), 512),
+            thread_id: None,
+        });
+    }
+    json_ok(
+        StatusCode::OK,
+        &MailNotificationPreviewResponse { messages },
+    )
+}
+
+pub async fn get_sync_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_ok(
+            StatusCode::OK,
+            &MailSyncStatus {
+                enabled: false,
+                state: "disabled".to_string(),
+                synced_count: 0,
+                total_count: None,
+                last_completed_at: None,
+                last_manual_completed_at: None,
+                last_synced_at: None,
+                error: None,
+                finished_at: None,
+                requested: None,
+            },
+        );
+    };
+    match archive
+        .status(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await
+    {
+        Ok(val) => {
+            let status = MailSyncStatus {
+                enabled: true,
+                state: val
+                    .get("state")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("idle")
+                    .to_string(),
+                synced_count: val.get("syncedCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                total_count: val.get("totalCount").and_then(|v| v.as_u64()),
+                last_completed_at: val
+                    .get("lastCompletedAt")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                last_manual_completed_at: val
+                    .get("lastManualCompletedAt")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                last_synced_at: val
+                    .get("lastSyncedAt")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                error: val
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                finished_at: val
+                    .get("finishedAt")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                requested: val.get("requested").and_then(|v| v.as_bool()),
+            };
+            json_ok(StatusCode::OK, &status)
+        }
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+pub async fn post_sync_retry(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_error(StatusCode::CONFLICT, "mail_sync_unavailable");
+    };
+    if archive
+        .retry(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await
+        .is_err()
+    {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+    }
+    get_sync_status(State(state), headers, uri, Query(q)).await
+}
+
+pub async fn post_resync(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_error(StatusCode::CONFLICT, "mail_sync_unavailable");
+    };
+    let _ = archive
+        .request_repair(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await;
+    get_sync_status(State(state), headers, uri, Query(q)).await
+}
+
+pub async fn get_connection_check(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match nylas.client.grant_details(&cfg.settings, &acc.id).await {
+        Ok(details) => json_ok(
+            StatusCode::OK,
+            &MailConnectionCheckResponse {
+                state: details.state,
+                checked_at: details.checked_at,
+            },
+        ),
+        Err(e) => nylas_error_response(e),
+    }
+}
+
+pub async fn get_connection_details(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match nylas.client.grant_details(&cfg.settings, &acc.id).await {
+        Ok(details) => json_ok(StatusCode::OK, &details),
+        Err(e) => nylas_error_response(e),
+    }
+}
+
+pub async fn get_connection_test(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let details = match nylas.client.grant_details(&cfg.settings, &acc.id).await {
+        Ok(d) => d,
+        Err(e) => return nylas_error_response(e),
+    };
+    if details.state != MailHealthState::Connected {
+        return json_ok(
+            StatusCode::OK,
+            &MailConnectionTestResponse {
+                state: details.state,
+                checked_at: details.checked_at,
+                readable: false,
+            },
+        );
+    }
+    match nylas
+        .client
+        .probe_mailbox_read(&cfg.settings, &acc.id)
+        .await
+    {
+        Ok(()) => json_ok(
+            StatusCode::OK,
+            &MailConnectionTestResponse {
+                state: MailHealthState::Connected,
+                checked_at: details.checked_at,
+                readable: true,
+            },
+        ),
+        Err(e) => nylas_error_response(e),
+    }
+}
+
+pub async fn get_webhook_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let _ = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(ref dest_id) = nylas.webhook_destination_id else {
+        return json_ok(
+            StatusCode::OK,
+            &getrich_core::contracts::MailWebhookStatusResponse {
+                state: "not_configured".to_string(),
+                message_events: vec![],
+            },
+        );
+    };
+    match nylas
+        .client
+        .webhook_destination_status(&cfg.settings, dest_id)
+        .await
+    {
+        Ok(res) => json_ok(StatusCode::OK, &res),
+        Err(e) => nylas_error_response(e),
+    }
+}
+
+pub async fn get_aliases(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", false, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match nylas
+        .client
+        .grant_aliases_full(&cfg.settings, &acc.id, acc.email.as_deref())
+        .await
+    {
+        Ok(res) => json_ok(StatusCode::OK, &res),
+        Err(e) => nylas_error_response(e),
+    }
+}
+
+pub async fn post_unread(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailUnreadRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_mail_input",
+    ) {
+        Ok(r) if r.is_valid() => r,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+        Err(r) => return r,
+    };
+    let provider_thread = match resolve_thread_ref(&nylas, &scope, &req.thread).await {
+        Ok(t) => t,
+        Err(e) => return nylas_error_response(e),
+    };
+    if let Err(e) = nylas
+        .client
+        .update_unread(&cfg.settings, &acc.id, &provider_thread, req.unread)
+        .await
+    {
+        return nylas_error_response(e);
+    }
+    if let Some(ref archive) = nylas.archive {
+        let _ = archive
+            .patch_thread(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                &provider_thread,
+                Utc::now(),
+                Some(req.unread),
+                None,
+            )
+            .await;
+    }
+    json_ok(StatusCode::OK, &MailUnreadResponse { unread: req.unread })
+}
+
+pub async fn post_archive(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailThreadActionRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_mail_input",
+    ) {
+        Ok(r) if r.is_valid() => r,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+        Err(r) => return r,
+    };
+    let provider_thread = match resolve_thread_ref(&nylas, &scope, &req.thread).await {
+        Ok(t) => t,
+        Err(e) => return nylas_error_response(e),
+    };
+    let inbox_id = find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox")
+        .await
+        .ok();
+    if let Err(e) = nylas
+        .client
+        .archive_thread(
+            &cfg.settings,
+            &acc.id,
+            &provider_thread,
+            inbox_id.as_deref(),
+        )
+        .await
+    {
+        return nylas_error_response(e);
+    }
+    if let Some(ref archive) = nylas.archive {
+        let _ = archive
+            .patch_thread(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                &provider_thread,
+                Utc::now(),
+                None,
+                inbox_id.as_deref(),
+            )
+            .await;
+    }
+    json_ok(StatusCode::OK, &MailArchivedResponse { archived: true })
+}
+
+pub async fn post_spam(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailThreadActionRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_mail_input",
+    ) {
+        Ok(r) if r.is_valid() => r,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+        Err(r) => return r,
+    };
+    let provider_thread = match resolve_thread_ref(&nylas, &scope, &req.thread).await {
+        Ok(t) => t,
+        Err(e) => return nylas_error_response(e),
+    };
+    let junk_id = match find_folder_id(&nylas, &cfg.settings, &acc.id, "junk").await {
+        Ok(id) => id,
+        Err(e) => return nylas_error_response(e),
+    };
+    if let Err(e) = nylas
+        .client
+        .move_thread_to_folder(&cfg.settings, &acc.id, &provider_thread, &junk_id)
+        .await
+    {
+        return nylas_error_response(e);
+    }
+    json_ok(StatusCode::OK, &MailSpammedResponse { spammed: true })
+}
+
+pub async fn post_trash(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailTrashRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_mail_input",
+    ) {
+        Ok(r) if r.is_valid() => r,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+        Err(r) => return r,
+    };
+    let provider_thread = match resolve_thread_ref(&nylas, &scope, &req.thread).await {
+        Ok(t) => t,
+        Err(e) => return nylas_error_response(e),
+    };
+    let target_attr = if req.restore == Some(true) {
+        "inbox"
+    } else {
+        "trash"
+    };
+    let folder_id = match find_folder_id(&nylas, &cfg.settings, &acc.id, target_attr).await {
+        Ok(id) => id,
+        Err(e) => return nylas_error_response(e),
+    };
+    if let Err(e) = nylas
+        .client
+        .move_thread_to_folder(&cfg.settings, &acc.id, &provider_thread, &folder_id)
+        .await
+    {
+        return nylas_error_response(e);
+    }
+    if req.restore == Some(true) {
+        json_ok(
+            StatusCode::OK,
+            &MailTrashResponse::Restored { restored: true },
+        )
+    } else {
+        json_ok(
+            StatusCode::OK,
+            &MailTrashResponse::Trashed { trashed: true },
+        )
+    }
+}
+
+pub async fn post_send(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailSendRequest>(
+        &headers,
+        &body,
+        MAX_MAIL_SEND_BYTES,
+        "invalid_mail_input",
+    ) {
+        Ok(r) if r.is_valid() => r,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+        Err(r) => return r,
+    };
+
+    let Some(caps) = REQUEST_KEY_RE.captures(&req.request_key) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    };
+    let ts_ms: i64 = caps.get(1).unwrap().as_str().parse().unwrap_or(0);
+    let age = Utc::now().timestamp_millis() - ts_ms;
+    if !(-60_000..55 * 60_000).contains(&age) {
+        return json_error(StatusCode::CONFLICT, "mail_send_expired");
+    }
+    if req.subject.chars().any(|c| c.is_control()) || req.body.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    }
+
+    let mut seen_emails = HashSet::new();
+    let mut map_recipients =
+        |list: &[getrich_core::contracts::MailSendRecipient]| -> Result<Vec<Value>, Response> {
+            let mut out = Vec::new();
+            for r in list {
+                if r.email.chars().any(|c| c.is_control())
+                    || !EMAIL_ADDR_RE.is_match(&r.email)
+                    || r.name
+                        .as_deref()
+                        .is_some_and(|n| n.chars().any(|c| c.is_control()))
+                {
+                    return Err(json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"));
+                }
+                let lower = r.email.to_lowercase();
+                if seen_emails.insert(lower) {
+                    let mut m = Map::new();
+                    m.insert("email".to_string(), Value::String(r.email.clone()));
+                    if let Some(ref name) = r.name
+                        && !name.is_empty()
+                    {
+                        m.insert("name".to_string(), Value::String(name.clone()));
+                    }
+                    out.push(Value::Object(m));
+                }
+            }
+            Ok(out)
+        };
+
+    let to_arr = match map_recipients(&req.to) {
+        Ok(v) if !v.is_empty() => v,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+        Err(r) => return r,
+    };
+    let cc_arr = match req.cc.as_deref().map(&mut map_recipients).transpose() {
+        Ok(v) => v.unwrap_or_default(),
+        Err(r) => return r,
+    };
+    let bcc_arr = match req.bcc.as_deref().map(&mut map_recipients).transpose() {
+        Ok(v) => v.unwrap_or_default(),
+        Err(r) => return r,
+    };
+
+    let mut payload = Map::new();
+    payload.insert("to".to_string(), Value::Array(to_arr));
+    payload.insert("cc".to_string(), Value::Array(cc_arr));
+    payload.insert("bcc".to_string(), Value::Array(bcc_arr));
+    payload.insert("subject".to_string(), Value::String(req.subject.clone()));
+    let mut mail_body = req.body.clone();
+
+    let allowed_aliases: Vec<String> = acc
+        .aliases
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|a| a.to_lowercase())
+        .collect();
+    let requested_from = req
+        .from_email
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let acc_email = acc.email.as_deref().unwrap_or("");
+    let sender_addr = if !requested_from.is_empty() && allowed_aliases.contains(&requested_from) {
+        requested_from
+    } else {
+        acc_email.to_string()
+    };
+    let sender_name = acc
+        .sender_name
+        .as_deref()
+        .filter(|n| !n.is_empty() && n.len() <= 200 && !n.chars().any(|c| c.is_control()))
+        .unwrap_or("");
+    if (!sender_name.is_empty() || (!sender_addr.is_empty() && sender_addr != acc_email))
+        && !sender_addr.is_empty()
+    {
+        let mut from_obj = Map::new();
+        from_obj.insert("email".to_string(), Value::String(sender_addr));
+        if !sender_name.is_empty() {
+            from_obj.insert("name".to_string(), Value::String(sender_name.to_string()));
+        }
+        payload.insert(
+            "from".to_string(),
+            Value::Array(vec![Value::Object(from_obj)]),
+        );
+    }
+
+    let mut attachments_out = Vec::new();
+    if let Some(ref files) = req.files {
+        for f in files {
+            if f.filename.is_empty() || f.filename.chars().any(|c| c.is_control()) {
+                return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+            }
+            let ct = f
+                .content_type
+                .as_deref()
+                .filter(|c| MIME_TYPE_RE.is_match(c))
+                .unwrap_or("application/octet-stream");
+            let mut m = Map::new();
+            m.insert("filename".to_string(), Value::String(f.filename.clone()));
+            m.insert("content".to_string(), Value::String(f.content.clone()));
+            m.insert("content_type".to_string(), Value::String(ct.to_string()));
+            if let Some(ref cid) = f.content_id {
+                let clean = cid.trim().trim_start_matches('<').trim_end_matches('>');
+                if !CID_CLEAN_RE.is_match(clean) {
+                    return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+                }
+                m.insert("content_id".to_string(), Value::String(clean.to_string()));
+            }
+            attachments_out.push(Value::Object(m));
+        }
+    }
+
+    if req.kind != MailSendKind::New {
+        let (Some(msg_id), Some(thread_id)) = (req.message.as_deref(), req.thread.as_deref())
+        else {
+            return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+        };
+        let (pid, pthread) = match resolve_message_ref(&nylas, &scope, msg_id, thread_id).await {
+            Ok(v) => v,
+            Err(e) => return nylas_error_response(e),
+        };
+        let msg_res = match nylas.client.message(&cfg.settings, &acc.id, &pid).await {
+            Ok(v) => v,
+            Err(e) => return nylas_error_response(e),
+        };
+        let orig = msg_res.get("data").cloned().unwrap_or(Value::Null);
+        if orig.get("id").and_then(|v| v.as_str()) != Some(pid.as_str())
+            || orig.get("thread_id").and_then(|v| v.as_str()) != Some(pthread.as_str())
+        {
+            return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+        }
+        if req.kind == MailSendKind::Reply {
+            let is_imap = matches!(
+                acc.provider.as_deref(),
+                Some("imap") | Some("icloud") | Some("yahoo")
+            );
+            let reply_to = if is_imap {
+                orig.get("headers")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| {
+                        arr.iter().find(|h| {
+                            h.get("name")
+                                .and_then(|n| n.as_str())
+                                .is_some_and(|n| n.eq_ignore_ascii_case("message-id"))
+                        })
+                    })
+                    .and_then(|h| h.get("value"))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            } else {
+                Some(pid.clone())
+            };
+            let Some(rt) = reply_to.filter(|s| !s.is_empty() && s.len() <= 998) else {
+                return json_error(StatusCode::CONFLICT, "mail_reply_unavailable");
+            };
+            payload.insert("reply_to_message_id".to_string(), Value::String(rt));
+        }
+    }
+
+    if !attachments_out.is_empty() {
+        payload.insert("attachments".to_string(), Value::Array(attachments_out));
+    }
+
+    // Tracking pixel if requested
+    let mut prepared_digest: Option<String> = None;
+    if req.tracking == Some(true) {
+        let (Some(pixel_origin), Some(archive), Some(crypto)) = (
+            state.config.mail_pixel_origin.as_deref(),
+            nylas.archive.as_ref(),
+            state.crypto.as_ref(),
+        ) else {
+            return json_error(StatusCode::CONFLICT, "mail_tracking_unavailable");
+        };
+        let token = crypto.stable_id(
+            "mail-open-v1",
+            &[
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                &req.request_key,
+            ],
+        );
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&nylas.handle_secret).unwrap();
+        mac.update(token.as_bytes());
+        let token_b64 =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+        let digest = hex::encode(Sha256::digest(token_b64.as_bytes()));
+        match archive
+            .prepare_receipt(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                &digest,
+            )
+            .await
+        {
+            Ok(true) => {
+                mail_body.push_str(&format!(
+                    r#"<img src="{}/mail-open/{}.png" width="1" height="1" alt="" />"#,
+                    pixel_origin.trim_end_matches('/'),
+                    token_b64
+                ));
+                prepared_digest = Some(digest);
+            }
+            _ => return json_error(StatusCode::CONFLICT, "mail_tracking_unavailable"),
+        }
+    }
+
+    payload.insert("body".to_string(), Value::String(mail_body));
+    let payload_val = Value::Object(payload);
+    if serde_json::to_vec(&payload_val)
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX)
+        > MAX_MAIL_SEND_BYTES
+    {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
+    }
+
+    let send_res = match nylas
+        .client
+        .send_message(&cfg.settings, &acc.id, &payload_val, &req.request_key)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return nylas_error_response(e),
+    };
+
+    let Some(sent_id) = send_res.pointer("/data/id").and_then(|v| v.as_str()) else {
+        return json_error(StatusCode::BAD_GATEWAY, "invalid_response");
+    };
+    if let (Some(digest), Some(archive)) = (prepared_digest, nylas.archive.as_ref()) {
+        let sent_thread = send_res.pointer("/data/thread_id").and_then(|v| v.as_str());
+        if archive
+            .confirm_receipt(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                &digest,
+                sent_id,
+                sent_thread,
+            )
+            .await
+            .is_err()
+        {
+            return json_error(StatusCode::BAD_GATEWAY, "provider_unavailable");
+        }
+    }
+
+    json_ok(StatusCode::OK, &MailSentResponse { sent: true })
+}
+
+pub async fn post_sender_name(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailSenderNameRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_sender_name",
+    ) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let trimmed = req.name.trim();
+    if trimmed.len() > 200 || trimmed.chars().any(|c| c.is_control()) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_sender_name");
+    }
+    let Some(ref pg) = nylas.pg_store else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    match pg.set_sender_name(&acc.id, trimmed).await {
+        Ok(Some(saved)) => json_ok(
+            StatusCode::OK,
+            &MailSenderNameResponse { sender_name: saved },
+        ),
+        Ok(None) => json_error(StatusCode::CONFLICT, "mail_not_connected"),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+pub async fn post_signature(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailSignatureRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_mail_signature",
+    ) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    if req.signature_html.len() > 8000 {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_signature");
+    }
+    let Some(ref pg) = nylas.pg_store else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    match pg.set_mailbox_signature(&acc.id, &req.signature_html).await {
+        Ok(Some(saved)) => json_ok(
+            StatusCode::OK,
+            &MailSignatureResponse {
+                signature_html: saved,
+            },
+        ),
+        Ok(None) => json_error(StatusCode::CONFLICT, "mail_not_connected"),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+pub async fn post_sender_defaults(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailSenderDefaultsPatch>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_input",
+    ) {
+        Ok(r) if r.is_valid() => r,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_input"),
+        Err(r) => return r,
+    };
+    let Some(ref pg) = nylas.pg_store else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+    match pg
+        .set_mailbox_sender_defaults(
+            &acc.id,
+            req.reply_to.as_deref(),
+            req.aliases.as_deref(),
+            req.default_new_signature,
+            req.default_reply_signature,
+        )
+        .await
+    {
+        Ok(Some(saved)) => json_ok(
+            StatusCode::OK,
+            &MailSenderDefaults {
+                reply_to: saved.reply_to,
+                aliases: saved.aliases,
+                default_new_signature: saved.default_new_signature,
+                default_reply_signature: saved.default_reply_signature,
+            },
+        ),
+        Ok(None) => json_error(StatusCode::CONFLICT, "mail_not_connected"),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    }
+}
+
+pub async fn post_disconnect(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", true, &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let req = match parse_mail_body::<MailDisconnectRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "mail_confirmation_mismatch",
+    ) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let expected_email = acc.email.as_deref().unwrap_or("");
+    if expected_email.is_empty()
+        || !req
+            .confirm_email
+            .trim()
+            .eq_ignore_ascii_case(expected_email)
+    {
+        return json_error(StatusCode::BAD_REQUEST, "mail_confirmation_mismatch");
+    }
+    let Some(ref pg) = nylas.pg_store else {
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    };
+
+    let mut tx = match pg.pool().await.begin().await {
+        Ok(t) => t,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
+    let locked = match pg.lock_disconnect(&mut tx, &acc.id, expected_email).await {
+        Ok(Some(already_disconnected)) => already_disconnected,
+        Ok(None) => {
+            let _ = tx.rollback().await;
+            return json_error(StatusCode::CONFLICT, "mail_not_connected");
+        }
+        Err(_) => {
+            let _ = tx.rollback().await;
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+        }
+    };
+    if !locked {
+        if let Err(e) = nylas.client.revoke_grant(&cfg.settings, &acc.id).await {
+            let _ = tx.rollback().await;
+            return nylas_error_response(e);
+        }
+        match pg.finish_disconnect(&mut tx, &acc.id, expected_email).await {
+            Ok(true) => {}
+            _ => {
+                let _ = tx.rollback().await;
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+            }
+        }
+    }
+    if tx.commit().await.is_err() {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+    }
+    json_ok(
+        StatusCode::OK,
+        &MailDisconnectedResponse { disconnected: true },
+    )
+}

@@ -5,8 +5,8 @@ import test from 'node:test';
 import { routes } from '../../contracts/http/routes.mjs';
 import { contractResponder } from '../../backend/src/core/http-contract.mjs';
 import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
-import { requestApi } from '../../frontend/src/services/http-client.js';
-import { readNylasMailAccounts } from '../../frontend/src/services/integrations/nylas.js';
+import { requestApi } from '../../frontend/src/services/http-client.ts';
+import { readNylasMailAccounts } from '../../frontend/src/services/integrations/nylas.ts';
 
 test('client rejects an unregistered operation, malformed patch, and mis-shaped success', async (t) => {
   const fixture = t.mock.method(globalThis, 'fetch', async () =>
@@ -100,7 +100,7 @@ test('existing mailbox client reaches the real HTTP handler using the shared con
 
 test('mail account consumers share one request and a single caller can abort safely', async () => {
   const { readNylasMailAccounts, invalidateMailAccountDirectory } =
-    await import('../../frontend/src/services/integrations/nylas.js');
+    await import('../../frontend/src/services/integrations/nylas.ts');
   const fetchBefore = globalThis.fetch;
   const controller = new AbortController();
   let finish;

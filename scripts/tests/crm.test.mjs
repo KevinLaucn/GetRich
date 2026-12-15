@@ -11,7 +11,7 @@ import {
   validateLevelName,
   levelInUse,
   replaceCRMClassification,
-} from '../../frontend/src/features/crm/crm-browser-store.js';
+} from '../../frontend/src/features/crm/crm-browser-store.ts';
 
 test('classification editing updates names by ID, preserves customer records, and refuses invalid changes', () => {
   const crm = {
@@ -68,7 +68,7 @@ test('older CRM storage gains an empty level list without losing customer data',
       return JSON.stringify(saved);
     },
   };
-  const migrated = (await import('../../frontend/src/features/crm/crm-browser-store.js?levels-migration')).readCRM();
+  const migrated = (await import('../../frontend/src/features/crm/crm-browser-store.ts?levels-migration')).readCRM();
   assert.deepEqual(migrated, { ...saved, levels: [] });
   delete globalThis.localStorage;
 });

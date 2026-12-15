@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "useDefineForClassFields": true,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true,
+    "allowJs": false,
+    "checkJs": false,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"],
+      "@/components/ui/*": ["./src/types/ui-primitives.d.ts"],
+      "@/components/reui/*": ["./src/types/ui-primitives.d.ts"],
+      "@/components/blocks/*": ["./src/types/ui-primitives.d.ts"],
+      "@/reui/*": ["./src/types/ui-primitives.d.ts"],
+      "@contracts/*": ["../contracts/*"]
+    }
+  },
+  "include": ["src"],
+  "exclude": ["src/components/ui", "src/components/reui", "src/components/blocks", "src/reui"]
+}

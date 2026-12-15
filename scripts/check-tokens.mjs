@@ -47,7 +47,7 @@ for (const file of files) {
       !/\bcolor-mix\s*\(|(?:var\(|\(--)(?:--)?palette-/.test(text),
       name + ': keep palette mixing and raw palette access in theme.css',
     );
-    if (file.endsWith('.jsx')) {
+    if (file.endsWith('.jsx') || file.endsWith('.tsx')) {
       assert(!/<button(?=[\s>])/.test(text), name + ': use Button or WorkspaceAction');
       assert(!/\bsize=\{\s*\d+\s*\}/.test(text), name + ': use the shared icon size scale');
       assert(!/\b(?:fontSize|fontFamily|fontWeight|letterSpacing)\s*:/.test(text), name + ': use theme typography instead of inline styles');

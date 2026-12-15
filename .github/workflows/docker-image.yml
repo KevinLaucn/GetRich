@@ -31,10 +31,17 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - run: npm install --global npm@11.12.1
       - run: npm ci
+      - run: ./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit
       - run: npm run check
       - run: npm test
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - name: Validate release Compose with optional profiles
         run: node scripts/check-release-compose.mjs
       - name: Validate migrations in an empty PostgreSQL database

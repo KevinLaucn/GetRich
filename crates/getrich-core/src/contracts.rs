@@ -1,0 +1,1386 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::validation::{
+    CID_RE, CONTACT_EMAIL_RE, NYLAS_API_KEY_RE, is_opaque_id, is_preference_text, is_thread_id,
+    is_uuid, is_valid_currency_code, is_valid_time, normalize_login_email,
+};
+
+pub const MAX_BLOCKED_SENDERS: usize = 500;
+pub const PREFERENCES_PATCH_BODY_LIMIT: usize =
+    MAX_BLOCKED_SENDERS * (6 * (254 + 128 + 64) + 64) + 8192;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyObject {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApiErrorResponse {
+    pub error: String,
+    #[serde(rename = "retryAfter", skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<u64>,
+}
+
+impl ApiErrorResponse {
+    pub fn new(error: impl Into<String>) -> Self {
+        Self {
+            error: error.into(),
+            retry_after: None,
+        }
+    }
+
+    pub fn with_retry_after(error: impl Into<String>, retry_after: u64) -> Self {
+        Self {
+            error: error.into(),
+            retry_after: Some(retry_after),
+        }
+    }
+}
+
+// ============================================================================
+// Account & Session
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionResponse {
+    pub email: String,
+    #[serde(rename = "isSuperAdmin")]
+    pub is_super_admin: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRequest {
+    pub email: String,
+    pub password: String,
+}
+
+impl LoginRequest {
+    pub fn validate_and_normalize(&self) -> Option<(String, &str)> {
+        let email = normalize_login_email(&self.email)?;
+        if self.password.is_empty() || self.password.len() > 128 {
+            return None;
+        }
+        Some((email, &self.password))
+    }
+}
+
+// ============================================================================
+// Account Mail Preferences
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteImagesMode {
+    Manual,
+    Always,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum ReplyMode {
+    #[serde(rename = "reply")]
+    Reply,
+    #[serde(rename = "replyAll")]
+    ReplyAll,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlockedSender {
+    pub email: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(rename = "blockedAt", skip_serializing_if = "Option::is_none")]
+    pub blocked_at: Option<String>,
+}
+
+impl BlockedSender {
+    pub fn is_valid(&self) -> bool {
+        if self.email.len() > 254 || !self.email.trim().contains('@') {
+            return false;
+        }
+        if let Some(ref name) = self.name
+            && name.len() > 128
+        {
+            return false;
+        }
+        if let Some(ref blocked_at) = self.blocked_at
+            && blocked_at.len() > 64
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailPreferences {
+    #[serde(rename = "mailRemoteImagesEnabled")]
+    pub mail_remote_images_enabled: bool,
+    #[serde(rename = "mailRemoteImagesMode")]
+    pub mail_remote_images_mode: RemoteImagesMode,
+    #[serde(rename = "mailOpenTrackingEnabled")]
+    pub mail_open_tracking_enabled: bool,
+    #[serde(rename = "mailBlockTrackersEnabled")]
+    pub mail_block_trackers_enabled: bool,
+    #[serde(rename = "mailNotificationsEnabled")]
+    pub mail_notifications_enabled: bool,
+    #[serde(rename = "mailNotificationScope")]
+    pub mail_notification_scope: String,
+    #[serde(rename = "mailNotificationPreview")]
+    pub mail_notification_preview: bool,
+    #[serde(rename = "mailNotificationSound")]
+    pub mail_notification_sound: bool,
+    #[serde(rename = "quietHoursEnabled")]
+    pub quiet_hours_enabled: bool,
+    #[serde(rename = "quietHoursStart")]
+    pub quiet_hours_start: String,
+    #[serde(rename = "quietHoursEnd")]
+    pub quiet_hours_end: String,
+    #[serde(rename = "browserNotificationsEnabled")]
+    pub browser_notifications_enabled: bool,
+    #[serde(rename = "mailDefaultSendAccount")]
+    pub mail_default_send_account: String,
+    #[serde(rename = "mailDefaultReplyMode")]
+    pub mail_default_reply_mode: ReplyMode,
+    #[serde(rename = "mailUndoSendSeconds")]
+    pub mail_undo_send_seconds: i32,
+    #[serde(rename = "mailAutoArchiveOnSend")]
+    pub mail_auto_archive_on_send: bool,
+    #[serde(rename = "mailBlockedSenders")]
+    pub mail_blocked_senders: Vec<BlockedSender>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailPreferencesPatch {
+    #[serde(rename = "mailRemoteImagesEnabled")]
+    pub mail_remote_images_enabled: Option<bool>,
+    #[serde(rename = "mailRemoteImagesMode")]
+    pub mail_remote_images_mode: Option<RemoteImagesMode>,
+    #[serde(rename = "mailOpenTrackingEnabled")]
+    pub mail_open_tracking_enabled: Option<bool>,
+    #[serde(rename = "mailBlockTrackersEnabled")]
+    pub mail_block_trackers_enabled: Option<bool>,
+    #[serde(rename = "mailNotificationsEnabled")]
+    pub mail_notifications_enabled: Option<bool>,
+    #[serde(rename = "mailNotificationScope")]
+    pub mail_notification_scope: Option<String>,
+    #[serde(rename = "mailNotificationPreview")]
+    pub mail_notification_preview: Option<bool>,
+    #[serde(rename = "mailNotificationSound")]
+    pub mail_notification_sound: Option<bool>,
+    #[serde(rename = "quietHoursEnabled")]
+    pub quiet_hours_enabled: Option<bool>,
+    #[serde(rename = "quietHoursStart")]
+    pub quiet_hours_start: Option<String>,
+    #[serde(rename = "quietHoursEnd")]
+    pub quiet_hours_end: Option<String>,
+    #[serde(rename = "browserNotificationsEnabled")]
+    pub browser_notifications_enabled: Option<bool>,
+    #[serde(rename = "mailDefaultSendAccount")]
+    pub mail_default_send_account: Option<String>,
+    #[serde(rename = "mailDefaultReplyMode")]
+    pub mail_default_reply_mode: Option<ReplyMode>,
+    #[serde(rename = "mailUndoSendSeconds")]
+    pub mail_undo_send_seconds: Option<i32>,
+    #[serde(rename = "mailAutoArchiveOnSend")]
+    pub mail_auto_archive_on_send: Option<bool>,
+    #[serde(rename = "mailBlockedSenders")]
+    pub mail_blocked_senders: Option<Vec<BlockedSender>>,
+}
+
+impl MailPreferencesPatch {
+    pub fn is_valid(&self) -> bool {
+        let has_any = self.mail_remote_images_enabled.is_some()
+            || self.mail_remote_images_mode.is_some()
+            || self.mail_open_tracking_enabled.is_some()
+            || self.mail_block_trackers_enabled.is_some()
+            || self.mail_notifications_enabled.is_some()
+            || self.mail_notification_scope.is_some()
+            || self.mail_notification_preview.is_some()
+            || self.mail_notification_sound.is_some()
+            || self.quiet_hours_enabled.is_some()
+            || self.quiet_hours_start.is_some()
+            || self.quiet_hours_end.is_some()
+            || self.browser_notifications_enabled.is_some()
+            || self.mail_default_send_account.is_some()
+            || self.mail_default_reply_mode.is_some()
+            || self.mail_undo_send_seconds.is_some()
+            || self.mail_auto_archive_on_send.is_some()
+            || self.mail_blocked_senders.is_some();
+        if !has_any {
+            return false;
+        }
+        if let Some(ref scope) = self.mail_notification_scope
+            && !is_preference_text(scope)
+        {
+            return false;
+        }
+        if let Some(ref start) = self.quiet_hours_start
+            && !is_valid_time(start)
+        {
+            return false;
+        }
+        if let Some(ref end) = self.quiet_hours_end
+            && !is_valid_time(end)
+        {
+            return false;
+        }
+        if let Some(ref acc) = self.mail_default_send_account
+            && !is_preference_text(acc)
+        {
+            return false;
+        }
+        if let Some(sec) = self.mail_undo_send_seconds
+            && ![0, 3, 5, 10].contains(&sec)
+        {
+            return false;
+        }
+        if let Some(ref list) = self.mail_blocked_senders
+            && (list.len() > MAX_BLOCKED_SENDERS || list.iter().any(|item| !item.is_valid()))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+// ============================================================================
+// Zernio & Frankfurter
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ZernioStatusResponse {
+    Verified {
+        #[serde(rename = "accountCount")]
+        account_count: u64,
+        #[serde(rename = "connectedCount")]
+        connected_count: u64,
+        #[serde(rename = "reconnectCount")]
+        reconnect_count: u64,
+        #[serde(rename = "parkedCount")]
+        parked_count: u64,
+    },
+    NotConfigured,
+    Unavailable,
+    InvalidKey,
+    InsufficientAccess,
+    BillingRequired,
+    RateLimited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum FrankfurterSyncFrequency {
+    #[serde(rename = "15m")]
+    Every15m,
+    #[serde(rename = "hourly")]
+    Hourly,
+    #[serde(rename = "6h")]
+    Every6h,
+    #[serde(rename = "daily")]
+    Daily,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FrankfurterLastStatus {
+    Healthy,
+    Error,
+    Unverified,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrankfurterSettings {
+    pub enabled: bool,
+    #[serde(rename = "baseCurrency")]
+    pub base_currency: String,
+    #[serde(rename = "enabledAssets")]
+    pub enabled_assets: Vec<String>,
+    #[serde(rename = "syncFrequency")]
+    pub sync_frequency: FrankfurterSyncFrequency,
+    #[serde(rename = "lastStatus")]
+    pub last_status: FrankfurterLastStatus,
+    #[serde(rename = "lastCheckedAt")]
+    pub last_checked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrankfurterUpdateRequest {
+    pub enabled: Option<bool>,
+    #[serde(rename = "baseCurrency")]
+    pub base_currency: Option<String>,
+    #[serde(rename = "enabledAssets")]
+    pub enabled_assets: Option<Vec<String>>,
+    #[serde(rename = "syncFrequency")]
+    pub sync_frequency: Option<FrankfurterSyncFrequency>,
+}
+
+impl FrankfurterUpdateRequest {
+    pub fn is_valid(&self) -> bool {
+        if let Some(ref base) = self.base_currency
+            && !is_valid_currency_code(base)
+        {
+            return false;
+        }
+        if let Some(ref assets) = self.enabled_assets
+            && (assets.len() > 32 || assets.iter().any(|a| !is_valid_currency_code(a)))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrankfurterTestRequest {
+    #[serde(rename = "baseCurrency")]
+    pub base_currency: Option<String>,
+    #[serde(rename = "enabledAssets")]
+    pub enabled_assets: Option<Vec<String>>,
+}
+
+impl FrankfurterTestRequest {
+    pub fn is_valid(&self) -> bool {
+        if let Some(ref base) = self.base_currency
+            && !is_valid_currency_code(base)
+        {
+            return false;
+        }
+        if let Some(ref assets) = self.enabled_assets
+            && (assets.len() > 32 || assets.iter().any(|a| !is_valid_currency_code(a)))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrankfurterSampleRate {
+    pub quote: String,
+    pub rate: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FrankfurterTestState {
+    Healthy,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrankfurterTestResponse {
+    pub state: FrankfurterTestState,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: String,
+    #[serde(rename = "sampleDate")]
+    pub sample_date: String,
+    #[serde(rename = "sampleRates")]
+    pub sample_rates: Vec<FrankfurterSampleRate>,
+    pub message: String,
+}
+
+// ============================================================================
+// Web Push & Foreground SSE
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushStatusResponse {
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
+    #[serde(rename = "endpointHash")]
+    pub endpoint_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushSubscriptionKeys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushSubscription {
+    pub endpoint: String,
+    #[serde(rename = "expirationTime")]
+    pub expiration_time: Option<f64>,
+    pub keys: PushSubscriptionKeys,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushSubscribeRequest {
+    pub subscription: PushSubscription,
+    #[serde(rename = "timeZone")]
+    pub time_zone: Option<String>,
+}
+
+impl PushSubscribeRequest {
+    pub fn is_valid(&self) -> bool {
+        if self.subscription.endpoint.len() > 2048 {
+            return false;
+        }
+        if let Some(ref tz) = self.time_zone
+            && tz.len() > 128
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushTestRequest {
+    #[serde(rename = "testId")]
+    pub test_id: String,
+}
+
+impl PushTestRequest {
+    pub fn is_valid(&self) -> bool {
+        is_uuid(&self.test_id)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushTestResponse {
+    pub result: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushAckRequest {
+    pub receipt: String,
+}
+
+impl PushAckRequest {
+    pub fn is_valid(&self) -> bool {
+        is_uuid(&self.receipt)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushAckResponse {
+    pub accepted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForegroundMailEvent {
+    pub receipt: String,
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub description: String,
+    pub account: String,
+    pub path: String,
+}
+
+// ============================================================================
+// Nylas Integration & Mail API
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NylasRegion {
+    Us,
+    Eu,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasPublicAccount {
+    pub email: Option<String>,
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasPublicConfig {
+    pub name: String,
+    #[serde(rename = "applicationId")]
+    pub application_id: String,
+    pub region: NylasRegion,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callback: Option<String>,
+    pub accounts: Vec<NylasPublicAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasStatusResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
+    #[serde(rename = "trackingAvailable")]
+    pub tracking_available: bool,
+    pub configured: Option<NylasPublicConfig>,
+    #[serde(rename = "callbackUrl")]
+    pub callback_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasTestRequest {
+    pub name: String,
+    pub region: NylasRegion,
+    #[serde(rename = "apiKey")]
+    pub api_key: String,
+}
+
+impl NylasTestRequest {
+    pub fn validate(&self) -> Option<(String, NylasRegion, String)> {
+        if self.name.len() > 120 || self.name.trim().is_empty() {
+            return None;
+        }
+        let key = self.api_key.trim();
+        if !NYLAS_API_KEY_RE.is_match(key) {
+            return None;
+        }
+        Some((self.name.clone(), self.region, key.to_string()))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasTestResponse {
+    #[serde(rename = "testId")]
+    pub test_id: String,
+    pub result: NylasPublicConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasSaveRequest {
+    #[serde(rename = "testId")]
+    pub test_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasSaveResponse {
+    pub configured: NylasPublicConfig,
+    #[serde(rename = "callbackUrl")]
+    pub callback_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NylasAuthProvider {
+    Google,
+    Microsoft,
+    Imap,
+    Yahoo,
+    Icloud,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasAuthorizeRequest {
+    #[serde(rename = "returnTo")]
+    pub return_to: Option<String>,
+    pub provider: Option<NylasAuthProvider>,
+    #[serde(rename = "reauthorizeEmail")]
+    pub reauthorize_email: Option<String>,
+}
+
+impl NylasAuthorizeRequest {
+    pub fn is_valid(&self) -> bool {
+        if let Some(ref rt) = self.return_to
+            && rt != "mail"
+        {
+            return false;
+        }
+        if let Some(ref email) = self.reauthorize_email
+            && email.len() > 320
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NylasAuthorizeResponse {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mailbox {
+    pub id: String,
+    pub email: String,
+    pub provider: String,
+    #[serde(rename = "canWrite", skip_serializing_if = "Option::is_none")]
+    pub can_write: Option<bool>,
+    #[serde(rename = "canDisconnect", skip_serializing_if = "Option::is_none")]
+    pub can_disconnect: Option<bool>,
+    #[serde(rename = "canSetSenderName", skip_serializing_if = "Option::is_none")]
+    pub can_set_sender_name: Option<bool>,
+    #[serde(rename = "senderName", skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    #[serde(rename = "signatureHtml", skip_serializing_if = "Option::is_none")]
+    pub signature_html: Option<String>,
+    #[serde(rename = "canSetSignature", skip_serializing_if = "Option::is_none")]
+    pub can_set_signature: Option<bool>,
+    #[serde(rename = "replyTo", skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+    #[serde(
+        rename = "defaultNewSignature",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_new_signature: Option<bool>,
+    #[serde(
+        rename = "defaultReplySignature",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_reply_signature: Option<bool>,
+    #[serde(
+        rename = "canSetSenderDefaults",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub can_set_sender_defaults: Option<bool>,
+    #[serde(rename = "canTrack", skip_serializing_if = "Option::is_none")]
+    pub can_track: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailAccountsResponse {
+    pub accounts: Vec<Mailbox>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailContact {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MailTrackingState {
+    Opened,
+    Pending,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BaseThread {
+    pub id: String,
+    pub subject: String,
+    pub unread: bool,
+    pub starred: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailThread {
+    pub id: String,
+    pub subject: String,
+    pub unread: bool,
+    pub starred: bool,
+    pub snippet: String,
+    pub participants: Vec<MailContact>,
+    #[serde(rename = "hasAttachments")]
+    pub has_attachments: bool,
+    pub timestamp: Option<u64>,
+    pub count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<MailTrackingState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailInboxResponse {
+    pub threads: Vec<MailThread>,
+    #[serde(rename = "nextCursor")]
+    pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailAttachmentMeta {
+    pub id: String,
+    pub filename: String,
+    #[serde(rename = "contentType")]
+    pub content_type: String,
+    #[serde(rename = "byteSize")]
+    pub byte_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailMessageDetail {
+    pub id: String,
+    pub from: Vec<MailContact>,
+    pub to: Vec<MailContact>,
+    pub cc: Vec<MailContact>,
+    #[serde(rename = "replyTo")]
+    pub reply_to: Vec<MailContact>,
+    pub subject: String,
+    pub timestamp: Option<u64>,
+    pub snippet: String,
+    pub body: String,
+    #[serde(rename = "bodyMissing")]
+    pub body_missing: bool,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<MailTrackingState>,
+    #[serde(rename = "inlineIds")]
+    pub inline_ids: Vec<String>,
+    pub attachments: Vec<MailAttachmentMeta>,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailThreadResponse {
+    pub messages: Vec<MailMessageDetail>,
+    #[serde(rename = "nextCursor")]
+    pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refreshing: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailThreadRouteResponse {
+    pub account: String,
+    pub thread: BaseThread,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailMessageResponse {
+    pub message: MailMessageDetail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailContactPictureResponse {
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailInlineImageResponse {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailUnreadCountResponse {
+    #[serde(rename = "unreadCount")]
+    pub unread_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailTotalCountResponse {
+    #[serde(rename = "totalCount")]
+    pub total_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailPreviewItem {
+    pub id: String,
+    pub timestamp: u64,
+    pub sender: String,
+    #[serde(rename = "senderEmail")]
+    pub sender_email: String,
+    pub subject: String,
+    pub snippet: String,
+    #[serde(rename = "threadId", skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailNotificationPreviewResponse {
+    pub messages: Vec<MailPreviewItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSyncStatus {
+    pub enabled: bool,
+    pub state: String,
+    #[serde(rename = "syncedCount")]
+    pub synced_count: u64,
+    #[serde(rename = "totalCount")]
+    pub total_count: Option<u64>,
+    #[serde(rename = "lastCompletedAt")]
+    pub last_completed_at: Option<String>,
+    #[serde(
+        rename = "lastManualCompletedAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_manual_completed_at: Option<String>,
+    #[serde(rename = "lastSyncedAt", skip_serializing_if = "Option::is_none")]
+    pub last_synced_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(rename = "finishedAt", skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MailHealthState {
+    Connected,
+    Reauthorize,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailConnectionCheckResponse {
+    pub state: MailHealthState,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailConnectionDetailsResponse {
+    pub state: MailHealthState,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: String,
+    pub scopes: Option<Vec<String>>,
+    #[serde(rename = "createdAt")]
+    pub created_at: Option<String>,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailConnectionTestResponse {
+    pub state: MailHealthState,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: String,
+    pub readable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailWebhookStatusResponse {
+    pub state: String,
+    #[serde(rename = "messageEvents")]
+    pub message_events: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailAliasesResponse {
+    pub aliases: Vec<String>,
+    #[serde(rename = "providerSenderName")]
+    pub provider_sender_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailUnreadRequest {
+    pub thread: String,
+    pub unread: bool,
+}
+
+impl MailUnreadRequest {
+    pub fn is_valid(&self) -> bool {
+        is_thread_id(&self.thread)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailUnreadResponse {
+    pub unread: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailThreadActionRequest {
+    pub thread: String,
+}
+
+impl MailThreadActionRequest {
+    pub fn is_valid(&self) -> bool {
+        is_thread_id(&self.thread)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailTrashRequest {
+    pub thread: String,
+    pub restore: Option<bool>,
+}
+
+impl MailTrashRequest {
+    pub fn is_valid(&self) -> bool {
+        is_thread_id(&self.thread)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailArchivedResponse {
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSpammedResponse {
+    pub spammed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum MailTrashResponse {
+    Restored { restored: bool },
+    Trashed { trashed: bool },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSendRecipient {
+    pub email: String,
+    pub name: Option<String>,
+}
+
+impl MailSendRecipient {
+    pub fn is_valid(&self) -> bool {
+        if self.email.len() > 320 {
+            return false;
+        }
+        if let Some(ref name) = self.name
+            && name.len() > 400
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSendFile {
+    pub filename: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    pub content_id: Option<String>,
+}
+
+impl MailSendFile {
+    pub fn is_valid(&self) -> bool {
+        self.filename.len() <= 255
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MailSendKind {
+    New,
+    Reply,
+    Forward,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSendRequest {
+    pub kind: MailSendKind,
+    pub subject: String,
+    pub body: String,
+    #[serde(rename = "requestKey")]
+    pub request_key: String,
+    pub to: Vec<MailSendRecipient>,
+    pub cc: Option<Vec<MailSendRecipient>>,
+    pub bcc: Option<Vec<MailSendRecipient>>,
+    #[serde(rename = "fromEmail")]
+    pub from_email: Option<String>,
+    pub thread: Option<String>,
+    pub message: Option<String>,
+    pub tracking: Option<bool>,
+    pub files: Option<Vec<MailSendFile>>,
+}
+
+impl MailSendRequest {
+    pub fn is_valid(&self) -> bool {
+        if self.subject.len() > 998 || self.body.is_empty() {
+            return false;
+        }
+        if self.to.is_empty() || self.to.len() > 50 || self.to.iter().any(|r| !r.is_valid()) {
+            return false;
+        }
+        if let Some(ref cc) = self.cc
+            && (cc.len() > 50 || cc.iter().any(|r| !r.is_valid()))
+        {
+            return false;
+        }
+        if let Some(ref bcc) = self.bcc
+            && (bcc.len() > 50 || bcc.iter().any(|r| !r.is_valid()))
+        {
+            return false;
+        }
+        if let Some(ref from_email) = self.from_email
+            && from_email.len() > 320
+        {
+            return false;
+        }
+        if let Some(ref thread) = self.thread
+            && !is_thread_id(thread)
+        {
+            return false;
+        }
+        if let Some(ref message) = self.message
+            && !is_opaque_id(message)
+        {
+            return false;
+        }
+        if let Some(ref files) = self.files
+            && (files.len() > 40 || files.iter().any(|f| !f.is_valid()))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSentResponse {
+    pub sent: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSenderNameRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSenderNameResponse {
+    #[serde(rename = "senderName")]
+    pub sender_name: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSignatureRequest {
+    #[serde(rename = "signatureHtml")]
+    pub signature_html: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSignatureResponse {
+    #[serde(rename = "signatureHtml")]
+    pub signature_html: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSenderDefaults {
+    #[serde(rename = "replyTo")]
+    pub reply_to: String,
+    pub aliases: Vec<String>,
+    #[serde(rename = "defaultNewSignature")]
+    pub default_new_signature: bool,
+    #[serde(rename = "defaultReplySignature")]
+    pub default_reply_signature: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSenderDefaultsPatch {
+    #[serde(rename = "replyTo")]
+    pub reply_to: Option<String>,
+    pub aliases: Option<Vec<String>>,
+    #[serde(rename = "defaultNewSignature")]
+    pub default_new_signature: Option<bool>,
+    #[serde(rename = "defaultReplySignature")]
+    pub default_reply_signature: Option<bool>,
+}
+
+impl MailSenderDefaultsPatch {
+    pub fn is_valid(&self) -> bool {
+        if let Some(ref aliases) = self.aliases
+            && aliases.len() > 10
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailDisconnectRequest {
+    #[serde(rename = "confirmEmail")]
+    pub confirm_email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailDisconnectedResponse {
+    pub disconnected: bool,
+}
+
+// ============================================================================
+// Query Structs
+// ============================================================================
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountQuery {
+    pub account: String,
+}
+
+impl AccountQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MailView {
+    Inbox,
+    Unread,
+    Starred,
+    Sent,
+    All,
+    Archive,
+    Junk,
+    Trash,
+}
+
+impl MailView {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MailView::Inbox => "inbox",
+            MailView::Unread => "unread",
+            MailView::Starred => "starred",
+            MailView::Sent => "sent",
+            MailView::All => "all",
+            MailView::Archive => "archive",
+            MailView::Junk => "junk",
+            MailView::Trash => "trash",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailInboxQuery {
+    pub account: String,
+    pub cursor: Option<String>,
+    pub view: Option<MailView>,
+}
+
+impl MailInboxQuery {
+    pub fn is_valid(&self) -> bool {
+        if !is_opaque_id(&self.account) {
+            return false;
+        }
+        if let Some(ref cursor) = self.cursor
+            && !is_opaque_id(cursor)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailThreadQuery {
+    pub account: String,
+    pub thread: String,
+    pub cursor: Option<String>,
+}
+
+impl MailThreadQuery {
+    pub fn is_valid(&self) -> bool {
+        if !is_opaque_id(&self.account) || !is_thread_id(&self.thread) {
+            return false;
+        }
+        if let Some(ref cursor) = self.cursor
+            && !is_opaque_id(cursor)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailThreadRouteQuery {
+    pub thread: String,
+}
+
+impl MailThreadRouteQuery {
+    pub fn is_valid(&self) -> bool {
+        is_uuid(&self.thread)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailMessageQuery {
+    pub account: String,
+    pub thread: String,
+    pub message: String,
+}
+
+impl MailMessageQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account) && is_thread_id(&self.thread) && is_opaque_id(&self.message)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailContactPictureQuery {
+    pub account: String,
+    pub email: String,
+}
+
+impl MailContactPictureQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account)
+            && self.email.len() <= 320
+            && CONTACT_EMAIL_RE.is_match(&self.email)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailInlineImageQuery {
+    pub account: String,
+    pub thread: String,
+    pub message: String,
+    pub cid: String,
+}
+
+impl MailInlineImageQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account)
+            && is_thread_id(&self.thread)
+            && is_opaque_id(&self.message)
+            && CID_RE.is_match(&self.cid)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailAttachmentQuery {
+    pub account: String,
+    pub thread: String,
+    pub message: String,
+    pub attachment: String,
+}
+
+impl MailAttachmentQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account)
+            && is_thread_id(&self.thread)
+            && is_opaque_id(&self.message)
+            && is_opaque_id(&self.attachment)
+    }
+}
+
+// ============================================================================
+// Notification Content Builder
+// ============================================================================
+
+pub const GENERIC_MAIL_TITLE: &str = "收到新邮件";
+pub const GENERIC_MAIL_BODY: &str = "您有一封新邮件。";
+
+fn preview_text(value: Option<&str>, limit: usize) -> String {
+    let Some(raw) = value else {
+        return String::new();
+    };
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(limit).collect()
+}
+
+pub struct NotificationContentResult {
+    pub title: String,
+    pub subtitle: String,
+    pub description: String,
+    pub body: String,
+}
+
+pub fn build_mail_notification_content(
+    preview_enabled: bool,
+    sender: Option<&str>,
+    subject: Option<&str>,
+    snippet: Option<&str>,
+) -> NotificationContentResult {
+    if !preview_enabled {
+        return NotificationContentResult {
+            title: GENERIC_MAIL_TITLE.to_string(),
+            subtitle: String::new(),
+            description: GENERIC_MAIL_BODY.to_string(),
+            body: GENERIC_MAIL_BODY.to_string(),
+        };
+    }
+    let title_raw = preview_text(sender, 120);
+    let title = if title_raw.is_empty() {
+        GENERIC_MAIL_TITLE.to_string()
+    } else {
+        title_raw
+    };
+    let subtitle = preview_text(subject, 180);
+    let summary = preview_text(snippet, 240);
+    let description = if summary.is_empty() {
+        GENERIC_MAIL_BODY.to_string()
+    } else {
+        summary.clone()
+    };
+    let body = match (subtitle.is_empty(), summary.is_empty()) {
+        (true, true) => GENERIC_MAIL_BODY.to_string(),
+        (false, true) => subtitle.clone(),
+        (true, false) => summary,
+        (false, false) => format!("{subtitle}\n{summary}"),
+    };
+    NotificationContentResult {
+        title,
+        subtitle,
+        description,
+        body,
+    }
+}

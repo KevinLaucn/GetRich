@@ -24,7 +24,11 @@ const walk = (dir) =>
 const resolveImport = (target) =>
   [
     target,
-    ...['.js', '.jsx', '.mjs', '.css', '.json'].map((ext) => target + ext),
+    ...['.ts', '.tsx', '.js', '.jsx', '.mjs', '.d.ts', '.d.mts', '.css', '.json'].map(
+      (ext) => target + ext,
+    ),
+    join(target, 'index.ts'),
+    join(target, 'index.tsx'),
     join(target, 'index.js'),
     join(target, 'index.jsx'),
     join(target, 'index.mjs'),
@@ -38,7 +42,7 @@ function collectSpecifiers(file) {
       urls: [],
     };
   }
-  const ast = parse(text, { sourceType: 'module', plugins: ['jsx'] });
+  const ast = parse(text, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
   const imports = [];
   const urls = [];
   function visit(node) {
@@ -105,6 +109,10 @@ for (const dir of [
   'contracts/http',
   'contracts/mail',
   'contracts/navigation',
+  'crates/getrich-core/src',
+  'crates/getrich-db/src',
+  'crates/getrich-integrations/src',
+  'crates/getrich-server/src',
   'docs',
 ]) {
   assert(existsSync(join(root, dir)), 'Missing project layer: ' + dir);
@@ -157,7 +165,7 @@ for (const entry of readdirSync(scriptsDir, { withFileTypes: true })) {
 let count = 0;
 
 // 1. Frontend boundaries
-for (const file of walk(frontendSrc).filter((item) => /\.(?:m?jsx?|css)$/.test(item))) {
+for (const file of walk(frontendSrc).filter((item) => /\.(?:m?jsx?|tsx?|css)$/.test(item))) {
   const name = toPosix(relative(frontendSrc, file));
   const { imports } = collectSpecifiers(file);
   for (const specifier of imports) {
@@ -177,8 +185,8 @@ for (const file of walk(frontendSrc).filter((item) => /\.(?:m?jsx?|css)$/.test(i
       if (inside(found, join(contractsDir, 'http'))) {
         assert.equal(
           name,
-          'services/http-client.js',
-          `frontend/src/${name}: only services/http-client.js may import contracts/http (${relRoot(found)})`,
+          'services/http-client.ts',
+          `frontend/src/${name}: only services/http-client.ts may import contracts/http (${relRoot(found)})`,
         );
       }
       count++;

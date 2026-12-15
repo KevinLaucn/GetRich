@@ -5,7 +5,7 @@ import {
   recipientIdentity,
   replyRecipientNames,
   replyRecipients,
-} from '../../frontend/src/features/mail/mail-recipients.js';
+} from '../../frontend/src/features/mail/mail-recipients.ts';
 
 test('reply keeps original visible recipients, omitting the current mailbox and duplicates', () => {
   assert.deepEqual(

@@ -1,0 +1,508 @@
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
+
+use crate::pool::{DbError, is_pg_undefined_or_permission};
+
+#[derive(Clone)]
+pub struct MailArchiveStore {
+    pool: PgPool,
+}
+
+impl MailArchiveStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    async fn compatible(
+        &self,
+        query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    ) -> Result<Option<Value>, DbError> {
+        match query.fetch_optional(&self.pool).await {
+            Ok(Some(row)) => Ok(row.try_get::<Option<Value>, _>("value").ok().flatten()),
+            Ok(None) => Ok(None),
+            Err(err) if is_pg_undefined_or_permission(&err) => Ok(None),
+            Err(err) => Err(DbError::Sqlx(err)),
+        }
+    }
+
+    pub async fn list_threads(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        view: &str,
+        before_sort_at: Option<i64>,
+        before_local_id: Option<&str>,
+    ) -> Result<Option<Value>, DbError> {
+        let q = sqlx::query("SELECT facai.list_local_mail_threads($1,$2,$3,$4,$5,$6) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(view)
+            .bind(before_sort_at)
+            .bind(before_local_id);
+        self.compatible(q).await
+    }
+
+    pub async fn thread_page(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        thread_id: &str,
+        before_sort_at: Option<i64>,
+        before_local_id: Option<&str>,
+    ) -> Result<Option<Value>, DbError> {
+        let q = sqlx::query("SELECT facai.read_local_mail_thread_page($1,$2,$3,$4,$5,$6) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(thread_id)
+            .bind(before_sort_at)
+            .bind(before_local_id);
+        self.compatible(q).await
+    }
+
+    pub async fn save_folder_roles(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        roles_json: &Value,
+    ) -> Result<(), DbError> {
+        let q =
+            sqlx::query("SELECT facai.save_local_mail_folder_roles($1,$2,$3,$4::jsonb) AS value")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .bind(roles_json);
+        let _ = self.compatible(q).await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn patch_thread(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        thread_id: &str,
+        observed: DateTime<Utc>,
+        unread: Option<bool>,
+        remove_folder: Option<&str>,
+    ) -> Result<(), DbError> {
+        let q = sqlx::query("SELECT facai.patch_local_mail_thread($1,$2,$3,$4,$5,$6,$7) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(thread_id)
+            .bind(observed)
+            .bind(unread)
+            .bind(remove_folder);
+        let _ = self.compatible(q).await?;
+        Ok(())
+    }
+
+    pub async fn status(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+    ) -> Result<Value, DbError> {
+        let row = sqlx::query("SELECT facai.status_local_mail_archive($1,$2,$3) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row
+            .and_then(|r| r.try_get::<Option<Value>, _>("value").ok().flatten())
+            .unwrap_or_else(|| Value::Object(Map::new())))
+    }
+
+    pub async fn claim(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        token: &str,
+    ) -> Result<Option<Value>, DbError> {
+        let row = sqlx::query("SELECT facai.claim_local_mail_archive($1,$2,$3,$4) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(token)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.and_then(|r| r.try_get::<Option<Value>, _>("value").ok().flatten()))
+    }
+
+    pub async fn commit(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        token: &str,
+        state: &Value,
+    ) -> Result<bool, DbError> {
+        let row = sqlx::query("SELECT facai.commit_local_mail_archive($1,$2,$3,$4,$5) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(token)
+            .bind(state)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.and_then(|r| r.try_get::<Option<bool>, _>("value").ok().flatten()) == Some(true))
+    }
+
+    pub async fn retry(&self, app_id: &str, region: &str, grant_id: &str) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.retry_local_mail_archive($1,$2,$3)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn request_repair(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+    ) -> Result<bool, DbError> {
+        let row = sqlx::query("SELECT facai.request_local_mail_archive_repair($1,$2,$3) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.and_then(|r| r.try_get::<Option<bool>, _>("value").ok().flatten()) == Some(true))
+    }
+
+    pub async fn existing(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        refs: &[String],
+    ) -> Result<HashSet<String>, DbError> {
+        let rows = sqlx::query("SELECT facai.local_mail_archive_message_refs($1,$2,$3,$4) AS ref")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(refs)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| r.try_get::<String, _>("ref").ok())
+            .collect())
+    }
+
+    pub async fn missing(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        sweep: &str,
+    ) -> Result<Vec<String>, DbError> {
+        let rows = sqlx::query("SELECT facai.missing_local_mail_archive($1,$2,$3,$4) AS ref")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(sweep)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| r.try_get::<String, _>("ref").ok())
+            .collect())
+    }
+
+    pub async fn mark_missing(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        msg_ref: &str,
+        sweep: &str,
+    ) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.mark_local_mail_archive_missing($1,$2,$3,$4,$5)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(msg_ref)
+            .bind(sweep)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn read_message(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        thread_id: &str,
+        msg_id: &str,
+    ) -> Result<Option<Value>, DbError> {
+        let row = sqlx::query("SELECT facai.read_local_mail_archive($1,$2,$3,$4,$5) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(thread_id)
+            .bind(msg_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.and_then(|r| r.try_get::<Option<Value>, _>("value").ok().flatten()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn write_message(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        account_email: Option<&str>,
+        raw_message: &Value,
+        observed: DateTime<Utc>,
+        sweep: Option<&str>,
+    ) -> Result<(), DbError> {
+        let row_json = sanitize_archive_message_row(raw_message, account_email)?;
+        sqlx::query("SELECT facai.write_local_mail_archive($1,$2,$3,$4,$5,$6)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(row_json)
+            .bind(observed)
+            .bind(sweep)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // Tracking & Pixel methods
+    pub async fn prepare_receipt(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        digest: &str,
+    ) -> Result<bool, DbError> {
+        let row = sqlx::query("SELECT facai.prepare_local_mail_receipt($1,$2,$3,$4) AS ready")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(digest)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(row.try_get::<bool, _>("ready").unwrap_or(false))
+    }
+
+    pub async fn confirm_receipt(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        digest: &str,
+        msg_id: &str,
+        thread_id: Option<&str>,
+    ) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.confirm_local_mail_receipt($1,$2,$3,$4,$5,$6)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(digest)
+            .bind(msg_id)
+            .bind(thread_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_receipts(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        refs: &[String],
+        by_thread: bool,
+    ) -> Result<HashMap<String, bool>, DbError> {
+        if refs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows =
+            sqlx::query("SELECT ref, opened FROM facai.list_local_mail_receipts($1,$2,$3,$4,$5)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .bind(refs)
+                .bind(by_thread)
+                .fetch_all(&self.pool)
+                .await?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for r in rows {
+            let key: String = r.get("ref");
+            let opened: bool = r.get("opened");
+            out.insert(key, opened);
+        }
+        Ok(out)
+    }
+
+    pub async fn record_pixel(&self, digest: &str) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.record_mail_pixel($1)")
+            .bind(digest)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+fn is_valid_id(val: Option<&str>) -> bool {
+    matches!(val, Some(s) if !s.is_empty() && s.len() <= 1024 && !s.contains('\0'))
+}
+
+fn clean_text(val: Option<&Value>) -> Option<String> {
+    val.and_then(|v| v.as_str()).map(|s| s.replace('\0', ""))
+}
+
+pub fn sanitize_archive_message_row(
+    row: &Value,
+    account_email: Option<&str>,
+) -> Result<Value, DbError> {
+    let msg_id = row.get("id").and_then(|v| v.as_str());
+    let thread_id = row.get("thread_id").and_then(|v| v.as_str());
+    if !is_valid_id(msg_id) || !is_valid_id(thread_id) {
+        return Err(DbError::InvalidInput(
+            "Invalid archived mail identity".to_string(),
+        ));
+    }
+
+    let mut out = Map::new();
+    let mut from_emails: Vec<String> = Vec::new();
+
+    for role in ["from", "to", "cc", "bcc", "reply_to"] {
+        if let Some(arr) = row.get(role).and_then(|v| v.as_array()) {
+            let mapped: Vec<Value> = arr
+                .iter()
+                .map(|entry| {
+                    let name = clean_text(entry.get("name"));
+                    let email = clean_text(entry.get("email"));
+                    if role == "from"
+                        && let Some(ref e) = email
+                    {
+                        from_emails.push(e.to_lowercase());
+                    }
+                    let mut m = Map::new();
+                    if let Some(n) = name {
+                        m.insert("name".to_string(), Value::String(n));
+                    }
+                    if let Some(e) = email {
+                        m.insert("email".to_string(), Value::String(e));
+                    }
+                    Value::Object(m)
+                })
+                .collect();
+            out.insert(role.to_string(), Value::Array(mapped));
+        }
+    }
+
+    if let Some(attachments) = row.get("attachments").and_then(|v| v.as_array()) {
+        let mapped: Vec<Value> = attachments
+            .iter()
+            .filter(|entry| is_valid_id(entry.get("id").and_then(|v| v.as_str())))
+            .map(|entry| {
+                let mut m = Map::new();
+                m.insert(
+                    "id".to_string(),
+                    Value::String(entry.get("id").unwrap().as_str().unwrap().to_string()),
+                );
+                if let Some(f) = clean_text(entry.get("filename")) {
+                    m.insert("filename".to_string(), Value::String(f));
+                }
+                if let Some(ct) = clean_text(entry.get("content_type")) {
+                    m.insert("content_type".to_string(), Value::String(ct));
+                }
+                if let Some(sz) = entry.get("size").and_then(|v| v.as_i64())
+                    && sz >= 0
+                {
+                    m.insert("size".to_string(), Value::Number(sz.into()));
+                }
+                let disp = clean_text(entry.get("content_disposition"));
+                let is_inline = entry.get("is_inline").and_then(|v| v.as_bool()) == Some(true)
+                    || disp
+                        .as_deref()
+                        .map(|d| {
+                            let lower = d.to_ascii_lowercase();
+                            lower == "inline" || lower.starts_with("inline;")
+                        })
+                        .unwrap_or(false);
+                m.insert("is_inline".to_string(), Value::Bool(is_inline));
+                if let Some(cid) = clean_text(entry.get("content_id")) {
+                    let trimmed = cid.trim().trim_start_matches('<').trim_end_matches('>');
+                    m.insert("content_id".to_string(), Value::String(trimmed.to_string()));
+                }
+                if let Some(d) = disp {
+                    m.insert("content_disposition".to_string(), Value::String(d));
+                }
+                Value::Object(m)
+            })
+            .collect();
+        out.insert("attachments".to_string(), Value::Array(mapped));
+    }
+
+    out.insert("id".to_string(), Value::String(msg_id.unwrap().to_string()));
+    out.insert(
+        "thread_id".to_string(),
+        Value::String(thread_id.unwrap().to_string()),
+    );
+    if let Some(s) = clean_text(row.get("subject")) {
+        out.insert("subject".to_string(), Value::String(s));
+    }
+    if let Some(s) = clean_text(row.get("snippet")) {
+        out.insert("snippet".to_string(), Value::String(s));
+    }
+    if let Some(s) = clean_text(row.get("body")) {
+        out.insert("body".to_string(), Value::String(s));
+    }
+    if let Some(d) = row.get("date").and_then(|v| v.as_i64())
+        && d > 0
+        && d < 253_402_300_800
+    {
+        out.insert("date".to_string(), Value::Number(d.into()));
+    }
+    if let Some(u) = row.get("unread").and_then(|v| v.as_bool()) {
+        out.insert("unread".to_string(), Value::Bool(u));
+    }
+    if let Some(s) = row.get("starred").and_then(|v| v.as_bool()) {
+        out.insert("starred".to_string(), Value::Bool(s));
+    }
+    if let Some(folders) = row.get("folders").and_then(|v| v.as_array()) {
+        let f: Vec<Value> = folders
+            .iter()
+            .filter_map(|v| {
+                v.as_str()
+                    .filter(|s| is_valid_id(Some(s)))
+                    .map(|s| Value::String(s.to_string()))
+            })
+            .collect();
+        out.insert("folders".to_string(), Value::Array(f));
+    }
+    if !from_emails.is_empty() {
+        let acc_lower = account_email.map(|e| e.to_lowercase());
+        let outbound = acc_lower
+            .as_deref()
+            .map(|e| from_emails.iter().any(|fe| fe == e))
+            .unwrap_or(false);
+        out.insert(
+            "direction".to_string(),
+            Value::String(if outbound { "outbound" } else { "inbound" }.to_string()),
+        );
+    }
+
+    Ok(Value::Object(out))
+}

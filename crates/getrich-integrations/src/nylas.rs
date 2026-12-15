@@ -1,0 +1,1281 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use futures::StreamExt;
+use getrich_core::contracts::{
+    MailAliasesResponse, MailConnectionDetailsResponse, MailHealthState, MailWebhookStatusResponse,
+    NylasRegion,
+};
+use regex::Regex;
+use reqwest::Method;
+use reqwest::redirect::Policy;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::HashSet;
+use std::sync::LazyLock;
+use std::time::Duration;
+use thiserror::Error;
+use url::Url;
+
+pub const MAX_RAW_MIME_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_RAW_MIME_ENVELOPE_BYTES: usize = MAX_RAW_MIME_BYTES.div_ceil(3) * 4 + 32768;
+
+static VALID_CLIENT_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$").unwrap());
+static VALID_API_KEY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\x21-\x7e]{1,4096}$").unwrap());
+static SCOPE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9:/._-]{0,255}$").unwrap());
+static ALIAS_EMAIL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;.]+$").unwrap());
+static DIGITS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{1,64}$").unwrap());
+static WEBHOOK_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,128}$").unwrap());
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NylasSettings {
+    pub application_id: String,
+    pub region: NylasRegion,
+    pub api_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url_override: Option<String>,
+}
+
+impl NylasSettings {
+    pub fn origin(&self) -> &'static str {
+        match self.region {
+            NylasRegion::Us => "https://api.us.nylas.com",
+            NylasRegion::Eu => "https://api.eu.nylas.com",
+        }
+    }
+
+    pub fn effective_origin(&self) -> &str {
+        self.base_url_override
+            .as_deref()
+            .unwrap_or_else(|| self.origin())
+    }
+
+    pub fn region_str(&self) -> &'static str {
+        match self.region {
+            NylasRegion::Us => "us",
+            NylasRegion::Eu => "eu",
+        }
+    }
+
+    pub fn from_env() -> Result<Self, NylasError> {
+        let direct = std::env::var("NYLAS_API_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let file = std::env::var("NYLAS_API_KEY_FILE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let api_key = match (direct, file) {
+            (Some(k), None) => k,
+            (None, Some(path)) => std::fs::read_to_string(path)
+                .map_err(|_| NylasError::new("invalid_input", None))?
+                .trim()
+                .to_string(),
+            _ => return Err(NylasError::new("invalid_input", None)),
+        };
+
+        let application_id = std::env::var("NYLAS_CLIENT_ID")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let region_str = std::env::var("NYLAS_REGION")
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let region = match region_str.as_str() {
+            "us" => NylasRegion::Us,
+            "eu" => NylasRegion::Eu,
+            _ => return Err(NylasError::new("invalid_input", None)),
+        };
+
+        if !VALID_CLIENT_ID_RE.is_match(&application_id) || !VALID_API_KEY_RE.is_match(&api_key) {
+            return Err(NylasError::new("invalid_input", None));
+        }
+
+        let base_url_override = std::env::var("NYLAS_API_ORIGIN_OVERRIDE")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+
+        Ok(Self {
+            application_id,
+            region,
+            api_key,
+            base_url_override,
+        })
+    }
+}
+
+#[derive(Debug, Error, Clone)]
+#[error("{code}")]
+pub struct NylasError {
+    pub code: &'static str,
+    pub retry_after: Option<String>,
+}
+
+impl NylasError {
+    pub fn new(code: &'static str, retry_after: Option<String>) -> Self {
+        Self { code, retry_after }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedRawMime {
+    pub bytes: Vec<u8>,
+    pub kind: &'static str,
+}
+
+pub fn decode_raw_mime(encoded: &str) -> Result<DecodedRawMime, NylasError> {
+    if encoded.len() > MAX_RAW_MIME_BYTES.div_ceil(3) * 4 {
+        return Err(NylasError::new("mail_size_limit", None));
+    }
+    if encoded.is_empty() {
+        return Err(NylasError::new("invalid_response", None));
+    }
+    let unpadded = encoded.trim_end_matches('=');
+    let padding = encoded.len() - unpadded.len();
+    if padding > 2
+        || !unpadded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(NylasError::new("invalid_response", None));
+    }
+    if unpadded.len() % 4 == 1 || (padding > 0 && !encoded.len().is_multiple_of(4)) {
+        return Err(NylasError::new("invalid_response", None));
+    }
+    let bytes = URL_SAFE_NO_PAD
+        .decode(unpadded)
+        .map_err(|_| NylasError::new("invalid_response", None))?;
+    if bytes.is_empty() || URL_SAFE_NO_PAD.encode(&bytes) != unpadded {
+        return Err(NylasError::new("invalid_response", None));
+    }
+    if bytes.len() > MAX_RAW_MIME_BYTES {
+        return Err(NylasError::new("mail_size_limit", None));
+    }
+
+    let prefix_len = bytes.len().min(262_144);
+    let prefix: String = bytes[..prefix_len].iter().map(|&b| b as char).collect();
+    let boundary = prefix
+        .find("\r\n\r\n")
+        .or_else(|| prefix.find("\n\n"))
+        .ok_or_else(|| NylasError::new("invalid_response", None))?;
+    let headers = &prefix[..boundary];
+
+    let has_header = |name: &str| {
+        let lower_name = name.to_ascii_lowercase();
+        headers.lines().any(|line| {
+            let trimmed = line.trim_end_matches('\r');
+            if let Some((k, v)) = trimmed.split_once(':') {
+                k.trim().to_ascii_lowercase() == lower_name && !v.trim().is_empty()
+            } else {
+                false
+            }
+        })
+    };
+
+    if !has_header("MIME-Version")
+        && !has_header("Content-Type")
+        && !has_header("From")
+        && !has_header("Message-ID")
+    {
+        return Err(NylasError::new("invalid_response", None));
+    }
+
+    let kind = if has_header("From") && has_header("Date") {
+        "message"
+    } else {
+        "mime"
+    };
+
+    Ok(DecodedRawMime { bytes, kind })
+}
+
+#[derive(Debug, Clone)]
+pub struct NylasAppInfo {
+    pub application_id: String,
+    pub region: NylasRegion,
+    pub environment: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NylasGrantRecord {
+    pub id: String,
+    pub email: Option<String>,
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NylasProfileHint {
+    pub sub: Option<String>,
+    pub email: Option<String>,
+    pub picture: Option<String>,
+    pub capture_status: String,
+}
+
+#[derive(Clone)]
+pub struct NylasClient {
+    http: reqwest::Client,
+}
+
+#[derive(Default)]
+struct RequestOpts<'a> {
+    method: Option<Method>,
+    idempotency_key: Option<&'a str>,
+    binary_limit: Option<usize>,
+    json_limit: Option<usize>,
+    sync_cursor: bool,
+    revoke_grant: bool,
+    message_lookup: bool,
+}
+
+impl Default for NylasClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NylasClient {
+    pub fn new() -> Self {
+        let http = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(8))
+            .build()
+            .expect("reqwest client");
+        Self { http }
+    }
+
+    async fn request_raw(
+        &self,
+        settings: &NylasSettings,
+        path: &str,
+        payload: Option<&Value>,
+        opts: RequestOpts<'_>,
+    ) -> Result<Bytes, NylasError> {
+        let origin = settings.effective_origin().trim_end_matches('/');
+        let url = format!("{origin}{path}");
+        let method = opts.method.unwrap_or_else(|| {
+            if payload.is_some() {
+                Method::POST
+            } else {
+                Method::GET
+            }
+        });
+
+        let mut req = self
+            .http
+            .request(method, &url)
+            .header(
+                "Accept",
+                if opts.binary_limit.is_some() {
+                    "application/octet-stream"
+                } else {
+                    "application/json"
+                },
+            )
+            .bearer_auth(&settings.api_key);
+
+        if let Some(key) = opts.idempotency_key {
+            req = req.header("Idempotency-Key", key);
+        }
+        if let Some(body) = payload {
+            req = req.json(body);
+        }
+
+        let res = req
+            .send()
+            .await
+            .map_err(|_| NylasError::new("provider_unavailable", None))?;
+
+        let status = res.status().as_u16();
+        let retry_after = if status == 429 {
+            res.headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string)
+        } else {
+            None
+        };
+
+        if !res.status().is_success() {
+            if opts.revoke_grant && status == 404 {
+                let err_body: Option<Value> = res.json().await.ok();
+                let err_type = err_body
+                    .as_ref()
+                    .and_then(|v| v.pointer("/error/type"))
+                    .and_then(|v| v.as_str());
+                if err_type == Some("grant.not_found") {
+                    return Ok(Bytes::new());
+                }
+                return Err(NylasError::new("provider_rejected", None));
+            }
+            if opts.message_lookup && status == 404 {
+                let err_body: Option<Value> = res.json().await.ok();
+                let err_type = err_body
+                    .as_ref()
+                    .and_then(|v| v.pointer("/error/type"))
+                    .and_then(|v| v.as_str());
+                if err_type == Some("grant.not_found") {
+                    return Err(NylasError::new("provider_auth", None));
+                }
+            }
+            let code = match status {
+                401 | 403 => "provider_auth",
+                429 => "provider_limit",
+                404 => "provider_not_found",
+                400 if opts.sync_cursor => "mail_cursor_expired",
+                _ => "provider_rejected",
+            };
+            return Err(NylasError::new(code, retry_after));
+        }
+
+        if opts.revoke_grant {
+            if status == 204 {
+                return Ok(Bytes::new());
+            }
+            let body: Value = res
+                .json()
+                .await
+                .map_err(|_| NylasError::new("invalid_response", None))?;
+            if status == 200
+                && body
+                    .get("request_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty())
+            {
+                return Ok(Bytes::new());
+            }
+            return Err(NylasError::new("invalid_response", None));
+        }
+
+        let limit = opts.binary_limit.or(opts.json_limit);
+        if let Some(max_bytes) = limit {
+            let mut buf = Vec::new();
+            let mut stream = res.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| NylasError::new("invalid_response", None))?;
+                if buf.len() + chunk.len() > max_bytes {
+                    return Err(NylasError::new("mail_size_limit", None));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            return Ok(Bytes::from(buf));
+        }
+
+        res.bytes()
+            .await
+            .map_err(|_| NylasError::new("invalid_response", None))
+    }
+
+    async fn request_json(
+        &self,
+        settings: &NylasSettings,
+        path: &str,
+        payload: Option<&Value>,
+        opts: RequestOpts<'_>,
+    ) -> Result<Value, NylasError> {
+        let bytes = self.request_raw(settings, path, payload, opts).await?;
+        serde_json::from_slice(&bytes).map_err(|_| NylasError::new("invalid_response", None))
+    }
+
+    fn mailbox_path(grant: &str, resource: &str, params: &[(&str, &str)]) -> String {
+        let encoded_grant: String =
+            url::form_urlencoded::byte_serialize(grant.as_bytes()).collect();
+        let mut qs = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in params {
+            qs.append_pair(k, v);
+        }
+        let query = qs.finish();
+        if query.is_empty() {
+            format!("/v3/grants/{encoded_grant}/{resource}")
+        } else {
+            format!("/v3/grants/{encoded_grant}/{resource}?{query}")
+        }
+    }
+
+    pub async fn application(&self, settings: &NylasSettings) -> Result<NylasAppInfo, NylasError> {
+        let res = self
+            .request_json(settings, "/v3/applications", None, RequestOpts::default())
+            .await?;
+        let data = res
+            .get("data")
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        let app_id = data
+            .get("application_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        let region_matches = data
+            .get("region")
+            .and_then(|v| v.as_str())
+            .is_some_and(|r| r.eq_ignore_ascii_case(settings.region_str()));
+        if !region_matches {
+            return Err(NylasError::new("invalid_response", None));
+        }
+        let environment = data
+            .get("environment")
+            .and_then(|v| v.as_str())
+            .filter(|e| matches!(*e, "sandbox" | "staging" | "production"))
+            .map(ToString::to_string);
+
+        Ok(NylasAppInfo {
+            application_id: app_id.to_string(),
+            region: settings.region,
+            environment,
+        })
+    }
+
+    pub async fn webhook_destination_status(
+        &self,
+        settings: &NylasSettings,
+        id: &str,
+    ) -> Result<MailWebhookStatusResponse, NylasError> {
+        if !WEBHOOK_ID_RE.is_match(id) {
+            return Err(NylasError::new("invalid_input", None));
+        }
+        let encoded_id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let res = self
+            .request_json(
+                settings,
+                &format!("/v3/webhooks/{encoded_id}"),
+                None,
+                RequestOpts::default(),
+            )
+            .await?;
+        let data = res
+            .get("data")
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        if data.get("id").and_then(|v| v.as_str()) != Some(id)
+            || data.get("type").and_then(|v| v.as_str()) != Some("webhook")
+        {
+            return Err(NylasError::new("invalid_response", None));
+        }
+        let trigger_types = data
+            .get("trigger_types")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+
+        let state = match data.get("status").and_then(|v| v.as_str()) {
+            Some("active") => "active",
+            Some("failing") => "failing",
+            Some("failed") => "failed",
+            Some("pause") => "inactive",
+            _ => "unknown",
+        }
+        .to_string();
+
+        let known_events = ["message.created", "message.updated", "message.deleted"];
+        let message_events: Vec<String> = known_events
+            .iter()
+            .filter(|ev| trigger_types.iter().any(|t| t.as_str() == Some(**ev)))
+            .map(|s| (*s).to_string())
+            .collect();
+
+        Ok(MailWebhookStatusResponse {
+            state,
+            message_events,
+        })
+    }
+
+    pub async fn grant_details(
+        &self,
+        settings: &NylasSettings,
+        id: &str,
+    ) -> Result<MailConnectionDetailsResponse, NylasError> {
+        let encoded_id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let res = self
+            .request_json(
+                settings,
+                &format!("/v3/grants/{encoded_id}"),
+                None,
+                RequestOpts::default(),
+            )
+            .await?;
+        let data = res
+            .get("data")
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        if data.get("id").and_then(|v| v.as_str()) != Some(id) {
+            return Err(NylasError::new("invalid_response", None));
+        }
+
+        let state = match data.get("grant_status").and_then(|v| v.as_str()) {
+            Some("valid") => MailHealthState::Connected,
+            Some("invalid") => MailHealthState::Reauthorize,
+            _ => MailHealthState::Unknown,
+        };
+
+        let scopes = data.get("scope").and_then(|v| v.as_array()).map(|arr| {
+            let mut seen = HashSet::new();
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| SCOPE_RE.is_match(s) && seen.insert((*s).to_string()))
+                .take(100)
+                .map(ToString::to_string)
+                .collect()
+        });
+
+        let ts_to_iso = |key: &str| {
+            data.get(key)
+                .and_then(|v| v.as_i64())
+                .filter(|&v| v > 0 && v < 253_402_300_800)
+                .and_then(|sec| DateTime::<Utc>::from_timestamp(sec, 0))
+                .map(|dt| dt.to_rfc3339())
+        };
+
+        Ok(MailConnectionDetailsResponse {
+            state,
+            checked_at: Utc::now().to_rfc3339(),
+            scopes,
+            created_at: ts_to_iso("created_at"),
+            updated_at: ts_to_iso("updated_at"),
+        })
+    }
+
+    pub async fn grant_aliases(
+        &self,
+        settings: &NylasSettings,
+        id: &str,
+    ) -> Result<Vec<String>, NylasError> {
+        let encoded_id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let res = self
+            .request_json(
+                settings,
+                &format!("/v3/grants/{encoded_id}?expose_aliases=true"),
+                None,
+                RequestOpts::default(),
+            )
+            .await?;
+        let data = res
+            .get("data")
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        if data.get("id").and_then(|v| v.as_str()) != Some(id) {
+            return Err(NylasError::new("invalid_response", None));
+        }
+
+        let primary = data
+            .get("email")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
+
+        let mut seen = HashSet::new();
+        let mut aliases = Vec::new();
+        if let Some(arr) = data.get("email_aliases").and_then(|v| v.as_array()) {
+            for entry in arr {
+                let Some(email) = entry.as_str().map(|s| s.trim().to_lowercase()) else {
+                    continue;
+                };
+                if email.is_empty()
+                    || email.len() > 320
+                    || email.bytes().any(|b| b < 0x20 || b == 0x7f)
+                    || !ALIAS_EMAIL_RE.is_match(&email)
+                    || email == primary
+                    || !seen.insert(email.clone())
+                {
+                    continue;
+                }
+                aliases.push(email);
+                if aliases.len() >= 50 {
+                    break;
+                }
+            }
+        }
+        Ok(aliases)
+    }
+
+    pub async fn provider_sender_name(
+        &self,
+        settings: &NylasSettings,
+        grant_id: &str,
+        account_email: Option<&str>,
+    ) -> Result<Option<String>, NylasError> {
+        let Some(target) = account_email
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        let path = Self::mailbox_path(
+            grant_id,
+            "messages",
+            &[("in", "SENT"), ("limit", "5"), ("select", "from")],
+        );
+        let res = self
+            .request_json(settings, &path, None, RequestOpts::default())
+            .await?;
+        let Some(data) = res.get("data").and_then(|v| v.as_array()) else {
+            return Ok(None);
+        };
+        for message in data {
+            let Some(from_list) = message.get("from").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for sender in from_list {
+                let matches = sender
+                    .get("email")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|e| e.trim().to_lowercase() == target);
+                if !matches {
+                    continue;
+                }
+                if let Some(name) = sender.get("name").and_then(|v| v.as_str()).map(str::trim)
+                    && !name.is_empty()
+                    && name.len() <= 200
+                    && !name
+                        .chars()
+                        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+                {
+                    return Ok(Some(name.to_string()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub async fn grant_aliases_full(
+        &self,
+        settings: &NylasSettings,
+        grant_id: &str,
+        account_email: Option<&str>,
+    ) -> Result<MailAliasesResponse, NylasError> {
+        let aliases = self.grant_aliases(settings, grant_id).await?;
+        let provider_sender_name = self
+            .provider_sender_name(settings, grant_id, account_email)
+            .await
+            .unwrap_or(None);
+        Ok(MailAliasesResponse {
+            aliases,
+            provider_sender_name,
+        })
+    }
+
+    pub async fn revoke_grant(&self, settings: &NylasSettings, id: &str) -> Result<(), NylasError> {
+        if id.is_empty() || id == "." || id == ".." {
+            return Err(NylasError::new("invalid_input", None));
+        }
+        if self.application(settings).await?.application_id != settings.application_id {
+            return Err(NylasError::new("application_mismatch", None));
+        }
+        let encoded_id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        self.request_raw(
+            settings,
+            &format!("/v3/grants/{encoded_id}"),
+            None,
+            RequestOpts {
+                method: Some(Method::DELETE),
+                revoke_grant: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn probe_mailbox_read(
+        &self,
+        settings: &NylasSettings,
+        id: &str,
+    ) -> Result<(), NylasError> {
+        let path = Self::mailbox_path(id, "messages", &[("limit", "1"), ("select", "id")]);
+        let res = self
+            .request_json(settings, &path, None, RequestOpts::default())
+            .await?;
+        if !res.get("data").is_some_and(|v| v.is_array()) {
+            return Err(NylasError::new("invalid_response", None));
+        }
+        Ok(())
+    }
+
+    pub async fn grant(
+        &self,
+        settings: &NylasSettings,
+        id: &str,
+    ) -> Result<NylasGrantRecord, NylasError> {
+        let encoded_id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let res = self
+            .request_json(
+                settings,
+                &format!("/v3/grants/{encoded_id}"),
+                None,
+                RequestOpts::default(),
+            )
+            .await?;
+        let data = res.get("data");
+        Ok(NylasGrantRecord {
+            id: id.to_string(),
+            email: data
+                .and_then(|d| d.get("email"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+            provider: data
+                .and_then(|d| d.get("provider"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+        })
+    }
+
+    pub async fn callback_registered(
+        &self,
+        settings: &NylasSettings,
+        callback: &str,
+    ) -> Result<bool, NylasError> {
+        let res = self
+            .request_json(
+                settings,
+                "/v3/applications/redirect-uris",
+                None,
+                RequestOpts::default(),
+            )
+            .await?;
+        let arr = res
+            .get("data")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        Ok(arr
+            .iter()
+            .any(|entry| entry.get("url").and_then(|u| u.as_str()) == Some(callback)))
+    }
+
+    pub fn authorization_url(
+        &self,
+        settings: &NylasSettings,
+        callback: &str,
+        state: &str,
+        provider: Option<&str>,
+        login_hint: Option<&str>,
+    ) -> Result<String, NylasError> {
+        let base = format!(
+            "{}/v3/connect/auth",
+            settings.effective_origin().trim_end_matches('/')
+        );
+        let mut url = Url::parse(&base).map_err(|_| NylasError::new("invalid_input", None))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("client_id", &settings.application_id);
+            pairs.append_pair("redirect_uri", callback);
+            pairs.append_pair("response_type", "code");
+            pairs.append_pair("state", state);
+            if let Some(p) = provider {
+                pairs.append_pair("provider", p);
+                if p == "imap" {
+                    pairs.append_pair("options", "smtp_required");
+                }
+            }
+            if let Some(hint) = login_hint {
+                pairs.append_pair("login_hint", hint);
+            }
+        }
+        Ok(url.into())
+    }
+
+    pub async fn exchange(
+        &self,
+        settings: &NylasSettings,
+        callback: &str,
+        code: &str,
+    ) -> Result<(String, Option<NylasProfileHint>), NylasError> {
+        let body = serde_json::json!({
+            "client_id": settings.application_id,
+            "client_secret": settings.api_key,
+            "redirect_uri": callback,
+            "grant_type": "authorization_code",
+            "code": code,
+        });
+        let data = self
+            .request_json(
+                settings,
+                "/v3/connect/token",
+                Some(&body),
+                RequestOpts::default(),
+            )
+            .await?;
+        let grant_id = data
+            .get("grant_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| NylasError::new("invalid_response", None))?
+            .to_string();
+
+        let mut profile = NylasProfileHint {
+            sub: Some(grant_id.clone()),
+            email: data
+                .get("email")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+            picture: None,
+            capture_status: "missing_id_token".to_string(),
+        };
+
+        if let Some(id_token) = data.get("id_token").and_then(|v| v.as_str())
+            && id_token.len() < 16384
+        {
+            let mut parts = id_token.split('.');
+            if let (Some(_), Some(payload_b64), Some(_)) =
+                (parts.next(), parts.next(), parts.next())
+                && let Ok(decoded) = URL_SAFE_NO_PAD.decode(payload_b64)
+                && let Ok(claims) = serde_json::from_slice::<Value>(&decoded)
+            {
+                let picture = claims
+                    .get("picture")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                profile = NylasProfileHint {
+                    sub: claims
+                        .get("sub")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
+                    email: claims
+                        .get("email")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
+                    capture_status: if picture.is_some() {
+                        "received".to_string()
+                    } else {
+                        "missing_picture".to_string()
+                    },
+                    picture,
+                };
+            } else {
+                profile.capture_status = "invalid_id_token".to_string();
+            }
+        }
+
+        Ok((grant_id, Some(profile)))
+    }
+
+    pub async fn message(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        message_id: &str,
+    ) -> Result<Value, NylasError> {
+        let enc: String = url::form_urlencoded::byte_serialize(message_id.as_bytes()).collect();
+        let path = Self::mailbox_path(
+            grant,
+            &format!("messages/{enc}"),
+            &[("fields", "include_basic_headers")],
+        );
+        self.request_json(
+            settings,
+            &path,
+            None,
+            RequestOpts {
+                message_lookup: true,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn raw_message(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        message_id: &str,
+    ) -> Result<DecodedRawMime, NylasError> {
+        let enc: String = url::form_urlencoded::byte_serialize(message_id.as_bytes()).collect();
+        let path = Self::mailbox_path(grant, &format!("messages/{enc}"), &[("fields", "raw_mime")]);
+        let res = self
+            .request_json(
+                settings,
+                &path,
+                None,
+                RequestOpts {
+                    message_lookup: true,
+                    json_limit: Some(MAX_RAW_MIME_ENVELOPE_BYTES),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let data = res
+            .get("data")
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        if data.get("id").and_then(|v| v.as_str()) != Some(message_id)
+            || data.get("grant_id").and_then(|v| v.as_str()) != Some(grant)
+            || data.get("object").and_then(|v| v.as_str()) != Some("message")
+        {
+            return Err(NylasError::new("invalid_response", None));
+        }
+        let raw_mime = data
+            .get("raw_mime")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| NylasError::new("raw_mime_unavailable", None))?;
+        decode_raw_mime(raw_mime)
+    }
+
+    pub async fn download_attachment(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        message_id: &str,
+        attachment_id: &str,
+        binary_limit: usize,
+    ) -> Result<Bytes, NylasError> {
+        let enc_att: String =
+            url::form_urlencoded::byte_serialize(attachment_id.as_bytes()).collect();
+        let path = Self::mailbox_path(
+            grant,
+            &format!("attachments/{enc_att}/download"),
+            &[("message_id", message_id)],
+        );
+        self.request_raw(
+            settings,
+            &path,
+            None,
+            RequestOpts {
+                binary_limit: Some(binary_limit),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn folders(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        page_token: Option<&str>,
+    ) -> Result<Value, NylasError> {
+        let mut params = vec![("select", "id,attributes,unread_count"), ("limit", "15")];
+        if let Some(pt) = page_token {
+            params.push(("page_token", pt));
+        }
+        let path = Self::mailbox_path(grant, "folders", &params);
+        self.request_json(settings, &path, None, RequestOpts::default())
+            .await
+    }
+
+    pub async fn thread(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+    ) -> Result<Value, NylasError> {
+        let enc: String = url::form_urlencoded::byte_serialize(thread_id.as_bytes()).collect();
+        let path = Self::mailbox_path(
+            grant,
+            &format!("threads/{enc}"),
+            &[("select", "id,subject,unread,starred")],
+        );
+        self.request_json(settings, &path, None, RequestOpts::default())
+            .await
+    }
+
+    pub async fn inbox_threads(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        folder: Option<&str>,
+        page_token: Option<&str>,
+        filters: &[(&str, &str)],
+    ) -> Result<Value, NylasError> {
+        let mut params = Vec::new();
+        if let Some(f) = folder {
+            params.push(("in", f));
+        }
+        params.extend_from_slice(filters);
+        params.push(("limit", "15"));
+        params.push((
+            "select",
+            "id,subject,snippet,unread,starred,has_attachments,latest_message_received_date,latest_message_sent_date,participants,message_ids",
+        ));
+        if let Some(pt) = page_token {
+            params.push(("page_token", pt));
+        }
+        let path = Self::mailbox_path(grant, "threads", &params);
+        self.request_json(settings, &path, None, RequestOpts::default())
+            .await
+    }
+
+    pub async fn message_ids(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        page_token: Option<&str>,
+    ) -> Result<Value, NylasError> {
+        let mut params = vec![("select", "id"), ("limit", "200")];
+        if let Some(pt) = page_token {
+            params.push(("page_token", pt));
+        }
+        let path = Self::mailbox_path(grant, "messages", &params);
+        self.request_json(settings, &path, None, RequestOpts::default())
+            .await
+    }
+
+    pub async fn thread_messages(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        page_token: Option<&str>,
+        metadata_only: bool,
+    ) -> Result<Value, NylasError> {
+        let select = if metadata_only {
+            "id,thread_id,from,to,cc,reply_to,subject,date,snippet,attachments,unread,starred,folders"
+        } else {
+            "id,thread_id,from,to,cc,reply_to,subject,date,snippet,attachments,unread,starred,folders,body"
+        };
+        let mut params = vec![
+            ("thread_id", thread_id),
+            ("limit", "15"),
+            ("select", select),
+        ];
+        if let Some(pt) = page_token {
+            params.push(("page_token", pt));
+        }
+        let path = Self::mailbox_path(grant, "messages", &params);
+        self.request_json(settings, &path, None, RequestOpts::default())
+            .await
+    }
+
+    pub async fn archive_messages(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        cursor: Option<&str>,
+        folder: Option<&str>,
+        received_after: Option<i64>,
+        query_imap: bool,
+    ) -> Result<Value, NylasError> {
+        let mut params: Vec<(&str, String)> = vec![
+            ("limit", "10".to_string()),
+            (
+                "select",
+                "id,thread_id,from,to,cc,bcc,reply_to,subject,date,snippet,attachments,folders,unread,starred".to_string(),
+            ),
+        ];
+        if let Some(f) = folder {
+            params.push(("in", f.to_string()));
+            if query_imap {
+                params.push(("query_imap", "true".to_string()));
+            }
+        }
+        if let Some(ra) = received_after {
+            params.push(("received_after", ra.to_string()));
+        }
+        if let Some(c) = cursor {
+            params.push(("page_token", c.to_string()));
+        }
+        let param_refs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let path = Self::mailbox_path(grant, "messages", &param_refs);
+        self.request_json(
+            settings,
+            &path,
+            None,
+            RequestOpts {
+                sync_cursor: cursor.is_some(),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn archive_message_ids(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        cursor: Option<&str>,
+        folder: Option<&str>,
+    ) -> Result<Value, NylasError> {
+        let mut params = vec![("limit", "200"), ("select", "id")];
+        if let Some(f) = folder {
+            params.push(("in", f));
+            params.push(("query_imap", "true"));
+        }
+        if let Some(c) = cursor {
+            params.push(("page_token", c));
+        }
+        let path = Self::mailbox_path(grant, "messages", &params);
+        self.request_json(
+            settings,
+            &path,
+            None,
+            RequestOpts {
+                sync_cursor: cursor.is_some(),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn update_unread(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        unread: bool,
+    ) -> Result<Value, NylasError> {
+        let enc: String = url::form_urlencoded::byte_serialize(thread_id.as_bytes()).collect();
+        let path = Self::mailbox_path(grant, &format!("threads/{enc}"), &[]);
+        let body = serde_json::json!({ "unread": unread });
+        self.request_json(
+            settings,
+            &path,
+            Some(&body),
+            RequestOpts {
+                method: Some(Method::PUT),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn archive_thread(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        inbox_folder_id: Option<&str>,
+    ) -> Result<Value, NylasError> {
+        let enc: String = url::form_urlencoded::byte_serialize(thread_id.as_bytes()).collect();
+        let path = Self::mailbox_path(grant, &format!("threads/{enc}"), &[]);
+        let current = self
+            .request_json(settings, &path, None, RequestOpts::default())
+            .await?;
+        let existing = current
+            .pointer("/data/folders")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let folders: Vec<Value> = existing
+            .into_iter()
+            .filter(|f| {
+                let s = f.as_str().unwrap_or("");
+                Some(s) != inbox_folder_id && !s.eq_ignore_ascii_case("INBOX")
+            })
+            .collect();
+        let body = serde_json::json!({ "folders": folders });
+        self.request_json(
+            settings,
+            &path,
+            Some(&body),
+            RequestOpts {
+                method: Some(Method::PUT),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn move_thread_to_folder(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        folder_id: &str,
+    ) -> Result<Value, NylasError> {
+        let enc: String = url::form_urlencoded::byte_serialize(thread_id.as_bytes()).collect();
+        let path = Self::mailbox_path(grant, &format!("threads/{enc}"), &[]);
+        let body = serde_json::json!({ "folders": [folder_id] });
+        self.request_json(
+            settings,
+            &path,
+            Some(&body),
+            RequestOpts {
+                method: Some(Method::PUT),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn send_message(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        body: &Value,
+        idempotency_key: &str,
+    ) -> Result<Value, NylasError> {
+        let path = Self::mailbox_path(grant, "messages/send", &[]);
+        self.request_json(
+            settings,
+            &path,
+            Some(body),
+            RequestOpts {
+                idempotency_key: Some(idempotency_key),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn contacts(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        email: &str,
+        source: &str,
+        page_token: Option<&str>,
+    ) -> Result<Value, NylasError> {
+        let mut params = vec![("email", email), ("source", source), ("limit", "50")];
+        if let Some(pt) = page_token {
+            params.push(("page_token", pt));
+        }
+        let path = Self::mailbox_path(grant, "contacts", &params);
+        self.request_json(settings, &path, None, RequestOpts::default())
+            .await
+    }
+
+    pub async fn contact_picture(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        contact_id: &str,
+    ) -> Result<Value, NylasError> {
+        let enc: String = url::form_urlencoded::byte_serialize(contact_id.as_bytes()).collect();
+        let path = Self::mailbox_path(
+            grant,
+            &format!("contacts/{enc}"),
+            &[("profile_picture", "true")],
+        );
+        self.request_json(settings, &path, None, RequestOpts::default())
+            .await
+    }
+
+    pub async fn own_contact_picture(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        account_email: Option<&str>,
+    ) -> Result<Value, NylasError> {
+        let enc_grant: String = url::form_urlencoded::byte_serialize(grant.as_bytes()).collect();
+        let res = self
+            .request_json(
+                settings,
+                &format!("/v3/grants/{enc_grant}"),
+                None,
+                RequestOpts::default(),
+            )
+            .await?;
+        let data = res.get("data");
+        let is_google = data
+            .and_then(|d| d.get("provider"))
+            .and_then(|v| v.as_str())
+            == Some("google");
+        let email_matches = data
+            .and_then(|d| d.get("email"))
+            .and_then(|v| v.as_str())
+            .zip(account_email)
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+        let user_id = data
+            .and_then(|d| d.get("provider_user_id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| DIGITS_RE.is_match(s));
+
+        let (true, true, Some(uid)) = (is_google, email_matches, user_id) else {
+            return Ok(Value::Object(Map::from_iter([(
+                "data".to_string(),
+                Value::Null,
+            )])));
+        };
+        self.contact_picture(settings, grant, uid).await
+    }
+}

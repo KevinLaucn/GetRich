@@ -1,0 +1,322 @@
+import { useEffect, useRef, type MutableRefObject } from 'react';
+import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
+import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath } from '@/config/page-paths';
+import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
+import {
+  acknowledgeForegroundMail,
+  activeMailPush,
+  isMailForeground,
+  mailForegroundLock,
+  mailPushChange,
+  reserveForegroundMail,
+  watchForegroundMail,
+} from '@/services/mail-web-push';
+import {
+  notifyNewMail,
+  playNotificationSound,
+  primeNotificationSound,
+} from '@/services/browser-notifications';
+import { quietHoursActive } from '@/services/notification-preferences';
+import {
+  readNylasContactPicture,
+  readNylasMailAccounts,
+  readNylasNotificationPreview,
+} from '@/services/integrations/nylas';
+import type { ApiSchemas, ForegroundMailPayload } from '@/services/http-client';
+
+const interval = 60_000;
+
+export interface MailNotificationProfile {
+  mailNotificationsEnabled?: boolean;
+  mailNotificationScope?: string;
+  mailNotificationPreview?: boolean;
+  mailNotificationSound?: boolean;
+  browserNotificationsEnabled?: boolean;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+}
+
+function canNotify(profile: MailNotificationProfile, accountId: string): boolean {
+  return (
+    profile.mailNotificationsEnabled !== false &&
+    (!profile.mailNotificationScope || ['all', accountId].includes(profile.mailNotificationScope)) &&
+    !quietHoursActive(profile)
+  );
+}
+
+function showMailCard({
+  id,
+  title,
+  subtitle,
+  description,
+  path,
+  email,
+  avatarSrc,
+}: {
+  id: string;
+  title: string;
+  subtitle?: string;
+  description: string;
+  path?: string;
+  email?: string;
+  avatarSrc?: string;
+}): void {
+  showWorkspaceNotification({
+    id: `mail-new:${id}`,
+    title,
+    subtitle,
+    description,
+    email,
+    avatarSrc,
+    href: path,
+    linkLabel: subtitle ? `打开邮件线程：${subtitle}` : '打开邮件线程',
+  });
+}
+
+function reportOnce(
+  accountId: string,
+  message: ApiSchemas['MailPreviewItem'],
+  latest: MutableRefObject<MailNotificationProfile>,
+  signal: AbortSignal,
+  usesPush: () => boolean,
+): Promise<void> {
+  const key = 'getrich-notified:' + accountId;
+  const deliver = async (): Promise<void> => {
+    if (signal.aborted || usesPush() || !canNotify(latest.current, accountId)) return;
+    const foreground = isMailForeground();
+    if (!foreground) {
+      if (latest.current.browserNotificationsEnabled !== true) return;
+      const locks = await navigator.locks?.query().catch(() => null);
+      if (
+        signal.aborted ||
+        usesPush() ||
+        (!isMailForeground() && locks?.held?.some(({ name }) => name === mailForegroundLock))
+      ) {
+        return;
+      }
+    }
+    const path =
+      message.threadId && isMailThreadId(message.threadId)
+        ? mailThreadPath(message.threadId)
+        : undefined;
+    let avatarSrc: string | undefined;
+    if (
+      isMailForeground() &&
+      latest.current.mailNotificationPreview !== false &&
+      message.senderEmail
+    ) {
+      avatarSrc = await readNylasContactPicture(accountId, message.senderEmail, signal)
+        .then((res) => res?.url || undefined)
+        .catch(() => undefined);
+    }
+    if (signal.aborted || usesPush() || !canNotify(latest.current, accountId)) return;
+    const inApp = isMailForeground();
+    if (!inApp && latest.current.browserNotificationsEnabled !== true) return;
+    try {
+      const seen = JSON.parse(localStorage.getItem(key) ?? '[]') as string[];
+      if (seen.includes(message.id)) return;
+      localStorage.setItem(key, JSON.stringify([message.id, ...seen].slice(0, 40)));
+    } catch {
+      /* This tab can still notify if storage is blocked. */
+    }
+    if (!inApp) {
+      notifyNewMail(
+        { ...latest.current, mailNotificationSound: false },
+        { ...message, accountId, path },
+      );
+      return;
+    }
+    if (latest.current.mailNotificationSound === true) playNotificationSound();
+    const showContent = latest.current.mailNotificationPreview !== false;
+    showMailCard({
+      id: message.id,
+      ...mailNotificationContent(latest.current, message),
+      path,
+      email: showContent ? message.senderEmail : '',
+      avatarSrc: showContent ? avatarSrc : undefined,
+    });
+  };
+  if (navigator.locks) return navigator.locks.request(key, deliver).then(() => undefined);
+  return deliver();
+}
+
+export function useMailNotifications(active: boolean, profile: MailNotificationProfile): void {
+  const latest = useRef(profile);
+  const enabled = active && profile.mailNotificationsEnabled !== false;
+  useEffect(() => {
+    latest.current = profile;
+  }, [profile]);
+  useEffect(() => {
+    if (!enabled || !profile.mailNotificationSound) return;
+    const unlock = () => primeNotificationSound();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, [enabled, profile.mailNotificationSound]);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const baselines = new Map<string, { time: number; ids: Set<string> }>();
+    let pending = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let push = false;
+    let stream: (() => void) | undefined;
+    let focusLock: AbortController | undefined;
+    let generation = 0;
+    const usesPush = () => push;
+    const updateLock = () => {
+      if (!isMailForeground()) {
+        focusLock?.abort();
+        focusLock = undefined;
+        return;
+      }
+      if (focusLock || !navigator.locks) return;
+      const held = new AbortController();
+      focusLock = held;
+      void navigator.locks
+        .request(
+          mailForegroundLock,
+          { mode: 'shared', signal: held.signal },
+          () =>
+            held.signal.aborted
+              ? undefined
+              : new Promise<void>((resolve) =>
+                  held.signal.addEventListener('abort', () => resolve(), { once: true }),
+                ),
+        )
+        .catch(() => {});
+    };
+    const onMail = async ({
+      id,
+      account,
+      path,
+      title,
+      subtitle,
+      description,
+      receipt,
+    }: ForegroundMailPayload) => {
+      if (
+        typeof id !== 'string' ||
+        typeof receipt !== 'string' ||
+        typeof path !== 'string' ||
+        !path.startsWith('/app/mail?thread=') ||
+        !mailThreadIdFromLocation('/app/mail', path.slice('/app/mail'.length))
+      ) {
+        return;
+      }
+      if (signal.aborted || !isMailForeground()) return;
+      if (!canNotify(latest.current, account)) {
+        void acknowledgeForegroundMail(receipt);
+        return;
+      }
+      const claimed = await reserveForegroundMail(id);
+      if (claimed === null) return;
+      if (signal.aborted || !isMailForeground()) {
+        if (claimed) void reserveForegroundMail(id, 'release');
+        else void acknowledgeForegroundMail(receipt);
+        return;
+      }
+      if (claimed && canNotify(latest.current, account)) {
+        const content =
+          latest.current.mailNotificationPreview === false
+            ? mailNotificationContent(latest.current)
+            : { title, subtitle, description };
+        showMailCard({ id, path, ...content });
+        if (latest.current.mailNotificationSound === true) playNotificationSound();
+        await reserveForegroundMail(id, 'commit');
+      }
+      void acknowledgeForegroundMail(receipt);
+    };
+    async function reconcile(): Promise<void> {
+      const version = ++generation;
+      updateLock();
+      if (!isMailForeground()) {
+        stream?.();
+        stream = undefined;
+      }
+      const next =
+        latest.current.browserNotificationsEnabled === true && (await activeMailPush());
+      if (signal.aborted || version !== generation) return;
+      if (push !== next) baselines.clear();
+      push = next;
+      if (push && isMailForeground()) stream ??= watchForegroundMail(onMail);
+      else if (stream) {
+        stream();
+        stream = undefined;
+      }
+      if (!push) void poll();
+    }
+    async function poll(): Promise<void> {
+      if (pending || signal.aborted || push) return;
+      pending = true;
+      clearTimeout(timer);
+      try {
+        const { accounts } = await readNylasMailAccounts(signal);
+        if (signal.aborted) return;
+        await Promise.allSettled(
+          accounts.map(async ({ id }) => {
+            const scope = latest.current.mailNotificationScope;
+            if (scope && scope !== 'all' && scope !== id) {
+              baselines.delete(id);
+              return;
+            }
+            const { messages } = (await readNylasNotificationPreview(id, signal)) as {
+              messages: Array<{
+                id: string;
+                timestamp: number;
+                sender: string;
+                senderEmail: string;
+                subject: string;
+                snippet: string;
+                threadId?: string | null;
+              }>;
+            };
+            if (signal.aborted) return;
+            const prior = baselines.get(id);
+            const newest = Math.max(
+              prior?.time ?? (messages.length ? 0 : Math.floor(Date.now() / 1000)),
+              ...messages.map(({ timestamp }) => timestamp),
+            );
+            const ids = new Set(prior?.time === newest ? prior.ids : []);
+            for (const message of messages) {
+              if (message.timestamp === newest) ids.add(message.id);
+            }
+            baselines.set(id, { time: newest, ids });
+            if (!prior) return;
+            const fresh = messages
+              .filter(
+                ({ id: msgId, timestamp }) =>
+                  timestamp > prior.time || (timestamp === prior.time && !prior.ids.has(msgId)),
+              )
+              .sort((a, b) => a.timestamp - b.timestamp);
+            for (const message of fresh) {
+              await reportOnce(id, message, latest, signal, usesPush);
+            }
+          }),
+        );
+      } catch {
+        // Retry at the normal interval; no mail is inferred from a failed request.
+      } finally {
+        pending = false;
+        if (!signal.aborted) timer = setTimeout(poll, interval);
+      }
+    }
+    const events = ['focus', 'blur', mailPushChange] as const;
+    for (const event of events) window.addEventListener(event, reconcile);
+    document.addEventListener('visibilitychange', reconcile);
+    void reconcile();
+    return () => {
+      controller.abort();
+      stream?.();
+      focusLock?.abort();
+      clearTimeout(timer);
+      for (const event of events) window.removeEventListener(event, reconcile);
+      document.removeEventListener('visibilitychange', reconcile);
+    };
+  }, [enabled, profile.mailNotificationScope, profile.browserNotificationsEnabled]);
+}

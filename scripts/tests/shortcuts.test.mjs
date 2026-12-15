@@ -13,8 +13,8 @@ import {
   shortcutHint,
   workspaceBindings,
   WORKSPACE_SHORTCUT_COLUMNS,
-} from '../../frontend/src/lib/shortcuts/bindings.js';
-import { listenForShortcuts, matchShortcut } from '../../frontend/src/lib/shortcuts/events.js';
+} from '../../frontend/src/lib/shortcuts/bindings.ts';
+import { listenForShortcuts, matchShortcut } from '../../frontend/src/lib/shortcuts/events.ts';
 
 const key = (key, options = {}) => ({ key, ...options });
 

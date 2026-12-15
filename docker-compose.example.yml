@@ -56,13 +56,7 @@ services:
     read_only: true
     restart: unless-stopped
     healthcheck:
-      test:
-        [
-          'CMD',
-          'node',
-          '-e',
-          "const s=require('node:net').connect(4180,'127.0.0.1');s.on('connect',()=>s.end());s.on('error',()=>process.exit(1));",
-        ]
+      test: ['CMD', '/usr/local/bin/getrich-app', '--healthcheck']
       interval: 10s
       timeout: 3s
       retries: 3
@@ -70,7 +64,7 @@ services:
   mail-pixel:
     profiles: [mail-tracking]
     <<: *getrich-release
-    command: ['node', 'scripts/mail-open-pixel.mjs']
+    command: ['/usr/local/bin/getrich-mail-pixel']
     ports:
       - '127.0.0.1:4181:4181'
     environment:
@@ -88,7 +82,7 @@ services:
   mail-webhook:
     profiles: [mail-webhook]
     <<: *getrich-release
-    command: ['node', 'scripts/nylas-webhook.mjs']
+    command: ['/usr/local/bin/getrich-mail-webhook']
     ports:
       - '127.0.0.1:4182:4182'
     environment:
@@ -108,7 +102,7 @@ services:
   mail-worker:
     profiles: [mail-webhook]
     <<: *getrich-release
-    command: ['node', 'scripts/nylas-mail-worker.mjs']
+    command: ['/usr/local/bin/getrich-mail-worker']
     environment:
       NYLAS_WEBHOOK_DESTINATION_ID: '${NYLAS_WEBHOOK_DESTINATION_ID:-}'
       NYLAS_CLIENT_ID: '${NYLAS_CLIENT_ID:-}'

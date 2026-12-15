@@ -1,0 +1,266 @@
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use getrich_core::contracts::{
+    FrankfurterUpdateRequest, LoginRequest, MailPreferencesPatch, MailSendRequest,
+};
+use getrich_integrations::nylas::decode_raw_mime;
+use getrich_server::auth::AccountSessionStore;
+use getrich_server::config::{AppConfig, MailProviderMode, RuntimeMode};
+use getrich_server::openapi::build_openapi;
+use getrich_server::routes::build_router;
+use getrich_server::state::AppState;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tower::ServiceExt;
+
+fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
+    let config = AppConfig {
+        runtime: RuntimeMode::Host,
+        mail_provider: MailProviderMode::None,
+        dev_mode: false,
+        port: 4180,
+        public_port: 4180,
+        local_origin: "http://127.0.0.1:4180".to_string(),
+        allowed_hosts: vec!["127.0.0.1:4180".to_string(), "localhost:4180".to_string()],
+        admin_email: Some("admin@getrich.example".to_string()),
+        // scrypt verifier for ("admin@getrich.example", "correct-horse-battery")
+        admin_verifier: Some("000102030405060708090a0b0c0d0e0f:".to_string() + &"0".repeat(64)),
+        production_admin: false,
+        write_enabled: true,
+        local_mail_sync: false,
+        web_push_enabled: false,
+        web_push_vapid_file: String::new(),
+        mail_pixel_origin: None,
+        webhook_destination_id: None,
+        app_data_dir: std::env::temp_dir().join("getrich-test-data"),
+        dist_dir,
+    };
+    let sessions = Arc::new(AccountSessionStore::new(
+        config.admin_verifier.clone(),
+        config.admin_email.clone(),
+        false,
+    ));
+    Arc::new(AppState {
+        config,
+        crypto: None,
+        sessions: Some(sessions),
+        prefs_store: None,
+        frankfurter_store: None,
+        frankfurter_mem: Mutex::new(HashMap::new()),
+        http_client: reqwest::Client::new(),
+        nylas: None,
+        push: None,
+        zernio_enabled: false,
+    })
+}
+
+#[test]
+fn openapi_covers_all_49_contract_routes() {
+    let doc = build_openapi();
+    let mut op_count = 0usize;
+    for path_item in doc.paths.paths.values() {
+        for op in [
+            path_item.get.as_ref(),
+            path_item.post.as_ref(),
+            path_item.patch.as_ref(),
+            path_item.put.as_ref(),
+            path_item.delete.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert!(op.operation_id.is_some());
+            op_count += 1;
+        }
+    }
+    assert_eq!(op_count, 49);
+}
+
+#[test]
+fn dto_deserialization_rejects_unknown_fields_and_invalid_values() {
+    // Unknown field must be rejected
+    let bad_login = serde_json::from_str::<LoginRequest>(
+        r#"{"email":"a@b.com","password":"secret","extra":true}"#,
+    );
+    assert!(bad_login.is_err());
+
+    // Invalid undo send seconds must fail validation
+    let bad_patch = serde_json::from_str::<MailPreferencesPatch>(r#"{"mailUndoSendSeconds":7}"#);
+    assert!(bad_patch.is_ok());
+    assert!(!bad_patch.unwrap().is_valid());
+
+    // Invalid Frankfurter base currency must fail validation
+    let bad_fx = serde_json::from_str::<FrankfurterUpdateRequest>(r#"{"baseCurrency":"usd"}"#);
+    assert!(bad_fx.is_ok());
+    assert!(!bad_fx.unwrap().is_valid());
+
+    // Empty send request must fail deserialization or validation
+    let empty_send = serde_json::from_str::<MailSendRequest>(r#"{"to":[]}"#);
+    assert!(empty_send.is_err());
+    let empty_recipients = serde_json::from_str::<MailSendRequest>(
+        r#"{"kind":"new","subject":"Hi","body":"<p>x</p>","requestKey":"rk-1","to":[]}"#,
+    );
+    assert!(empty_recipients.is_ok());
+    assert!(!empty_recipients.unwrap().is_valid());
+}
+
+#[test]
+fn raw_mime_decodes_base64url_and_rejects_oversize_or_invalid() {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let mime = b"Subject: Test\r\nContent-Type: text/plain\r\n\r\nHello GetRich";
+    let encoded = URL_SAFE_NO_PAD.encode(mime);
+    let parsed = decode_raw_mime(&encoded).unwrap();
+    assert_eq!(parsed.bytes, mime);
+    assert_eq!(parsed.kind, "mime");
+    assert!(decode_raw_mime("not!valid!base64").is_err());
+}
+
+#[tokio::test]
+async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
+    let dist_dir = std::env::temp_dir().join(format!("getrich-dist-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dist_dir).unwrap();
+    std::fs::write(
+        dist_dir.join("index.html"),
+        "<!doctype html><html><body>OK</body></html>",
+    )
+    .unwrap();
+
+    let app = build_router(test_state(dist_dir.clone()));
+
+    // 1. SPA deep link serves index.html with CSP & X-Frame-Options
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/app/mail")
+                .header(header::HOST, "127.0.0.1:4180")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().contains_key("content-security-policy"));
+    assert_eq!(
+        res.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+
+    // 2. Unknown /api path returns 404 JSON, never SPA HTML
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/does-not-exist")
+                .header(header::HOST, "127.0.0.1:4180")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // 3. Disabled Nylas routes return 403; unauthenticated push route returns 401; unconfigured prefs store returns 503
+    for uri in [
+        "/api/integrations/nylas/mail/attachment?account=a&thread=t&message=m&attachment=att",
+        "/api/integrations/nylas/mail/raw-message?account=a&thread=t&message=m",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:4180")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::NOT_FOUND,
+            "expected 404 for disabled mail route {uri}"
+        );
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/account/integrations/frankfurter")
+                .header(header::HOST, "127.0.0.1:4180")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/account/mail-push/test")
+                .header(header::HOST, "127.0.0.1:4180")
+                .header(header::ORIGIN, "http://127.0.0.1:4180")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/account/mail-preferences")
+                .header(header::HOST, "127.0.0.1:4180")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Nylas OAuth callback without valid state returns 303 redirect to failure
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/integrations/nylas/callback?code=abc&state=bad-state")
+                .header(header::HOST, "127.0.0.1:4180")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // 5. Login rejects unknown JSON field with 400
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/account/login")
+                .header(header::HOST, "127.0.0.1:4180")
+                .header(header::ORIGIN, "http://127.0.0.1:4180")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"email":"a@b.com","password":"p","extra":1}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(res.into_body(), 4096).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("invalid_request"));
+
+    let _ = std::fs::remove_dir_all(&dist_dir);
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mailboxPermissions } from '../../frontend/src/features/mail/mailbox-permissions.js';
+import { mailboxPermissions } from '../../frontend/src/features/mail/mailbox-permissions.ts';
 
 const states = (provider, scopes, state = 'connected') =>
   Object.fromEntries(
