@@ -36,6 +36,9 @@ jobs:
           components: rustfmt, clippy
       - run: npm install --global npm@11.12.1
       - run: npm ci
+      - run: npm run api:generate
+      - name: Verify generated OpenAPI and TypeScript client are up to date
+        run: git diff --exit-code contracts/openapi.json frontend/src/generated/api
       - run: ./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit
       - run: npm run check
       - run: npm test

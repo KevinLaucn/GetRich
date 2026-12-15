@@ -1,4 +1,4 @@
-import { requestApi, type ApiRouteId, type ApiSchemas } from '../http-client.ts';
+import { requestApi, type ApiRouteId, type SessionResponse } from '../http-client.ts';
 
 declare const __FACAI_LOCAL_ACCOUNT_API__: boolean | undefined;
 
@@ -22,14 +22,14 @@ async function request<T>(
 
 export const readAccountSession = (
   signal?: AbortSignal,
-): Promise<ApiSchemas['SessionResponse']> => request<ApiSchemas['SessionResponse']>('accountSession', { signal });
+): Promise<SessionResponse> => request<SessionResponse>('accountSession', { signal });
 
 export async function signInToAccountApi(
   email: string,
   password: string,
-): Promise<ApiSchemas['SessionResponse'] | null> {
+): Promise<SessionResponse | null> {
   try {
-    return await request<ApiSchemas['SessionResponse']>('accountLogin', {
+    return await request<SessionResponse>('accountLogin', {
       payload: { email, password },
     });
   } catch (error) {

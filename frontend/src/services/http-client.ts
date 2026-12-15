@@ -4,9 +4,9 @@ import {
   parseQuery,
   routes,
 } from '../../../contracts/http/routes.mjs';
-import type { components } from '../types/api-openapi.d.ts';
-
-export type ApiSchemas = components['schemas'];
+import type { ForegroundMailEvent } from '../generated/api/types.gen.ts';
+export type * from '../generated/api/types.gen.ts';
+export * as generatedSdk from '../generated/api/sdk.gen.ts';
 export type ApiRouteId = keyof typeof routes;
 
 export interface ApiContractError extends Error {
@@ -88,7 +88,7 @@ export async function requestApi<T = unknown>(
   return { response, data: data as T };
 }
 
-export type ForegroundMailPayload = ApiSchemas['ForegroundMailEvent'];
+export type ForegroundMailPayload = ForegroundMailEvent;
 
 export function watchMailStream(
   onMail: (event: ForegroundMailPayload) => void | Promise<void>,

@@ -10,7 +10,7 @@ import {
 import { ProviderMailBody } from './MailMessageBody';
 import { addressKey, mailRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
 import { defaultMailSignature } from './mail-send-identity';
-import type { ApiSchemas } from '@/services/http-client';
+import type { MailContact, MailSendFile, MailSendRequest } from '@/services/http-client';
 
 const titles: Record<'new' | 'reply' | 'forward', string> = {
   new: '写邮件',
@@ -24,10 +24,10 @@ export interface LiveMailOriginalMessage {
   body: string;
   snippet: string;
   timestamp: number | null;
-  from: ApiSchemas['MailContact'][];
-  to: ApiSchemas['MailContact'][];
-  cc: ApiSchemas['MailContact'][];
-  replyTo: ApiSchemas['MailContact'][];
+  from: MailContact[];
+  to: MailContact[];
+  cc: MailContact[];
+  replyTo: MailContact[];
   inlineIds?: string[];
 }
 
@@ -37,7 +37,7 @@ export interface LiveMailComposerSpec {
   thread?: string;
   original?: LiveMailOriginalMessage;
   draft?: MailComposeDraft;
-  retryPayload?: ApiSchemas['MailSendRequest'];
+  retryPayload?: MailSendRequest;
   sendError?: string;
 }
 
@@ -49,7 +49,7 @@ export interface LiveMailComposerProps {
   onSent: (result: { accountId: string; kind: 'new' | 'reply' | 'forward'; thread?: string }) => void;
   onScheduleSend?: (args: {
     accountId: string;
-    payload: ApiSchemas['MailSendRequest'];
+    payload: MailSendRequest;
     draft: MailComposeDraft;
     composer: LiveMailComposerSpec;
     seconds: number;
@@ -70,7 +70,7 @@ function composeDraft(
   const to = original?.to ?? [];
   const cc = original?.cc ?? [];
   const targets = original?.replyTo?.length ? original.replyTo : from;
-  const addresses = (items: ApiSchemas['MailContact'][]) =>
+  const addresses = (items: MailContact[]) =>
     items
       .map(({ email }) => email)
       .filter(Boolean)
@@ -180,7 +180,7 @@ export function LiveMailComposer({
   const [uncertain, setUncertain] = useState(Boolean(composer.retryPayload));
   const [error, setError] = useState(composer.sendError ?? '');
   const inFlight = useRef(false);
-  const previous = useRef<ApiSchemas['MailSendRequest'] | null>(composer.retryPayload ?? null);
+  const previous = useRef<MailSendRequest | null>(composer.retryPayload ?? null);
   const signature = Object.hasOwn(draft, 'signature')
     ? (draft.signature ?? null)
     : defaultMailSignature(sender, kind);
@@ -227,7 +227,7 @@ export function LiveMailComposer({
         if (local.reduce((sum, { size }) => sum + (size ?? 0), 0) > 2_100_000) {
           throw new Error('附件超过当前发送大小限制，请减少附件。');
         }
-        const files: ApiSchemas['MailSendFile'][] = [
+        const files: MailSendFile[] = [
           ...rich.inline.map(({ filename, contentType, data, cid }) => ({
             filename,
             content_type: contentType,
@@ -248,7 +248,7 @@ export function LiveMailComposer({
         ];
         const recipientList = (value: string) =>
           mailRecipients(value).map((entry) => recipientIdentity(entry, draft.recipientNames));
-        const payload: ApiSchemas['MailSendRequest'] = {
+        const payload: MailSendRequest = {
           kind,
           requestKey,
           subject: draft.name,

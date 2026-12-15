@@ -34,11 +34,10 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { frankfurterOptions } from '@/config/integrations/frankfurter';
 import { readFrankfurterConfig, testFrankfurterConnection, updateFrankfurterConfig } from '@/services/integrations/connection-state';
-import type { ApiSchemas } from '@/services/http-client';
+import type { FrankfurterSettings } from '@/services/http-client';
 import { IntegrationBrand } from './IntegrationBrand';
 import type { IntegrationCardApp } from './IntegrationCard';
 
-type FrankfurterSettings = ApiSchemas['FrankfurterSettings'];
 type FrankfurterTestResult = Awaited<ReturnType<typeof testFrankfurterConnection>>;
 
 const frankfurterStatusLabels: Record<string, string> = {

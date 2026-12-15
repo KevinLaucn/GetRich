@@ -100,3 +100,13 @@ flowchart LR
 - 集成目录读取 `frontend/src/config/integrations/index.js`，分类保留在查询参数中。静态卡片不收凭据；真实配置复用现有 Dialog/Frame。连接结果由 `services/integrations/connection-state.js` 按会话共享。Frankfurter 支持配置、只读探测和启停，目前没有定时同步；Zernio 只开放本机管理员检测，外部授权和管理在服务商端。Nylas 只在「应用 → 邮件」授权管理。
 
 前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](contracts/integrations.md)。本机预览的账号路由不是生产认证入口。
+
+## Rust Workspace 与契约生成链路
+
+- 服务端采用 Rust + Axum + PostgreSQL（`crates/`）：
+  - `crates/getrich-core`：纯业务规则、稳定 ID（HMAC-SHA256）、AES-256-GCM 加解密、scrypt 校验、路由规范与请求/响应 DTO（不含数据库连接、密钥或桌面 UI）。
+  - `crates/getrich-db`：PostgreSQL 连接池（4 个最小权限角色隔离）、29 个既有迁移与存储层操作。
+  - `crates/getrich-integrations`：Nylas v3、Frankfurter、Zernio、Web Push（VAPID）外部适配器。
+  - `crates/getrich-server`：Axum HTTP 服务端（`getrich-app`）、Webhook 入口（`getrich-mail-webhook`）、后台任务 Worker（`getrich-mail-worker`）、像素追踪（`getrich-mail-pixel`）及 OpenAPI 生成器（`getrich-openapi`）。
+- 单一契约链路：`utoipa-axum`（`OpenApiRouter` 同一次注册运行路由与 OpenAPI）→ `contracts/openapi.json` → `@hey-api/openapi-ts` → `frontend/src/generated/api/`（禁止手改生成目录）。
+- 桌面端隔离边界：未来 Tauri / SQLite 桌面端只复用纯规则或客户端接口，不直连 PostgreSQL，也不持有服务端主密钥或第三方 API 密钥。

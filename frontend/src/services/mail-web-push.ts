@@ -1,8 +1,7 @@
 import {
   requestApi,
   watchMailStream,
-  type ApiRouteId,
-  type ApiSchemas,
+  type ApiRouteId, type PushStatusResponse, type PushTestResponse,
 } from './http-client.ts';
 import { usesLocalAccountApi } from './auth/account-session.ts';
 
@@ -45,9 +44,9 @@ const matchesKey = (subscription: PushSubscription, key: Uint8Array<ArrayBuffer>
 const registration = (): Promise<ServiceWorkerRegistration | undefined> =>
   navigator.serviceWorker.getRegistration(new URL('/app/', location.origin));
 
-async function status(): Promise<ApiSchemas['PushStatusResponse'] | null> {
+async function status(): Promise<PushStatusResponse | null> {
   if (!supportsMailPush()) return null;
-  return request<ApiSchemas['PushStatusResponse']>('pushStatus');
+  return request<PushStatusResponse>('pushStatus');
 }
 
 export async function mailPushAvailable(): Promise<boolean> {
@@ -139,7 +138,7 @@ export async function testMailPush(): Promise<MailPushTestOutcome> {
     navigator.serviceWorker.addEventListener('message', listener);
   });
   try {
-    const response = await request<ApiSchemas['PushTestResponse']>('pushTest', { testId });
+    const response = await request<PushTestResponse>('pushTest', { testId });
     const result = response?.result;
     if (result === 'quiet' || result === 'empty') return result;
     return await Promise.race([

@@ -453,6 +453,12 @@ fn validate_image_magic(mime: &str, bytes: &[u8]) -> bool {
 // Route Handlers
 // ============================================================================
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/accounts",
+    operation_id = "mailAccounts",
+    responses((status = 200, description = "mailAccounts", body = MailAccountsResponse))
+)]
 pub async fn get_accounts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -505,6 +511,12 @@ pub async fn get_accounts(
     json_ok(StatusCode::OK, &MailAccountsResponse { accounts: list })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/contact-picture",
+    operation_id = "mailContactPicture",
+    responses((status = 200, description = "mailContactPicture", body = MailContactPictureResponse))
+)]
 pub async fn get_contact_picture(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -596,6 +608,12 @@ pub async fn get_contact_picture(
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/inbox",
+    operation_id = "mailInbox",
+    responses((status = 200, description = "mailInbox", body = MailInboxResponse))
+)]
 pub async fn get_inbox(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -871,6 +889,12 @@ pub async fn get_inbox(
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/thread",
+    operation_id = "mailThread",
+    responses((status = 200, description = "mailThread", body = MailThreadResponse))
+)]
 pub async fn get_thread(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1063,6 +1087,12 @@ pub async fn get_thread(
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/thread-route",
+    operation_id = "mailThreadRoute",
+    responses((status = 200, description = "mailThreadRoute", body = MailThreadRouteResponse))
+)]
 pub async fn get_thread_route(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1165,6 +1195,12 @@ async fn load_scoped_message(
     Ok(data)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/message",
+    operation_id = "mailMessage",
+    responses((status = 200, description = "mailMessage", body = MailMessageResponse))
+)]
 pub async fn get_message(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1194,6 +1230,12 @@ pub async fn get_message(
     json_ok(StatusCode::OK, &MailMessageResponse { message: msg })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/inline-image",
+    operation_id = "mailInlineImage",
+    responses((status = 200, description = "mailInlineImage", body = MailInlineImageResponse))
+)]
 pub async fn get_inline_image(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1267,6 +1309,12 @@ pub async fn get_inline_image(
     json_ok(StatusCode::OK, &MailInlineImageResponse { url })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/raw-message",
+    operation_id = "mailRawMessage",
+    responses((status = 200, description = "mailRawMessage", content_type = "message/rfc822"))
+)]
 pub async fn get_raw_message(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1317,6 +1365,12 @@ pub async fn get_raw_message(
     res
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/attachment",
+    operation_id = "mailAttachment",
+    responses((status = 200, description = "mailAttachment", content_type = "application/octet-stream"))
+)]
 pub async fn get_attachment(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1409,6 +1463,12 @@ pub async fn get_attachment(
     res
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/unread-count",
+    operation_id = "mailUnreadCount",
+    responses((status = 200, description = "mailUnreadCount", body = MailUnreadCountResponse))
+)]
 pub async fn get_unread_count(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1461,6 +1521,12 @@ pub async fn get_unread_count(
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/total-count",
+    operation_id = "mailTotalCount",
+    responses((status = 200, description = "mailTotalCount", body = MailTotalCountResponse))
+)]
 pub async fn get_total_count(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1501,6 +1567,12 @@ pub async fn get_total_count(
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/notification-preview",
+    operation_id = "mailNotificationPreview",
+    responses((status = 200, description = "mailNotificationPreview", body = MailNotificationPreviewResponse))
+)]
 pub async fn get_notification_preview(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1582,6 +1654,12 @@ pub async fn get_notification_preview(
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/sync-status",
+    operation_id = "mailSync",
+    responses((status = 200, description = "mailSync", body = MailSyncStatus))
+)]
 pub async fn get_sync_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1662,6 +1740,13 @@ pub async fn get_sync_status(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/sync-retry",
+    operation_id = "mailSyncRetry",
+    request_body = getrich_core::contracts::EmptyObject,
+    responses((status = 200, description = "mailSyncRetry", body = MailSyncStatus))
+)]
 pub async fn post_sync_retry(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1696,6 +1781,13 @@ pub async fn post_sync_retry(
     get_sync_status(State(state), headers, uri, Query(q)).await
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/resync",
+    operation_id = "mailResync",
+    request_body = getrich_core::contracts::EmptyObject,
+    responses((status = 200, description = "mailResync", body = MailSyncStatus))
+)]
 pub async fn post_resync(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1726,6 +1818,12 @@ pub async fn post_resync(
     get_sync_status(State(state), headers, uri, Query(q)).await
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/connection-check",
+    operation_id = "mailConnectionCheck",
+    responses((status = 200, description = "mailConnectionCheck", body = MailConnectionCheckResponse))
+)]
 pub async fn get_connection_check(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1755,6 +1853,12 @@ pub async fn get_connection_check(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/connection-details",
+    operation_id = "mailConnectionDetails",
+    responses((status = 200, description = "mailConnectionDetails", body = getrich_core::contracts::MailConnectionDetailsResponse))
+)]
 pub async fn get_connection_details(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1778,6 +1882,12 @@ pub async fn get_connection_details(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/connection-test",
+    operation_id = "mailConnectionTest",
+    responses((status = 200, description = "mailConnectionTest", body = MailConnectionTestResponse))
+)]
 pub async fn get_connection_test(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1826,6 +1936,12 @@ pub async fn get_connection_test(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/webhook-status",
+    operation_id = "mailWebhookStatus",
+    responses((status = 200, description = "mailWebhookStatus", body = getrich_core::contracts::MailWebhookStatusResponse))
+)]
 pub async fn get_webhook_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1862,6 +1978,12 @@ pub async fn get_webhook_status(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/aliases",
+    operation_id = "mailAliases",
+    responses((status = 200, description = "mailAliases", body = getrich_core::contracts::MailAliasesResponse))
+)]
 pub async fn get_aliases(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1889,6 +2011,13 @@ pub async fn get_aliases(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/unread",
+    operation_id = "mailUnread",
+    request_body = MailUnreadRequest,
+    responses((status = 200, description = "mailUnread", body = MailUnreadResponse))
+)]
 pub async fn post_unread(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1944,6 +2073,13 @@ pub async fn post_unread(
     json_ok(StatusCode::OK, &MailUnreadResponse { unread: req.unread })
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/archive",
+    operation_id = "mailArchive",
+    request_body = MailThreadActionRequest,
+    responses((status = 200, description = "mailArchive", body = MailArchivedResponse))
+)]
 pub async fn post_archive(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2007,6 +2143,13 @@ pub async fn post_archive(
     json_ok(StatusCode::OK, &MailArchivedResponse { archived: true })
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/spam",
+    operation_id = "mailSpam",
+    request_body = MailThreadActionRequest,
+    responses((status = 200, description = "mailSpam", body = MailSpammedResponse))
+)]
 pub async fn post_spam(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2053,6 +2196,13 @@ pub async fn post_spam(
     json_ok(StatusCode::OK, &MailSpammedResponse { spammed: true })
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/trash",
+    operation_id = "mailTrash",
+    request_body = MailTrashRequest,
+    responses((status = 200, description = "mailTrash", body = MailTrashResponse))
+)]
 pub async fn post_trash(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2114,6 +2264,13 @@ pub async fn post_trash(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/send",
+    operation_id = "mailSend",
+    request_body = MailSendRequest,
+    responses((status = 200, description = "mailSend", body = MailSentResponse))
+)]
 pub async fn post_send(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2406,6 +2563,13 @@ pub async fn post_send(
     json_ok(StatusCode::OK, &MailSentResponse { sent: true })
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/sender-name",
+    operation_id = "mailSenderName",
+    request_body = MailSenderNameRequest,
+    responses((status = 200, description = "mailSenderName", body = MailSenderNameResponse))
+)]
 pub async fn post_sender_name(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2450,6 +2614,13 @@ pub async fn post_sender_name(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/signature",
+    operation_id = "mailSignature",
+    request_body = MailSignatureRequest,
+    responses((status = 200, description = "mailSignature", body = MailSignatureResponse))
+)]
 pub async fn post_signature(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2495,6 +2666,13 @@ pub async fn post_signature(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/sender-defaults",
+    operation_id = "mailSenderDefaults",
+    request_body = MailSenderDefaultsPatch,
+    responses((status = 200, description = "mailSenderDefaults", body = MailSenderDefaults))
+)]
 pub async fn post_sender_defaults(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2550,6 +2728,13 @@ pub async fn post_sender_defaults(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/disconnect",
+    operation_id = "mailDisconnect",
+    request_body = MailDisconnectRequest,
+    responses((status = 200, description = "mailDisconnect", body = MailDisconnectedResponse))
+)]
 pub async fn post_disconnect(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

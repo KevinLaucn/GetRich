@@ -118,6 +118,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -342,6 +352,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -449,7 +469,10 @@
         "operationId": "mailAttachment",
         "responses": {
           "200": {
-            "description": "mailAttachment"
+            "description": "mailAttachment",
+            "content": {
+              "application/octet-stream": {}
+            }
           }
         }
       }
@@ -622,7 +645,10 @@
         "operationId": "mailRawMessage",
         "responses": {
           "200": {
-            "description": "mailRawMessage"
+            "description": "mailRawMessage",
+            "content": {
+              "message/rfc822": {}
+            }
           }
         }
       }

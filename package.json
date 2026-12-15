@@ -11,6 +11,7 @@
     "build": "npm run build --workspace @getrich/frontend",
     "preview": "npm run preview --workspace @getrich/frontend",
     "check": "node scripts/check-architecture.mjs && node scripts/check-tokens.mjs && node scripts/check-api-contracts.mjs",
+    "api:generate": "cargo run -p getrich-server --bin getrich-openapi > contracts/openapi.json && npm run api:generate --workspace @getrich/frontend",
     "test": "node --test scripts/tests/*.test.mjs",
     "serve": "node preview.mjs",
     "format": "prettier --write frontend/src frontend/*.json frontend/*.js frontend/index.html scripts docs backend contracts README.md AGENTS.md package.json",

@@ -4,10 +4,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use getrich_core::contracts::{
-    EmptyObject, FrankfurterLastStatus, FrankfurterSettings, FrankfurterTestRequest,
-    FrankfurterUpdateRequest, LoginRequest, MailPreferencesPatch, PREFERENCES_PATCH_BODY_LIMIT,
-    PushAckRequest, PushAckResponse, PushStatusResponse, PushSubscribeRequest, PushTestRequest,
-    PushTestResponse, SessionResponse,
+    ApiErrorResponse, EmptyObject, FrankfurterLastStatus, FrankfurterSettings,
+    FrankfurterTestRequest, FrankfurterUpdateRequest, LoginRequest, MailPreferences,
+    MailPreferencesPatch, PREFERENCES_PATCH_BODY_LIMIT, PushAckRequest, PushAckResponse,
+    PushStatusResponse, PushSubscribeRequest, PushTestRequest, PushTestResponse, SessionResponse,
 };
 use getrich_core::crypto::EncryptionContext;
 use getrich_core::validation::is_uuid;
@@ -80,6 +80,15 @@ fn parse_json_body<T: serde::de::DeserializeOwned>(
     serde_json::from_slice::<T>(body).map_err(|_| ())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/account/session",
+    operation_id = "accountSession",
+    responses(
+        (status = 200, description = "accountSession", body = SessionResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorResponse)
+    )
+)]
 pub async fn get_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -103,6 +112,16 @@ pub async fn get_session(
     )
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/account/login",
+    operation_id = "accountLogin",
+    request_body = LoginRequest,
+    responses(
+        (status = 200, description = "accountLogin", body = SessionResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorResponse)
+    )
+)]
 pub async fn post_login(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -163,6 +182,13 @@ pub async fn post_login(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/account/logout",
+    operation_id = "accountLogout",
+    request_body = EmptyObject,
+    responses((status = 200, description = "accountLogout", body = EmptyObject))
+)]
 pub async fn post_logout(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -207,6 +233,12 @@ pub async fn post_logout(
     res
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/account/mail-preferences",
+    operation_id = "preferencesRead",
+    responses((status = 200, description = "preferencesRead", body = MailPreferences))
+)]
 pub async fn get_preferences(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -227,6 +259,13 @@ pub async fn get_preferences(
     }
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/account/mail-preferences",
+    operation_id = "preferencesUpdate",
+    request_body = MailPreferencesPatch,
+    responses((status = 200, description = "preferencesUpdate", body = MailPreferences))
+)]
 pub async fn patch_preferences(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -256,6 +295,12 @@ pub async fn patch_preferences(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/account/integrations/zernio/status",
+    operation_id = "zernioStatus",
+    responses((status = 200, description = "zernioStatus", body = getrich_core::contracts::ZernioStatusResponse))
+)]
 pub async fn get_zernio_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -301,6 +346,12 @@ async fn read_frankfurter_state(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/account/integrations/frankfurter",
+    operation_id = "frankfurterRead",
+    responses((status = 200, description = "frankfurterRead", body = FrankfurterSettings))
+)]
 pub async fn get_frankfurter(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -321,6 +372,13 @@ pub async fn get_frankfurter(
     }
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/account/integrations/frankfurter",
+    operation_id = "frankfurterUpdate",
+    request_body = FrankfurterUpdateRequest,
+    responses((status = 200, description = "frankfurterUpdate", body = FrankfurterSettings))
+)]
 pub async fn patch_frankfurter(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -415,6 +473,13 @@ pub async fn patch_frankfurter(
     json_error(StatusCode::CONFLICT, "配置刚在其他窗口更新，请重试。")
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/account/integrations/frankfurter/test",
+    operation_id = "frankfurterTest",
+    request_body = FrankfurterTestRequest,
+    responses((status = 200, description = "frankfurterTest", body = getrich_core::contracts::FrankfurterTestResponse))
+)]
 pub async fn post_frankfurter_test(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -453,6 +518,12 @@ pub async fn post_frankfurter_test(
     json_ok(StatusCode::OK, &res)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/account/mail-push",
+    operation_id = "pushStatus",
+    responses((status = 200, description = "pushStatus", body = PushStatusResponse))
+)]
 pub async fn get_push_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -493,6 +564,13 @@ pub async fn get_push_status(
     )
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/account/mail-push",
+    operation_id = "pushSubscribe",
+    request_body = PushSubscribeRequest,
+    responses((status = 200, description = "pushSubscribe", body = PushStatusResponse))
+)]
 pub async fn post_push_subscribe(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -572,6 +650,13 @@ pub async fn post_push_subscribe(
     }
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/account/mail-push",
+    operation_id = "pushDelete",
+    request_body = EmptyObject,
+    responses((status = 200, description = "pushDelete", body = PushStatusResponse))
+)]
 pub async fn delete_push(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -601,6 +686,13 @@ pub async fn delete_push(
     res
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/account/mail-push/test",
+    operation_id = "pushTest",
+    request_body = PushTestRequest,
+    responses((status = 200, description = "pushTest", body = PushTestResponse))
+)]
 pub async fn post_push_test(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -707,6 +799,13 @@ pub async fn post_push_test(
     )
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/account/mail-push/foreground/ack",
+    operation_id = "pushAck",
+    request_body = PushAckRequest,
+    responses((status = 200, description = "pushAck", body = PushAckResponse))
+)]
 pub async fn post_push_ack(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -743,6 +842,12 @@ pub async fn post_push_ack(
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/account/mail-push/foreground",
+    operation_id = "pushForeground",
+    responses((status = 200, description = "pushForeground", body = getrich_core::contracts::ForegroundMailEvent, content_type = "text/event-stream"))
+)]
 pub async fn get_push_foreground(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

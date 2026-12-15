@@ -22,7 +22,7 @@ import {
   readNylasMailAccounts,
   readNylasNotificationPreview,
 } from '@/services/integrations/nylas';
-import type { ApiSchemas, ForegroundMailPayload } from '@/services/http-client';
+import type { ForegroundMailPayload, MailPreviewItem } from '@/services/http-client';
 
 const interval = 60_000;
 
@@ -76,7 +76,7 @@ function showMailCard({
 
 function reportOnce(
   accountId: string,
-  message: ApiSchemas['MailPreviewItem'],
+  message: MailPreviewItem,
   latest: MutableRefObject<MailNotificationProfile>,
   signal: AbortSignal,
   usesPush: () => boolean,

@@ -181,6 +181,12 @@ async fn require_nylas_session(
     Ok((origin, None))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/status",
+    operation_id = "nylasStatus",
+    responses((status = 200, description = "nylasStatus", body = getrich_core::contracts::NylasStatusResponse))
+)]
 pub async fn get_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -214,6 +220,13 @@ pub async fn get_status(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/test",
+    operation_id = "nylasTest",
+    request_body = getrich_core::contracts::NylasTestRequest,
+    responses((status = 200, description = "nylasTest", body = getrich_core::contracts::NylasTestResponse))
+)]
 pub async fn post_test(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -306,6 +319,13 @@ pub async fn post_test(
     json_ok(StatusCode::OK, &NylasTestResponse { test_id, result })
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/save",
+    operation_id = "nylasSave",
+    request_body = getrich_core::contracts::NylasSaveRequest,
+    responses((status = 200, description = "nylasSave", body = getrich_core::contracts::NylasSaveResponse))
+)]
 pub async fn post_save(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -408,6 +428,13 @@ pub async fn post_save(
     )
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/authorize",
+    operation_id = "nylasAuthorize",
+    request_body = NylasAuthorizeRequest,
+    responses((status = 200, description = "nylasAuthorize", body = NylasAuthorizeResponse))
+)]
 pub async fn post_authorize(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -522,6 +549,12 @@ pub async fn post_authorize(
     res
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/callback",
+    operation_id = "nylasCallback",
+    responses((status = 303, description = "nylasCallback"))
+)]
 pub async fn get_callback(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

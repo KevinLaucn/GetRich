@@ -1,4 +1,4 @@
-import { requestApi, type ApiRouteId, type ApiSchemas } from '../http-client.ts';
+import { requestApi, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailDisconnectedResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailTotalCountResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
 import { workspaceSettingsPath } from '../../config/page-paths.ts';
 import { retryAfterSeconds, retryMailRead } from './nylas-retry.ts';
 
@@ -17,7 +17,7 @@ interface AccountDirectorySlot {
   expiresAt: number;
   consumers: number;
   pending: boolean;
-  promise?: Promise<ApiSchemas['MailAccountsResponse']>;
+  promise?: Promise<MailAccountsResponse>;
 }
 
 export interface MailRawMessageResult {
@@ -107,13 +107,13 @@ function request<T>(
 
 export const readNylasConnection = (
   signal?: AbortSignal,
-): Promise<ApiSchemas['NylasStatusResponse']> =>
-  request<ApiSchemas['NylasStatusResponse']>('nylasStatus', undefined, null, signal);
+): Promise<NylasStatusResponse> =>
+  request<NylasStatusResponse>('nylasStatus', undefined, null, signal);
 
 export const testNylasConnection = (
-  values: ApiSchemas['NylasTestRequest'],
-): Promise<ApiSchemas['NylasTestResponse']> =>
-  request<ApiSchemas['NylasTestResponse']>('nylasTest', undefined, values);
+  values: NylasTestRequest,
+): Promise<NylasTestResponse> =>
+  request<NylasTestResponse>('nylasTest', undefined, values);
 
 // Only the account directory is shared. Paging, unread counts and sync have separate lifecycles.
 let accountDirectory: AccountDirectorySlot | undefined;
@@ -125,7 +125,7 @@ export function invalidateMailAccountDirectory(): void {
 
 export function readNylasMailAccounts(
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailAccountsResponse']> {
+): Promise<MailAccountsResponse> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   if (!accountDirectory || accountDirectory.expiresAt <= Date.now()) {
     const controller = new AbortController();
@@ -136,7 +136,7 @@ export function readNylasMailAccounts(
       pending: true,
     };
     accountDirectory = slot;
-    slot.promise = request<ApiSchemas['MailAccountsResponse']>(
+    slot.promise = request<MailAccountsResponse>(
       'mailAccounts',
       undefined,
       null,
@@ -154,7 +154,7 @@ export function readNylasMailAccounts(
   }
   const slot = accountDirectory;
   slot.consumers++;
-  return new Promise<ApiSchemas['MailAccountsResponse']>((resolve, reject) => {
+  return new Promise<MailAccountsResponse>((resolve, reject) => {
     const done = () => {
       signal?.removeEventListener('abort', onAbort);
       slot.consumers--;
@@ -195,33 +195,33 @@ async function updateAccountDirectory<T>(
 
 export const saveNylasConnection = (
   testId: string,
-): Promise<ApiSchemas['NylasSaveResponse']> =>
-  updateAccountDirectory<ApiSchemas['NylasSaveResponse']>('nylasSave', undefined, { testId });
+): Promise<NylasSaveResponse> =>
+  updateAccountDirectory<NylasSaveResponse>('nylasSave', undefined, { testId });
 
 export const readNylasMailSync = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailSyncStatus']> =>
-  request<ApiSchemas['MailSyncStatus']>('mailSync', { account }, null, signal);
+): Promise<MailSyncStatus> =>
+  request<MailSyncStatus>('mailSync', { account }, null, signal);
 
 export const retryNylasMailSync = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailSyncStatus']> =>
-  request<ApiSchemas['MailSyncStatus']>('mailSyncRetry', { account }, {}, signal);
+): Promise<MailSyncStatus> =>
+  request<MailSyncStatus>('mailSyncRetry', { account }, {}, signal);
 
 export const resyncNylasMail = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailSyncStatus']> =>
-  request<ApiSchemas['MailSyncStatus']>('mailResync', { account }, {}, signal);
+): Promise<MailSyncStatus> =>
+  request<MailSyncStatus>('mailResync', { account }, {}, signal);
 
 export const readNylasContactPicture = (
   account: string,
   email: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailContactPictureResponse']> =>
-  request<ApiSchemas['MailContactPictureResponse']>(
+): Promise<MailContactPictureResponse> =>
+  request<MailContactPictureResponse>(
     'mailContactPicture',
     { account, email },
     null,
@@ -240,21 +240,21 @@ export const setNylasSenderDefaults = (
 export const archiveNylasThread = (
   account: string,
   thread: string,
-): Promise<ApiSchemas['MailArchivedResponse']> =>
-  request<ApiSchemas['MailArchivedResponse']>('mailArchive', { account }, { thread });
+): Promise<MailArchivedResponse> =>
+  request<MailArchivedResponse>('mailArchive', { account }, { thread });
 
 export const spamNylasThread = (
   account: string,
   thread: string,
-): Promise<ApiSchemas['MailSpammedResponse']> =>
-  request<ApiSchemas['MailSpammedResponse']>('mailSpam', { account }, { thread });
+): Promise<MailSpammedResponse> =>
+  request<MailSpammedResponse>('mailSpam', { account }, { thread });
 
 export const trashNylasThread = (
   account: string,
   thread: string,
   restore = false,
-): Promise<ApiSchemas['MailTrashResponse']> =>
-  request<ApiSchemas['MailTrashResponse']>(
+): Promise<MailTrashResponse> =>
+  request<MailTrashResponse>(
     'mailTrash',
     { account },
     {
@@ -266,14 +266,14 @@ export const trashNylasThread = (
 export const readNylasMailboxAliases = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailAliasesResponse']> =>
-  request<ApiSchemas['MailAliasesResponse']>('mailAliases', { account }, null, signal);
+): Promise<MailAliasesResponse> =>
+  request<MailAliasesResponse>('mailAliases', { account }, null, signal);
 
 export const setNylasMailboxSignature = (
   account: string,
   signatureHtml: string,
-): Promise<ApiSchemas['MailSignatureResponse']> =>
-  updateAccountDirectory<ApiSchemas['MailSignatureResponse']>(
+): Promise<MailSignatureResponse> =>
+  updateAccountDirectory<MailSignatureResponse>(
     'mailSignature',
     { account },
     { signatureHtml },
@@ -282,14 +282,14 @@ export const setNylasMailboxSignature = (
 export const readNylasThreadRoute = (
   thread: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailThreadRouteResponse']> =>
-  request<ApiSchemas['MailThreadRouteResponse']>('mailThreadRoute', { thread }, null, signal);
+): Promise<MailThreadRouteResponse> =>
+  request<MailThreadRouteResponse>('mailThreadRoute', { thread }, null, signal);
 
 export const readNylasUnreadCount = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailUnreadCountResponse']> =>
-  request<ApiSchemas['MailUnreadCountResponse']>('mailUnreadCount', { account }, null, signal);
+): Promise<MailUnreadCountResponse> =>
+  request<MailUnreadCountResponse>('mailUnreadCount', { account }, null, signal);
 
 export const readNylasNotificationPreview = (
   account: string,
@@ -299,14 +299,14 @@ export const readNylasNotificationPreview = (
 export const readNylasMailTotal = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailTotalCountResponse']> =>
-  request<ApiSchemas['MailTotalCountResponse']>('mailTotalCount', { account }, null, signal);
+): Promise<MailTotalCountResponse> =>
+  request<MailTotalCountResponse>('mailTotalCount', { account }, null, signal);
 
 export const readNylasInbox = (
   account: string,
   cursor?: string | null,
   signal?: AbortSignal,
-  view: ApiSchemas['MailView'] = 'inbox',
+  view: MailView = 'inbox',
 ): Promise<unknown> =>
   request<unknown>(
     'mailInbox',
@@ -320,8 +320,8 @@ export const readNylasThread = (
   thread: string,
   cursor?: string | null,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailThreadResponse']> =>
-  request<ApiSchemas['MailThreadResponse']>(
+): Promise<MailThreadResponse> =>
+  request<MailThreadResponse>(
     'mailThread',
     { account, thread, ...(cursor ? { cursor } : {}) },
     null,
@@ -392,8 +392,8 @@ export const updateNylasUnread = (
   account: string,
   thread: string,
   unread: boolean,
-): Promise<ApiSchemas['MailUnreadResponse']> =>
-  request<ApiSchemas['MailUnreadResponse']>('mailUnread', { account }, { thread, unread });
+): Promise<MailUnreadResponse> =>
+  request<MailUnreadResponse>('mailUnread', { account }, { thread, unread });
 
 export const sendNylasMessage = (
   account: string,
@@ -403,8 +403,8 @@ export const sendNylasMessage = (
 export const checkNylasMailboxConnection = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailConnectionCheckResponse']> =>
-  request<ApiSchemas['MailConnectionCheckResponse']>(
+): Promise<MailConnectionCheckResponse> =>
+  request<MailConnectionCheckResponse>(
     'mailConnectionCheck',
     { account },
     null,
@@ -414,8 +414,8 @@ export const checkNylasMailboxConnection = (
 export const readNylasMailboxConnectionDetails = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailConnectionDetailsResponse']> =>
-  request<ApiSchemas['MailConnectionDetailsResponse']>(
+): Promise<MailConnectionDetailsResponse> =>
+  request<MailConnectionDetailsResponse>(
     'mailConnectionDetails',
     { account },
     null,
@@ -425,8 +425,8 @@ export const readNylasMailboxConnectionDetails = (
 export const testNylasMailboxConnection = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailConnectionTestResponse']> =>
-  request<ApiSchemas['MailConnectionTestResponse']>(
+): Promise<MailConnectionTestResponse> =>
+  request<MailConnectionTestResponse>(
     'mailConnectionTest',
     { account },
     null,
@@ -436,32 +436,32 @@ export const testNylasMailboxConnection = (
 export const readNylasMailboxWebhook = (
   account: string,
   signal?: AbortSignal,
-): Promise<ApiSchemas['MailWebhookStatusResponse']> =>
-  request<ApiSchemas['MailWebhookStatusResponse']>('mailWebhookStatus', { account }, null, signal);
+): Promise<MailWebhookStatusResponse> =>
+  request<MailWebhookStatusResponse>('mailWebhookStatus', { account }, null, signal);
 
 export const disconnectNylasMailbox = (
   account: string,
   confirmEmail: string,
-): Promise<ApiSchemas['MailDisconnectedResponse']> =>
-  updateAccountDirectory<ApiSchemas['MailDisconnectedResponse']>(
+): Promise<MailDisconnectedResponse> =>
+  updateAccountDirectory<MailDisconnectedResponse>(
     'mailDisconnect',
     { account },
     { confirmEmail },
   );
 
 export async function authorizeNylasMailbox(
-  region: ApiSchemas['NylasRegion'],
+  region: NylasRegion,
   returnTo?: string,
-  provider?: ApiSchemas['NylasAuthProvider'],
+  provider?: NylasAuthProvider,
   reauthorizeEmail?: string,
 ): Promise<void> {
-  const { url } = await request<ApiSchemas['NylasAuthorizeResponse']>('nylasAuthorize', undefined, {
+  const { url } = await request<NylasAuthorizeResponse>('nylasAuthorize', undefined, {
     ...(returnTo ? { returnTo } : {}),
     ...(provider ? { provider } : {}),
     ...(reauthorizeEmail ? { reauthorizeEmail } : {}),
   });
   const target = new URL(url);
-  const origins: Record<ApiSchemas['NylasRegion'], string> = {
+  const origins: Record<NylasRegion, string> = {
     us: 'https://api.us.nylas.com',
     eu: 'https://api.eu.nylas.com',
   };

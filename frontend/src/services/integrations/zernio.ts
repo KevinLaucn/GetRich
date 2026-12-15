@@ -1,7 +1,7 @@
-import { requestApi, type ApiSchemas } from '../http-client.ts';
+import { requestApi, type ZernioStatusResponse } from '../http-client.ts';
 
 export type ZernioCheckResult =
-  | ApiSchemas['ZernioStatusResponse']
+  | ZernioStatusResponse
   | { state: 'login_required' | 'admin_required' | 'disabled' | 'unavailable' };
 
 export type ZernioMappedStatus =
@@ -27,7 +27,7 @@ export function mapZernioStatus(result?: ZernioCheckResult | null): ZernioMapped
 }
 
 export async function checkZernioConnection(signal?: AbortSignal): Promise<ZernioCheckResult> {
-  const { response, data } = await requestApi<ApiSchemas['ZernioStatusResponse']>('zernioStatus', {
+  const { response, data } = await requestApi<ZernioStatusResponse>('zernioStatus', {
     signal,
   });
   if (response.status === 401) return { state: 'login_required' };

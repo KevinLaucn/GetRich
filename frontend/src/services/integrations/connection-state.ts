@@ -1,4 +1,4 @@
-import { requestApi, type ApiSchemas } from '../http-client.ts';
+import { requestApi, type ApiErrorResponse, type FrankfurterSettings, type FrankfurterTestRequest, type FrankfurterTestResponse, type FrankfurterUpdateRequest } from '../http-client.ts';
 import {
   checkZernioConnection,
   mapZernioStatus,
@@ -57,11 +57,11 @@ export type IntegrationAppSummary<TApp extends IntegrationAppSummaryInput> = TAp
 
 type BuiltinIntegrationDataMap = {
   zernio: ZernioCheckResult;
-  frankfurter: ApiSchemas['FrankfurterSettings'];
+  frankfurter: FrankfurterSettings;
 };
 
 export function mapFrankfurterStatus(
-  config?: ApiSchemas['FrankfurterSettings'] | null,
+  config?: FrankfurterSettings | null,
 ): IntegrationConnectionStatus {
   if (!config || !config.enabled) return 'not_connected';
   if (config.lastStatus === 'healthy') return 'healthy';
@@ -71,8 +71,8 @@ export function mapFrankfurterStatus(
 
 async function fetchFrankfurterConfig(
   signal: AbortSignal,
-): Promise<ApiSchemas['FrankfurterSettings']> {
-  const { response, data } = await requestApi<ApiSchemas['FrankfurterSettings']>('frankfurterRead', {
+): Promise<FrankfurterSettings> {
+  const { response, data } = await requestApi<FrankfurterSettings>('frankfurterRead', {
     signal,
   });
   if (!response.ok || !data) throw new Error('无法读取 Frankfurter 配置');
@@ -189,7 +189,7 @@ export function summarizeIntegration<TApp extends IntegrationAppSummaryInput>(
   const result = entry?.data;
   let connected = false;
   if (app.id === 'frankfurter' && result && typeof result === 'object' && 'enabled' in result) {
-    connected = (result as ApiSchemas['FrankfurterSettings']).enabled === true;
+    connected = (result as FrankfurterSettings).enabled === true;
   } else if (
     app.id === 'zernio' &&
     result &&
@@ -209,7 +209,7 @@ export function summarizeIntegration<TApp extends IntegrationAppSummaryInput>(
 
 export async function readFrankfurterConfig(
   signal?: AbortSignal,
-): Promise<ApiSchemas['FrankfurterSettings']> {
+): Promise<FrankfurterSettings> {
   const generation = integrationStatuses.getGeneration();
   const refreshed = await integrationStatuses.refresh('frankfurter', { force: true });
   signal?.throwIfAborted();
@@ -218,21 +218,21 @@ export async function readFrankfurterConfig(
   const entry = refreshed ?? integrationStatuses.getSnapshot().frankfurter;
   if (!entry?.data && !entry?.error) throw new Error('无法读取 Frankfurter 配置');
   if (entry.error) throw entry.error;
-  return entry.data as ApiSchemas['FrankfurterSettings'];
+  return entry.data as FrankfurterSettings;
 }
 
 let frankfurterWrite: { generation: number; done: Promise<void> } | undefined;
 export function updateFrankfurterConfig(
-  patch: ApiSchemas['FrankfurterUpdateRequest'],
+  patch: FrankfurterUpdateRequest,
   signal?: AbortSignal,
-): Promise<ApiSchemas['FrankfurterSettings']> {
+): Promise<FrankfurterSettings> {
   const generation = integrationStatuses.getGeneration();
   const previous = frankfurterWrite?.generation === generation ? frankfurterWrite.done : null;
   const operation = Promise.resolve(previous).then(async () => {
     signal?.throwIfAborted();
     if (generation !== integrationStatuses.getGeneration()) throw new Error('会话已变更，请重试。');
     const { response, data } = await requestApi<
-      ApiSchemas['FrankfurterSettings'] | ApiSchemas['ApiErrorResponse']
+      FrankfurterSettings | ApiErrorResponse
     >('frankfurterUpdate', { payload: patch, signal });
     if (generation !== integrationStatuses.getGeneration()) throw new Error('会话已变更，请重试。');
     if (!response.ok || !data || 'error' in data) {
@@ -248,11 +248,11 @@ export function updateFrankfurterConfig(
 }
 
 export async function testFrankfurterConnection(
-  payload: ApiSchemas['FrankfurterTestRequest'],
+  payload: FrankfurterTestRequest,
   signal?: AbortSignal,
-): Promise<ApiSchemas['FrankfurterTestResponse']> {
+): Promise<FrankfurterTestResponse> {
   const { response, data } = await requestApi<
-    ApiSchemas['FrankfurterTestResponse'] | ApiSchemas['ApiErrorResponse']
+    FrankfurterTestResponse | ApiErrorResponse
   >('frankfurterTest', { payload, signal });
   if (!response.ok || !data || 'error' in data) {
     const errorMessage = data && 'error' in data ? data.error : undefined;

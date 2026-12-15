@@ -91,14 +91,14 @@ import {
 } from './useLiveMailPage';
 import { useLiveContactPictures } from './useLiveContactPictures';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
-import type { ApiSchemas } from '@/services/http-client';
+import type { BaseThread, BlockedSender, MailAttachmentMeta, MailMessageDetail, MailSendRequest, MailThread, Mailbox } from '@/services/http-client';
 import type { MailComposeDraft } from './MailComposeForm';
 import './mail-workspace.css';
 
-type LiveThreadItem = ApiSchemas['MailThread'];
-type LiveMessageDetail = ApiSchemas['MailMessageDetail'];
-type LiveMailbox = ApiSchemas['Mailbox'];
-type BlockedSenderEntry = ApiSchemas['BlockedSender'];
+type LiveThreadItem = MailThread;
+type LiveMessageDetail = MailMessageDetail;
+type LiveMailbox = Mailbox;
+type BlockedSenderEntry = BlockedSender;
 
 export interface MailContactSelection {
   id: string;
@@ -258,7 +258,7 @@ function MailReadError({ error, retry }: { error: unknown; retry: () => void }) 
 interface LiveReaderMessageExtra extends MailThreadReaderMessage {
   bodyMissing?: boolean;
   inlineIds?: string[];
-  attachments?: ApiSchemas['MailAttachmentMeta'][];
+  attachments?: MailAttachmentMeta[];
 }
 
 function LiveProviderBody({
@@ -373,7 +373,7 @@ async function readLatestMailSource(account: string, threadId: string, signal: A
   return readNylasRawMessage(account, threadId, selected.id, signal);
 }
 
-type OpenedThread = ApiSchemas['BaseThread'] & {
+type OpenedThread = BaseThread & {
   account?: string;
 };
 
@@ -385,8 +385,8 @@ interface LiveThreadProps {
   folder: string;
   onContactChange?: (contact: MailContactSelection | null) => void;
   canWrite: boolean;
-  setUnread: (thread: ApiSchemas['BaseThread']) => Promise<void> | void;
-  onTrash?: (thread: ApiSchemas['BaseThread']) => Promise<void>;
+  setUnread: (thread: BaseThread) => Promise<void> | void;
+  onTrash?: (thread: BaseThread) => Promise<void>;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
   sentVersion: number;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
@@ -395,7 +395,7 @@ interface LiveThreadProps {
   onPopout: (id: string) => void;
   blockedSenders?: BlockedSenderEntry[];
   onBlockSender?: (
-    thread: ApiSchemas['BaseThread'],
+    thread: BaseThread,
     payload: { sender: ResolvedBlockSender; moveToSpam?: boolean },
   ) => Promise<void>;
   onUnblockSender?: (sender: ResolvedBlockSender) => Promise<void>;
@@ -750,7 +750,7 @@ function LiveInbox({
   }, [archivedThreadId, page.updateEntry]);
 
   async function moveThread(
-    thread: ApiSchemas['BaseThread'],
+    thread: BaseThread,
     kind: 'trash' | 'restore' | 'spam',
   ): Promise<boolean> {
     if (!canWrite || updating.current.has(thread.id)) return false;
@@ -775,7 +775,7 @@ function LiveInbox({
   }
 
   async function handleBlockSender(
-    thread: ApiSchemas['BaseThread'],
+    thread: BaseThread,
     { sender, moveToSpam }: { sender: ResolvedBlockSender; moveToSpam?: boolean },
   ): Promise<void> {
     if (!sender?.email || !onUpdateBlockedSenders) return;
@@ -814,7 +814,7 @@ function LiveInbox({
     else toast.error('取消屏蔽失败，请重试');
   }
 
-  async function setUnread(thread: ApiSchemas['BaseThread']): Promise<void> {
+  async function setUnread(thread: BaseThread): Promise<void> {
     if (!canWrite || updating.current.has(thread.id)) return;
     updating.current.add(thread.id);
     setMutationError('');
@@ -1211,7 +1211,7 @@ function LocalInbox({
     seconds,
   }: {
     accountId: string;
-    payload: ApiSchemas['MailSendRequest'];
+    payload: MailSendRequest;
     draft: MailComposeDraft;
     composer: LiveMailComposerSpec;
     seconds: number;

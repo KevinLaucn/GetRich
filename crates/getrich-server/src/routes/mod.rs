@@ -5,11 +5,14 @@ pub mod static_spa;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
 use axum::{Json, Router};
 use getrich_core::contracts::ApiErrorResponse;
 use std::sync::Arc;
+use utoipa::OpenApi;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
+use crate::openapi::GetRichApiDoc;
 use crate::state::AppState;
 
 pub fn json_ok<T: serde::Serialize>(status: StatusCode, payload: &T) -> Response {
@@ -63,164 +66,82 @@ pub fn is_json_content_type(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-pub fn build_router(state: Arc<AppState>) -> Router {
-    let account_enabled = state.sessions.as_ref().is_some_and(|s| s.is_configured());
-    let nylas_enabled = state.config.is_nylas_enabled() || state.nylas.is_some();
-    let mut router = Router::new();
+pub fn build_openapi_router(
+    account_enabled: bool,
+    nylas_enabled: bool,
+) -> OpenApiRouter<Arc<AppState>> {
+    let mut router = OpenApiRouter::with_openapi(GetRichApiDoc::openapi());
 
     if account_enabled {
         router = router
-            // Account & Integrations
-            .route("/api/account/session", get(account::get_session))
-            .route("/api/account/login", post(account::post_login))
-            .route("/api/account/logout", post(account::post_logout))
-            .route(
-                "/api/account/mail-preferences",
-                get(account::get_preferences).patch(account::patch_preferences),
-            )
-            .route(
-                "/api/account/integrations/zernio/status",
-                get(account::get_zernio_status),
-            )
-            .route(
-                "/api/account/integrations/frankfurter",
-                get(account::get_frankfurter).patch(account::patch_frankfurter),
-            )
-            .route(
-                "/api/account/integrations/frankfurter/test",
-                post(account::post_frankfurter_test),
-            )
-            .route(
-                "/api/account/mail-push",
-                get(account::get_push_status)
-                    .post(account::post_push_subscribe)
-                    .delete(account::delete_push),
-            )
-            .route("/api/account/mail-push/test", post(account::post_push_test))
-            .route(
-                "/api/account/mail-push/foreground/ack",
-                post(account::post_push_ack),
-            )
-            .route(
-                "/api/account/mail-push/foreground",
-                get(account::get_push_foreground),
-            );
+            .routes(routes!(account::get_session))
+            .routes(routes!(account::post_login))
+            .routes(routes!(account::post_logout))
+            .routes(routes!(
+                account::get_preferences,
+                account::patch_preferences
+            ))
+            .routes(routes!(account::get_zernio_status))
+            .routes(routes!(
+                account::get_frankfurter,
+                account::patch_frankfurter
+            ))
+            .routes(routes!(account::post_frankfurter_test))
+            .routes(routes!(
+                account::get_push_status,
+                account::post_push_subscribe,
+                account::delete_push
+            ))
+            .routes(routes!(account::post_push_test))
+            .routes(routes!(account::post_push_ack))
+            .routes(routes!(account::get_push_foreground));
     }
 
     if nylas_enabled {
         router = router
-            // Nylas setup & OAuth
-            .route("/api/integrations/nylas/status", get(nylas::get_status))
-            .route("/api/integrations/nylas/test", post(nylas::post_test))
-            .route("/api/integrations/nylas/save", post(nylas::post_save))
-            .route(
-                "/api/integrations/nylas/authorize",
-                post(nylas::post_authorize),
-            )
-            .route("/api/integrations/nylas/callback", get(nylas::get_callback))
-            // Mail API
-            .route(
-                "/api/integrations/nylas/mail/accounts",
-                get(mail::get_accounts),
-            )
-            .route(
-                "/api/integrations/nylas/mail/contact-picture",
-                get(mail::get_contact_picture),
-            )
-            .route("/api/integrations/nylas/mail/inbox", get(mail::get_inbox))
-            .route("/api/integrations/nylas/mail/thread", get(mail::get_thread))
-            .route(
-                "/api/integrations/nylas/mail/thread-route",
-                get(mail::get_thread_route),
-            )
-            .route(
-                "/api/integrations/nylas/mail/message",
-                get(mail::get_message),
-            )
-            .route(
-                "/api/integrations/nylas/mail/inline-image",
-                get(mail::get_inline_image),
-            )
-            .route(
-                "/api/integrations/nylas/mail/raw-message",
-                get(mail::get_raw_message),
-            )
-            .route(
-                "/api/integrations/nylas/mail/attachment",
-                get(mail::get_attachment),
-            )
-            .route(
-                "/api/integrations/nylas/mail/unread-count",
-                get(mail::get_unread_count),
-            )
-            .route(
-                "/api/integrations/nylas/mail/total-count",
-                get(mail::get_total_count),
-            )
-            .route(
-                "/api/integrations/nylas/mail/notification-preview",
-                get(mail::get_notification_preview),
-            )
-            .route(
-                "/api/integrations/nylas/mail/sync-status",
-                get(mail::get_sync_status),
-            )
-            .route(
-                "/api/integrations/nylas/mail/sync-retry",
-                post(mail::post_sync_retry),
-            )
-            .route(
-                "/api/integrations/nylas/mail/resync",
-                post(mail::post_resync),
-            )
-            .route(
-                "/api/integrations/nylas/mail/connection-check",
-                get(mail::get_connection_check),
-            )
-            .route(
-                "/api/integrations/nylas/mail/connection-details",
-                get(mail::get_connection_details),
-            )
-            .route(
-                "/api/integrations/nylas/mail/connection-test",
-                get(mail::get_connection_test),
-            )
-            .route(
-                "/api/integrations/nylas/mail/webhook-status",
-                get(mail::get_webhook_status),
-            )
-            .route(
-                "/api/integrations/nylas/mail/aliases",
-                get(mail::get_aliases),
-            )
-            .route(
-                "/api/integrations/nylas/mail/unread",
-                post(mail::post_unread),
-            )
-            .route(
-                "/api/integrations/nylas/mail/archive",
-                post(mail::post_archive),
-            )
-            .route("/api/integrations/nylas/mail/spam", post(mail::post_spam))
-            .route("/api/integrations/nylas/mail/trash", post(mail::post_trash))
-            .route("/api/integrations/nylas/mail/send", post(mail::post_send))
-            .route(
-                "/api/integrations/nylas/mail/sender-name",
-                post(mail::post_sender_name),
-            )
-            .route(
-                "/api/integrations/nylas/mail/signature",
-                post(mail::post_signature),
-            )
-            .route(
-                "/api/integrations/nylas/mail/sender-defaults",
-                post(mail::post_sender_defaults),
-            )
-            .route(
-                "/api/integrations/nylas/mail/disconnect",
-                post(mail::post_disconnect),
-            );
+            .routes(routes!(nylas::get_status))
+            .routes(routes!(nylas::post_test))
+            .routes(routes!(nylas::post_save))
+            .routes(routes!(nylas::post_authorize))
+            .routes(routes!(nylas::get_callback))
+            .routes(routes!(mail::get_accounts))
+            .routes(routes!(mail::get_contact_picture))
+            .routes(routes!(mail::get_inbox))
+            .routes(routes!(mail::get_thread))
+            .routes(routes!(mail::get_thread_route))
+            .routes(routes!(mail::get_message))
+            .routes(routes!(mail::get_inline_image))
+            .routes(routes!(mail::get_raw_message))
+            .routes(routes!(mail::get_attachment))
+            .routes(routes!(mail::get_unread_count))
+            .routes(routes!(mail::get_total_count))
+            .routes(routes!(mail::get_notification_preview))
+            .routes(routes!(mail::get_sync_status))
+            .routes(routes!(mail::post_sync_retry))
+            .routes(routes!(mail::post_resync))
+            .routes(routes!(mail::get_connection_check))
+            .routes(routes!(mail::get_connection_details))
+            .routes(routes!(mail::get_connection_test))
+            .routes(routes!(mail::get_webhook_status))
+            .routes(routes!(mail::get_aliases))
+            .routes(routes!(mail::post_unread))
+            .routes(routes!(mail::post_archive))
+            .routes(routes!(mail::post_spam))
+            .routes(routes!(mail::post_trash))
+            .routes(routes!(mail::post_send))
+            .routes(routes!(mail::post_sender_name))
+            .routes(routes!(mail::post_signature))
+            .routes(routes!(mail::post_sender_defaults))
+            .routes(routes!(mail::post_disconnect));
     }
+
+    router
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let account_enabled = state.sessions.as_ref().is_some_and(|s| s.is_configured());
+    let nylas_enabled = state.config.is_nylas_enabled() || state.nylas.is_some();
+    let (router, _openapi) = build_openapi_router(account_enabled, nylas_enabled).split_for_parts();
 
     router
         // Fallback: API 404 or SPA/Static

@@ -44,5 +44,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2.5"
 utoipa = { version = "5.3", features = ["axum_extras", "chrono", "uuid"] }
+utoipa-axum = "0.2"
 uuid = { version = "1.16", features = ["v4", "serde"] }
 p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }

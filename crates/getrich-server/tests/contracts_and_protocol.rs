@@ -104,6 +104,34 @@ fn dto_deserialization_rejects_unknown_fields_and_invalid_values() {
     );
     assert!(empty_recipients.is_ok());
     assert!(!empty_recipients.unwrap().is_valid());
+
+    // Field omission vs explicit null, boolean false vs string "false", empty PATCH
+    let empty_patch = serde_json::from_str::<MailPreferencesPatch>(r#"{}"#).unwrap();
+    assert!(
+        !empty_patch.is_valid(),
+        "PATCH with no fields must be rejected"
+    );
+
+    let null_bool_patch =
+        serde_json::from_str::<MailPreferencesPatch>(r#"{"mailRemoteImagesEnabled":null}"#);
+    assert!(
+        null_bool_patch.is_err(),
+        "explicit null for non-nullable boolean must fail"
+    );
+
+    let string_false_patch =
+        serde_json::from_str::<MailPreferencesPatch>(r#"{"mailRemoteImagesEnabled":"false"}"#);
+    assert!(
+        string_false_patch.is_err(),
+        "string \"false\" must not coerce to boolean false"
+    );
+
+    let valid_false_patch =
+        serde_json::from_str::<MailPreferencesPatch>(r#"{"mailRemoteImagesEnabled":false}"#)
+            .unwrap();
+    assert!(valid_false_patch.is_valid());
+    assert_eq!(valid_false_patch.mail_remote_images_enabled, Some(false));
+    assert_eq!(valid_false_patch.mail_open_tracking_enabled, None);
 }
 
 #[test]

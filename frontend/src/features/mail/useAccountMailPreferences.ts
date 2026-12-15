@@ -5,10 +5,8 @@ import {
   readAccountSession,
   usesLocalAccountApi,
 } from '@/services/auth/account-session';
-import type { ApiSchemas } from '@/services/http-client';
-
-export type MailPreferences = ApiSchemas['MailPreferences'];
-export type MailPreferencesPatch = ApiSchemas['MailPreferencesPatch'];
+import type { MailPreferences, MailPreferencesPatch } from '@/services/http-client';
+export type { MailPreferences, MailPreferencesPatch };
 
 const defaults: MailPreferences = {
   mailRemoteImagesEnabled: false,

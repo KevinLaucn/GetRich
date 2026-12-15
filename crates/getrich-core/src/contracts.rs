@@ -155,42 +155,118 @@ pub struct MailPreferences {
     pub mail_blocked_senders: Vec<BlockedSender>,
 }
 
+fn deserialize_non_null_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailPreferencesPatch {
-    #[serde(rename = "mailRemoteImagesEnabled")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailRemoteImagesEnabled"
+    )]
     pub mail_remote_images_enabled: Option<bool>,
-    #[serde(rename = "mailRemoteImagesMode")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailRemoteImagesMode"
+    )]
     pub mail_remote_images_mode: Option<RemoteImagesMode>,
-    #[serde(rename = "mailOpenTrackingEnabled")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailOpenTrackingEnabled"
+    )]
     pub mail_open_tracking_enabled: Option<bool>,
-    #[serde(rename = "mailBlockTrackersEnabled")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailBlockTrackersEnabled"
+    )]
     pub mail_block_trackers_enabled: Option<bool>,
-    #[serde(rename = "mailNotificationsEnabled")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailNotificationsEnabled"
+    )]
     pub mail_notifications_enabled: Option<bool>,
-    #[serde(rename = "mailNotificationScope")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailNotificationScope"
+    )]
     pub mail_notification_scope: Option<String>,
-    #[serde(rename = "mailNotificationPreview")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailNotificationPreview"
+    )]
     pub mail_notification_preview: Option<bool>,
-    #[serde(rename = "mailNotificationSound")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailNotificationSound"
+    )]
     pub mail_notification_sound: Option<bool>,
-    #[serde(rename = "quietHoursEnabled")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "quietHoursEnabled"
+    )]
     pub quiet_hours_enabled: Option<bool>,
-    #[serde(rename = "quietHoursStart")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "quietHoursStart"
+    )]
     pub quiet_hours_start: Option<String>,
-    #[serde(rename = "quietHoursEnd")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "quietHoursEnd"
+    )]
     pub quiet_hours_end: Option<String>,
-    #[serde(rename = "browserNotificationsEnabled")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "browserNotificationsEnabled"
+    )]
     pub browser_notifications_enabled: Option<bool>,
-    #[serde(rename = "mailDefaultSendAccount")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailDefaultSendAccount"
+    )]
     pub mail_default_send_account: Option<String>,
-    #[serde(rename = "mailDefaultReplyMode")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailDefaultReplyMode"
+    )]
     pub mail_default_reply_mode: Option<ReplyMode>,
-    #[serde(rename = "mailUndoSendSeconds")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailUndoSendSeconds"
+    )]
     pub mail_undo_send_seconds: Option<i32>,
-    #[serde(rename = "mailAutoArchiveOnSend")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailAutoArchiveOnSend"
+    )]
     pub mail_auto_archive_on_send: Option<bool>,
-    #[serde(rename = "mailBlockedSenders")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "mailBlockedSenders"
+    )]
     pub mail_blocked_senders: Option<Vec<BlockedSender>>,
 }
 
