@@ -18,7 +18,8 @@ FROM rust:1-bookworm AS rust-builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY app/backend/crates ./app/backend/crates
-RUN cargo build --release --workspace --bins
+COPY app/backend/migrations ./app/backend/migrations
+RUN cargo build --locked --release --bin getrich-app --bin getrich-bootstrap
 
 # Minimal production runtime: only Rust binaries, compiled frontend assets, and CA certs
 FROM debian:bookworm-slim AS production
@@ -27,9 +28,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=rust-builder /app/target/release/getrich-app /usr/local/bin/getrich-app
-COPY --from=rust-builder /app/target/release/getrich-mail-webhook /usr/local/bin/getrich-mail-webhook
-COPY --from=rust-builder /app/target/release/getrich-mail-worker /usr/local/bin/getrich-mail-worker
-COPY --from=rust-builder /app/target/release/getrich-mail-pixel /usr/local/bin/getrich-mail-pixel
+COPY --from=rust-builder /app/target/release/getrich-bootstrap /usr/local/bin/getrich-bootstrap
 COPY --from=frontend-build /app/dist ./dist
 USER 1000:1000
 CMD ["/usr/local/bin/getrich-app"]

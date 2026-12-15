@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use uuid::Uuid;
 
@@ -76,6 +77,7 @@ pub struct PendingAck {
 }
 
 pub struct MailForegroundHub {
+    closing: AtomicBool,
     streams: Mutex<HashMap<String, ForegroundStream>>,
     pending: Mutex<HashMap<String, PendingAck>>,
 }
@@ -89,6 +91,7 @@ impl Default for MailForegroundHub {
 impl MailForegroundHub {
     pub fn new() -> Self {
         Self {
+            closing: AtomicBool::new(false),
             streams: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
         }
@@ -102,10 +105,19 @@ impl MailForegroundHub {
         let (tx, rx) = mpsc::channel(8);
         let id = Uuid::new_v4();
         let mut streams = self.streams.lock().await;
+        if self.closing.load(Ordering::Acquire) {
+            return (id, rx);
+        }
         // HTTP streams can finish out of order during reloads.
         streams.retain(|_, stream| !stream.tx.is_closed());
         streams.insert(device, ForegroundStream { id, session, tx });
         (id, rx)
+    }
+
+    pub async fn close(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.streams.lock().await.clear();
+        self.pending.lock().await.clear();
     }
 
     pub async fn unregister_stream(&self, device: &str, id: Uuid) {
@@ -249,4 +261,19 @@ pub struct AppState {
     pub nylas: Option<Arc<NylasRuntime>>,
     pub push: Option<Arc<PushRuntime>>,
     pub zernio_enabled: bool,
+}
+
+#[cfg(test)]
+mod foreground_shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_ends_existing_streams_and_declines_new_ones() {
+        let hub = MailForegroundHub::new();
+        let (_, mut existing) = hub.register("existing".into(), "session".into()).await;
+        hub.close().await;
+        assert!(existing.recv().await.is_none());
+        let (_, mut late) = hub.register("late".into(), "session".into()).await;
+        assert!(late.recv().await.is_none());
+    }
 }

@@ -1,0 +1,263 @@
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, uri::Authority};
+use axum::response::Response;
+use axum::routing::any;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use getrich_db::mail_archive::MailArchiveStore;
+use getrich_db::pool::{DbRole, open_role_pool};
+use regex::Regex;
+use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock};
+use url::{Host, Url};
+
+static PIXEL_PATH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/mail-open/([A-Za-z0-9_-]{43})\.png$").unwrap());
+
+// 1x1 transparent PNG
+const PIXEL_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00,
+    0x00, 0x05, 0x00, 0x01, 0x79, 0x5e, 0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+];
+
+struct PixelState {
+    archive: MailArchiveStore,
+    allowed_hosts: Option<Vec<String>>,
+}
+
+fn not_found() -> Response {
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::NOT_FOUND;
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+async fn handle_pixel(
+    State(state): State<Arc<PixelState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if !super::host_allowed(&headers, state.allowed_hosts.as_deref()) {
+        return not_found();
+    }
+    let path = uri.path();
+    let Some(caps) = PIXEL_PATH_RE.captures(path) else {
+        return not_found();
+    };
+    if method != Method::GET && method != Method::HEAD {
+        return not_found();
+    }
+    if method == Method::GET {
+        let token = caps.get(1).unwrap().as_str();
+        if URL_SAFE_NO_PAD.decode(token).is_ok() {
+            let digest = hex::encode(Sha256::digest(token.as_bytes()));
+            let _ = state.archive.record_pixel(&digest).await;
+        }
+    }
+
+    let body = if method == Method::GET {
+        Body::from(PIXEL_PNG)
+    } else {
+        Body::empty()
+    };
+    let mut res = Response::new(body);
+    *res.status_mut() = StatusCode::OK;
+    res.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    res.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&PIXEL_PNG.len().to_string()).unwrap(),
+    );
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res
+}
+
+/// Do not scope the public pixel to the application's cookie hostname, even
+/// when it would use another port. Hosts are part of the boundary, not URLs
+/// supplied by request headers or the reverse proxy.
+pub fn dedicated_host(origin: &str, app_hosts: &[String]) -> Result<String, String> {
+    let invalid = || "Expected a dedicated HTTPS mail pixel origin.".to_string();
+    let url = Url::parse(origin).map_err(|_| invalid())?;
+    let Some(Host::Domain(domain)) = url.host() else {
+        return Err(invalid());
+    };
+    let normalized = url.origin().ascii_serialization();
+    if url.scheme() != "https"
+        || !domain.contains('.')
+        || domain.ends_with(".local")
+        || domain.ends_with('.')
+        || url.port() == Some(0)
+        || !(origin == normalized || origin.strip_suffix('/') == Some(normalized.as_str()))
+        || app_hosts.iter().any(|host| {
+            host.parse::<Authority>().is_ok_and(|authority| {
+                authority
+                    .host()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(domain)
+            })
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(normalized.trim_start_matches("https://").to_string())
+}
+
+async fn configured_router(allowed_hosts: Option<Vec<String>>) -> Result<Router, String> {
+    let pool = open_role_pool(DbRole::MailPixel)
+        .await
+        .map_err(|error| format!("Pixel database connection failed: {error}"))?;
+    Ok(router(PixelState {
+        archive: MailArchiveStore::new(pool),
+        allowed_hosts,
+    }))
+}
+
+fn router(state: PixelState) -> Router {
+    Router::new()
+        .route("/mail-open/{file}", any(handle_pixel))
+        .with_state(Arc::new(state))
+}
+
+pub async fn router_from_env(pixel_origin: &str, app_hosts: &[String]) -> Result<Router, String> {
+    let host = dedicated_host(pixel_origin, app_hosts)?;
+    configured_router(Some(vec![host])).await
+}
+
+pub async fn run_legacy() -> Result<(), String> {
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4181);
+    if port <= 1023 {
+        return Err("Invalid pixel port.".into());
+    }
+    let app = configured_router(None)
+        .await?
+        .fallback(|| async { not_found() });
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
+        .await
+        .map_err(|error| format!("Bind pixel listener: {error}"))?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .map_err(|error| format!("Serve pixel: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use axum::http::Request;
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt;
+
+    #[test]
+    fn pixel_root_must_be_dedicated_https() {
+        let app_hosts = vec!["desk.example.test:8443".into()];
+        assert_eq!(
+            dedicated_host("https://pixel.example.test/", &app_hosts).unwrap(),
+            "pixel.example.test"
+        );
+        for invalid in [
+            "http://pixel.example.test",
+            "https://desk.example.test",
+            "https://desk.example.test:4433",
+            "https://pixel.example.test/./",
+            "https://pixel.example.test?query",
+            "https://user@pixel.example.test",
+            "https://127.0.0.1",
+        ] {
+            assert!(dedicated_host(invalid, &app_hosts).is_err(), "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_matching_pixel_host_and_path_return_images() {
+        let host = "pixel.example.test";
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://unused@127.0.0.1/unused")
+            .unwrap();
+        let app = router(PixelState {
+            archive: MailArchiveStore::new(pool),
+            allowed_hosts: Some(vec![host.into()]),
+        });
+        // A syntactically shaped but non-canonical base64url token does not
+        // match any stored digest and skips the database.
+        let path = format!("/mail-open/{}.png", "B".repeat(43));
+        assert!(URL_SAFE_NO_PAD.decode("B".repeat(43)).is_err());
+        for (method, host, uri, status, length) in [
+            (
+                Method::GET,
+                host,
+                path.as_str(),
+                StatusCode::OK,
+                PIXEL_PNG.len(),
+            ),
+            (Method::HEAD, host, path.as_str(), StatusCode::OK, 0),
+            (
+                Method::GET,
+                "desk.example.test",
+                path.as_str(),
+                StatusCode::NOT_FOUND,
+                0,
+            ),
+            (Method::POST, host, path.as_str(), StatusCode::NOT_FOUND, 0),
+            (
+                Method::GET,
+                host,
+                "/mail-open/not-a-token.png",
+                StatusCode::NOT_FOUND,
+                0,
+            ),
+            (
+                Method::GET,
+                host,
+                "/api/account/session",
+                StatusCode::NOT_FOUND,
+                0,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("host", host)
+                        .header("x-forwarded-host", "pixel.example.test")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            if status == StatusCode::OK {
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+            }
+            assert_eq!(
+                to_bytes(response.into_body(), 256).await.unwrap().len(),
+                length
+            );
+        }
+    }
+}

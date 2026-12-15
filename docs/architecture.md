@@ -86,7 +86,7 @@ flowchart LR
 - `app/frontend/src/pages/settings/SettingsPage.jsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.js` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
 - 账号页在 `sections/AccountSettings.jsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区目前是个人资料字段，不改变邮件与聊天的现有日期口径。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.jsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
-- 集成目录读取 `app/frontend/src/config/integrations/index.js`，分类保留在查询参数中。静态卡片不收凭据；真实配置复用现有 Dialog/Frame。连接结果由 `services/integrations/connection-state.js` 按会话共享。Frankfurter 支持配置、只读探测和启停，目前没有定时同步。Rust Docker 管理员模式可用 `FACAI_FRANKFURTER_ENABLED=1` 开放账户配置；其余 `FACAI_FRANKFURTER_*` 提供未保存账户的初始值，数据库中已保存的设置优先；Zernio 只开放本机管理员检测，外部授权和管理在服务商端。Nylas 只在「应用 → 邮件」授权管理。
+- 集成目录读取 `app/frontend/src/config/integrations/index.js`，分类保留在查询参数中。静态卡片不收凭据；真实配置复用现有 Dialog/Frame。连接结果由 `services/integrations/connection-state.js` 按会话共享。Frankfurter 支持配置、只读探测和启停，目前没有定时同步。生产管理员可用 `GETRICH_FRANKFURTER_ENABLED=1` 开放账户配置；其余 `GETRICH_FRANKFURTER_*` 提供未保存账户的初始值，数据库中已保存的设置优先；Zernio 只开放本机管理员检测，外部授权和管理在服务商端。Nylas 只在「应用 → 邮件」授权管理。
 
 前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](contracts/integrations.md)。本机预览的账号路由不是生产认证入口。
 
@@ -94,8 +94,9 @@ flowchart LR
 
 - 服务端采用 Rust + Axum + PostgreSQL（`app/backend/crates/`）：
   - `app/backend/crates/getrich-core`：纯业务规则、稳定 ID（HMAC-SHA256）、AES-256-GCM 加解密、scrypt 校验、路由规范与请求/响应 DTO（不含数据库连接、密钥或桌面 UI）。
-  - `app/backend/crates/getrich-db`：PostgreSQL 连接池（4 个最小权限角色隔离）、29 个既有迁移与存储层操作。
+  - `app/backend/crates/getrich-db`：PostgreSQL 存储和四个隔离的最小权限角色。迁移沿用已有 SQL 与账本，首次建表和升级都由镜像中的一次性初始化任务处理。
   - `app/backend/crates/getrich-integrations`：Nylas v3、Frankfurter、Zernio、Web Push（VAPID）外部适配器。
-  - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`）、Webhook 入口（`getrich-mail-webhook`）、后台任务 Worker（`getrich-mail-worker`）、像素追踪（`getrich-mail-pixel`）及 OpenAPI 生成器（`getrich-openapi`）。
+  - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`），独立的签名 webhook、像素路由和 Tokio 同步任务。各模块继续使用不同数据库角色；部署共用镜像和进程不等于授予共享权限。镜像内一次性数据库入口为 `getrich-bootstrap`，OpenAPI 生成入口为 `getrich-openapi`。
+- **生产部署边界**：长期只运行应用与 PostgreSQL；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，数据库不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
 - 单一契约链路：`utoipa-axum`（`OpenApiRouter` 同一次注册运行路由与 OpenAPI）→ `app/contracts/openapi.json` → `@hey-api/openapi-ts` → `app/frontend/src/generated/api/`（禁止手改生成目录）。
 - 桌面端隔离边界：未来 Tauri / SQLite 桌面端只复用纯规则或客户端接口，不直连 PostgreSQL，也不持有服务端主密钥或第三方 API 密钥。

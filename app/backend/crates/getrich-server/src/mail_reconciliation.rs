@@ -505,7 +505,14 @@ impl MailReconciliation {
 
     /// Run at most one checkpoint page per linked mailbox; no in-memory paging state.
     pub async fn tick(&mut self) -> Result<(), DbError> {
+        self.tick_until(|| false).await
+    }
+
+    pub async fn tick_until(&mut self, stopping: impl Fn() -> bool) -> Result<(), DbError> {
         for account in self.accounts.list_accounts().await? {
+            if stopping() {
+                break;
+            }
             if self.run_account(&account).await.is_err() {
                 eprintln!("Mail archive database operation failed.");
             }

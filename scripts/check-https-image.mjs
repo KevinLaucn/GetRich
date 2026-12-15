@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -10,9 +10,12 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 const image = process.argv[2];
 if (!image || image.startsWith('-')) throw new Error('Usage: node scripts/check-https-image.mjs IMAGE');
+const migrationCount = readdirSync('app/backend/migrations').filter(name => /^[0-9]{4}_.+\.sql$/.test(name)).length;
 const project = 'getrich-https-' + randomBytes(8).toString('hex');
 const origin = 'https://getrich.example.test';
 const host = new URL(origin).host;
+const pixelHost = 'pixel.getrich.example.test';
+const webhookSecret = randomBytes(32).toString('hex');
 const nylasPath = '/api/integrations/nylas';
 const callbackPath = nylasPath + '/callback';
 const callbackUrl = origin + callbackPath;
@@ -27,7 +30,7 @@ const verifier = execFileSync(process.execPath, ['scripts/admin-password-verifie
 
 const releaseCompose = readFileSync('docker-compose.example.yml', 'utf8');
 const postgresImage = releaseCompose.match(/^    image: (postgres:[^\s]+)$/m)?.[1];
-const proxyImage = releaseCompose.match(/caddy:[\w.-]+(?:@sha256:[a-f0-9]{64})?/)?.[0];
+const proxyImage = 'caddy:2-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648';
 const nodeImage = readFileSync('Dockerfile', 'utf8').match(/^FROM .* (node:[^\s]+) AS frontend-build$/m)?.[1];
 assert.ok(postgresImage && proxyImage && nodeImage, 'Use the release dependency images');
 const caddyfile = readFileSync('app/backend/config/Caddyfile', 'utf8');
@@ -39,8 +42,10 @@ const mockPath = join(scratch, 'mock.mjs');
 const proxyPath = join(scratch, 'Caddyfile');
 const composeFile = join(scratch, 'docker-compose.yml');
 const envFile = join(scratch, 'fixture.env');
-const pgSecret = join(scratch, 'postgres-password');
-const roleSecret = join(scratch, 'app-password');
+const ownerPassword = randomBytes(32).toString('hex');
+const rolePasswords = Object.fromEntries(['MAIL', 'WEBHOOK', 'SYNC', 'PIXEL'].map(role => [
+  'GETRICH_' + role + '_DB_PASSWORD', randomBytes(32).toString('hex'),
+]));
 const composeArgs = ['compose', '--project-name', project, '--project-directory', scratch,
   '--env-file', envFile, '-f', composeFile];
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
@@ -83,6 +88,14 @@ createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname === '/v3/grants/fixture-grant') {
     return reply({ data: { id: 'fixture-grant', email: ${JSON.stringify(mailbox)}, provider: 'google' } });
   }
+  if (url.pathname === '/v3/grants/fixture-grant/folders') {
+    return reply({ data: [{ id: 'inbox', attributes: [String.fromCharCode(92) + 'Inbox'] }] });
+  }
+  if (url.pathname === '/v3/grants/fixture-grant/messages') return reply({ data: [] });
+  if (url.pathname === '/v3/grants/fixture-grant/messages/fixture-event-message') {
+    return reply({ data: { id: 'fixture-event-message', thread_id: 'fixture-thread', date: 1700000000,
+      folders: ['inbox'], body: 'synthetic webhook body' } });
+  }
   return reply({}, 404);
 }).listen(9033, '0.0.0.0');
 `;
@@ -96,9 +109,8 @@ function writeFixture(port) {
         image: postgresImage,
         environment: {
           POSTGRES_USER: 'facai_owner', POSTGRES_DB: 'facai',
-          POSTGRES_PASSWORD_FILE: '/run/secrets/facai_pg_password',
+          POSTGRES_PASSWORD: ownerPassword,
         },
-        secrets: ['facai_pg_password'],
         networks: ['isolated'],
         healthcheck: { test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U facai_owner -d facai'], interval: '1s', timeout: '2s', retries: 40 },
       },
@@ -109,17 +121,24 @@ function writeFixture(port) {
         networks: ['isolated'],
         healthcheck: { test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:9033/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"], interval: '1s', timeout: '2s', retries: 20 },
       },
+      migrate: {
+        image, pull_policy: 'never', command: ['/usr/local/bin/getrich-bootstrap'],
+        environment: { POSTGRES_PASSWORD: ownerPassword, ...rolePasswords },
+        networks: ['isolated'], read_only: true, cap_drop: ['ALL'],
+      },
       app: {
         image,
         pull_policy: 'never',
         environment: {
-          FACAI_RUNTIME: 'docker', FACAI_MAIL_PROVIDER: 'nylas', PORT: String(port),
-          FACAI_PUBLIC_ORIGIN: origin, FACAI_SUPER_ADMIN_EMAIL: email, FACAI_SUPER_ADMIN_VERIFIER: verifier,
-          FACAI_MASTER_KEY: masterKey, FACAI_MAIL_DB_PASSWORD_FILE: '/run/secrets/mail_db_password',
+          GETRICH_RUNTIME: 'docker', GETRICH_MAIL_PROVIDER: 'nylas', PORT: String(port),
+          GETRICH_PUBLIC_ORIGIN: origin, GETRICH_ADMIN_EMAIL: email, GETRICH_ADMIN_VERIFIER: verifier,
+          GETRICH_MASTER_KEY: masterKey, ...rolePasswords,
+          GETRICH_MAIL_WEBHOOK_ENABLED: '1', GETRICH_MAIL_SYNC_ENABLED: '1',
+          GETRICH_MAIL_TRACKING_ENABLED: '1', GETRICH_MAIL_PIXEL_ORIGIN: 'https://' + pixelHost,
+          NYLAS_WEBHOOK_SECRET: webhookSecret,
           NYLAS_CLIENT_ID: 'getrich-https-fixture', NYLAS_REGION: 'us', NYLAS_API_KEY: 'fixture-key',
           NYLAS_API_ORIGIN_OVERRIDE: 'http://mock:9033',
         },
-        secrets: ['mail_db_password'],
         user: process.getuid() + ':' + process.getgid(),
         networks: ['isolated'],
         read_only: true, cap_drop: ['ALL'],
@@ -135,20 +154,19 @@ function writeFixture(port) {
     },
     volumes: { proxydata: {} },
     networks: { edge: {}, isolated: { internal: true } },
-    secrets: { facai_pg_password: { file: pgSecret }, mail_db_password: { file: roleSecret } },
   }), { mode: 0o600 });
 }
 
 const masterKey = randomBytes(32).toString('base64url');
 let proxyPort;
 let ca;
-function call(path, { method = 'GET', browserOrigin, body, cookie, headers = {} } = {}) {
+function call(path, { method = 'GET', browserOrigin, body, cookie, headers = {}, requestHost = host } = {}) {
   const payload = body === undefined ? undefined : JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const req = request({
-      hostname: '127.0.0.1', servername: host, port: proxyPort, ca, agent: false, path, method,
+      hostname: '127.0.0.1', servername: requestHost, port: proxyPort, ca, agent: false, path, method,
       headers: {
-        Host: host, ...(browserOrigin ? { Origin: browserOrigin } : {}),
+        Host: requestHost, ...(browserOrigin ? { Origin: browserOrigin } : {}),
         ...(cookie ? { Cookie: cookie } : {}),
         ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
         ...headers,
@@ -236,13 +254,16 @@ function checkCallback(response, disposition) {
 
 try {
   writeFileSync(envFile, '');
-  writeFileSync(pgSecret, randomBytes(32).toString('hex') + '\n', { mode: 0o600 });
   writeFileSync(mockPath, mock);
-  writeFileSync(proxyPath, caddyfile.replace(site, '$1\n  tls internal'));
+  writeFileSync(proxyPath, caddyfile.replace(site, '$1\n  tls internal') + `
+https://${pixelHost} {
+  tls internal
+  reverse_proxy app:{$PORT}
+}
+`);
   writeFixture(18480);
   compose('up', '-d', '--wait', '--wait-timeout', '65', 'postgres', 'mock');
-  db('migrate');
-  db('mail-role');
+  assert.match(compose('run', '--rm', '--no-deps', 'migrate'), new RegExp(`${migrationCount} migrations applied`));
   compose('up', '-d', '--wait', '--wait-timeout', '40', 'app', 'proxy');
   await waitForProxy();
   await checkHttpRedirect();
@@ -275,6 +296,39 @@ try {
   checkCallback(await call(flow.path, { cookie: flow.cookie }), 'expired');
   assert.equal(db('psql', '-Atc', "SELECT address FROM facai.mail_accounts WHERE provider_application_id = 'getrich-https-fixture' AND grant_id = 'fixture-grant'"), mailbox);
 
+  const webhookPath = '/webhooks/nylas';
+  const challenge = requireStatus(await call(webhookPath + '?challenge=integration-check'),
+    200, 'Integrated webhook challenge');
+  assert.equal(challenge.body, 'integration-check');
+  const webhook = {
+    specversion: '1.0', type: 'message.created', id: 'fixture-delivery',
+    data: { application_id: 'getrich-https-fixture', object: { id: 'fixture-event-message', grant_id: 'fixture-grant' } },
+  };
+  const webhookSignature = createHmac('sha256', webhookSecret).update(JSON.stringify(webhook)).digest('hex');
+  requireStatus(await call(webhookPath, { method: 'POST', body: webhook }), 401, 'Unsigned webhook');
+  for (let i = 0; i < 2; i++) {
+    requireStatus(await call(webhookPath, {
+      method: 'POST', body: webhook, headers: { 'X-Nylas-Signature': webhookSignature },
+    }), 204, 'Signed webhook delivery');
+  }
+  for (let i = 0; i < 25; i++) {
+    if (db('psql', '-Atc', "SELECT count(*) FROM facai.nylas_webhook_jobs WHERE message_ref = 'fixture-event-message' AND finished_at IS NOT NULL AND last_error IS NULL") === '1') break;
+    await wait(400);
+  }
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.nylas_webhook_jobs WHERE message_ref = 'fixture-event-message'"), '1');
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.mail_message_bodies WHERE original_body = 'synthetic webhook body'"), '1');
+
+  const pixelToken = randomBytes(32).toString('base64url');
+  const pixelDigest = createHash('sha256').update(pixelToken).digest('hex');
+  const pixelPath = '/mail-open/' + pixelToken + '.png';
+  db('psql', '-qAtc', `SELECT facai.prepare_local_mail_receipt('getrich-https-fixture','us','fixture-grant','${pixelDigest}'); SELECT facai.confirm_local_mail_receipt('getrich-https-fixture','us','fixture-grant','${pixelDigest}','fixture-event-message','fixture-thread');`);
+  requireStatus(await call(pixelPath), 404, 'Main app hostname cannot track');
+  requireStatus(await call('/sign-in', { requestHost: pixelHost }), 403, 'Pixel hostname cannot serve app');
+  const pixel = requireStatus(await call(pixelPath, { requestHost: pixelHost }), 200, 'Tracking pixel on isolated hostname');
+  assert.equal(pixel.headers['content-type'], 'image/png');
+  assert.equal(pixel.headers['cache-control'], 'no-store');
+  assert.equal(db('psql', '-Atc', "SELECT opened FROM facai.list_local_mail_receipts('getrich-https-fixture','us','fixture-grant',ARRAY['fixture-event-message'],false)"), 't');
+
   const invalidated = await beginOAuth(cookie);
   requireStatus(await call('/api/account/logout', { method: 'POST', cookie, browserOrigin: origin }), 200, 'Logout');
   requireStatus(await call(sessionPath, { cookie }), 401, 'Logged-out session');
@@ -292,7 +346,7 @@ try {
   assert.equal(JSON.parse(changedPort.body).callbackUrl, callbackUrl);
   assert.equal(JSON.parse(changedPort.body).configured.accounts[0].email, mailbox);
   await beginOAuth(freshCookie);
-  console.log('HTTPS image: trusted TLS, Host/Origin and cookie guards, one-shot Nylas OAuth with isolated DB, and callback invariance across PORT changes.');
+  console.log('HTTPS image: trusted TLS, Host/Origin and cookie guards, one-shot Nylas OAuth with isolated DB, webhook-to-worker archival, isolated tracking pixel and callback invariance across PORT changes.');
 } finally {
   try {
     compose('down', '--volumes', '--remove-orphans');

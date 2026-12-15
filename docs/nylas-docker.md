@@ -18,11 +18,9 @@
 
 ## 新部署与换 Key
 
-全新部署在独立运行目录复制 `docker-compose.example.yml` 和 `.env.example`，分别保存为 `docker-compose.yml` 和 `.env`。本机的两个文件被 Git 忽略。按示例填写路径，私有目录用 `0700`，密钥文件用 `0600`，所有者与应用容器 UID 一致。`FACAI_MAIL_PROVIDER=none` 不启用邮件也不需要 Nylas 凭据；如需启用，选 `nylas` 并填它的应用 ID、区域和私有 Key 文件路径。不要把密钥原文放进 `.env`、仓库或聊天。
+正式部署使用[生产 HTTPS 说明](production-https.md)，不依赖此处的本机旧文件配置。不要用新模板覆盖现有 Mac mini 的 `dev/` 编排。
 
-模板从 `GETRICH_IMAGE` 读取应用和邮件子进程使用的同一镜像，不运行 `docker compose build`。如果使用 GHCR，请固定发布镜像并按 [开发与验证](development.md#github-自动构建镜像) 拉取；本机构建时才使用 `getrich:local`。不要覆盖当前 Mac mini 的本机编排。
-
-旋转 Key 时，通过本机编辑器安全替换私有 Key 文件，再运行：
+在既有本机编排轮换 Nylas Key 时，通过本机编辑器安全替换旧配置引用的私有 Key 文件，只重新创建应用，不重建数据库：
 
 ```sh
 docker compose up -d --no-build --force-recreate app
@@ -40,7 +38,7 @@ docker compose up -d --no-build --force-recreate app
 
 把主密钥备份到与数据库备份分开的受保护位置。不要用覆盖文件的方式轮换已有密文的主密钥；需先保留旧密钥，分版本迁移并实测恢复。密钥丢失后无法还原用它加密的数据。
 
-以下命令在项目根目录运行，用于查看或停止整套服务。停止不会删除数据；数据库卷是独立外部卷。
+以下命令在已有本机部署目录运行，用于查看或停止整套服务。停止不会删除数据；数据库卷是独立外部卷。
 
 ```sh
 docker compose ps

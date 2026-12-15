@@ -44,15 +44,14 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> Result<Self, String> {
-        let runtime_str = std::env::var("FACAI_RUNTIME").unwrap_or_else(|_| "host".to_string());
+        let runtime_str = env("FACAI_RUNTIME").unwrap_or_else(|_| "host".to_string());
         let runtime = match runtime_str.as_str() {
             "host" => RuntimeMode::Host,
             "docker" => RuntimeMode::Docker,
             _ => return Err("Invalid application runtime.".to_string()),
         };
 
-        let provider_str =
-            std::env::var("FACAI_MAIL_PROVIDER").unwrap_or_else(|_| "none".to_string());
+        let provider_str = env("FACAI_MAIL_PROVIDER").unwrap_or_else(|_| "none".to_string());
         let mail_provider = match provider_str.as_str() {
             "none" => MailProviderMode::None,
             "nylas" => MailProviderMode::Nylas,
@@ -61,7 +60,7 @@ impl AppConfig {
 
         let docker_runtime = runtime == RuntimeMode::Docker;
         let enable_nylas = mail_provider == MailProviderMode::Nylas;
-        let dev_mode = std::env::var("FACAI_PREVIEW_MODE").ok().as_deref() == Some("development");
+        let dev_mode = env("FACAI_PREVIEW_MODE").ok().as_deref() == Some("development");
 
         let port = listener_port(docker_runtime, enable_nylas)?;
         let public_port: u16 = if docker_runtime {
@@ -69,7 +68,7 @@ impl AppConfig {
         } else {
             port
         };
-        let configured_origin = match std::env::var("FACAI_PUBLIC_ORIGIN") {
+        let configured_origin = match env("FACAI_PUBLIC_ORIGIN") {
             Ok(value) => Some(value),
             Err(std::env::VarError::NotPresent) => None,
             Err(_) => return Err("Invalid FACAI_PUBLIC_ORIGIN.".into()),
@@ -77,11 +76,11 @@ impl AppConfig {
         let (public_origin, allowed_hosts) =
             public_origin_config(configured_origin.as_deref(), public_port)?;
 
-        let admin_email_raw = std::env::var("FACAI_SUPER_ADMIN_EMAIL")
+        let admin_email_raw = env("FACAI_SUPER_ADMIN_EMAIL")
             .ok()
             .map(|s| s.trim().to_lowercase())
             .filter(|s| !s.is_empty());
-        let admin_verifier = std::env::var("FACAI_SUPER_ADMIN_VERIFIER")
+        let admin_verifier = env("FACAI_SUPER_ADMIN_VERIFIER")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -108,7 +107,7 @@ impl AppConfig {
             );
         }
 
-        let mail_pixel_origin = std::env::var("FACAI_MAIL_PIXEL_ORIGIN")
+        let mail_pixel_origin = env("FACAI_MAIL_PIXEL_ORIGIN")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -127,7 +126,7 @@ impl AppConfig {
             }
         }
 
-        let app_data_dir = std::env::var("FACAI_APP_DATA_DIR")
+        let app_data_dir = env("FACAI_APP_DATA_DIR")
             .ok()
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -135,7 +134,7 @@ impl AppConfig {
                 PathBuf::from(home).join(".facai-nylas")
             });
 
-        let dist_dir = std::env::var("FACAI_DIST_DIR")
+        let dist_dir = env("FACAI_DIST_DIR")
             .ok()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("dist"));
@@ -151,14 +150,11 @@ impl AppConfig {
             admin_email: admin_email_raw,
             admin_verifier,
             production_admin,
-            write_enabled: dev_mode
-                && std::env::var("FACAI_LOCAL_MAIL_WRITES").ok().as_deref() == Some("1"),
-            local_mail_sync: dev_mode
-                && std::env::var("FACAI_LOCAL_MAIL_SYNC").ok().as_deref() == Some("1"),
-            frankfurter_defaults: frankfurter_defaults_from(|name| std::env::var(name).ok())?,
-            web_push_enabled: dev_mode
-                && std::env::var("FACAI_WEB_PUSH").ok().as_deref() == Some("1"),
-            web_push_vapid_file: std::env::var("FACAI_WEB_PUSH_VAPID_FILE")
+            write_enabled: dev_mode && env("FACAI_LOCAL_MAIL_WRITES").ok().as_deref() == Some("1"),
+            local_mail_sync: dev_mode && env("FACAI_LOCAL_MAIL_SYNC").ok().as_deref() == Some("1"),
+            frankfurter_defaults: frankfurter_defaults_from(|name| env(name).ok())?,
+            web_push_enabled: dev_mode && env("FACAI_WEB_PUSH").ok().as_deref() == Some("1"),
+            web_push_vapid_file: env("FACAI_WEB_PUSH_VAPID_FILE")
                 .unwrap_or_else(|_| "/data/app/web-push-vapid.json".to_string()),
             mail_pixel_origin,
             webhook_destination_id: std::env::var("NYLAS_WEBHOOK_DESTINATION_ID")
@@ -206,8 +202,57 @@ impl AppConfig {
     }
 }
 
+/// Canonical settings win when explicitly present. Existing installations can
+/// keep their FACAI_* deployment keys until they adopt the new template.
+pub fn env(legacy: &str) -> Result<String, std::env::VarError> {
+    let canonical = match legacy {
+        "FACAI_SUPER_ADMIN_EMAIL" => "GETRICH_ADMIN_EMAIL".into(),
+        "FACAI_SUPER_ADMIN_VERIFIER" => "GETRICH_ADMIN_VERIFIER".into(),
+        "FACAI_PUBLIC_PORT" => "GETRICH_HOST_PORT".into(),
+        value => match value.strip_prefix("FACAI_") {
+            Some(suffix) => format!("GETRICH_{suffix}"),
+            None => return std::env::var(value),
+        },
+    };
+    std::env::var(canonical).or_else(|error| match error {
+        std::env::VarError::NotPresent => std::env::var(legacy),
+        other => Err(other),
+    })
+}
+
+#[derive(Default)]
+pub struct MailServices {
+    pub webhook: bool,
+    pub tracking: bool,
+    pub sync: bool,
+}
+
+impl MailServices {
+    pub fn from_env(config: &AppConfig) -> Result<Self, String> {
+        let enabled = |name: &str| match std::env::var(name).as_deref() {
+            Ok("1") => Ok(true),
+            Ok("0" | "") | Err(std::env::VarError::NotPresent) => Ok(false),
+            _ => Err(format!("{name} must be 0 or 1.")),
+        };
+        let selected = Self {
+            webhook: enabled("GETRICH_MAIL_WEBHOOK_ENABLED")?,
+            tracking: enabled("GETRICH_MAIL_TRACKING_ENABLED")?,
+            sync: enabled("GETRICH_MAIL_SYNC_ENABLED")?,
+        };
+        if (selected.webhook || selected.tracking || selected.sync)
+            && (!config.is_docker() || !config.is_nylas_enabled() || !config.production_admin)
+        {
+            return Err("Integrated mail services require production Docker, Nylas and administrator authentication.".into());
+        }
+        if selected.tracking && config.mail_pixel_origin.is_none() {
+            return Err("GETRICH_MAIL_TRACKING_ENABLED requires GETRICH_MAIL_PIXEL_ORIGIN.".into());
+        }
+        Ok(selected)
+    }
+}
+
 fn env_port(name: &str, default: u16) -> Result<u16, String> {
-    match std::env::var(name) {
+    match env(name) {
         Err(std::env::VarError::NotPresent) => Ok(default),
         Ok(raw) => raw
             .parse::<u16>()

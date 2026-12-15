@@ -6,9 +6,12 @@ use axum::{
     routing::get,
 };
 use getrich_core::contracts::NylasRegion;
-use getrich_db::{mail_archive::MailArchiveStore, nylas_bindings::PostgresNylasStore};
+use getrich_db::{
+    mail_archive::MailArchiveStore, nylas_bindings::PostgresNylasStore,
+    webhook_queue::NylasWebhookQueue,
+};
 use getrich_integrations::nylas::{NylasClient, NylasSettings};
-use getrich_server::mail_reconciliation::MailReconciliation;
+use getrich_server::{mail_reconciliation::MailReconciliation, mail_worker};
 use serde_json::json;
 use sqlx::PgPool;
 use std::{
@@ -30,6 +33,8 @@ struct Calls {
     first_body: AtomicUsize,
     second_body: AtomicUsize,
     webhook_body: AtomicUsize,
+    draining_body: AtomicUsize,
+    restart_body: AtomicUsize,
 }
 
 async fn pages(
@@ -55,6 +60,8 @@ async fn detail(State(calls): State<Arc<Calls>>, Path(id): Path<String>) -> impl
         "one" => &calls.first_body,
         "two" => &calls.second_body,
         "three" => &calls.webhook_body,
+        "four" => &calls.draining_body,
+        "five" => &calls.restart_body,
         _ => {
             return (
                 StatusCode::NOT_FOUND,
@@ -64,6 +71,9 @@ async fn detail(State(calls): State<Arc<Calls>>, Path(id): Path<String>) -> impl
         }
     };
     counter.fetch_add(1, Ordering::SeqCst);
+    if id == "four" {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
     Json(
         json!({"data":{"id":id,"thread_id":"thread","body":"fixture full body","date":1700000000}}),
     )
@@ -246,11 +256,96 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }).await;
-    let _ = process.kill().await;
+    process.kill().await.unwrap();
     std::fs::remove_file(worker_secret).unwrap();
     std::fs::remove_dir(private).unwrap();
     webhook.expect("worker must claim and finish webhook job using the SQL UUID lease");
     assert_eq!(calls.webhook_body.load(Ordering::SeqCst), 1);
     assert_eq!(status().await.unwrap()["syncedCount"], 3);
+    async fn assert_finished(owner: &PgPool, message_ref: &str) {
+        let finished = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.nylas_webhook_jobs WHERE message_ref=$1 AND finished_at IS NOT NULL AND last_error IS NULL",
+        )
+        .bind(message_ref)
+        .fetch_one(owner)
+        .await
+        .unwrap();
+        assert_eq!(finished, 1);
+    }
+
+    let enqueue = |mail: &'static str, hash: String| {
+        sqlx::query("SELECT facai.enqueue_nylas_webhook($1,$2,$3,$4,$5,'message.created')")
+            .bind(APP)
+            .bind(REGION)
+            .bind(GRANT)
+            .bind(hash)
+            .bind(mail)
+            .execute(&owner)
+    };
+    enqueue("four", "b".repeat(64)).await.unwrap();
+    let (cancel, stopping) = tokio::sync::watch::channel(false);
+    let settings = worker(&sync, &base).settings;
+    let unified_worker = tokio::spawn(mail_worker::run(
+        sync.clone(),
+        settings.clone(),
+        None,
+        stopping,
+    ));
+    // The provider probe has begun but is still in flight. Shutdown must finish
+    // and commit that item, not abandon it or claim a later queued item.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while calls.draining_body.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    cancel.send(true).unwrap();
+    enqueue("five", "c".repeat(64)).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), unified_worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_finished(&owner, "four").await;
+    assert_eq!(calls.restart_body.load(Ordering::SeqCst), 0);
+
+    // Model a separate process crashing after claiming the remaining event.
+    let queue = NylasWebhookQueue::new(sync.clone(), APP, REGION);
+    let stale_token = uuid::Uuid::new_v4();
+    let abandoned = queue.claim(stale_token).await.unwrap().unwrap();
+    assert_eq!(abandoned.message_ref.as_deref(), Some("five"));
+    assert!(queue.claim(uuid::Uuid::new_v4()).await.unwrap().is_none());
+    sqlx::query(
+        "UPDATE facai.nylas_webhook_jobs SET lease_until=now()-interval '1 second' WHERE id=$1",
+    )
+    .bind(abandoned.id)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    let (cancel, stopping) = tokio::sync::watch::channel(false);
+    let reopened = tokio::spawn(mail_worker::run(sync, settings, None, stopping));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while calls.restart_body.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    cancel.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), reopened)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    queue
+        .finish(abandoned.id, stale_token, None, Some("storage_error"))
+        .await
+        .unwrap();
+    assert_finished(&owner, "five").await;
+    assert_eq!(calls.draining_body.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.restart_body.load(Ordering::SeqCst), 1);
+    assert_eq!(status().await.unwrap()["syncedCount"], 5);
     server.abort();
 }

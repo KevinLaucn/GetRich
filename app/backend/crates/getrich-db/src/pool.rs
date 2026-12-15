@@ -48,6 +48,15 @@ impl DbRole {
         }
     }
 
+    pub fn password_env(&self) -> &'static str {
+        match self {
+            DbRole::App => "GETRICH_MAIL_DB_PASSWORD",
+            DbRole::WebhookIngress => "GETRICH_WEBHOOK_DB_PASSWORD",
+            DbRole::MailSyncWorker => "GETRICH_SYNC_DB_PASSWORD",
+            DbRole::MailPixel => "GETRICH_PIXEL_DB_PASSWORD",
+        }
+    }
+
     pub fn max_connections(&self) -> u32 {
         match self {
             DbRole::App => 5,
@@ -67,17 +76,11 @@ impl DbRole {
     }
 }
 
-pub async fn open_role_pool(role: DbRole) -> Result<PgPool, DbError> {
-    let file_env = role.password_file_env();
-    let secret_path = std::env::var(file_env).map_err(|_| DbError::InvalidSecret)?;
-    let password = tokio::fs::read_to_string(secret_path.trim())
-        .await?
-        .trim()
-        .to_string();
-    if !SECRET_HEX_RE.is_match(&password) {
-        return Err(DbError::InvalidSecret);
-    }
+pub(crate) fn valid_password(password: &str) -> bool {
+    SECRET_HEX_RE.is_match(password)
+}
 
+pub(crate) fn configured_database() -> PgConnectOptions {
     let host = std::env::var("FACAI_MAIL_DB_HOST")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -91,10 +94,45 @@ pub async fn open_role_pool(role: DbRole) -> Result<PgPool, DbError> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "facai".to_string());
 
-    let options = PgConnectOptions::new()
+    PgConnectOptions::new()
         .host(&host)
         .port(port)
         .database(&database)
+}
+
+fn optional_password_source(name: &str) -> Result<Option<String>, DbError> {
+    match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(DbError::InvalidSecret),
+    }
+}
+
+async fn role_password(
+    password: Option<String>,
+    password_file: Option<String>,
+) -> Result<String, DbError> {
+    let password = match (password, password_file) {
+        (Some(password), None) => password,
+        (None, Some(path)) => tokio::fs::read_to_string(path.trim())
+            .await?
+            .trim()
+            .to_owned(),
+        _ => return Err(DbError::InvalidSecret),
+    };
+    if !valid_password(&password) {
+        return Err(DbError::InvalidSecret);
+    }
+    Ok(password)
+}
+
+pub async fn open_role_pool(role: DbRole) -> Result<PgPool, DbError> {
+    let password = role_password(
+        optional_password_source(role.password_env())?,
+        optional_password_source(role.password_file_env())?,
+    )
+    .await?;
+    let options = configured_database()
         .username(role.username())
         .password(&password);
 
@@ -129,5 +167,27 @@ pub fn is_pg_undefined_or_permission(err: &sqlx::Error) -> bool {
         matches!(db_err.code().as_deref(), Some("42883") | Some("42501"))
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn role_password_accepts_one_source_only() {
+        let password = "ac".repeat(32);
+        assert_eq!(
+            role_password(Some(password.clone()), None).await.unwrap(),
+            password
+        );
+        assert!(matches!(
+            role_password(Some(password), Some("/not-a-file".into())).await,
+            Err(DbError::InvalidSecret)
+        ));
+        assert!(matches!(
+            role_password(Some("invalid".into()), None).await,
+            Err(DbError::InvalidSecret)
+        ));
     }
 }

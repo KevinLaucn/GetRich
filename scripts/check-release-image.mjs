@@ -9,16 +9,19 @@ if (!image || image.startsWith('-')) throw new Error('Usage: node scripts/check-
 const name = `getrich-release-${randomBytes(8).toString('hex')}`;
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
 
-// Verify the production image has only the four Rust binaries + dist/, and zero Node/source/secret files.
+// Verify the production image has only the two production Rust binaries + dist/, and zero Node/source/secret files.
 docker('run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'sh', image, '-eu', '-c', `
   if command -v node >/dev/null 2>&1; then
     echo "Unexpected Node.js runtime in Rust production image" >&2
     exit 1
   fi
-  for bin in /usr/local/bin/getrich-app /usr/local/bin/getrich-mail-webhook /usr/local/bin/getrich-mail-worker /usr/local/bin/getrich-mail-pixel; do
+  for bin in /usr/local/bin/getrich-app /usr/local/bin/getrich-bootstrap; do
     test -x "$bin"
   done
   test -f /app/dist/index.html
+  for bin in getrich-mail-webhook getrich-mail-worker getrich-mail-pixel; do
+    test ! -e "/usr/local/bin/$bin"
+  done
   for forbidden in /app/app /app/frontend /app/backend /app/dev /app/.env /app/app/frontend/.env.local /app/app/frontend/.env.demo.local; do
     if [ -e "$forbidden" ]; then
       echo "Unexpected local source or secret in release image: $forbidden" >&2
@@ -75,7 +78,7 @@ try {
     assert.equal(response.status, 404, pathname);
     assert.doesNotMatch(response.contentType, /text\/html/i, pathname);
   }
-  console.log('Release image: pages, assets, bundled mail entry points and disabled development/API boundaries verified.');
+  console.log('Release image: pages, assets, embedded bootstrap and disabled development/API boundaries verified.');
 } catch (error) {
   try { console.error(docker('logs', name)); } catch { /* Container did not start. */ }
   throw error;

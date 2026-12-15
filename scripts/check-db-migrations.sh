@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Run the same migration runner as production on an isolated PostgreSQL database.
+# Check the legacy ledger on isolated PostgreSQL and optionally verify the Rust
+# production bootstrap can adopt it. Pass an absolute path to getrich-bootstrap.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
+bootstrap_binary="${1:-}"
+if [[ -n "$bootstrap_binary" && ( "$bootstrap_binary" != /* || ! -x "$bootstrap_binary" ) ]]; then
+  echo 'Expected the absolute path to a built getrich-bootstrap executable.' >&2
+  exit 2
+fi
 umask 077
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/getrich-migration-ci.XXXXXXXX")"
 export COMPOSE_PROJECT_NAME="getrich-migration-ci-$(openssl rand -hex 8)"
@@ -129,9 +135,44 @@ done
 
 fixture_bind="$("${compose[@]}" port postgres 5432)"
 [[ "$fixture_bind" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
-GETRICH_JOB_FIXTURE_PORT="${BASH_REMATCH[1]}" GETRICH_JOB_FIXTURE_PASSWORD="$test_db_password" \
+fixture_port="${BASH_REMATCH[1]}"
+GETRICH_JOB_FIXTURE_PORT="$fixture_port" GETRICH_JOB_FIXTURE_PASSWORD="$test_db_password" \
   node "$root/app/backend/tests/background-jobs.mjs"
-unset test_db_password
+
+if [[ -n "$bootstrap_binary" ]]; then
+  bootstrap_fixture() {
+    POSTGRES_PASSWORD="$test_db_password" \
+      GETRICH_MAIL_DB_PASSWORD="$(cat "$scratch/secrets/app")" \
+      GETRICH_WEBHOOK_DB_PASSWORD="$(cat "$scratch/secrets/webhook")" \
+      GETRICH_SYNC_DB_PASSWORD="$(cat "$scratch/secrets/sync")" \
+      GETRICH_PIXEL_DB_PASSWORD="$(cat "$scratch/secrets/pixel")" \
+      FACAI_MAIL_DB_HOST=127.0.0.1 FACAI_MAIL_DB_PORT="$fixture_port" FACAI_MAIL_DB_NAME=facai \
+      "$bootstrap_binary"
+  }
+  "${runner[@]}" psql -q -c "INSERT INTO facai.workspaces (slug, name) VALUES ('bootstrap-fixture', 'Preserved data');"
+  bootstrap_fixture > "$scratch/bootstrap.log"
+  grep -q "0 migrations applied, $count already recorded" "$scratch/bootstrap.log"
+  ledger > "$scratch/bootstrap-ledger"
+  diff -u "$scratch/first-ledger" "$scratch/bootstrap-ledger"
+  [[ "$("${runner[@]}" psql -Atc "SELECT name FROM facai.workspaces WHERE slug = 'bootstrap-fixture';")" == 'Preserved data' ]]
+  for role in app pixel webhook sync; do
+    [[ "$(printf '%s\n' "$(cat "$scratch/secrets/$role")" |
+      "${compose[@]}" exec -T postgres sh -c 'read -r PGPASSWORD; export PGPASSWORD; psql -w -h 127.0.0.1 -U "$1" -d facai -Atc "SELECT current_user"' _ "getrich_mail_$role")" == "getrich_mail_$role" ]]
+  done
+  "${runner[@]}" psql -q -c "UPDATE facai.schema_migrations SET checksum = repeat('0',64)
+    WHERE version = (SELECT min(version) FROM facai.schema_migrations);"
+  ledger > "$scratch/edited-ledger"
+  if bootstrap_fixture > "$scratch/bootstrap-drift.log" 2>&1; then
+    echo 'The Rust bootstrap accepted an incompatible ledger.' >&2
+    exit 1
+  fi
+  grep -q 'Checksum mismatch' "$scratch/bootstrap-drift.log"
+  ledger > "$scratch/rejected-ledger"
+  diff -u "$scratch/edited-ledger" "$scratch/rejected-ledger"
+  "${runner[@]}" psql -q -c "UPDATE facai.schema_migrations SET checksum = '$(head -1 "$scratch/expected" | cut -d'|' -f2)'
+    WHERE version = (SELECT min(version) FROM facai.schema_migrations);"
+  echo 'Passed: Rust bootstrap adopts the legacy ledger, preserves rows, provisions working SCRAM logins, and rejects drift.'
+fi
 
 first_migration=("$scratch"/app/backend/migrations/0001_*.sql)
 printf '\n-- Checksum drift fixture.\n' >> "${first_migration[0]}"
@@ -143,3 +184,24 @@ grep -q 'Checksum mismatch; use a new numbered migration:' "$scratch/drift.log"
 ledger > "$scratch/drift-ledger"
 diff -u "$scratch/first-ledger" "$scratch/drift-ledger"
 echo "Passed: $count fresh PostgreSQL migrations, no-op replay, checksum drift rejection and transactional schema smoke tests."
+
+if [[ -n "$bootstrap_binary" ]]; then
+  # Recreate only this explicitly named throwaway project's database, so the
+  # Rust bootstrap also gets tested against a genuinely empty PostgreSQL.
+  "${compose[@]}" down --volumes
+  "${compose[@]}" up -d --wait --wait-timeout 60 postgres
+  fixture_bind="$("${compose[@]}" port postgres 5432)"
+  [[ "$fixture_bind" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+  fixture_port="${BASH_REMATCH[1]}"
+  bootstrap_fixture > "$scratch/fresh-bootstrap.log"
+  grep -q "$count migrations applied, 0 already recorded" "$scratch/fresh-bootstrap.log"
+  "${runner[@]}" psql -Atc 'SELECT version, checksum FROM facai.schema_migrations ORDER BY version' > "$scratch/fresh-bootstrap-versions"
+  diff -u "$scratch/expected" "$scratch/fresh-bootstrap-versions"
+  ledger > "$scratch/first-bootstrap-ledger"
+  bootstrap_fixture > "$scratch/repeat-bootstrap.log"
+  grep -q "0 migrations applied, $count already recorded" "$scratch/repeat-bootstrap.log"
+  ledger > "$scratch/repeat-bootstrap-ledger"
+  diff -u "$scratch/first-bootstrap-ledger" "$scratch/repeat-bootstrap-ledger"
+  echo "Passed: Rust bootstrap applies all $count migrations from an empty database and safely re-runs."
+fi
+unset test_db_password

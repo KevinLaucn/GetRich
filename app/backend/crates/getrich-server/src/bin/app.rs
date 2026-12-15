@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::account::AccountMailPreferencesStore;
 use getrich_db::frankfurter::FrankfurterStore;
@@ -9,22 +10,40 @@ use getrich_integrations::frankfurter::build_no_redirect_client;
 use getrich_integrations::nylas::{NylasClient, NylasSettings};
 use getrich_integrations::web_push::load_web_push_vapid;
 use getrich_server::auth::{AccountSessionStore, load_dev_account_verifier};
-use getrich_server::config::{AppConfig, listener_port};
+use getrich_server::config::{AppConfig, MailServices, env, listener_port};
 use getrich_server::routes::build_router;
 use getrich_server::state::{AppState, MailForegroundHub, NylasRuntime, PushRuntime};
+use getrich_server::{mail_worker, public_mail};
 use rand::RngCore;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use std::time::Duration;
+use tokio::sync::{Mutex, RwLock, watch};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().any(|arg| arg == "--generate-deployment-secrets") {
+        let mut key = [0u8; 32];
+        rand::rng().fill_bytes(&mut key);
+        println!("GETRICH_MASTER_KEY={}", URL_SAFE_NO_PAD.encode(key));
+        for name in [
+            "POSTGRES_PASSWORD",
+            "GETRICH_MAIL_DB_PASSWORD",
+            "GETRICH_WEBHOOK_DB_PASSWORD",
+            "GETRICH_SYNC_DB_PASSWORD",
+            "GETRICH_PIXEL_DB_PASSWORD",
+        ] {
+            rand::rng().fill_bytes(&mut key);
+            println!("{name}={}", hex::encode(key));
+        }
+        return;
+    }
     if std::env::args().any(|arg| arg == "--healthcheck") {
         let port = listener_port(
-            std::env::var("FACAI_RUNTIME").ok().as_deref() == Some("docker"),
-            std::env::var("FACAI_MAIL_PROVIDER").ok().as_deref() == Some("nylas"),
+            env("FACAI_RUNTIME").ok().as_deref() == Some("docker"),
+            env("FACAI_MAIL_PROVIDER").ok().as_deref() == Some("nylas"),
         )
         .unwrap_or_else(|error| {
             eprintln!("{error}");
@@ -48,13 +67,18 @@ async fn main() {
         }
     };
 
+    let mail_services = MailServices::from_env(&config).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(1);
+    });
+
     let crypto = if config.is_docker()
-        || std::env::var("FACAI_MASTER_KEY_FILE").is_ok()
-        || std::env::var("FACAI_MASTER_KEY").is_ok()
+        || env("FACAI_MASTER_KEY_FILE").is_ok()
+        || env("FACAI_MASTER_KEY").is_ok()
     {
         match CredentialCrypto::from_env_or_file(
-            std::env::var("FACAI_MASTER_KEY").ok().as_deref(),
-            std::env::var("FACAI_MASTER_KEY_FILE").ok().as_deref(),
+            env("FACAI_MASTER_KEY").ok().as_deref(),
+            env("FACAI_MASTER_KEY_FILE").ok().as_deref(),
         ) {
             Ok(c) => Some(c),
             Err(e) => {
@@ -69,10 +93,10 @@ async fn main() {
     let need_db = (config.production_admin
         && (config.is_nylas_enabled() || config.frankfurter_defaults.is_some()))
         || (config.dev_mode && config.is_docker())
-        || std::env::var("FACAI_TEST_DB_URL").is_ok();
+        || env("FACAI_TEST_DB_URL").is_ok();
 
     let pool = if need_db {
-        if let Ok(url) = std::env::var("FACAI_TEST_DB_URL")
+        if let Ok(url) = env("FACAI_TEST_DB_URL")
             && !url.trim().is_empty()
         {
             match open_url_pool(url.trim(), 5).await {
@@ -171,7 +195,10 @@ async fn main() {
             client: NylasClient::new(),
             managed: config.is_docker(),
             write_enabled: config.write_enabled,
-            tracking_available: config.mail_pixel_origin.is_some(),
+            tracking_available: mail_services.tracking
+                || (config.mail_pixel_origin.is_some()
+                    && std::env::var("GETRICH_MAIL_PIXEL_ORIGIN").is_err()
+                    && std::env::var("FACAI_MAIL_PIXEL_ORIGIN").is_ok()),
             webhook_destination_id: config.webhook_destination_id.clone(),
             pg_store,
             managed_settings,
@@ -201,27 +228,107 @@ async fn main() {
         push,
     });
 
+    let foreground = state.push.as_ref().map(|push| Arc::clone(&push.foreground));
+    let (stop, stop_rx) = watch::channel(false);
+
+    let mut app = build_router(Arc::clone(&state));
+    if mail_services.webhook {
+        let router = public_mail::webhook::router_from_env(config.allowed_hosts.clone())
+            .await
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                std::process::exit(1);
+            });
+        app = app.merge(router);
+    }
+    if mail_services.tracking {
+        let router = public_mail::pixel::router_from_env(
+            config
+                .mail_pixel_origin
+                .as_deref()
+                .expect("validated pixel origin"),
+            &config.allowed_hosts,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        });
+        app = app.merge(router);
+    }
+    let worker = if mail_services.sync {
+        let settings = state
+            .nylas
+            .as_ref()
+            .and_then(|nylas| nylas.managed_settings.clone())
+            .expect("integrated mail worker requires managed settings");
+        let pool = open_role_pool(DbRole::MailSyncWorker)
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("Failed to open the isolated mail synchronization database role.");
+                std::process::exit(1);
+            });
+        let destination = config.webhook_destination_id.clone();
+        let mut stop_rx = stop_rx;
+        Some(tokio::spawn(async move {
+            let mut backoff = Duration::from_secs(1);
+            while !*stop_rx.borrow() {
+                let duration = std::time::Instant::now();
+                if mail_worker::run(
+                    pool.clone(),
+                    settings.clone(),
+                    destination.clone(),
+                    stop_rx.clone(),
+                )
+                .await
+                .is_err()
+                {
+                    // Existing job leases survive a crashed worker; HTTP stays online.
+                    tracing::error!("Mail worker exited unexpectedly; retrying after backoff.");
+                }
+                if *stop_rx.borrow() {
+                    break;
+                }
+                if duration.elapsed() >= Duration::from_secs(60) {
+                    backoff = Duration::from_secs(1);
+                }
+                tokio::select! {
+                    _ = stop_rx.changed() => {}
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        }))
+    } else {
+        None
+    };
     let dispatcher = getrich_server::mail_notifications::start(&state);
-    let app = build_router(state);
     let bind_ip = if config.is_docker() {
         [0, 0, 0, 0]
     } else {
         [127, 0, 0, 1]
     };
     let addr = SocketAddr::from((bind_ip, config.port));
-    println!("搞钱办：http://{addr}/");
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("bind listener");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("serve app");
+    println!("搞钱办：http://{addr}/");
+
+    let notify_stop = stop.clone();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        mail_worker::shutdown_signal().await;
+        let _ = notify_stop.send(true);
+        if let Some(hub) = foreground {
+            hub.close().await;
+        }
+    });
+    let result = server.await;
+    let _ = stop.send(true);
     if let Some(dispatcher) = dispatcher {
         dispatcher.abort();
     }
-}
-
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    if let Some(worker) = worker {
+        let _ = worker.await;
+    }
+    result.expect("serve app");
 }

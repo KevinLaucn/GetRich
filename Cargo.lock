@@ -778,9 +778,12 @@ dependencies = [
 name = "getrich-db"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "getrich-core",
  "hex",
+ "hmac",
+ "pbkdf2",
  "rand 0.9.5",
  "regex",
  "serde",

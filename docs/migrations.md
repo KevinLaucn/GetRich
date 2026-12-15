@@ -1,4 +1,7 @@
 # PostgreSQL 迁移
 
-从项目根目录运行 `scripts/facai-db.sh up` 或 `scripts/facai-db.sh migrate`。
-按编号新增迁移，不修改已经应用的文件；详见 [数据库说明](./postgresql.md)。
+生产镜像内置带编号的 SQL。首次 `docker compose up` 时，临时的 `migrate` 服务先给新库建表，然后退出；它不会导入旧业务数据。已有库仅补尚未执行的 SQL。
+
+不要更改已经应用的 SQL 文件；以新编号追加。迁移账本记录文件名和 SHA-256，执行使用 PostgreSQL 事务及锁，发现旧文件与账本不符时失败退出，不覆盖数据。
+
+生产备份、恢复和升级命令见[数据库说明](postgresql.md)；旧本机开发编排所用的源码脚本不要求部署到生产服务器。

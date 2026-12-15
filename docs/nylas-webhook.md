@@ -1,37 +1,22 @@
 # 部署 Nylas 邮件 Webhook
 
-搞钱办用 PostgreSQL 存事件队列，不需要 Redis。公网只接 Nylas Webhook；邮箱页面、写入 API 和 PostgreSQL 保持现有隔离，不因为配置 Webhook 提升访问权限。
+搞钱办用 PostgreSQL 持久保存 webhook 事件，不需要 Redis。生产环境的 webhook 接收和邮件同步都在统一 Rust 应用内运行，但分别使用接收数据库角色、同步数据库角色和有限权限。启用它们不需要新容器、端口或 Compose profile。
 
-## 用服务器启用
+## 启用与验收
 
-1. 从模板准备编排、环境文件和持久数据库，配置已有 Nylas 应用的 `NYLAS_CLIENT_ID`、`NYLAS_REGION`、私有 `NYLAS_API_KEY_SOURCE`。新部署需要应用迁移、初始化工作区并完成实际邮箱授权；**只处理该 Nylas 应用和区域下已绑定的搞钱办工作区邮箱**。
-2. 为 `FACAI_WEBHOOK_DB_PASSWORD_SOURCE`、`FACAI_SYNC_DB_PASSWORD_SOURCE` 指定两个不同的仓库外私有文件，并与应用原有的数据库密钥分开。将 `GETRICH_IMAGE` 固定到 [同一个发布镜像](development.md#github-自动构建镜像)，安装数据库迁移、配置专用角色，再单独启动接收端（还不启动应用或同步进程）：
-
-   ```sh
-   scripts/facai-db.sh migrate
-   scripts/facai-db.sh webhook-roles
-   docker compose --profile mail-webhook pull --policy always mail-webhook mail-worker
-   docker compose --profile mail-webhook up -d --no-build mail-webhook
-   ```
-
-3. 配置 HTTPS，只将精确路径 `/webhooks/nylas` 反代到服务器 `127.0.0.1:4182`。反代须保留原始请求体和 `X-Nylas-Signature`，不解压、不重写 JSON、不记录请求体。不要反代 4178 的其他 API，也不要发布数据库端口。示例（填到现有 HTTPS 虚拟主机，TLS 由运维配置）：
-
-   ```nginx
-   location = /webhooks/nylas {
-       client_max_body_size 1m;
-       proxy_pass http://127.0.0.1:4182;
-       proxy_read_timeout 15s;
-       access_log off;
-   }
-   ```
-
-4. 在 Nylas 控制台为该应用创建通知目标 `https://你的域名/webhooks/nylas`，订阅 `message.created`、`message.updated`、`message.deleted`。不要额外开 cleaned 或 tracking 事件。GET 验证在没有签名密码时也可完成；这一阶段接收端对 POST 返回 503，**不会收下未验签的事件**。创建后将 Nylas 给出的 **Webhook Secret（不是 Nylas API Key）** 写入权限为 0600 的私有文件，设置 `NYLAS_WEBHOOK_SECRET_SOURCE`，让文件对 Compose 中配置的运行用户可读，然后重新创建接收端并启动后台同步：
+1. 按[生产部署说明](production-https.md)启动应用。只处理当前 Nylas 应用、区域和搞钱办工作区下**已授权绑定的邮箱**。配置 `NYLAS_CLIENT_ID`、`NYLAS_REGION`、`NYLAS_API_KEY`，并分别设置接收与同步角色的独立数据库口令 `GETRICH_WEBHOOK_DB_PASSWORD` / `GETRICH_SYNC_DB_PASSWORD`。
+2. 在宿主机 HTTPS 反代中，将 `GETRICH_PUBLIC_ORIGIN` 下的 **`/webhooks/nylas` 精确路径**转给同一个应用端口。保留原始 Host、请求体和 `X-Nylas-Signature`；不重写 JSON、不解压、不记录请求体和查询参数。入口独立处理鉴权，不关闭工作台登录保护。
+3. 在私有 `.env` 中设置 `GETRICH_MAIL_WEBHOOK_ENABLED=1`，再从部署目录运行 `docker compose up -d --wait app`。Nylas 在回调建立时可以 GET 验证。在未配置签名密钥时，接收端拒绝 POST，不入队。
+4. 在对应 Nylas 应用登记 `https://你的正式域名/webhooks/nylas`，订阅 `message.created`、`message.updated`、`message.deleted`。将 Nylas 提供的 **Webhook Secret（不是 API Key）** 写到私有 `.env` 的 `NYLAS_WEBHOOK_SECRET`，把目标标识写入 `NYLAS_WEBHOOK_DESTINATION_ID`，再设置 `GETRICH_MAIL_SYNC_ENABLED=1` 并重新创建应用：
 
    ```sh
-   docker compose --profile mail-webhook up -d --no-build --force-recreate mail-webhook mail-worker
+   cd /opt/GetRich
+   docker compose up -d --wait app
    ```
 
-5. 用测试邮箱新增一封邮件，确认 Nylas 控制台投递成功、队列被消费、PostgreSQL 已有对应邮件。观察重试数、未完成数量和最近运行时间。生产部署与本机预览在同一数据库上做演练时，关闭 `FACAI_LOCAL_MAIL_SYNC`，避免重复运行定时扫描；部署的 `mail-worker` 自己负责补历史、增量与对账。
+5. 在经授权的测试邮箱验证「已验签 → 已入队 → 已消费 → 邮件已落库」，再测重复投递、失败重试和应用重启后的续跑。仅 GET 验证通过不代表真实投递成功。若原来有独立 worker，切换前停止旧 worker；不要让开发预览和生产同步同时消费同一数据库、同一邮箱的任务。
+
+Webhook 和同步开关相互独立：只需要定时增量而不需要公开接收入口时，仅启用同步；只开接收而没有同步，事件可以入队但不会被同步任务消费。打开应用或只配置目标 ID 都不会自动启用这两个功能。
 
 ## 运行规则
 
@@ -54,7 +39,7 @@
 
 ## 邮箱设置里的 Webhook 状态
 
-- 在 `.env` 中将 `NYLAS_WEBHOOK_DESTINATION_ID` 设为**当前部署自己**在 Nylas 控制台里的通知目标 ID。已有自定义编排时将该变量传给 `app` 和 `mail-worker`，再重新创建对应服务；变量留空时，界面显示「未配置」，同步使用 30 秒间隔。这项配置只读取状态并选择兜底间隔，不启用或修改接收端。
+- 在 `.env` 中将 `NYLAS_WEBHOOK_DESTINATION_ID` 设为**当前部署自己**在 Nylas 控制台里的通知目标 ID。更新私有 `.env` 后重新创建 `app`；变量留空时，界面显示「未配置」，同步使用 30 秒间隔。这项配置只读取状态并选择兜底间隔，不启用或修改接收端。
 - 后端通过 [Nylas 目标详情 API](https://developer.nylas.com/docs/reference/api/webhook-notifications/get-webhook-by-id/) 读取该目标的状态和邮件事件订阅。使用受限 IAM API Key 时，需要 `webhook_destinations.read` 权限。查询失败或 ID 不匹配时显示无法读取，不推断授权过期，也不读取其他目标。
 - 此状态属于 Nylas 应用下的通知目标。即使目标处于启用状态，也不能证明此邮箱的通知已经成功投递或入库；仍按上面的端到端步骤验收。界面不返回目标 ID、目标 URL 或密钥。
 

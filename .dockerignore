@@ -6,6 +6,8 @@
 !app/backend
 !app/backend/crates
 !app/backend/crates/**
+!app/backend/migrations
+!app/backend/migrations/*.sql
 !package.json
 !package-lock.json
 !app/frontend
