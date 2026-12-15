@@ -1,8 +1,9 @@
 import { Button } from '@/components/ui/button';
+import { Progress } from '@/components/ui/progress';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import { useMailSyncStatus } from './MailSyncProvider';
-import { lastSyncTimestamp, syncFailureHint } from './mail-sync-status';
+import { lastSyncTimestamp, syncFailureHint, syncProgress, syncProgressLabel } from './mail-sync-status';
 
 const syncTimeFormat = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
@@ -17,6 +18,7 @@ export interface MailSyncStatusProps {
   account: { id: string; email?: string | null };
   align?: 'start' | 'end';
   busy?: boolean;
+  showProgress?: boolean;
   onRefresh?: () => void;
 }
 
@@ -24,6 +26,7 @@ export function MailSyncStatus({
   account,
   align = 'end',
   busy = false,
+  showProgress = false,
   onRefresh,
 }: MailSyncStatusProps) {
   const { status, unavailable, pending, retry, retryError } = useMailSyncStatus(account.id);
@@ -33,6 +36,9 @@ export function MailSyncStatus({
   }
   const activeStatus = status?.enabled ? status : null;
   const running = busy || activeStatus?.state === 'running';
+  const syncing = showProgress && activeStatus?.state === 'running';
+  const progress = syncing ? syncProgress(activeStatus) : null;
+  const progressLabel = syncing ? syncProgressLabel(activeStatus) : '';
   const lastSyncedAt = activeStatus ? lastSyncTimestamp(activeStatus) : null;
   const startAligned = align === 'start';
   const statusContent = (
@@ -47,6 +53,7 @@ export function MailSyncStatus({
         <>
           <Spinner aria-hidden="true" className="size-3.5 shrink-0 motion-reduce:animate-none" />
           同步中
+          {progressLabel && <span className="whitespace-nowrap tabular-nums">{progressLabel}</span>}
         </>
       ) : activeStatus?.state === 'failed' ? (
         '邮件同步暂停'
@@ -85,6 +92,19 @@ export function MailSyncStatus({
         </Button>
       ) : (
         statusContent
+      )}
+      {syncing && (
+        <Progress
+          aria-label="邮件同步进度"
+          aria-valuetext={progress ? progressLabel : undefined}
+          value={progress?.value ?? null}
+          {...(progress ? { max: progress.max } : {})}
+          className={cn(
+            'w-full [&_[data-slot=progress-indicator]]:bg-transparent [&_[data-slot=progress-indicator]]:bg-(image:--surface-progress-theme-fill)',
+            !progress &&
+              '[&_[data-slot=progress-indicator]]:w-full motion-safe:[&_[data-slot=progress-indicator]]:animate-pulse',
+          )}
+        />
       )}
       {activeStatus?.state === 'failed' && (
         <Button

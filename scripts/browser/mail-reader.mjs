@@ -5,6 +5,8 @@ import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
+const origin = new URL(process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178');
+assert.ok(['localhost', '127.0.0.1'].includes(origin.hostname), 'Use an isolated loopback preview');
 const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-reader-'));
 const chrome = spawn(
   process.env.CHROME_BINARY ||
@@ -94,6 +96,8 @@ regression: try {
  const thread=${JSON.stringify(threadId)};
  const message=${JSON.stringify(messageId)};
  const attachment=${JSON.stringify(attachmentId)};
+ const picture='e'.repeat(64);
+ const attachmentAudit=${process.argv.includes('--attachments-only')};
  sessionStorage.setItem('fcj-demo-session-v1',JSON.stringify({email}));
  const key='fcj-account-profile:'+email;
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
@@ -142,13 +146,20 @@ regression: try {
        ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
        : null}));
    const original={id:message,bodyMissing:false,truncated:false,from:[{email:'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test',name:''}],cc:[],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:['logo@example.test'],body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
+   if (attachmentAudit) original.attachments.push({id:picture,filename:'design.png',contentType:'image/png',byteSize:68});
    if(u.pathname.endsWith('/mail/thread-route'))return Promise.resolve(Response.json({account,thread:{id:thread,subject:'Fixture',unread:true,starred:false}}));
    if(u.pathname.endsWith('/mail/sync-status'))return Promise.resolve(Response.json({enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null}));
    if(u.pathname.endsWith('/mail/thread'))return Promise.resolve(Response.json({messages:[{...original,body:'',bodyMissing:true}],nextCursor:null}));
    if(u.pathname.endsWith('/mail/inline-image'))return Promise.resolve(Response.json({url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='}));
    if(u.pathname.endsWith('/mail/attachment')){
-     if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message || u.searchParams.get('attachment')!==attachment) throw Error('Attachment scope mismatch');
+     const file=u.searchParams.get('attachment');
+     if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message || ![attachment,picture].includes(file)) throw Error('Attachment scope mismatch');
      window.attachmentRequests++;
+     if(file===picture){
+       if (window.failImage) return Promise.resolve(Response.json({error:'provider_unavailable'},{status:502}));
+       const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='), c=>c.charCodeAt(0));
+       return Promise.resolve(new Response(bytes,{headers:{'content-type':'application/octet-stream'}}));
+     }
      return Promise.resolve(new Response('test',{headers:{'content-type':'application/octet-stream'}}));
    }
    if(u.pathname.endsWith('/mail/message'))return Promise.resolve(Response.json({message:original}));
@@ -156,7 +167,7 @@ regression: try {
  };
  }`,
   });
-  const openPath = (path) => call('Page.navigate', { url: 'http://localhost:4178' + path });
+  const openPath = (path) => call('Page.navigate', { url: new URL(path, origin).href });
   const check = async (expression) => {
     for (let n = 0; n < 75; n++) {
       if (await evaluate(expression).catch(() => false)) return;
@@ -182,6 +193,78 @@ regression: try {
     await click('.mx-thread-trigger');
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
+
+  if (process.argv.includes('--attachments-only')) {
+    await openLetter();
+    await evaluate(`(() => {
+      const csp=document.createElement('meta');
+      csp.httpEquiv='Content-Security-Policy';
+      csp.content="img-src 'self' data: blob: https:";
+      document.head.append(csp);
+    })()`);
+    const lightbox = '[data-image-lightbox][data-open]';
+    const preview = '[aria-label="预览图片：design.png"]';
+    assert.equal(await evaluate('window.attachmentRequests'), 0);
+    await click(preview);
+    await check(`document.querySelector('${lightbox} img')?.naturalWidth===1`);
+    assert.equal(await evaluate('window.attachmentRequests'), 1);
+    assert.equal(await evaluate('window.savedAttachment'), undefined);
+    assert.equal(await evaluate(`document.querySelector('${lightbox}').contains(document.activeElement)`), false);
+    await click('[aria-label="下载原图"]');
+    await check("window.savedAttachment==='design.png'");
+    assert.equal(await evaluate('window.attachmentRequests'), 1);
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await check("!document.querySelector('[data-image-lightbox]')");
+    const pdf = 'a[aria-label="在新标签页预览 PDF：proof.pdf"]';
+    await check(`!!document.querySelector(${JSON.stringify(pdf)})`);
+    const link = await evaluate(`(() => {
+      const a=document.querySelector(${JSON.stringify(pdf)});
+      return {href:a.href,target:a.target,noopener:a.relList.contains('noopener'),noreferrer:a.relList.contains('noreferrer')};
+    })()`);
+    assert.equal(link.target, '_blank');
+    assert.equal(link.noopener && link.noreferrer, true);
+    const url = new URL(link.href);
+    assert.equal(url.origin, origin.origin);
+    assert.equal(url.pathname, '/api/integrations/nylas/mail/attachment');
+    assert.equal(url.searchParams.get('attachment'), attachmentId);
+    assert.equal(url.searchParams.get('preview'), 'pdf');
+    // The fixture server, not the fetch stub, owns the native PDF navigation.
+    await call('Network.setBlockedURLs', { urls: ['https://*/*'] });
+    const point = await evaluate(`(() => {
+      const a=document.querySelector(${JSON.stringify(pdf)});
+      a.scrollIntoView({block:'center'});
+      const {x,y,width,height}=a.getBoundingClientRect();
+      return {x:x+width/2,y:y+height/2};
+    })()`);
+    await call('Input.dispatchMouseEvent', { type:'mousePressed', ...point, button:'left', clickCount:1 });
+    await call('Input.dispatchMouseEvent', { type:'mouseReleased', ...point, button:'left', clickCount:1 });
+    const devtools = 'http://127.0.0.1:' + dev;
+    let pdfTab, tabs;
+    for (let n = 0; n < 50 && !pdfTab; n++) {
+      tabs = await fetch(devtools + '/json/list').then((response) => response.json());
+      pdfTab = tabs.find((tab) => tab.type === 'page' && tab.id !== page.id && tab.url === link.href);
+      if (!pdfTab) await wait(50);
+    }
+    assert.ok(pdfTab, `opens the PDF URL in a separate browser tab: ${tabs?.map((tab) => tab.url).join(', ')}`);
+    await fetch(devtools + '/json/close/' + pdfTab.id);
+    await call('Network.setBlockedURLs', { urls: ['*://*/api/*', 'https://*/*'] });
+    assert.equal(await evaluate('window.attachmentRequests'), 1, 'preview navigates directly instead of downloading in the web app');
+    await click('[aria-label="下载附件：proof.pdf"]');
+    await check("window.savedAttachment==='proof.pdf'");
+    assert.equal(await evaluate('window.attachmentRequests'), 2);
+    await call('Emulation.setDeviceMetricsOverride', { width:390, height:844, deviceScaleFactor:1, mobile:false });
+    await click(preview);
+    await check(`document.querySelector('${lightbox} img')?.naturalWidth===1`);
+    await check(`document.querySelector('${lightbox}')?.getBoundingClientRect().right <= innerWidth`);
+    await click('[aria-label="关闭大图"]');
+    await check(`!document.querySelector('${lightbox}')`);
+    await evaluate('window.failImage=true');
+    await click(preview);
+    await check(`document.querySelector('${lightbox} [role=status]')?.textContent === '无法预览这张图片。'`);
+    console.log('PDF tab navigation, image lightbox, attachment downloads, failure, Escape and narrow layout verified.');
+    break regression;
+  }
 
   if (process.argv.includes('--editor-compat-only')) {
     await openPath('/app/mail');

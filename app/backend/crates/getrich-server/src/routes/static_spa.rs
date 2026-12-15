@@ -129,7 +129,7 @@ pub async fn handle_request(
         "'none'"
     };
     let csp = format!(
-        "default-src 'self'; img-src 'self' data: https:; script-src 'self'; style-src 'self'; connect-src {connect_src}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self'; style-src 'self'; connect-src {connect_src}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     );
 
     let body = if method == Method::HEAD {

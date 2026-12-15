@@ -50,6 +50,7 @@ import {
   readNylasMessage,
   readNylasInlineImage,
   readNylasAttachment,
+  nylasPdfPreviewHref,
   readNylasRawMessage,
   sendNylasMessage,
   spamNylasThread,
@@ -76,7 +77,6 @@ import { resolveMailBlockSender, type ResolvedBlockSender } from './mail-block-s
 import { MailDetailActions, MailThreadHeader } from './MailDetailActions';
 import { MailReaderDocument } from './MailReaderDocument';
 import { MailFiles } from './MailMessageMeta';
-import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import {
   LiveMailComposer,
   type LiveMailComposerSpec,
@@ -355,10 +355,8 @@ function LiveProviderBody({
         readOnly
         files={detail?.loaded?.files ?? message.files}
         providerAttachments={detail?.loaded?.attachments ?? message.attachments}
-        onDownload={async ({ id, filename }, signal) => {
-          const bytes = await readNylasAttachment(account, thread, message.id, id, signal);
-          if (!signal.aborted) downloadAttachmentBlob(bytes, filename || '附件');
-        }}
+        loadAttachment={(id, signal) => readNylasAttachment(account, thread, message.id, id, signal)}
+        pdfPreviewHref={(id) => nylasPdfPreviewHref(account, thread, message.id, id)}
       />
     </>
   );
@@ -1217,7 +1215,11 @@ function LocalInbox({
   }
 
   const unread = useLiveUnreadCount(showUnreadCount ? account?.id : undefined);
-  const total = useLiveMailTotal(account?.id);
+  const { status: archiveStatus } = useMailSyncStatus(account?.id ?? '');
+  const total = useLiveMailTotal(
+    account?.id,
+    archiveStatus?.enabled ? archiveStatus.lastCompletedAt : null,
+  );
   const goSettings = () => navigateTo(workspaceSettingsPath('mail'));
   const closeThread = () => {
     setOpened(null);
@@ -1430,7 +1432,7 @@ function LocalInbox({
         }}
         onConnect={goSettings}
         status={account.canWrite ? undefined : '真实邮箱 · 只读'}
-        unreadCount={unread.count ?? 0}
+        unreadCount={unread.count}
         totalCount={total.count}
       />
       {routeId && !opened ? (

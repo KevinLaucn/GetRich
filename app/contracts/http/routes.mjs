@@ -355,7 +355,7 @@ export const routes = Object.freeze({
   ),
   mailRawMessage: n('GET', '/mail/raw-message', { query: messageQuery, transport: 'binary' }),
   mailAttachment: n('GET', '/mail/attachment', {
-    query: messageQuery.extend({ attachment: opaqueId }),
+    query: messageQuery.extend({ attachment: opaqueId, preview: z.literal('pdf').optional() }),
     transport: 'binary',
   }),
   mailUnreadCount: mailRead('unread-count', z.strictObject({ unreadCount: count })),

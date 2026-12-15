@@ -60,7 +60,7 @@ import { useMailSyncStatus } from '@/features/mail/MailSyncProvider';
 import {
   isSyncInProgress,
   lastSyncTimestamp,
-  syncRatioLabel,
+  syncProgressLabel,
 } from '@/features/mail/mail-sync-status';
 import { sampleMailboxConnection } from '@/features/mail/data/mailbox-settings-fixtures';
 import {
@@ -138,6 +138,9 @@ const grantStates: StateMap = {
 };
 const webhookStates: StateMap = {
   not_configured: ['未配置', 'secondary'],
+  receiver_disabled: ['接收已关闭', 'secondary'],
+  pending_secret: ['待填签名密钥', 'warning-light'],
+  receiver_enabled: ['接收已启用', 'success-light'],
   active: ['Nylas 已启用', 'success-light'],
   failing: ['投递异常', 'warning-light'],
   failed: ['投递失败', 'destructive-light'],
@@ -227,26 +230,22 @@ function StatusRow({
       : states.unknown;
   const [ToneIcon, toneClass] = toneStyles[variant] ?? toneStyles.secondary;
   return (
-    <div className="flex items-center justify-between gap-4 px-(--frame-panel-header-px) py-(--frame-panel-py)">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <div className="min-w-0">
-          <span className="block truncate">{label}</span>
-          {description !== undefined && (
-            <small
-              aria-hidden={!description || undefined}
-              title={description || undefined}
-              className="block truncate text-xs text-muted-foreground"
-            >
-              {description || '\u00a0'}
-            </small>
-          )}
-        </div>
-      </div>
-      <span className={`flex shrink-0 items-center gap-1.5 text-xs font-medium ${toneClass}`}>
+    <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 px-(--frame-panel-header-px) py-(--frame-panel-py)">
+      <Icon className="size-4 text-muted-foreground" aria-hidden="true" />
+      <span className="truncate">{label}</span>
+      <span className={`flex items-center gap-1.5 text-xs font-medium ${toneClass}`}>
         <ToneIcon className="size-3.5 shrink-0" aria-hidden="true" />
         {text}
       </span>
+      {description !== undefined && (
+        <small
+          aria-hidden={!description || undefined}
+          title={description || undefined}
+          className="col-span-2 col-start-2 block truncate text-xs text-muted-foreground"
+        >
+          {description || '\u00a0'}
+        </small>
+      )}
     </div>
   );
 }
@@ -404,7 +403,7 @@ function ConnectionReport({
   const syncStatus = !sample ? sync?.status : null;
   const syncLoading = !sample && !syncStatus && !sync?.unavailable;
   const lastSyncedAt = syncStatus ? (lastSyncTimestamp(syncStatus) ?? null) : null;
-  const syncRatio = syncStatus ? (syncRatioLabel(syncStatus) ?? null) : null;
+  const progressLabel = syncStatus && syncStatus.enabled !== false ? syncProgressLabel(syncStatus) : '';
   const regionLabel = account.region && ['us', 'eu'].includes(account.region) ? account.region.toUpperCase() : null;
   const createdLabel = dateLabel(details?.createdAt);
   const syncedLabel = dateLabel(lastSyncedAt);
@@ -452,7 +451,7 @@ function ConnectionReport({
                     {syncedLabel ?? '—'}
                   </InfoRow>
                   <InfoRow label="已同步邮件" pending={syncLoading}>
-                    {syncRatio || '—'}
+                    {progressLabel || '—'}
                   </InfoRow>
                 </>
               )}
@@ -486,7 +485,11 @@ function ConnectionReport({
               <StatusRow
                 icon={Webhook}
                 label="实时同步（Webhook）"
-                description={events}
+                description={
+                  webhook?.state === 'receiver_enabled'
+                    ? '未填写通知目标 ID，无法核对 Nylas 投递状态'
+                    : events || (!webhook ? '' : undefined)
+                }
                 states={webhookStates}
                 value={webhook?.state}
                 pending={!webhook}

@@ -7,6 +7,7 @@ import {
   syncCountLabel,
   syncNotification,
   syncProgress,
+  syncProgressLabel,
 } from '../../app/frontend/src/features/mail/mail-sync-status.ts';
 
 const dates = ['2026-01-01T12:00:00Z', '2026-01-01T12:01:00Z'];
@@ -26,6 +27,10 @@ test('mail sync uses only known comparable counts for determinate progress', () 
   assert.equal(syncCountLabel(status('running')), '已同步 12 封邮件');
   assert.equal(syncProgress(status('running')), null);
   assert.equal(syncProgress(status('running', { totalCount: 11 })), null);
+  assert.equal(syncProgressLabel(status('running')), '已同步 12 封邮件');
+  assert.equal(syncProgressLabel(status('running', { totalCount: 11 })), '已同步 12 封邮件');
+  assert.equal(syncProgressLabel(status('running', { totalCount: 20 })), '12 / 20 封');
+  assert.equal(syncProgressLabel(status('complete', { syncedCount: 0, totalCount: 0 })), '0 / 0 封');
   assert.deepEqual(syncProgress(status('running', { totalCount: 20 })), { value: 12, max: 20 });
   assert.equal(syncProgress(status('running', { syncedCount: -1, totalCount: 20 })), null);
   assert.deepEqual(normalizeMailSyncStatus({ state: 'idle', enabled: false }), { enabled: false });

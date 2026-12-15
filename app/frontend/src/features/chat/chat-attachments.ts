@@ -1,4 +1,7 @@
 import { createLocalAttachmentStore } from '../../lib/local-attachment-store.ts';
+import { isPreviewableRasterImage as canPreviewChatImage } from '../../lib/image-preview.ts';
+
+export { canPreviewChatImage };
 
 export interface ChatAttachmentEntry {
   id: string;
@@ -13,11 +16,6 @@ export const chatAttachmentStore = createLocalAttachmentStore('facai-demo-chat')
 export const maxChatFileBytes = 10 * 1024 * 1024;
 export const maxChatMessageBytes = 20 * 1024 * 1024;
 export const maxChatFiles = 5;
-const previewableTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
-
-export function canPreviewChatImage(type: string): boolean {
-  return previewableTypes.has(type);
-}
 
 export function chatAttachmentSelection(
   current: ReadonlyArray<{ size: number }>,

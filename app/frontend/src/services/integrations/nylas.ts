@@ -1,5 +1,6 @@
 import { requestApi, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailDisconnectedResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailTotalCountResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
 import { usesLocalAccountApi } from '../auth/account-session.ts';
+import { binaryApiHref } from '../http-client.ts';
 
 declare const __GETRICH_PRODUCTION_BUILD__: boolean | undefined;
 import { retryAfterSeconds, retryMailRead } from './nylas-retry.ts';
@@ -369,6 +370,9 @@ export async function readNylasRawMessage(
     throw new Error('邮件原文格式无效。');
   return { kind, blob: await response.blob() };
 }
+
+export const nylasPdfPreviewHref = (account: string, thread: string, message: string, attachment: string) =>
+  binaryApiHref('mailAttachment', { account, thread, message, attachment, preview: 'pdf' });
 
 export async function readNylasAttachment(
   account: string,

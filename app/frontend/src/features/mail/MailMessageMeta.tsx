@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
-import { CheckCheck, Languages, Paperclip, ScanEye, X } from 'lucide-react';
+import { CheckCheck, Download, Languages, Paperclip, ScanEye, X } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { ImageLightbox } from '@/components/common/ImageLightbox';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Button, buttonVariants } from '@/components/ui/button';
 import {
@@ -12,19 +13,23 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import { isPreviewableRasterImage } from '@/lib/image-preview';
+import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import { downloadLocalAttachment, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { mailDetailedTimestamp, mailListTimestamp, mailTimestamp, type MailTimestampInput } from './mail-time';
 
 export interface ProviderAttachmentEntry {
   id?: string;
   filename: string;
+  contentType?: string;
 }
 
 export interface MailFilesProps {
   files?: string[];
   localAttachments?: LocalMailAttachmentEntry[];
   providerAttachments?: ProviderAttachmentEntry[];
-  onDownload?: (entry: { id: string; filename: string }, signal: AbortSignal) => Promise<void>;
+  loadAttachment?: (id: string, signal: AbortSignal) => Promise<Blob>;
+  pdfPreviewHref?: (id: string) => string;
   onRemove?: (filename: string) => void;
   readOnly?: boolean;
 }
@@ -33,7 +38,8 @@ export function MailFiles({
   files,
   localAttachments = [],
   providerAttachments,
-  onDownload,
+  loadAttachment,
+  pdfPreviewHref,
   onRemove,
   readOnly = false,
 }: MailFilesProps) {
@@ -45,39 +51,68 @@ export function MailFiles({
     ? providerAttachments
     : (files ?? []).map((filename) => ({ filename }));
   if (!entries.length) return null;
+
+  async function download(id: string, filename: string) {
+    if (!loadAttachment || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setError('');
+    setDownloading(id);
+    try {
+      const blob = await loadAttachment(id, controller.signal);
+      if (!controller.signal.aborted) downloadAttachmentBlob(blob, filename || '附件');
+    } catch (reason: unknown) {
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error && reason.message ? reason.message : '无法下载附件。');
+      }
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setDownloading(null);
+    }
+  }
   return (
     <div className="mx-file-chips">
-      {entries.map(({ filename, id }, index) => {
+      {entries.map(({ filename, id, contentType }, index) => {
         const local = localAttachments.find(({ name }) => name === filename);
+        const pdfHref = id && contentType?.toLowerCase() === 'application/pdf' ? pdfPreviewHref?.(id) : undefined;
         return (
           <span key={id || filename + index}>
             <Paperclip className="size-4" aria-hidden="true" />
-            {id && onDownload ? (
+            {id && loadAttachment && contentType && isPreviewableRasterImage(contentType) ? (
+              <ImageLightbox
+                name={filename}
+                loadImage={async (signal) => {
+                  const file = await loadAttachment(id, signal);
+                  return file.slice(0, file.size, contentType);
+                }}
+                trigger={
+                  <WorkspaceAction type="button" className="mx-local-attachment cursor-zoom-in" aria-label={`预览图片：${filename}`}>
+                    {filename}
+                  </WorkspaceAction>
+                }
+              />
+            ) : id && loadAttachment && pdfHref ? (
+              <>
+                <a className="mx-local-attachment" href={pdfHref} target="_blank" rel="noopener noreferrer"
+                  aria-label={`在新标签页预览 PDF：${filename}`}>
+                  {filename}
+                </a>
+                <Button type="button" variant="ghost" size="icon-xs"
+                  aria-label={`下载附件：${filename}`} title="下载附件"
+                  aria-busy={downloading === id || undefined}
+                  disabled={downloading !== null}
+                  onClick={() => void download(id, filename)}>
+                  <Download aria-hidden="true" />
+                </Button>
+              </>
+            ) : id && loadAttachment ? (
               <WorkspaceAction
                 type="button"
                 className="mx-local-attachment"
                 aria-label={`下载附件：${filename}`}
                 aria-busy={downloading === id || undefined}
                 disabled={downloading !== null}
-                onClick={async () => {
-                  if (request.current) return;
-                  const controller = new AbortController();
-                  request.current = controller;
-                  setError('');
-                  setDownloading(id);
-                  try {
-                    await onDownload({ id, filename }, controller.signal);
-                  } catch (reason: unknown) {
-                    if (!controller.signal.aborted) {
-                      setError(
-                        reason instanceof Error && reason.message ? reason.message : '无法下载附件。',
-                      );
-                    }
-                  } finally {
-                    request.current = null;
-                    if (!controller.signal.aborted) setDownloading(null);
-                  }
-                }}
+                onClick={() => void download(id, filename)}
               >
                 {filename}
               </WorkspaceAction>

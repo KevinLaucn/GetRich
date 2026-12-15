@@ -833,13 +833,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "mailAttachment",
+            "description": "Original attachment, or inline PDF when requested",
             "content": {
-              "application/octet-stream": {}
+              "application/octet-stream": {},
+              "application/pdf": {}
             }
           }
         }
@@ -2438,6 +2450,12 @@
           },
           "message": {
             "type": "string"
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "thread": {
             "type": "string"

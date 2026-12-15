@@ -154,6 +154,7 @@ export type MailAttachmentQuery = {
     account: string;
     attachment: string;
     message: string;
+    preview?: string | null;
     thread: string;
 };
 
@@ -1219,13 +1220,14 @@ export type MailAttachmentData = {
         thread: string;
         message: string;
         attachment: string;
+        preview?: string | null;
     };
     url: '/api/integrations/nylas/mail/attachment';
 };
 
 export type MailAttachmentResponses = {
     /**
-     * mailAttachment
+     * Original attachment, or inline PDF when requested
      */
     200: Blob | File;
 };

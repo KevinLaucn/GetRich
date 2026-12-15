@@ -1536,6 +1536,7 @@ pub struct MailAttachmentQuery {
     pub thread: String,
     pub message: String,
     pub attachment: String,
+    pub preview: Option<String>,
 }
 
 impl MailAttachmentQuery {
@@ -1544,6 +1545,7 @@ impl MailAttachmentQuery {
             && is_thread_id(&self.thread)
             && is_opaque_id(&self.message)
             && is_opaque_id(&self.attachment)
+            && self.preview.as_deref().is_none_or(|mode| mode == "pdf")
     }
 }
 

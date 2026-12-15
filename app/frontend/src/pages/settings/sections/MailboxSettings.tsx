@@ -365,7 +365,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
                       ? { status: { label: '需重新授权', variant: 'warning-light' } }
                       : {}),
                   }}
-                  statusDetails={live && state.mailAccounts && <MailSyncStatus account={account} />}
+                  statusDetails={live && state.mailAccounts && <MailSyncStatus account={account} showProgress />}
                   actions={account.id && (
                     <MailboxConnectionDetails
                       account={{ ...account, providerLabel: toAccountRow(account).description || account.provider, media: toAccountRow(account).media, region: state.configured?.region }}

@@ -1,6 +1,7 @@
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
+    extract::{Path, Query},
     http::{HeaderMap, Request, StatusCode, header},
     routing::get,
 };
@@ -18,6 +19,7 @@ use getrich_server::{
     state::{AppState, NylasRuntime, PersistedNylasRuntime},
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -131,6 +133,44 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                         (StatusCode::OK, Json(json!({"data": []})))
                     }
                 }
+            }),
+        )
+        .route(
+            "/v3/grants/fixture-grant/attachments/{id}/download",
+            get(|Path(id): Path<String>, Query(query): Query<HashMap<String, String>>| async move {
+                if query.get("message_id").map(String::as_str) != Some("msg-local-1") {
+                    return (StatusCode::BAD_REQUEST, "");
+                }
+                match id.as_str() {
+                    "proof" => (StatusCode::OK, "%PDF-1.7\n%%EOF"),
+                    "fake-pdf" => (StatusCode::OK, "<html>Not a PDF</html>"),
+                    _ => (StatusCode::NOT_FOUND, ""),
+                }
+            }),
+        )
+        .route(
+            "/v3/grants/fixture-grant/folders",
+            get(|Query(query): Query<HashMap<String, String>>| async move {
+                if query.get("page_token").is_some_and(|value| value == "page-2") {
+                    Json(json!({"data":[{"id":"real-inbox","attributes":["\\Inbox"],"unread_count":0}]}))
+                } else {
+                    Json(json!({"data":[{"id":"sent","attributes":["\\Sent"],"unread_count":99}],"next_cursor":"page-2"}))
+                }
+            }),
+        )
+        .route(
+            "/v3/webhooks/dest-fixture",
+            get(|headers: HeaderMap| async move {
+                if !bearer(&headers, NYLAS_KEY) {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({"data": {
+                        "id": "dest-fixture", "type": "webhook", "status": "active",
+                        "trigger_types": ["message.created", "message.updated", "message.deleted"]
+                    }})),
+                )
             }),
         )
         .route(
@@ -427,6 +467,17 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .as_str()
         .unwrap()
         .to_string();
+    let (status, unread) = request(
+        &app,
+        "GET",
+        &format!("/api/integrations/nylas/mail/unread-count?account={account_id}"),
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unread, json!({"unreadCount":0}));
 
     let (status, sync_disabled) = request(
         &app,
@@ -480,6 +531,55 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(sync_reenabled["enabled"], true);
     assert_eq!(sync_reenabled["state"], "running");
 
+    let webhook_path = format!("/api/integrations/nylas/mail/webhook-status?account={account_id}");
+    let (status, webhook) = request(&app, "GET", &webhook_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(webhook["state"], "not_configured");
+    let (status, local_webhook) = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": reenabled["revision"], "applicationId": "fixture-app", "region": "us",
+            "webhookEnabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, webhook) = request(&app, "GET", &webhook_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        webhook,
+        json!({"state":"receiver_enabled","messageEvents":[]})
+    );
+    assert_eq!(
+        request(&app, "GET", &webhook_path, None, ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, _) = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": local_webhook["revision"], "applicationId": "fixture-app", "region": "us",
+            "webhookDestinationId": "dest-fixture"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, webhook) = request(&app, "GET", &webhook_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        webhook,
+        json!({"state":"active","messageEvents":["message.created","message.updated","message.deleted"]})
+    );
+
     // Seed archived messages + opened receipt and verify local-first inbox/thread/message work while Nylas is offline.
     let archive = MailArchiveStore::new(pool.clone());
     archive
@@ -507,6 +607,11 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                 "unread": true,
                 "starred": false,
                 "folders": ["INBOX"],
+                "attachments": [
+                    {"id":"proof","filename":"proof.pdf","content_type":"application/pdf","size":14},
+                    {"id":"fake-pdf","filename":"fake.pdf","content_type":"application/pdf","size":22},
+                    {"id":"notes","filename":"notes.txt","content_type":"text/plain","size":4}
+                ],
                 "from": [{"name": "Ops", "email": "ops@example.test"}],
                 "to": [{"name": "Customer", "email": "buyer@example.test"}]
             }),
@@ -516,6 +621,47 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .await
         .unwrap();
     let token_bytes = "local-tracking-token-fixture-00000000000001";
+    let total_path = format!("/api/integrations/nylas/mail/total-count?account={account_id}");
+    let (status, partial_total) =
+        request(&app, "GET", &total_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        partial_total,
+        json!({"totalCount":null}),
+        "a partial archive is not a mailbox total"
+    );
+    archive.write_message(
+        "fixture-app", "us", "fixture-grant", Some("ops@example.test"),
+        &json!({"id":"msg-metadata-only","thread_id":"thread-metadata-only","subject":"Metadata only","date":1734263999,"folders":["SENT"]}),
+        chrono::Utc::now(), None,
+    ).await.unwrap();
+    assert!(
+        archive
+            .claim("fixture-app", "us", "fixture-grant", "fixture-lease")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        archive
+            .commit(
+                "fixture-app",
+                "us",
+                "fixture-grant",
+                "fixture-lease",
+                &json!({"state":"complete","lastCompletedAt":chrono::Utc::now()})
+            )
+            .await
+            .unwrap()
+    );
+    let (status, complete_total) =
+        request(&app, "GET", &total_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        complete_total,
+        json!({"totalCount":2}),
+        "all-mail total counts visible messages, not archived bodies"
+    );
     let digest = {
         use sha2::{Digest, Sha256};
         hex::encode(Sha256::digest(token_bytes.as_bytes()))
@@ -537,8 +683,6 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         )
         .await
         .unwrap();
-    // Mark sync_state last_success_at via complete_local_mail_archive or direct SQL if permitted;
-    // since test runs as getrich_mail_app, test the SQL function contract directly if ready, or check list_receipts.
     let receipts = archive
         .list_receipts(
             "fixture-app",
@@ -617,6 +761,80 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(local_msg["message"]["body"], "Local archive full body");
     assert_eq!(local_msg["message"]["tracking"], "pending");
     nylas_down.store(false, Ordering::SeqCst);
+
+    let original_message = &local_msg["message"];
+    let attachment_url = |filename: &str, preview: bool| {
+        let attachment = original_message["attachments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["filename"] == filename)
+            .unwrap();
+        format!(
+            "/api/integrations/nylas/mail/attachment?account={account_id}&thread={local_thread_id}&message={}&attachment={}{}",
+            original_message["id"].as_str().unwrap(),
+            attachment["id"].as_str().unwrap(),
+            if preview { "&preview=pdf" } else { "" },
+        )
+    };
+    for (preview, content_type, disposition) in [
+        (true, "application/pdf", "inline;"),
+        (false, "application/octet-stream", "attachment;"),
+    ] {
+        let result = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(attachment_url("proof.pdf", preview))
+                    .header(header::HOST, HOST)
+                    .header(header::COOKIE, cookie.unwrap())
+                    .header("sec-fetch-site", "same-origin")
+                    .header("sec-fetch-mode", "navigate")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        assert_eq!(result.headers()[header::CONTENT_TYPE], content_type);
+        assert!(
+            result.headers()[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .starts_with(disposition)
+        );
+        assert_eq!(result.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            &to_bytes(result.into_body(), 100).await.unwrap()[..],
+            b"%PDF-1.7\n%%EOF"
+        );
+    }
+    for name in ["fake.pdf", "notes.txt"] {
+        let result = request(
+            &app,
+            "GET",
+            &attachment_url(name, true),
+            cookie,
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(result.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &attachment_url("proof.pdf", true),
+            None,
+            ORIGIN,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
 
     let (status, result) = request(
         &app,

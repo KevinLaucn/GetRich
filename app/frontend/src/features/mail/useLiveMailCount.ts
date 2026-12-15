@@ -8,9 +8,10 @@ interface CountLoaderResult {
 
 type CountLoader = (account: string, signal: AbortSignal) => Promise<CountLoaderResult>;
 
-const loadUnread: CountLoader = async (account, signal) => ({
-  count: (await readNylasUnreadCount(account, signal)).unreadCount ?? null,
-});
+const loadUnread: CountLoader = async (account, signal) => {
+  const { unreadCount } = await readNylasUnreadCount(account, signal);
+  return { count: unreadCount ?? null, incomplete: unreadCount == null };
+};
 
 const loadTotal: CountLoader = async (account, signal) => {
   const res = await readNylasMailTotal(account, signal);
@@ -18,17 +19,15 @@ const loadTotal: CountLoader = async (account, signal) => {
     'lowerBound' in res && typeof (res as { lowerBound?: boolean }).lowerBound === 'boolean'
       ? (res as { lowerBound?: boolean }).lowerBound
       : undefined;
-  // A legacy response or unfinished scan must not replace an exact total.
-  return {
-    count: res.totalCount ?? null,
-    incomplete: lowerBound === true || res.totalCount === null || res.totalCount === undefined,
-  };
+  // An explicit unknown total hides the badge; a network error retains the last known result.
+  return { count: lowerBound === true ? null : (res.totalCount ?? null) };
 };
 
 function useLiveMailCount(
   account: string | null | undefined,
   load: CountLoader,
   refreshInterval: number,
+  revision?: string | null,
 ): { count: number | null; refresh: () => Promise<void> } {
   const [result, setResult] = useState<{ account: string; count: number | null } | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -63,7 +62,7 @@ function useLiveMailCount(
       request.current?.abort();
       request.current = null;
     };
-  }, [account, refresh, refreshInterval]);
+  }, [account, refresh, refreshInterval, revision]);
 
   // Never show a number from the mailbox the user just switched away from.
   const current = account && result?.account === account ? result : null;
@@ -73,5 +72,5 @@ function useLiveMailCount(
 export const useLiveUnreadCount = (account: string | null | undefined) =>
   useLiveMailCount(account, loadUnread, 60_000);
 
-export const useLiveMailTotal = (account: string | null | undefined) =>
-  useLiveMailCount(account, loadTotal, 30 * 60_000);
+export const useLiveMailTotal = (account: string | null | undefined, archiveRevision?: string | null) =>
+  useLiveMailCount(account, loadTotal, 30 * 60_000, archiveRevision);

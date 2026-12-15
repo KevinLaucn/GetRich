@@ -93,7 +93,7 @@ export function syncProgress({
     : null;
 }
 
-export function syncRatioLabel({
+export function syncProgressLabel({
   syncedCount,
   totalCount,
 }: {
@@ -101,9 +101,8 @@ export function syncRatioLabel({
   totalCount?: number | null;
 } = {}): string {
   if (syncedCount == null) return '';
-  const total =
-    totalCount != null && totalCount >= syncedCount ? totalCount.toLocaleString('zh-CN') : '—';
-  return `${syncedCount.toLocaleString('zh-CN')} / ${total} 封`;
+  if (totalCount == null || totalCount < syncedCount) return syncCountLabel({ syncedCount });
+  return `${syncedCount.toLocaleString('zh-CN')} / ${totalCount.toLocaleString('zh-CN')} 封`;
 }
 
 export function syncNotification(

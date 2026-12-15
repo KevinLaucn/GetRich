@@ -174,6 +174,22 @@ impl MailArchiveStore {
         Ok(())
     }
 
+    pub async fn visible_total(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+    ) -> Result<Option<u64>, DbError> {
+        let count: Option<i64> =
+            sqlx::query_scalar("SELECT facai.local_mail_archive_visible_total($1,$2,$3)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count.and_then(|value| u64::try_from(value).ok()))
+    }
+
     pub async fn status(
         &self,
         app_id: &str,

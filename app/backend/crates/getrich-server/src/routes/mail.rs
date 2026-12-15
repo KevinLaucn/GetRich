@@ -5,18 +5,19 @@ use axum::response::Response;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64_STD};
 use chrono::Utc;
 use getrich_core::contracts::{
-    AccountQuery, BaseThread, MailAccountsResponse, MailArchivedResponse, MailAttachmentMeta,
-    MailAttachmentQuery, MailConnectionCheckResponse, MailConnectionTestResponse, MailContact,
-    MailContactPictureQuery, MailContactPictureResponse, MailDisconnectRequest,
-    MailDisconnectedResponse, MailHealthState, MailInboxQuery, MailInboxResponse,
-    MailInlineImageQuery, MailInlineImageResponse, MailMessageDetail, MailMessageQuery,
-    MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem, MailSendKind,
-    MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch, MailSenderNameRequest,
-    MailSenderNameResponse, MailSentResponse, MailSignatureRequest, MailSignatureResponse,
-    MailSpammedResponse, MailSyncStatus, MailThread, MailThreadActionRequest, MailThreadQuery,
-    MailThreadResponse, MailThreadRouteQuery, MailThreadRouteResponse, MailTotalCountResponse,
-    MailTrackingState, MailTrashRequest, MailTrashResponse, MailUnreadCountResponse,
-    MailUnreadRequest, MailUnreadResponse, MailView, Mailbox,
+    AccountQuery, BaseThread, IntegrationWebhookState, MailAccountsResponse, MailArchivedResponse,
+    MailAttachmentMeta, MailAttachmentQuery, MailConnectionCheckResponse,
+    MailConnectionTestResponse, MailContact, MailContactPictureQuery, MailContactPictureResponse,
+    MailDisconnectRequest, MailDisconnectedResponse, MailHealthState, MailInboxQuery,
+    MailInboxResponse, MailInlineImageQuery, MailInlineImageResponse, MailMessageDetail,
+    MailMessageQuery, MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem,
+    MailSendKind, MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch,
+    MailSenderNameRequest, MailSenderNameResponse, MailSentResponse, MailSignatureRequest,
+    MailSignatureResponse, MailSpammedResponse, MailSyncStatus, MailThread,
+    MailThreadActionRequest, MailThreadQuery, MailThreadResponse, MailThreadRouteQuery,
+    MailThreadRouteResponse, MailTotalCountResponse, MailTrackingState, MailTrashRequest,
+    MailTrashResponse, MailUnreadCountResponse, MailUnreadRequest, MailUnreadResponse, MailView,
+    MailWebhookStatusResponse, Mailbox,
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
@@ -446,6 +447,20 @@ pub(crate) async fn find_folder_id(
     grant_id: &str,
     attribute: &str,
 ) -> Result<String, NylasError> {
+    find_folder(nylas, settings, grant_id, attribute)
+        .await?
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| NylasError::new("invalid_response", None))
+}
+
+async fn find_folder(
+    nylas: &NylasRuntime,
+    settings: &NylasSettings,
+    grant_id: &str,
+    attribute: &str,
+) -> Result<Value, NylasError> {
     let mut page_token: Option<String> = None;
     let target_attr = format!("\\{}", attribute.to_lowercase());
     let mut all_roles = Vec::new();
@@ -475,9 +490,10 @@ pub(crate) async fn find_folder_id(
                 all_roles.push(serde_json::json!({ "id": fid, "attributes": attrs }));
             }
             if found.is_none()
+                && !fid.is_empty()
                 && (attrs.iter().any(|a| a == &target_attr) || fid.eq_ignore_ascii_case(attribute))
             {
-                found = Some(fid.to_string());
+                found = Some(folder.clone());
             }
         }
         let next = page
@@ -1509,7 +1525,8 @@ pub async fn get_raw_message(
     path = "/api/integrations/nylas/mail/attachment",
     operation_id = "mailAttachment",
     params(MailAttachmentQuery),
-    responses((status = 200, description = "mailAttachment", content_type = "application/octet-stream"))
+    responses((status = 200, description = "Original attachment, or inline PDF when requested",
+        content(("application/octet-stream"), ("application/pdf"))))
 )]
 pub async fn get_attachment(
     State(state): State<Arc<AppState>>,
@@ -1560,6 +1577,17 @@ pub async fn get_attachment(
     let Some(file) = file else {
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     };
+    let preview = q.preview.as_deref() == Some("pdf");
+    if preview
+        && !file["content_type"]
+            .as_str()
+            .is_some_and(|mime| mime.eq_ignore_ascii_case("application/pdf"))
+    {
+        return json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "attachment_preview_unavailable",
+        );
+    }
     let att_id = file.get("id").and_then(|v| v.as_str()).unwrap();
     let limit = 32 * 1024 * 1024;
     if file.get("size").and_then(|v| v.as_u64()).unwrap_or(0) > limit as u64 {
@@ -1573,6 +1601,12 @@ pub async fn get_attachment(
         Ok(b) => b,
         Err(e) => return nylas_error_response(e),
     };
+    if preview && !bytes.starts_with(b"%PDF-") {
+        return json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "attachment_preview_unavailable",
+        );
+    }
     let filename = trunc_text(file.get("filename"), 255);
     let safe_name: String = if filename.is_empty() {
         "attachment".to_string()
@@ -1594,10 +1628,20 @@ pub async fn get_attachment(
     apply_api_headers(res.headers_mut());
     res.headers_mut().insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
+        HeaderValue::from_static(if preview {
+            "application/pdf"
+        } else {
+            "application/octet-stream"
+        }),
     );
     if let Ok(disp) = HeaderValue::from_str(&format!(
-        "attachment; filename=attachment; filename*=UTF-8''{encoded}"
+        "{}; filename={}; filename*=UTF-8''{encoded}",
+        if preview { "inline" } else { "attachment" },
+        if preview {
+            "attachment.pdf"
+        } else {
+            "attachment"
+        }
     )) {
         res.headers_mut().insert(header::CONTENT_DISPOSITION, disp);
     }
@@ -1628,32 +1672,10 @@ pub async fn get_unread_count(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Ok(page) = nylas.client.folders(&cfg.settings, &acc.id, None).await else {
-        return json_ok(
-            StatusCode::OK,
-            &MailUnreadCountResponse { unread_count: None },
-        );
-    };
-    let unread = page
-        .get("data")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter().find(|f| {
-                f.get("attributes")
-                    .and_then(|a| a.as_array())
-                    .is_some_and(|attrs| {
-                        attrs.iter().any(|x| {
-                            x.as_str()
-                                .is_some_and(|s| s.eq_ignore_ascii_case("\\inbox"))
-                        })
-                    })
-                    || f.get("id")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|s| s.eq_ignore_ascii_case("inbox"))
-            })
-        })
-        .and_then(|f| f.get("unread_count"))
-        .and_then(|v| v.as_u64());
+    let unread = find_folder(&nylas, &cfg.settings, &acc.id, "inbox")
+        .await
+        .ok()
+        .and_then(|folder| folder["unread_count"].as_u64());
 
     json_ok(
         StatusCode::OK,
@@ -1687,27 +1709,22 @@ pub async fn get_total_count(
         Ok(v) => v,
         Err(r) => return r,
     };
-    if let Some(ref archive) = nylas.archive
-        && let Ok(st) = archive
-            .status(
+    let total_count = if let Some(ref archive) = nylas.archive {
+        match archive
+            .visible_total(
                 &cfg.settings.application_id,
                 cfg.settings.region_str(),
                 &acc.id,
             )
             .await
-        && let Some(cnt) = st.get("syncedCount").and_then(|v| v.as_u64())
-    {
-        return json_ok(
-            StatusCode::OK,
-            &MailTotalCountResponse {
-                total_count: Some(cnt),
-            },
-        );
-    }
-    json_ok(
-        StatusCode::OK,
-        &MailTotalCountResponse { total_count: None },
-    )
+        {
+            Ok(total) => total,
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+        }
+    } else {
+        None
+    };
+    json_ok(StatusCode::OK, &MailTotalCountResponse { total_count })
 }
 
 #[utoipa::path(
@@ -1854,6 +1871,9 @@ async fn sync_status_response(
         .await
     {
         Ok(val) => {
+            let Some(synced_count) = val.get("syncedCount").and_then(Value::as_u64) else {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+            };
             let raw_state = val
                 .get("state")
                 .and_then(|v| v.as_str())
@@ -1866,7 +1886,7 @@ async fn sync_status_response(
                 } else {
                     "disabled".to_string()
                 },
-                synced_count: val.get("syncedCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                synced_count,
                 total_count: val.get("totalCount").and_then(|v| v.as_u64()),
                 last_completed_at: val
                     .get("lastCompletedAt")
@@ -2148,14 +2168,16 @@ pub async fn get_webhook_status(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(ref dest_id) = cfg.webhook_destination_id else {
-        return json_ok(
-            StatusCode::OK,
-            &getrich_core::contracts::MailWebhookStatusResponse {
-                state: "not_configured".to_string(),
-                message_events: vec![],
-            },
-        );
+    let dest_id = match webhook_status_lookup(
+        cfg.webhook_state,
+        cfg.webhook_destination_id.as_deref(),
+        state
+            .integrations
+            .as_ref()
+            .is_some_and(|admin| admin.webhook_available),
+    ) {
+        Ok(dest_id) => dest_id,
+        Err(status) => return json_ok(StatusCode::OK, &status),
     };
     match nylas
         .client
@@ -2165,6 +2187,49 @@ pub async fn get_webhook_status(
         Ok(res) => json_ok(StatusCode::OK, &res),
         Err(e) => nylas_error_response(e),
     }
+}
+
+// A destination ID enables upstream diagnostics; it is not required to receive signed events.
+fn webhook_status_lookup(
+    receiver: IntegrationWebhookState,
+    destination: Option<&str>,
+    available: bool,
+) -> Result<&str, MailWebhookStatusResponse> {
+    use IntegrationWebhookState::*;
+    let state = match (receiver, destination, available) {
+        (Disabled, None, _) => "not_configured",
+        (_, _, false) => "unavailable",
+        (Disabled, Some(_), true) => "receiver_disabled",
+        (PendingSecret, _, true) => "pending_secret",
+        (Enabled, None, true) => "receiver_enabled",
+        (Enabled, Some(id), true) => return Ok(id),
+    };
+    Err(MailWebhookStatusResponse {
+        state: state.into(),
+        message_events: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn webhook_status_separates_local_receiver_from_upstream_destination() {
+    use IntegrationWebhookState::*;
+    for (receiver, destination, available, expected) in [
+        (Disabled, None, true, "not_configured"),
+        (Disabled, Some("destination"), true, "receiver_disabled"),
+        (PendingSecret, Some("destination"), true, "pending_secret"),
+        (PendingSecret, None, true, "pending_secret"),
+        (Enabled, None, true, "receiver_enabled"),
+        (Enabled, Some("destination"), false, "unavailable"),
+    ] {
+        let status = webhook_status_lookup(receiver, destination, available).unwrap_err();
+        assert_eq!(status.state, expected);
+        assert!(status.message_events.is_empty());
+    }
+    assert_eq!(
+        webhook_status_lookup(Enabled, Some("destination"), true).unwrap(),
+        "destination"
+    );
 }
 
 #[utoipa::path(

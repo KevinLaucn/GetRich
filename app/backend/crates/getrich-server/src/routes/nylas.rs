@@ -3,9 +3,9 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
 use getrich_core::contracts::{
-    IntegrationCallbackState, NylasAuthorizeRequest, NylasAuthorizeResponse, NylasPublicAccount,
-    NylasPublicConfig, NylasSaveRequest, NylasSaveResponse, NylasStatusResponse, NylasTestRequest,
-    NylasTestResponse,
+    IntegrationCallbackState, IntegrationWebhookState, NylasAuthorizeRequest,
+    NylasAuthorizeResponse, NylasPublicAccount, NylasPublicConfig, NylasSaveRequest,
+    NylasSaveResponse, NylasStatusResponse, NylasTestRequest, NylasTestResponse,
 };
 use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_integrations::nylas::{NylasError, NylasSettings, resolve_isolated_test_nylas_origin};
@@ -66,6 +66,7 @@ pub struct LoadedNylasConfig {
     pub accounts: Vec<LocalNylasJsonAccount>,
     pub pg_store: Option<PostgresNylasStore>,
     pub webhook_destination_id: Option<String>,
+    pub webhook_state: IntegrationWebhookState,
     pub sync_enabled: bool,
     pub tracking_enabled: bool,
     pub callback_checked_url: Option<String>,
@@ -100,6 +101,7 @@ pub async fn load_current_nylas_config(
             revision: pg.revision().to_string(),
             accounts,
             pg_store: Some(pg),
+            webhook_state: stored.webhook_state(),
             webhook_destination_id: stored.webhook_destination_id,
             sync_enabled: nylas.sync_available && stored.sync_enabled,
             tracking_enabled: nylas.tracking_available && stored.tracking_enabled,
@@ -131,6 +133,7 @@ pub async fn load_current_nylas_config(
                 accounts: parsed.accounts,
                 pg_store: None,
                 webhook_destination_id: None,
+                webhook_state: IntegrationWebhookState::Disabled,
                 sync_enabled: nylas.archive.is_some(),
                 tracking_enabled: false,
                 callback_checked_url: None,

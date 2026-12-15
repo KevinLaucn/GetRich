@@ -48,7 +48,7 @@ export interface MailSidebarProps {
   onFolderChange: (folder: string) => void;
   note?: string;
   status?: ReactNode;
-  unreadCount?: number;
+  unreadCount?: number | null;
   totalCount?: number | null;
   readOnly?: boolean;
   canCompose?: boolean;
@@ -68,14 +68,15 @@ export function MailSidebar({
   onFolderChange,
   note,
   status,
-  unreadCount = 0,
+  unreadCount = null,
   totalCount = null,
   readOnly = false,
   canCompose = !readOnly,
   composeDisabled = false,
 }: MailSidebarProps) {
   const totalLabel = totalCount === null ? '' : String(totalCount);
-  const countLength = Math.max(String(unreadCount).length, totalLabel.length);
+  const unreadLabel = unreadCount !== null && unreadCount > 0 ? String(unreadCount) : '';
+  const countLength = Math.max(unreadLabel.length, totalLabel.length);
   return (
     <WorkspaceSplitSidebar className="mx-nav workspace-split-scroll" aria-label="邮件文件夹">
       <Button
@@ -136,13 +137,13 @@ export function MailSidebar({
           title: isPlannedMailFolder(slug) ? '暂未开放' : undefined,
           before: name === '所有邮件' ? <small className="mx-nav-section">资料库</small> : null,
           trailing:
-            (name === '收件箱' && unreadCount > 0) || (name === '所有邮件' && totalLabel) ? (
+            (name === '收件箱' && unreadLabel) || (name === '所有邮件' && totalLabel) ? (
               <span
                 className="mx-folder-count"
                 style={{ '--mail-count-length': countLength } as CSSProperties}
               >
                 {name === '收件箱' ? (
-                  <small className="workspace-nav-badge">{unreadCount}</small>
+                  <small className="workspace-nav-badge">{unreadLabel}</small>
                 ) : (
                   <span className="text-muted-foreground">{totalLabel}</span>
                 )}

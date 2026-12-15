@@ -29,6 +29,15 @@ export interface RequestApiResult<T = unknown> {
 const invalid = (status: number, code = 'invalid_response'): ApiContractError =>
   Object.assign(new Error('API contract violation'), { code, status });
 
+export function binaryApiHref(id: ApiRouteId, query: Record<string, string>): string {
+  const route = routes[id];
+  const entries = new URLSearchParams(query);
+  if (route.transport !== 'binary' || !parseQuery(route, entries).success) {
+    throw invalid(400, 'invalid_request');
+  }
+  return route.path + (entries.size ? '?' + entries.toString() : '');
+}
+
 const accountSessionRejected = new EventTarget();
 
 export function subscribeAccountSessionRejected(listener: EventListener): () => void {

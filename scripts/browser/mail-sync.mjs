@@ -5,6 +5,8 @@ import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
+const previewOrigin = new URL(process.env.GETRICH_TEST_PREVIEW_ORIGIN || 'http://localhost:4178');
+assert(['localhost', '127.0.0.1', '[::1]'].includes(previewOrigin.hostname), 'local preview required');
 const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-sync-'));
 const chrome = spawn(
   process.env.CHROME_BINARY ||
@@ -79,9 +81,10 @@ regression: try {
       if (!auditSkeleton) sessionStorage.setItem('fcj-demo-session-v1', JSON.stringify({email}));
       localStorage.setItem('fcj-account-profile:'+email, JSON.stringify({dataSource:sessionStorage.getItem('fixture-mode')||'live'}));
       const accounts=[
-        {id:'mailbox-a', email:'first@example.test', provider:'google', canSetSenderName:true, canSetSenderDefaults:true, canSetSignature:true, canDisconnect:true, signatureHtml:'<p>Thanks!</p>', ...JSON.parse(sessionStorage.getItem('speaker-fixture')||'{}')},
-        {id:'mailbox-b', email:'second@example.test', provider:'imap', canSetSenderName:true},
+        {id:'a'.repeat(64), email:'first@example.test', provider:'google', canSetSenderName:true, canSetSenderDefaults:true, canSetSignature:true, canDisconnect:true, signatureHtml:'<p>Thanks!</p>', ...JSON.parse(sessionStorage.getItem('speaker-fixture')||'{}')},
+        {id:'b'.repeat(64), email:'second@example.test', provider:'imap', canSetSenderName:true},
       ];
+      const mailboxName = id => id === 'a'.repeat(64) ? 'mailbox-a' : id === 'b'.repeat(64) ? 'mailbox-b' : id;
       const fixtureKey='sync-fixtures';
       const original={
         'mailbox-a':{state:'running',syncedCount:6,totalCount:10,lastCompletedAt:null},
@@ -163,9 +166,13 @@ regression: try {
         };
       }
       const native=window.fetch;
-      window.fetch=(uri,init) => {
-        const url=new URL(uri,location.origin);
-        const account=url.searchParams.get('account');
+      window.fetch=async (uri,init) => {
+        const originalInit=init;
+        const url=new URL(uri instanceof Request ? uri.url : uri,location.origin);
+        if(uri instanceof Request && url.pathname.startsWith('/api/')) {
+          init={method:uri.method, body:uri.body ? await uri.clone().text() : undefined, ...init};
+        }
+        const account=mailboxName(url.searchParams.get('account'));
         const route=url.pathname;
         if(route.startsWith('/api/integrations/nylas/')) window.liveMailRequests++;
         if(route==='/api/account/session') {
@@ -201,8 +208,11 @@ regression: try {
           }
           return replySkeleton('preferences',{mailRemoteImagesEnabled:true});
         }
-        if(route==='/api/integrations/nylas/status') return Promise.resolve(Response.json({configured:{region:'us'}}));
-        if(route.endsWith('/mail/accounts')) return replySkeleton('accounts',{accounts:accounts.filter(a=>!sessionStorage.getItem('removed:'+a.id)),nextCursor:null});
+        if(route==='/api/integrations/nylas/status') return Promise.resolve(Response.json({
+          configured:{name:'Nylas', applicationId:'fixture', region:'us', accounts:[]},
+          trackingAvailable:false, callbackUrl:location.origin+'/api/integrations/nylas/callback'
+        }));
+        if(route.endsWith('/mail/accounts')) return replySkeleton('accounts',{accounts:accounts.filter(a=>!sessionStorage.getItem('removed:'+mailboxName(a.id)))});
         if(route.endsWith('/mail/notification-preview')) {
           window.previewReads.push(account);
           return Promise.resolve(Response.json({messages:[{
@@ -240,7 +250,7 @@ regression: try {
         }
         if(route.endsWith('/mail/connection-details')){
           if(account!=='mailbox-a') throw Error('Unscoped connection details');
-          return replyDetails('grant',{state:'connected', checkedAt:'2026-12-14T04:30:00.000Z', createdAt:'2026-12-12T16:19:00Z', scopes:[
+          return replyDetails('grant',{state:'connected', checkedAt:'2026-12-14T04:30:00.000Z', createdAt:'2026-12-12T16:19:00Z', updatedAt:null, scopes:[
             'https://www.googleapis.com/auth/gmail.readonly',
             'https://www.googleapis.com/auth/calendar.readonly',
             'openid'
@@ -248,7 +258,7 @@ regression: try {
         }
         if(route.endsWith('/mail/webhook-status')){
           if(account!=='mailbox-a') throw Error('Unscoped Webhook check');
-          return replyDetails('webhook',{state:'active', messageEvents:['message.created']});
+          return replyDetails('webhook', window.webhookFixture ?? {state:'active', messageEvents:['message.created']});
         }
         if(route.endsWith('/mail/connection-test')){
           if(account!=='mailbox-a') throw Error('Unscoped connection test');
@@ -269,10 +279,12 @@ regression: try {
           }] : [],
           nextCursor:null,
         });
-        if(route.endsWith('/mail/total-count')) return Promise.resolve(Response.json({totalCount:15,lowerBound:false}));
+        if(route.endsWith('/mail/total-count')) return Promise.resolve(Response.json({
+          totalCount: Object.hasOwn(window,'mailboxTotalFixture') ? window.mailboxTotalFixture : 15,
+        }));
         if(route.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:0}));
         if(route.endsWith('/mail/sync-status')) return Promise.resolve(Response.json(
-          JSON.parse(sessionStorage.getItem(fixtureKey))[account]
+          {enabled:true, syncedCount:0, totalCount:null, lastCompletedAt:null, ...JSON.parse(sessionStorage.getItem(fixtureKey))[account]}
         ));
         if(route.endsWith('/mail/sync-retry')) {
           if(init?.method!=='POST') throw Error('Retry is not POST');
@@ -289,7 +301,7 @@ regression: try {
           changeSync(account,resumed);
           return Promise.resolve(Response.json(resumed));
         }
-        return native(uri,init);
+        return native(uri,originalInit);
       };
     }`,
   });
@@ -306,7 +318,7 @@ regression: try {
   const second = row('second@example.test');
   const state = (box, value) => `!!${box}?.querySelector('[data-mail-sync-state=${value}]')`;
   const openSettings = () =>
-    call('Page.navigate', { url: 'http://localhost:4178/app/settings/mail' });
+    call('Page.navigate', { url: new URL('/app/settings/mail', previewOrigin).href });
   if (process.argv.includes('--notifications-only')) {
     await call('Page.navigate', { url: 'http://localhost:4178/app/settings/notifications' });
     const toggle = async (label, enabled) => {
@@ -549,6 +561,18 @@ regression: try {
     );
     break regression;
   }
+  if (process.argv.includes('--mail-count-only')) {
+    await call('Page.addScriptToEvaluateOnNewDocument', { source: 'window.mailboxTotalFixture = null' });
+    await call('Page.navigate', { url: new URL('/app/mail', previewOrigin).href });
+    const allMail = "[...document.querySelectorAll('button.mx-folder')].find(button=>button.textContent.trim().startsWith('所有邮件'))";
+    await check(`!!(${allMail}) && window.liveMailRequests >= 3`);
+    assert.equal(await evaluate(`(${allMail}).querySelector('.mx-folder-count')`), null);
+    await evaluate(`window.mailboxTotalFixture = 970;
+      changeSync('mailbox-a',{state:'complete',syncedCount:970,totalCount:null,lastCompletedAt:'2026-12-16T02:50:00Z'});`);
+    await check(`(${allMail}).querySelector('.mx-folder-count')?.textContent.trim() === '970'`);
+    console.log('Verified sidebar hides unknown total and refreshes when initial mail sync completes.');
+    break regression;
+  }
   await openSettings();
   await check(state(first, 'running'));
   await check(state(second, 'running'));
@@ -593,21 +617,32 @@ regression: try {
     break regression;
   }
 
-  assert.equal(
-    await evaluate(`(() => {
+  await check(state(first, 'running'));
+  await check(state(second, 'running'));
+  const accountRowLayout = await evaluate(`(() => {
       const row = ${first};
       const content = row.querySelector('[data-slot=item-content]').getBoundingClientRect();
       const status = row.querySelector('[data-slot=account-row-status]').getBoundingClientRect();
       const actions = row.querySelector('[data-slot=item-actions]').getBoundingClientRect();
-      return content.right <= status.left && status.right <= actions.left &&
-        Math.abs((status.top + status.bottom) / 2 - (actions.top + actions.bottom) / 2) < 1;
-    })()`),
-    true,
+      return {
+        contentRight: content.right, statusLeft: status.left, statusRight: status.right,
+        actionsLeft: actions.left, centerDelta: (status.top + status.bottom - actions.top - actions.bottom) / 2,
+      };
+    })()`);
+  assert.ok(
+    accountRowLayout.contentRight <= accountRowLayout.statusLeft &&
+      accountRowLayout.statusRight <= accountRowLayout.actionsLeft &&
+      Math.abs(accountRowLayout.centerDelta) < 1,
+    JSON.stringify(accountRowLayout),
   );
   await check(`!!${first}.querySelector('[data-slot=spinner]')`);
   if (process.argv.includes('--sync-status-only')) {
-    await check(`${first}.querySelector('[role=status]')?.textContent.trim() === '同步中'`);
-    assert.equal(await evaluate(`!!${first}.querySelector('[role=progressbar]')`), false);
+    await check(`${first}.querySelector('[role=status]')?.textContent.includes('6 / 10 封')`);
+    assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]').getAttribute('aria-valuenow')`), '6');
+    assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]').getAttribute('aria-valuemax')`), '10');
+    await check(`${second}.querySelector('[role=status]')?.textContent.includes('已同步 83 封邮件')`);
+    assert.equal(await evaluate(`${second}.querySelector('[role=progressbar]').getAttribute('aria-valuenow')`), null);
+    assert.equal(await evaluate(`getComputedStyle(${first}.querySelector('[data-slot=progress-indicator]')).backgroundImage.startsWith('linear-gradient')`), true);
     await evaluate(
       `changeSync('mailbox-a',{state:'retrying',syncedCount:6,totalCount:null,lastSyncedAt:'2026-12-14T04:56:00Z'})`,
     );
@@ -621,6 +656,7 @@ regression: try {
       `changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,lastSyncedAt:'2026-12-14T04:57:00Z'})`,
     );
     await check(state(first, 'complete'));
+    assert.equal(await evaluate(`!!${first}.querySelector('[role=progressbar]')`), false);
     assert.equal(
       await evaluate(`${first}.querySelector('time')?.dateTime`),
       '2026-12-14T04:57:00Z',
@@ -634,7 +670,7 @@ regression: try {
     );
     await check(`!!${second}.querySelector('button[aria-label^=重试同步]')`);
     console.log(
-      'Verified mailbox status: spinner only during active sync, last successful time, retry stays available.',
+      'Verified mailbox progress: known and unknown totals, last successful time, retry stays available.',
     );
     break regression;
   }
@@ -706,6 +742,9 @@ regression: try {
         await check(state(first, 'running'));
       }
       points.length = 0;
+      if (width === 390) {
+        await evaluate("window.webhookFixture = {state:'receiver_enabled', messageEvents:[]}");
+      }
       await chooseMailboxAction('连接详情');
       await check('window.hasPendingDetails()');
       await check("!!document.querySelector('[role=dialog] dl [data-slot=skeleton]')");
@@ -719,7 +758,19 @@ regression: try {
       await check("document.querySelector('[role=dialog]')?.textContent.includes('10 / 10 封')");
       points.push(await measure());
       await evaluate("window.finishDetails('webhook')");
-      await check("document.querySelector('[role=dialog]')?.textContent.includes('新邮件')");
+      const statusText = width === 390 ? '接收已启用' : 'Nylas 已启用';
+      await check(`document.querySelector('[role=dialog]')?.textContent.includes(${JSON.stringify(statusText)})`);
+      assert.equal(await evaluate(`(() => {
+        const row = document.querySelector('[role=dialog] [aria-label=服务状态]').lastElementChild;
+        const [icon, label, status, note] = row.children;
+        const center = (el) => {
+          const box = el.getBoundingClientRect();
+          return box.top + box.height / 2;
+        };
+        return Math.abs(center(icon) - center(label)) < 1 &&
+          Math.abs(center(status) - center(label)) < 1 &&
+          note.textContent.includes(${JSON.stringify(width === 390 ? '未填写通知目标 ID' : '新邮件')});
+      })()`), true, 'Webhook icon, label, and status align independently of the note');
       points.push(await measure());
       await check("!document.querySelector('[role=dialog] dl [data-slot=skeleton]')");
       console.log(
@@ -822,8 +873,8 @@ regression: try {
   await check("!document.querySelector('[role=dialog][data-open]')");
   assert.equal(await evaluate(`!!${first}.querySelector('[data-slot=spinner]')`), true);
   assert.equal(await evaluate(`!!${second}.querySelector('[data-slot=spinner]')`), true);
-  assert.equal(await evaluate(`!!${second}.querySelector('[role=progressbar]')`), false);
-  assert.equal(await evaluate(`!!${first}.querySelector('[role=progressbar]')`), false);
+  assert.equal(await evaluate(`${second}.querySelector('[role=progressbar]').getAttribute('aria-valuenow')`), null);
+  assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]').getAttribute('aria-valuenow')`), '6');
   await evaluate(`${first}.querySelector('button').focus()`);
   await evaluate(
     `changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10, lastCompletedAt:'2026-01-01T12:00:00Z'})`,
