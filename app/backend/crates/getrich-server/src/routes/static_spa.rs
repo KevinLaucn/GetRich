@@ -42,7 +42,7 @@ pub async fn handle_request(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    if resolve_allowed_origin(&headers, &state.config.allowed_hosts).is_none() {
+    if resolve_allowed_origin(&headers, &state.config).is_none() {
         return StatusCode::FORBIDDEN.into_response();
     }
 

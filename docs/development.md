@@ -41,6 +41,8 @@ Dockerfile 的 `production` 目标从当前源码在镜像构建阶段编译前�
 ```sh
 docker build --target production -t getrich:local .
 node scripts/check-release-image.mjs getrich:local
+node scripts/check-admin-image.mjs getrich:local
+node scripts/check-https-image.mjs getrich:local
 node scripts/check-release-compose.mjs
 bash scripts/check-db-migrations.sh
 ```
@@ -55,7 +57,7 @@ docker compose up -d --no-build --no-deps app
 
 使用中的邮件服务也要一起拉取并重建，避免应用和 worker 混用不同版。Webhook 部署用 `docker compose --profile mail-webhook pull --policy always app mail-webhook mail-worker`，然后 `docker compose --profile mail-webhook up -d --no-build --no-deps app mail-webhook mail-worker`。如已启用跟踪再加 `--profile mail-tracking` 和 `mail-pixel`。将拉取与启动分开，`up` 不会自行拉取应用镜像。具体启用、迁移和验收见 [Webhook 部署说明](nylas-webhook.md)。回滚时把 `GETRICH_IMAGE` 换回旧 digest 并执行同组命令；如变更含数据库迁移，先确认旧版兼容。
 
-生产模板只绑定回环，不启用开发登录、邮件写入、开发归档或后台通知。本机 4178 在 `dev/` 运行目录管理，不使用旧源码挂载编排。若要在本机用生产模板验证自建镜像，运行 `docker build --target production -t getrich:local .`，无需预先生成主机 `dist/`。
+默认编排只绑定回环；公网 HTTPS 按[生产部署说明](production-https.md)配置。两种模式都不启用开发登录、邮件写入、开发归档或后台通知。本机 4178 在 `dev/` 运行目录管理，不使用旧源码挂载编排。若要在本机用生产模板验证自建镜像，运行 `docker build --target production -t getrich:local .`，无需预先生成主机 `dist/`。
 
 工作台统一以 `/app` 为入口（例如 `/app/mail`、`/app/settings/account`）。登录页保留 `/sign-in`，API 保留 `/api/`。打开 `/` 或 `/app` 时，登录后按个人落地页进入，默认是 `/app/home`。旧的无前缀页面链接会跳到新路径并保留查询参数；旧 Hash 路由不再解析。预览服务不对未知资源或 API 返回入口 HTML。
 
@@ -165,7 +167,7 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 
 在私有 `.env` 配置 `FACAI_SUPER_ADMIN_EMAIL` 和 `FACAI_SUPER_ADMIN_VERIFIER`。
 用 `node scripts/admin-password-verifier.mjs 管理员邮箱` 从标准输入读取密码并输出哈希（不要把密码放进命令参数、Git 或镜像）。更换邮箱或密码时重新生成哈希并重启应用；重启后旧会话失效。
-生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。此阶段仅回环/SSH 私用，不开放公网。账户登录本身不需要数据库；将 `FACAI_MAIL_PROVIDER=nylas` 与正确的数据库及 Nylas 密钥一起配置后，可以读取已绑定邮箱及保存邮件偏好。此模式要求有效管理员会话；授权回调只接受一次性状态，且发起会话必须仍有效。沿用 Nylas 已登记的访问地址（例如 `http://localhost:4178`）。发送、邮件状态写入和开发侧后台同步不因此启用。
+生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。公网单管理员部署按 [HTTPS 部署说明](production-https.md) 配置；回环/SSH 私用仍将公开 origin 留空。账户登录本身不需要数据库；将 `FACAI_MAIL_PROVIDER=nylas` 与正确的数据库及 Nylas 密钥一起配置后，可以读取已绑定邮箱及保存邮件偏好。此模式要求有效管理员会话；授权回调只接受一次性状态，且发起会话必须仍有效。Nylas 需登记同一 origin 加固定回调路径；本机模式可继续使用 `http://localhost:4178`。发送、邮件状态写入和开发侧后台同步不因此启用。
 
 ## Rust + TypeScript 常用开发与验证命令
 

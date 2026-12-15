@@ -14,7 +14,7 @@
 
 以下流程只用于尚未迁移的旧环境；Mac mini 的 `dev/` 已就绪，不重新执行，不用模板覆盖现有编排。
 
-从源码仓库运行 `node scripts/migrate-nylas-docker.mjs` 仅导出旧配置，不迁移数据库。新部署的 Compose 和 .env 放到独立目录；如调用仓库里的数据库脚本，用 `FACAI_DEPLOY_DIR` 指定该目录。只有确认存在尚未导入的旧授权文件时，才手动执行 `import-mail-bindings`。
+从源码仓库运行 `node scripts/migrate-nylas-docker.mjs` 仅导出旧配置，不迁移数据库。新部署的 Compose 和 .env 放到独立目录；如调用仓库里的数据库脚本，用 `FACAI_DEPLOY_DIR` 指定该目录。已在 PostgreSQL 中的邮箱绑定随原库保留；只有旧版 `grants.json` 的邮箱，请在 Rust 应用里重新授权，不要运行旧的 `import-mail-bindings` 命令。详见 [PostgreSQL 初始化](postgresql.md)。
 
 ## 新部署与换 Key
 

@@ -1,3 +1,4 @@
+use crate::config::AppConfig;
 use axum::http::HeaderMap;
 use getrich_core::crypto::{is_valid_verifier, verify_scrypt_password};
 use rand::RngCore;
@@ -209,34 +210,42 @@ pub fn read_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
-pub fn resolve_allowed_origin(headers: &HeaderMap, allowed_hosts: &[String]) -> Option<String> {
-    let host = headers.get("host")?.to_str().ok()?;
-    if allowed_hosts.iter().any(|h| h == host) {
-        Some(format!("http://{host}"))
+pub fn resolve_allowed_origin(headers: &HeaderMap, config: &AppConfig) -> Option<String> {
+    let mut hosts = headers.get_all("host").iter();
+    let host = hosts.next()?.to_str().ok()?;
+    if hosts.next().is_some() {
+        return None;
+    }
+    if config.allowed_hosts.iter().any(|h| h == host) {
+        // Forwarded headers never choose the security origin.
+        Some(if config.uses_public_https() {
+            config.public_origin.clone()
+        } else {
+            format!("http://{host}")
+        })
     } else {
         None
     }
 }
 
 pub fn check_same_origin(headers: &HeaderMap, method: &str, allowed_origin: &str) -> bool {
-    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok())
-        && origin != allowed_origin
+    let mut origins = headers.get_all("origin").iter();
+    let origin = origins.next();
+    if origins.next().is_some()
+        || origin.is_some_and(|value| value.to_str().ok() != Some(allowed_origin))
     {
         return false;
     }
-    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
-        && sfs != "same-origin"
+    let mut fetch_sites = headers.get_all("sec-fetch-site").iter();
+    if fetch_sites
+        .next()
+        .is_some_and(|value| value != "same-origin")
+        || fetch_sites.next().is_some()
     {
         return false;
     }
-    if method != "GET" {
-        let has_matching_origin = headers
-            .get("origin")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|o| o == allowed_origin);
-        if !has_matching_origin {
-            return false;
-        }
+    if method != "GET" && origin.is_none() {
+        return false;
     }
     true
 }

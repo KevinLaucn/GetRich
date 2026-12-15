@@ -37,7 +37,7 @@ async fn require_auth_and_origin(
     method: &str,
     uri: &Uri,
 ) -> Result<(String, SessionEntry, Option<String>, Option<String>), Response> {
-    let Some(origin) = resolve_allowed_origin(headers, &state.config.allowed_hosts) else {
+    let Some(origin) = resolve_allowed_origin(headers, &state.config) else {
         return Err(json_error(StatusCode::FORBIDDEN, "request_not_allowed"));
     };
     if !check_same_origin(headers, method, &origin) {
@@ -128,7 +128,7 @@ pub async fn post_login(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let Some(origin) = resolve_allowed_origin(&headers, &state.config.allowed_hosts) else {
+    let Some(origin) = resolve_allowed_origin(&headers, &state.config) else {
         return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
     };
     if !check_same_origin(&headers, "POST", &origin) {
@@ -194,7 +194,7 @@ pub async fn post_logout(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let Some(origin) = resolve_allowed_origin(&headers, &state.config.allowed_hosts) else {
+    let Some(origin) = resolve_allowed_origin(&headers, &state.config) else {
         return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
     };
     if !check_same_origin(&headers, "POST", &origin) {

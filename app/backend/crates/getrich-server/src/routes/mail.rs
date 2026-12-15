@@ -67,7 +67,7 @@ async fn guard_mail_request(
     write: bool,
     uri: &Uri,
 ) -> Result<(Arc<NylasRuntime>, LoadedNylasConfig), Response> {
-    let Some(origin) = resolve_allowed_origin(headers, &state.config.allowed_hosts) else {
+    let Some(origin) = resolve_allowed_origin(headers, &state.config) else {
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
     if state.config.production_admin {

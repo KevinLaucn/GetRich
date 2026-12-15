@@ -64,6 +64,8 @@ jobs:
         run: node scripts/check-release-image.mjs getrich:ci
       - name: Smoke-test production administrator authentication
         run: node scripts/check-admin-image.mjs getrich:ci
+      - name: Smoke-test HTTPS reverse proxy and simulated Nylas OAuth
+        run: node scripts/check-https-image.mjs getrich:ci
 
   build-platform:
     name: Build ${{ matrix.platform }}

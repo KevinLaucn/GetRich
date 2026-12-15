@@ -30,6 +30,8 @@ cp scripts/facai-db.sh "$scratch/scripts/"
 cp app/backend/migrations/*.sql "$scratch/app/backend/migrations/"
 : > "$FACAI_COMPOSE_ENV_FILE"
 test_db_password="$(openssl rand -hex 32)"
+mkdir -p "$scratch/secrets"
+printf '%s\n' "$test_db_password" > "$scratch/secrets/owner"
 # No dotenv, secrets, mounts, volumes or networks from the workbench enter this project.
 postgres_image="$(sed -nE 's/^[[:space:]]*image: (postgres:16-alpine@sha256:[0-9a-f]{64})[[:space:]]*$/\1/p' docker-compose.example.yml)"
 if [[ ! "$postgres_image" =~ ^postgres:16-alpine@sha256:[0-9a-f]{64}$ ]]; then
@@ -43,8 +45,9 @@ services:
     environment:
       POSTGRES_USER: facai_owner
       POSTGRES_DB: facai
-      POSTGRES_PASSWORD: $test_db_password
+      POSTGRES_PASSWORD_FILE: /run/secrets/facai_pg_password
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets: [facai_pg_password]
     networks: [isolated]
     ports: ['127.0.0.1::5432']
     healthcheck:
@@ -52,6 +55,16 @@ services:
       interval: 1s
       timeout: 3s
       retries: 45
+  optional-role-secret-fixture:
+    profiles: [optional-mail]
+    image: $postgres_image
+    secrets: [mail_db_password, pixel_db_password, webhook_db_password, sync_db_password]
+secrets:
+  facai_pg_password: {file: $scratch/secrets/owner}
+  mail_db_password: {file: $scratch/secrets/app}
+  pixel_db_password: {file: $scratch/secrets/pixel}
+  webhook_db_password: {file: $scratch/secrets/webhook}
+  sync_db_password: {file: $scratch/secrets/sync}
 networks:
   # This throwaway database only publishes a random IPv4 loopback port for Node tests.
   isolated: {}
@@ -86,6 +99,22 @@ if [[ "$(grep -c '^Already applied:' "$scratch/repeat.log")" != "$count" ]]; the
 fi
 ledger > "$scratch/repeat-ledger"
 diff -u "$scratch/first-ledger" "$scratch/repeat-ledger"
+
+# Roles are provisioned against the isolated DB before any profile starts.
+# Use the repository script here: the fixture's secrets are outside its source tree.
+role_runner=(env FACAI_DEPLOY_DIR="$scratch" bash "$root/scripts/facai-db.sh")
+"${role_runner[@]}" mail-role
+"${role_runner[@]}" pixel-role
+"${role_runner[@]}" webhook-roles
+ready_roles=$("${role_runner[@]}" psql -Atc "
+SELECT count(*) FROM pg_authid
+WHERE rolname IN ('getrich_mail_app','getrich_mail_pixel','getrich_mail_sync','getrich_mail_webhook')
+  AND rolcanlogin AND rolpassword LIKE 'SCRAM-SHA-256%';")
+[[ "$ready_roles" == 4 ]]
+if [[ -n "$("${compose[@]}" --profile optional-mail ps -aq optional-role-secret-fixture)" ]]; then
+  echo 'Role initialization unexpectedly started the optional Compose profile.' >&2
+  exit 1
+fi
 
 for file in "$root"/app/backend/tests/*-smoke.sql; do
   # Some smoke scripts provide their own transaction; other scripts need an outer one.

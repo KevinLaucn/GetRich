@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+if [[ "${1:-}" == import-mail-bindings ]]; then
+  echo 'The Rust production image does not include the legacy Node mailbox importer. Keep the old grants.json private and reconnect each mailbox in Settings → Mail after initializing the database. This command did not read or change either source or database.' >&2
+  exit 2
+fi
 deploy_dir="${FACAI_DEPLOY_DIR:-$root}"
 if [[ -z "${FACAI_DEPLOY_DIR:-}" && ! -f "$root/docker-compose.yml" ]]; then
   if [[ -f "$root/dev/docker-compose.yml" ]]; then
@@ -65,7 +69,9 @@ SQL
   done
 }
 service_secret_file() {
-  "${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"][sys.argv[1]]["file"])' "$1"
+  # Compose otherwise omits secrets used only by inactive profiles. Resolve
+  # their paths without starting the optional mail or proxy services.
+  "${compose[@]}" --profile '*' config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"][sys.argv[1]]["file"])' "$1"
 }
 service_role() {
   local role="$1" secret_name="$2" secret key
@@ -138,11 +144,8 @@ if mount["type"] == "volume":
     service_role getrich_mail_webhook webhook_db_password
     service_role getrich_mail_sync sync_db_password
     ;;
-  import-mail-bindings)
-    "${compose[@]}" run --rm --no-deps -T app node app/backend/legacy-node/src/integrations/nylas/import-legacy-bindings.mjs </dev/null
-    ;;
   status) "${compose[@]}" ps postgres ;;
   psql) shift; sql "$@" ;;
   backup) "${compose[@]}" exec -T postgres pg_dump -Fc --no-owner -U facai_owner -d facai ;;
-  *) echo 'Usage: scripts/facai-db.sh {up|migrate|mail-role|pixel-role|webhook-roles|import-mail-bindings|status|psql|backup}' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/facai-db.sh {up|migrate|mail-role|pixel-role|webhook-roles|status|psql|backup}' >&2; exit 2 ;;
 esac

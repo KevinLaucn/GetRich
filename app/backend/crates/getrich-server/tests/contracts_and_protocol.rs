@@ -22,7 +22,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         dev_mode: false,
         port: 4180,
         public_port: 4180,
-        local_origin: "http://127.0.0.1:4180".to_string(),
+        public_origin: "http://127.0.0.1:4180".to_string(),
         allowed_hosts: vec!["127.0.0.1:4180".to_string(), "localhost:4180".to_string()],
         admin_email: Some("admin@getrich.example".to_string()),
         // scrypt verifier for ("admin@getrich.example", "correct-horse-battery")

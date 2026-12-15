@@ -1,6 +1,6 @@
 # 搞钱办 · PostgreSQL 初始化
 
-Mac mini 当前从源码根目录的 `dev/docker-compose.yml` 运行（Compose 项目 `getrich-local`），PostgreSQL 挂载宿主机 `dev/data/postgres-rust`，不发布 5432。迁移前的 Docker 数据卷已移除。应用日常启停在 `dev/`，源码及 SQL 迁移仍在仓库。
+Mac mini 的本地部署编排与持久目录在 `dev/`，不发布 PostgreSQL 端口；源码及 SQL 迁移仍在仓库。生产部署使用独立目录和 [生产 HTTPS 配置](production-https.md)，不复用 `dev/` 的环境或数据。
 
 从源码根目录使用数据库脚本。源码根目录没有独立编排时，脚本查找 `dev/`。其他独立部署用 `FACAI_DEPLOY_DIR` 明确指定包含 `docker-compose.yml` 的目录，可选 `FACAI_COMPOSE_ENV_FILE` 指定环境文件。
 
@@ -11,7 +11,7 @@ FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh psql -c '\dt facai.*'
 FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh migrate
 ```
 
-数据库密码继续来自部署编排引用的私有文件。修改密码文件不会替数据库轮换已初始化账号的密码。
+脚本在宿主机运行，需要 Docker Compose、Bash、Python 3、OpenSSL 和 `shasum`。迁移、`psql` 和 `backup` 由 PostgreSQL 容器执行，不要求应用镜像装有 Node 或 PostgreSQL 命令行客户端。数据库密码来自编排引用的私有文件；单独修改密码文件不会替已初始化账号轮换密码。
 
 ## 迁移与首次配置
 
@@ -44,23 +44,21 @@ Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证
 
 「设置 → 邮件」选择 Google Workspace 或 IMAP。两者都走 Nylas 托管授权，回调校验成功后回到邮件设置。IMAP 要求在 Nylas 授权页配置 SMTP。密码不经搞钱办前端或后端，Nylas 管理邮箱服务商的访问及刷新令牌。Nylas 应用 API Key 独立留在 Docker secret，一次性授权码不持久化。
 
-本机 Docker 将授权绑定写入 `facai.mail_accounts`。数据按本机工作区 `studio`、Nylas 应用与区域隔离；单独的 `getrich_mail_app` 角色只能调用绑定读写函数，不直接访问业务表。只有本机预览端点使用该角色，不能借它开放多人访问。正式上线前必须建立身份、工作区和邮箱授权检查；私有邮箱不通过这组函数开放。
+Rust Docker 应用将授权绑定写入 `facai.mail_accounts`。数据按工作区 `studio`、Nylas 应用与区域隔离；单独的 `getrich_mail_app` 角色只能调用获授权的数据库函数，不直接访问业务表。当前生产登录仍为单管理员，不把该角色当作多租户授权方案。
 
-已有部署的导入操作：
+首次部署在源码根目录执行下列步骤。`FACAI_DEPLOY_DIR` 指向已复制生产编排与私有 `.env` 的绝对路径；不要指向现有本地部署。生产编排用外部命名卷保存数据库，可用 `FACAI_PG_VOLUME` 选择该部署的专用卷；已有数据不可为了改名而换到空卷。事前确认绑定卷和私有文件路径均属于目标部署。
 
 ```sh
-# 本段只用于采用发布模板的新部署；先设置 FACAI_DEPLOY_DIR，并在部署 .env 配置独立的角色密码文件。
-scripts/facai-db.sh migrate
+# 首次创建/启动目标 PostgreSQL，等待就绪并应用迁移。已运行的数据库只需 migrate。
+scripts/facai-db.sh up
+# 仅在启用 Nylas 或需要数据库的账号配置（如 Frankfurter）时运行：
 scripts/facai-db.sh mail-role
-# 已将 GETRICH_IMAGE 固定到发布版本。若用 getrich:local，按本机 Docker 文档先构建。
-(cd "$FACAI_DEPLOY_DIR" && docker compose pull --policy always app)
-# 仅当旧私有 grants.json 含已有绑定时运行。没有则直接重新授权。
-scripts/facai-db.sh import-mail-bindings
-(cd "$FACAI_DEPLOY_DIR" && docker compose up -d --no-build --no-deps --wait app)
-scripts/facai-db.sh psql < app/backend/tests/nylas-bindings-smoke.sql
+scripts/facai-db.sh psql -c 'SELECT count(*) FROM facai.schema_migrations;'
 ```
 
-导入只在命令显式执行时发生，按 grant ID 更新或插入，不改旧文件。导入后应用运行时只读写数据库；旧文件留作私有备份即可。
+`up` 只启动 PostgreSQL。首次创建外部卷且尚无密码文件时可生成密码；不会覆盖已存在的密码文件。`mail-role` 使用独立的 `FACAI_MAIL_DB_PASSWORD_SOURCE` 私有文件，缺失时生成，必须让 Compose 的应用运行用户可读。先完成数据库初始化，再按 [生产 HTTPS 部署步骤](production-https.md) 启动应用和反向代理。不要在实际数据库运行测试用的 SQL 文件。
+
+已有 **PostgreSQL** 绑定随原库保留，无需导入。如果只剩旧版私有 `grants.json`，保留为私有备份，并在「设置 → 邮件」重新授权；Rust 镜像不带旧版 Node 导入器，`import-mail-bindings` 会明确拒绝，不会读写任何数据。重新授权不会自动导入旧版其他配置。
 
 - 给 API 接库前先建立服务器端身份及工作区授权，建立最小权限应用角色，不复用迁移所有者。已加同工作区外键；**这不是 API 鉴权或行级安全策略**，不能单凭这些表对外开放。访问邮箱还要独立验证可见权限，网站访客不能读取 Chat 内部便签。
 - 首先用测试邮箱验收同步：重复拉取去重；旧邮件变化对账；单文件夹历史扫描不能覆盖其他文件夹成员关系；邮箱重新授权外部 ID 改变不能盲目合并。原始 HTML 由隔离的阅读器安全展示。归档开关不启用发信或其他业务任务。

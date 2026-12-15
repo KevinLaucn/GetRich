@@ -11,15 +11,16 @@ services:
   # 应用容器：前端页面和同源 API 由同一个服务提供。
   app:
     <<: *getrich-release
-    # 4178 只绑定本机；Win7 通过 PuTTY 隧道访问。
+    # 本机/SSH 入口只绑定回环。公网部署不使用这个端口生成公开地址。
     ports:
-      - '127.0.0.1:${FACAI_PUBLIC_PORT:-4178}:4180'
+      - '127.0.0.1:${FACAI_PUBLIC_PORT:-4178}:${PORT:-4180}'
     environment:
       # 应用运行方式与邮件开关独立。关闭邮件不会关闭总局。
       FACAI_RUNTIME: docker
       FACAI_APP_DATA_DIR: /data/app
       FACAI_PUBLIC_PORT: '${FACAI_PUBLIC_PORT:-4178}'
-      PORT: '4180'
+      PORT: '${PORT:-4180}'
+      FACAI_PUBLIC_ORIGIN: '${FACAI_PUBLIC_ORIGIN:-}'
       # 超级管理员登录配置只读私有 .env；不使用明文密码。
       FACAI_SUPER_ADMIN_EMAIL: '${FACAI_SUPER_ADMIN_EMAIL:-}'
       FACAI_SUPER_ADMIN_VERIFIER: '${FACAI_SUPER_ADMIN_VERIFIER:-}'
@@ -47,7 +48,7 @@ services:
       default:
         gw_priority: 1
       database: {}
-    # 旧授权文件只供显式迁移读取；应用运行时不读写它。
+    # 保留私有应用目录挂载；Rust 运行时不会导入旧 grants.json。
     volumes:
       - type: bind
         source: '${FACAI_APP_DATA_SOURCE:?Private app data directory is required}'
@@ -65,15 +66,39 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
+  # 可选的公网入口；使用现有反代时不启用此 profile。DB 不接入反代网络。
+  https-proxy:
+    profiles: [https]
+    image: caddy:2-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      FACAI_PUBLIC_ORIGIN: '${FACAI_PUBLIC_ORIGIN:-}'
+      PORT: '${PORT:-4180}'
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - type: bind
+        source: '${FACAI_CADDYFILE:-./app/backend/config/Caddyfile}'
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
   # 只接受跟踪图片请求；应用和数据库依然不对公网开放。
   mail-pixel:
     profiles: [mail-tracking]
     <<: *getrich-release
     command: ['/usr/local/bin/getrich-mail-pixel']
     ports:
-      - '127.0.0.1:4181:4181'
+      - '127.0.0.1:${FACAI_MAIL_PIXEL_PORT:-4181}:${FACAI_MAIL_PIXEL_PORT:-4181}'
     environment:
-      PORT: '4181'
+      PORT: '${FACAI_MAIL_PIXEL_PORT:-4181}'
       FACAI_PIXEL_DB_PASSWORD_FILE: /run/secrets/pixel_db_password
     secrets: [pixel_db_password]
     networks: [default, database]
@@ -89,9 +114,9 @@ services:
     <<: *getrich-release
     command: ['/usr/local/bin/getrich-mail-webhook']
     ports:
-      - '127.0.0.1:4182:4182'
+      - '127.0.0.1:${FACAI_MAIL_WEBHOOK_PORT:-4182}:${FACAI_MAIL_WEBHOOK_PORT:-4182}'
     environment:
-      PORT: '4182'
+      PORT: '${FACAI_MAIL_WEBHOOK_PORT:-4182}'
       NYLAS_CLIENT_ID: '${NYLAS_CLIENT_ID:-}'
       NYLAS_REGION: '${NYLAS_REGION:-}'
       NYLAS_WEBHOOK_SECRET_FILE: /run/secrets/nylas_webhook_secret
@@ -139,7 +164,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U facai_owner -d facai']
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U facai_owner -d facai']
       interval: 3s
       timeout: 3s
       retries: 20
@@ -150,23 +175,25 @@ volumes:
   # 沿用已有数据库卷；Compose 停止、重建或 down -v 都不删除此外部卷。
   pgdata:
     external: true
-    name: facai-db_pgdata
+    name: '${FACAI_PG_VOLUME:-facai-db_pgdata}'
+  caddy_data:
+  caddy_config:
 # 这里只引用主机私有文件；不要把密钥原文写进 YAML。
 secrets:
   nylas_api_key:
     # 未启用邮件时只挂空文件，不需要真实 Nylas Key。
-    file: '${NYLAS_API_KEY_SOURCE:-./app/backend/config/no-provider-secret}'
+    file: '${NYLAS_API_KEY_SOURCE:-${FACAI_EMPTY_SECRET_SOURCE:-./app/backend/config/no-provider-secret}}'
   facai_master_key:
     file: '${FACAI_MASTER_KEY_SOURCE:?Path to private application master key file is required}'
   facai_pg_password:
     file: "${FACAI_PG_SECRET_FILE:?Set the private PostgreSQL password file}"
   mail_db_password:
-    file: '${FACAI_MAIL_DB_PASSWORD_SOURCE:-./app/backend/config/no-provider-secret}'
+    file: '${FACAI_MAIL_DB_PASSWORD_SOURCE:-${FACAI_EMPTY_SECRET_SOURCE:-./app/backend/config/no-provider-secret}}'
   pixel_db_password:
-    file: '${FACAI_PIXEL_DB_PASSWORD_SOURCE:-./app/backend/config/no-provider-secret}'
+    file: '${FACAI_PIXEL_DB_PASSWORD_SOURCE:-${FACAI_EMPTY_SECRET_SOURCE:-./app/backend/config/no-provider-secret}}'
   nylas_webhook_secret:
-    file: '${NYLAS_WEBHOOK_SECRET_SOURCE:-./app/backend/config/no-provider-secret}'
+    file: '${NYLAS_WEBHOOK_SECRET_SOURCE:-${FACAI_EMPTY_SECRET_SOURCE:-./app/backend/config/no-provider-secret}}'
   webhook_db_password:
-    file: '${FACAI_WEBHOOK_DB_PASSWORD_SOURCE:-./app/backend/config/no-provider-secret}'
+    file: '${FACAI_WEBHOOK_DB_PASSWORD_SOURCE:-${FACAI_EMPTY_SECRET_SOURCE:-./app/backend/config/no-provider-secret}}'
   sync_db_password:
-    file: '${FACAI_SYNC_DB_PASSWORD_SOURCE:-./app/backend/config/no-provider-secret}'
+    file: '${FACAI_SYNC_DB_PASSWORD_SOURCE:-${FACAI_EMPTY_SECRET_SOURCE:-./app/backend/config/no-provider-secret}}'

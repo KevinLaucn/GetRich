@@ -9,7 +9,7 @@ use getrich_integrations::frankfurter::build_no_redirect_client;
 use getrich_integrations::nylas::{NylasClient, NylasSettings};
 use getrich_integrations::web_push::load_web_push_vapid;
 use getrich_server::auth::{AccountSessionStore, load_dev_account_verifier};
-use getrich_server::config::AppConfig;
+use getrich_server::config::{AppConfig, listener_port};
 use getrich_server::routes::build_router;
 use getrich_server::state::{AppState, MailForegroundHub, NylasRuntime, PushRuntime};
 use rand::RngCore;
@@ -22,10 +22,14 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() {
     if std::env::args().any(|arg| arg == "--healthcheck") {
-        let port: u16 = std::env::var("PORT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(4180);
+        let port = listener_port(
+            std::env::var("FACAI_RUNTIME").ok().as_deref() == Some("docker"),
+            std::env::var("FACAI_MAIL_PROVIDER").ok().as_deref() == Some("nylas"),
+        )
+        .unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        });
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         let ok =
             std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2)).is_ok();
@@ -96,7 +100,7 @@ async fn main() {
             config.admin_verifier.clone(),
             config.admin_email.clone(),
             true,
-            config.public_port,
+            config.session_cookie_port(),
         )))
     } else if config.dev_mode && config.is_docker() {
         let verifier = load_dev_account_verifier().await;
@@ -104,7 +108,7 @@ async fn main() {
             verifier,
             config.admin_email.clone(),
             false,
-            config.public_port,
+            config.session_cookie_port(),
         )))
     } else {
         None

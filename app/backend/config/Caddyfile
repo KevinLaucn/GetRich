@@ -1,0 +1,20 @@
+{
+	# 这个入口只提供 HTTPS 和转发，不需要远程管理接口。
+	admin off
+	servers {
+		strict_sni_host
+	}
+	# 即使没有访问日志，反代错误日志也可能含 OAuth 查询参数。
+	log default {
+		exclude http.log.error
+	}
+}
+
+{$FACAI_PUBLIC_ORIGIN} {
+	# 保留浏览器的 Host / Origin，由应用按固定的公开 origin 校验。
+	# 未配置 trusted_proxies；不接受客户端自己声称的代理身份。
+	reverse_proxy app:{$PORT} {
+		header_up -Forwarded
+	}
+	# 不开启访问日志，避免把 OAuth code / state 的查询参数记进日志。
+}

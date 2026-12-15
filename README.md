@@ -50,6 +50,7 @@ node preview.mjs
 
 当前 Docker 开发预览使用 [http://localhost:4178/](http://localhost:4178/)，支持热更新并与本机 Nylas API 共用端口。旧静态 LaunchAgent 已停用。Windows 若使用 PuTTY 隧道，本地端口和 Mac 目标端口均设为 4178。不要把开发端口绑定到所有地址或开放公网。
 
+- 生产部署：[HTTPS、反代和数据库初始化](docs/production-https.md)
 - 本机开发说明：[开发与验证](docs/development.md)
 - 邮箱、回调与 Docker 配置：[Nylas 本机 Docker 部署](docs/nylas-docker.md)
 

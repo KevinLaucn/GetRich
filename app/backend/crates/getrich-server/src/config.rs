@@ -26,7 +26,7 @@ pub struct AppConfig {
     pub dev_mode: bool,
     pub port: u16,
     pub public_port: u16,
-    pub local_origin: String,
+    pub public_origin: String,
     pub allowed_hosts: Vec<String>,
     pub admin_email: Option<String>,
     pub admin_verifier: Option<String>,
@@ -63,32 +63,19 @@ impl AppConfig {
         let enable_nylas = mail_provider == MailProviderMode::Nylas;
         let dev_mode = std::env::var("FACAI_PREVIEW_MODE").ok().as_deref() == Some("development");
 
-        let default_port = if docker_runtime || enable_nylas {
-            4180
-        } else {
-            4178
-        };
-        let port: u16 = std::env::var("PORT")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(default_port);
+        let port = listener_port(docker_runtime, enable_nylas)?;
         let public_port: u16 = if docker_runtime {
-            std::env::var("FACAI_PUBLIC_PORT")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(port)
+            env_port("FACAI_PUBLIC_PORT", port)?
         } else {
             port
         };
-        if port <= 1023 || public_port <= 1023 {
-            return Err("Invalid preview port.".to_string());
-        }
-
-        let local_origin = format!("http://localhost:{public_port}");
-        let allowed_hosts = vec![
-            format!("127.0.0.1:{public_port}"),
-            format!("localhost:{public_port}"),
-        ];
+        let configured_origin = match std::env::var("FACAI_PUBLIC_ORIGIN") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err("Invalid FACAI_PUBLIC_ORIGIN.".into()),
+        };
+        let (public_origin, allowed_hosts) =
+            public_origin_config(configured_origin.as_deref(), public_port)?;
 
         let admin_email_raw = std::env::var("FACAI_SUPER_ADMIN_EMAIL")
             .ok()
@@ -113,6 +100,11 @@ impl AppConfig {
         if docker_runtime && !dev_mode && enable_nylas && !production_admin {
             return Err(
                 "Production Nylas requires the configured administrator session.".to_string(),
+            );
+        }
+        if public_origin.starts_with("https://") && !production_admin {
+            return Err(
+                "FACAI_PUBLIC_ORIGIN requires production administrator credentials.".into(),
             );
         }
 
@@ -154,7 +146,7 @@ impl AppConfig {
             dev_mode,
             port,
             public_port,
-            local_origin,
+            public_origin,
             allowed_hosts,
             admin_email: admin_email_raw,
             admin_verifier,
@@ -185,6 +177,100 @@ impl AppConfig {
     pub fn is_nylas_enabled(&self) -> bool {
         self.mail_provider == MailProviderMode::Nylas
     }
+
+    pub fn uses_public_https(&self) -> bool {
+        self.public_origin.starts_with("https://")
+    }
+
+    pub fn session_cookie_port(&self) -> u16 {
+        if self.uses_public_https() {
+            // Public cookie namespace must not change with the listener or Docker mapping.
+            Url::parse(&self.public_origin)
+                .ok()
+                .and_then(|url| url.port())
+                .unwrap_or(443)
+        } else {
+            self.public_port
+        }
+    }
+
+    /// All integrations derive callbacks from the configured HTTPS origin.
+    /// Local SSH previews retain their validated localhost/127.0.0.1 alias.
+    pub fn integration_callback_url(&self, request_origin: &str, path: &str) -> String {
+        let origin = if self.uses_public_https() {
+            &self.public_origin
+        } else {
+            request_origin
+        };
+        format!("{origin}{path}")
+    }
+}
+
+fn env_port(name: &str, default: u16) -> Result<u16, String> {
+    match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Ok(raw) => raw
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p > 1023)
+            .ok_or_else(|| format!("Invalid {name}: expected a port from 1024 to 65535.")),
+        Err(_) => Err(format!("Invalid {name}.")),
+    }
+}
+
+pub fn listener_port(docker_runtime: bool, enable_nylas: bool) -> Result<u16, String> {
+    env_port(
+        "PORT",
+        if docker_runtime || enable_nylas {
+            4180
+        } else {
+            4178
+        },
+    )
+}
+
+fn public_origin_config(value: Option<&str>, port: u16) -> Result<(String, Vec<String>), String> {
+    let Some(value) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok((
+            format!("http://localhost:{port}"),
+            vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
+        ));
+    };
+    let invalid = || {
+        "FACAI_PUBLIC_ORIGIN must be an HTTPS origin without credentials, path, query or fragment."
+            .to_string()
+    };
+    // Validate the raw authority before URL normalization can remove dot segments,
+    // discard empty userinfo, or turn backslashes into path separators.
+    let (scheme, rest) = value.split_once("://").ok_or_else(invalid)?;
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority.ends_with(':')
+        || authority.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@' | '?' | '#' | '%')
+        })
+    {
+        return Err(invalid());
+    }
+    let url = Url::parse(value).map_err(|_| invalid())?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+    {
+        return Err(invalid());
+    }
+    let origin = url.origin().ascii_serialization();
+    let host = origin
+        .strip_prefix("https://")
+        .ok_or_else(invalid)?
+        .to_string();
+    Ok((origin, vec![host]))
 }
 
 fn frankfurter_defaults_from(
@@ -243,6 +329,37 @@ fn frankfurter_defaults_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_origin_is_explicit_https_and_keeps_local_defaults() {
+        let (origin, hosts) = public_origin_config(Some("https://App.Example.com/"), 4178).unwrap();
+        assert_eq!(origin, "https://app.example.com");
+        assert_eq!(hosts, ["app.example.com"]);
+        let (origin, hosts) =
+            public_origin_config(Some("https://app.example.com:8443"), 4178).unwrap();
+        assert_eq!(origin, "https://app.example.com:8443");
+        assert_eq!(hosts, ["app.example.com:8443"]);
+        let (origin, hosts) = public_origin_config(None, 4178).unwrap();
+        assert_eq!(origin, "http://localhost:4178");
+        assert_eq!(hosts, ["127.0.0.1:4178", "localhost:4178"]);
+        for value in [
+            "http://app.example.com",
+            "https://user:pass@app.example.com",
+            "https://app.example.com/path",
+            "https://app.example.com/.",
+            "https://app.example.com/a/..",
+            "https://@app.example.com",
+            "https://app.example.com:",
+            r"https://app.example.com\",
+            "https://app.exa\tmple.com",
+            "https://app.example.com?x=1",
+            "https://app.example.com#x",
+            "https://app.example.com:0",
+            "//app.example.com",
+        ] {
+            assert!(public_origin_config(Some(value), 4178).is_err(), "{value}");
+        }
+    }
 
     #[test]
     fn frankfurter_environment_is_opt_in_and_validated() {

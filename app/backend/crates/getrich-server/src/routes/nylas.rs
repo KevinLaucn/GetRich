@@ -18,8 +18,8 @@ use crate::state::{
     PendingOAuthState,
 };
 
+const CALLBACK_PATH: &str = "/api/integrations/nylas/callback";
 const OAUTH_COOKIE: &str = "fcj_nylas_state";
-const BASE_PATH: &str = "/api/integrations/nylas";
 const TTL_MS: i64 = 5 * 60_000;
 
 pub fn nylas_error_status(code: &str) -> StatusCode {
@@ -136,7 +136,19 @@ pub fn to_public_config(cfg: &LoadedNylasConfig) -> NylasPublicConfig {
     }
 }
 
-fn redirect_oauth(disposition: &str, clear: bool, return_to: Option<&str>) -> Response {
+fn oauth_cookie(value: &str, max_age: u32, secure: bool) -> String {
+    let secure_flag = if secure { "; Secure" } else { "" };
+    format!(
+        "{OAUTH_COOKIE}={value}; Max-Age={max_age}; HttpOnly; SameSite=Lax; Path={CALLBACK_PATH}{secure_flag}"
+    )
+}
+
+fn redirect_oauth(
+    disposition: &str,
+    clear: bool,
+    return_to: Option<&str>,
+    secure: bool,
+) -> Response {
     let dest = if return_to == Some("mail") {
         "/app/settings/mail?nylas="
     } else {
@@ -150,9 +162,7 @@ fn redirect_oauth(disposition: &str, clear: bool, return_to: Option<&str>) -> Re
     }
     apply_api_headers(res.headers_mut());
     if clear {
-        let cookie_val = format!(
-            "{OAUTH_COOKIE}=; Max-Age=0; HttpOnly; SameSite=Lax; Path={BASE_PATH}/callback"
-        );
+        let cookie_val = oauth_cookie("", 0, secure);
         if let Ok(val) = HeaderValue::from_str(&cookie_val) {
             res.headers_mut().append(header::SET_COOKIE, val);
         }
@@ -164,7 +174,7 @@ async fn require_nylas_session(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, Option<String>), Response> {
-    let Some(origin) = resolve_allowed_origin(headers, &state.config.allowed_hosts) else {
+    let Some(origin) = resolve_allowed_origin(headers, &state.config) else {
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
     if state.config.production_admin {
@@ -208,7 +218,9 @@ pub async fn get_status(
     if uri.query().is_some_and(|q| !q.is_empty()) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
-    let callback_url = format!("{origin}{BASE_PATH}/callback");
+    let callback_url = state
+        .config
+        .integration_callback_url(&origin, CALLBACK_PATH);
     match load_current_nylas_config(nylas).await {
         Ok(cfg) => json_ok(
             StatusCode::OK,
@@ -288,7 +300,9 @@ pub async fn post_test(
         api_key,
         base_url_override: temp_settings.base_url_override,
     };
-    let callback_url = format!("{origin}{BASE_PATH}/callback");
+    let callback_url = state
+        .config
+        .integration_callback_url(&origin, CALLBACK_PATH);
     let callback_state = match nylas
         .client
         .callback_registered(&full_settings, &callback_url)
@@ -407,7 +421,9 @@ pub async fn post_save(
     }
     *nylas.authorization.lock().await = None;
 
-    let callback_url = format!("{origin}{BASE_PATH}/callback");
+    let callback_url = state
+        .config
+        .integration_callback_url(&origin, CALLBACK_PATH);
     json_ok(
         StatusCode::OK,
         &NylasSaveResponse {
@@ -475,7 +491,9 @@ pub async fn post_authorize(
         return json_error(StatusCode::CONFLICT, "missing_configuration");
     };
 
-    let callback_url = format!("{origin}{BASE_PATH}/callback");
+    let callback_url = state
+        .config
+        .integration_callback_url(&origin, CALLBACK_PATH);
     match nylas
         .client
         .callback_registered(&current.settings, &callback_url)
@@ -543,9 +561,7 @@ pub async fn post_authorize(
     });
 
     let mut res = json_ok(StatusCode::OK, &NylasAuthorizeResponse { url: auth_url });
-    let cookie_val = format!(
-        "{OAUTH_COOKIE}={state_token}; Max-Age=300; HttpOnly; SameSite=Lax; Path={BASE_PATH}/callback"
-    );
+    let cookie_val = oauth_cookie(&state_token, 300, state.config.uses_public_https());
     if let Ok(val) = HeaderValue::from_str(&cookie_val) {
         res.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -571,14 +587,15 @@ pub async fn get_callback(
     let Some(nylas) = state.nylas.as_ref() else {
         return json_error(StatusCode::NOT_FOUND, "missing_route");
     };
-    let Some(origin) = resolve_allowed_origin(&headers, &state.config.allowed_hosts) else {
+    let Some(origin) = resolve_allowed_origin(&headers, &state.config) else {
         return json_error(StatusCode::FORBIDDEN, "forbidden");
     };
 
+    let secure = state.config.uses_public_https();
     let attempt = {
         let mut guard = nylas.authorization.lock().await;
         let Some(ref pending) = *guard else {
-            return redirect_oauth("expired", false, None);
+            return redirect_oauth("expired", false, None, secure);
         };
         if state.config.production_admin {
             let active = match (state.sessions.as_ref(), pending.session_id.as_deref()) {
@@ -586,7 +603,7 @@ pub async fn get_callback(
                 _ => false,
             };
             if !active {
-                return redirect_oauth("expired", false, None);
+                return redirect_oauth("expired", false, None, secure);
             }
         }
         let state_param = params.get("state").map(String::as_str);
@@ -597,47 +614,49 @@ pub async fn get_callback(
             || pending.origin != origin
             || pending.expires_ms < now
         {
-            return redirect_oauth("expired", false, None);
+            return redirect_oauth("expired", false, None, secure);
         }
         guard.take().unwrap()
     };
 
     let return_to = attempt.return_to.as_deref();
     if params.contains_key("error") {
-        return redirect_oauth("cancelled", true, return_to);
+        return redirect_oauth("cancelled", true, return_to, secure);
     }
     let Some(code) = params
         .get("code")
         .filter(|c| !c.is_empty() && c.len() <= 4096)
     else {
-        return redirect_oauth("failed", true, return_to);
+        return redirect_oauth("failed", true, return_to, secure);
     };
 
     let Ok(Some(current)) = load_current_nylas_config(nylas).await else {
-        return redirect_oauth("expired", true, return_to);
+        return redirect_oauth("expired", true, return_to, secure);
     };
     if current.revision != attempt.revision {
-        return redirect_oauth("expired", true, return_to);
+        return redirect_oauth("expired", true, return_to, secure);
     }
 
-    let callback_url = format!("{origin}{BASE_PATH}/callback");
+    let callback_url = state
+        .config
+        .integration_callback_url(&origin, CALLBACK_PATH);
     let Ok((grant_id, _profile)) = nylas
         .client
         .exchange(&current.settings, &callback_url, code)
         .await
     else {
-        return redirect_oauth("failed", true, return_to);
+        return redirect_oauth("failed", true, return_to, secure);
     };
 
     if let Some(ref expected_grant) = attempt.grant_ref
         && (expected_grant != &grant_id || !current.accounts.iter().any(|a| a.id == grant_id))
     {
-        return redirect_oauth("failed", true, return_to);
+        return redirect_oauth("failed", true, return_to, secure);
     }
 
     if let Some(ref pg) = nylas.pg_store {
         let Ok(account) = nylas.client.grant(&current.settings, &grant_id).await else {
-            return redirect_oauth("failed", true, return_to);
+            return redirect_oauth("failed", true, return_to, secure);
         };
         if state.config.production_admin {
             let active = match (state.sessions.as_ref(), attempt.session_id.as_deref()) {
@@ -645,7 +664,7 @@ pub async fn get_callback(
                 _ => false,
             };
             if !active {
-                return redirect_oauth("expired", true, return_to);
+                return redirect_oauth("expired", true, return_to, secure);
             }
         }
         if pg
@@ -658,7 +677,7 @@ pub async fn get_callback(
             .await
             .is_err()
         {
-            return redirect_oauth("failed", true, return_to);
+            return redirect_oauth("failed", true, return_to, secure);
         }
     } else if let Ok(raw) = tokio::fs::read_to_string(&nylas.local_json_path).await
         && let Ok(mut json_cfg) = serde_json::from_str::<LocalNylasJsonConfig>(&raw)
@@ -686,7 +705,7 @@ pub async fn get_callback(
         .await;
     }
 
-    redirect_oauth("connected", true, return_to)
+    redirect_oauth("connected", true, return_to, secure)
 }
 
 pub fn nylas_error_response(err: NylasError) -> Response {
