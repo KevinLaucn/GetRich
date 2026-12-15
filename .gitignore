@@ -13,3 +13,5 @@ dist/
 /.mcp.json
 
 target/
+# 本机测试部署、私有配置和数据，不进 Git。
+/dev/

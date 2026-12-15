@@ -1,14 +1,14 @@
 # 搞钱办 · PostgreSQL 初始化
 
-Mac mini 当前使用 `~/get/docker-compose.yml`（Compose 项目 `getrich-local`），PostgreSQL 挂载宿主机 `~/get/data/postgres`，不发布 5432。迁移前的 Docker 数据卷已移除。应用日常启停在 `~/get`，源码及 SQL 迁移仍在仓库。
+Mac mini 当前从源码根目录的 `dev/docker-compose.yml` 运行（Compose 项目 `getrich-local`），PostgreSQL 挂载宿主机 `dev/data/postgres`，不发布 5432。迁移前的 Docker 数据卷已移除。应用日常启停在 `dev/`，源码及 SQL 迁移仍在仓库。
 
-从源码根目录使用数据库脚本。没有仓库内的部署编排时，脚本会使用 `~/get`。其他独立部署用 `FACAI_DEPLOY_DIR` 明确指定包含 `docker-compose.yml` 的目录，可选 `FACAI_COMPOSE_ENV_FILE` 指定环境文件。
+从源码根目录使用数据库脚本。源码根目录没有独立编排时，脚本查找 `dev/`。其他独立部署用 `FACAI_DEPLOY_DIR` 明确指定包含 `docker-compose.yml` 的目录，可选 `FACAI_COMPOSE_ENV_FILE` 指定环境文件。
 
 ```sh
-FACAI_DEPLOY_DIR="$HOME/get" scripts/facai-db.sh status
-FACAI_DEPLOY_DIR="$HOME/get" scripts/facai-db.sh psql -c '\dt facai.*'
+FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh status
+FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh psql -c '\dt facai.*'
 # 按需迁移，先确认目标并备份；不在每次应用启动时自动迁移。
-FACAI_DEPLOY_DIR="$HOME/get" scripts/facai-db.sh migrate
+FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh migrate
 ```
 
 数据库密码继续来自部署编排引用的私有文件。修改密码文件不会替数据库轮换已初始化账号的密码。

@@ -4,7 +4,7 @@
 
 ## 运行方式及边界
 
-- Mac mini 当前从 `~/get/docker-compose.yml` 管理应用与 PostgreSQL，应用仅监听 `127.0.0.1:4178`。这套生产镜像部署与源码开发分开。
+- Mac mini 当前从 `dev/docker-compose.yml` 管理应用与 PostgreSQL，应用仅监听 `127.0.0.1:4178`。这套生产镜像部署与源码开发分开。
 - 这是单用户本机部署，不是公网或多用户鉴权。容器非 root 运行，默认只接受 Docker 网桥网关的入站连接，验证 Host 和发起请求的站点，不相信 HTTP 转发头。不要改成发布所有地址；正式提供远程访问前须配置 HTTPS 和服务端用户授权。
 - 环境文件只保存应用 ID（`NYLAS_CLIENT_ID`）、`NYLAS_REGION` 和本机路径等配置。Key 从 Docker Compose secret 文件读取，不进入浏览器、镜像或授权数据目录。
 - 邮箱授权绑定持久化在 PostgreSQL，按应用 ID 和区域隔离，不保存 API Key 或访问令牌。
@@ -12,7 +12,7 @@
 
 ## 旧版配置迁移参考
 
-以下流程只用于尚未迁移的旧环境；Mac mini 的 `~/get` 已就绪，不重新执行，不用模板覆盖现有编排。
+以下流程只用于尚未迁移的旧环境；Mac mini 的 `dev/` 已就绪，不重新执行，不用模板覆盖现有编排。
 
 从源码仓库运行 `node scripts/migrate-nylas-docker.mjs` 仅导出旧配置，不迁移数据库。新部署的 Compose 和 .env 放到独立目录；如调用仓库里的数据库脚本，用 `FACAI_DEPLOY_DIR` 指定该目录。只有确认存在尚未导入的旧授权文件时，才手动执行 `import-mail-bindings`。
 

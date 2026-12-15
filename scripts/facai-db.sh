@@ -4,8 +4,12 @@ cd "$(dirname "$0")/.."
 root="$PWD"
 export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
 deploy_dir="${FACAI_DEPLOY_DIR:-$root}"
-if [[ -z "${FACAI_DEPLOY_DIR:-}" && ! -f "$root/docker-compose.yml" && -f "$HOME/get/docker-compose.yml" ]]; then
-  deploy_dir="$HOME/get"
+if [[ -z "${FACAI_DEPLOY_DIR:-}" && ! -f "$root/docker-compose.yml" ]]; then
+  if [[ -f "$root/dev/docker-compose.yml" ]]; then
+    deploy_dir="$root/dev"
+  elif [[ -f "$HOME/get/docker-compose.yml" ]]; then
+    deploy_dir="$HOME/get"
+  fi
 fi
 env_file="${FACAI_COMPOSE_ENV_FILE:-$deploy_dir/.env}"
 if [[ ! -f "$deploy_dir/docker-compose.yml" || ! -f "$env_file" ]]; then

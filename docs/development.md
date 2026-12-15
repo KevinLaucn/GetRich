@@ -14,7 +14,7 @@ npm run serve
 
 ### Mac mini 本机运行入口
 
-Mac mini 的应用和数据库由 `~/get/docker-compose.yml` 与 `~/get/.env` 管理。运行生产镜像，不挂载源码、不启用热更新。访问 `http://localhost:4178/app`，PostgreSQL 不发布端口，数据放在 `~/get/data/postgres`。
+Mac mini 的本机测试部署位于源码根目录的 `dev/`（整目录忽略，不提交 Git）。应用和数据库由 `dev/docker-compose.yml` 与 `dev/.env` 管理。运行生产镜像，不挂载源码、不启用热更新。访问 `http://localhost:4178/app`，PostgreSQL 不发布端口，数据放在 `dev/data/postgres`。
 
 源码根目录只保留生产编排和环境变量的示例文件。不从源码目录启动 4178，也不要重启已停用的旧开发容器。需要改前端时，从源码目录运行 `npm run dev` 并使用 Vite 提示的开发地址；它不替代 4178 的单用户生产镜像。旧的根目录 `preview.mjs` 与 `dist/` 保留供兼容。
 
@@ -55,7 +55,7 @@ docker compose up -d --no-build --no-deps app
 
 使用中的邮件服务也要一起拉取并重建，避免应用和 worker 混用不同版。Webhook 部署用 `docker compose --profile mail-webhook pull --policy always app mail-webhook mail-worker`，然后 `docker compose --profile mail-webhook up -d --no-build --no-deps app mail-webhook mail-worker`。如已启用跟踪再加 `--profile mail-tracking` 和 `mail-pixel`。将拉取与启动分开，`up` 不会自行拉取应用镜像。具体启用、迁移和验收见 [Webhook 部署说明](nylas-webhook.md)。回滚时把 `GETRICH_IMAGE` 换回旧 digest 并执行同组命令；如变更含数据库迁移，先确认旧版兼容。
 
-生产模板只绑定回环，不启用开发登录、邮件写入、开发归档或后台通知。本机 4178 按上面的独立运行目录管理，不使用旧源码挂载编排。若要在本机用生产模板验证自建镜像，运行 `docker build --target production -t getrich:local .`，无需预先生成主机 `dist/`。
+生产模板只绑定回环，不启用开发登录、邮件写入、开发归档或后台通知。本机 4178 在 `dev/` 运行目录管理，不使用旧源码挂载编排。若要在本机用生产模板验证自建镜像，运行 `docker build --target production -t getrich:local .`，无需预先生成主机 `dist/`。
 
 工作台统一以 `/app` 为入口（例如 `/app/mail`、`/app/settings/account`）。登录页保留 `/sign-in`，API 保留 `/api/`。打开 `/` 或 `/app` 时，登录后按个人落地页进入，默认是 `/app/home`。旧的无前缀页面链接会跳到新路径并保留查询参数；旧 Hash 路由不再解析。预览服务不对未知资源或 API 返回入口 HTML。
 
