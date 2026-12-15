@@ -1,5 +1,5 @@
 //! One-shot owner operations for a deployment; never used by the HTTP server.
-use crate::pool::{DbRole, configured_database, valid_password};
+use crate::pool::{DbRole, configured_database, valid_owner_password, valid_password};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, Mac};
@@ -26,6 +26,8 @@ const ROLES: [DbRole; 4] = [
 pub enum BootstrapError {
     #[error("Set {0} to 64 lowercase hexadecimal characters.")]
     InvalidPassword(&'static str),
+    #[error("Set {0} to a non-empty password without control characters.")]
+    InvalidOwnerPassword(&'static str),
     #[error("The database owner and each service role need distinct passwords.")]
     SharedPassword,
     #[error("Timed out while connecting to PostgreSQL as the bootstrap owner.")]
@@ -61,8 +63,15 @@ fn required_password(name: &'static str) -> Result<String, BootstrapError> {
         .ok_or(BootstrapError::InvalidPassword(name))
 }
 
+fn required_owner_password(name: &'static str) -> Result<String, BootstrapError> {
+    std::env::var(name)
+        .ok()
+        .filter(|password| valid_owner_password(password))
+        .ok_or(BootstrapError::InvalidOwnerPassword(name))
+}
+
 pub async fn bootstrap_from_env() -> Result<BootstrapReport, BootstrapError> {
-    let owner_password = required_password("POSTGRES_PASSWORD")?;
+    let owner_password = required_owner_password("POSTGRES_PASSWORD")?;
     let role_passwords = ROLES
         .into_iter()
         .map(|role| required_password(role.password_env()).map(|password| (role, password)))

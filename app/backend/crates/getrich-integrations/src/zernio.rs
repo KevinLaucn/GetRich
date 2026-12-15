@@ -26,24 +26,6 @@ struct ZernioListResponse {
     pagination: Option<ZernioPagination>,
 }
 
-pub async fn read_zernio_api_key() -> Option<String> {
-    if let Ok(path) = std::env::var("ZERNIO_API_KEY_FILE") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty()
-            && let Ok(content) = tokio::fs::read_to_string(trimmed).await
-        {
-            let key = content.trim().to_string();
-            if !key.is_empty() {
-                return Some(key);
-            }
-        }
-    }
-    std::env::var("ZERNIO_API_KEY")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 pub async fn check_zernio_connection(
     api_key: &str,
     base_url: Option<&str>,

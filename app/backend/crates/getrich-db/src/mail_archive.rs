@@ -2,8 +2,9 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
-use crate::pool::{DbError, is_pg_undefined_or_permission};
+use crate::pool::DbError;
 
 #[derive(Clone)]
 pub struct MailArchiveStore {
@@ -22,7 +23,11 @@ impl MailArchiveStore {
         match query.fetch_optional(&self.pool).await {
             Ok(Some(row)) => Ok(row.try_get::<Option<Value>, _>("value").ok().flatten()),
             Ok(None) => Ok(None),
-            Err(err) if is_pg_undefined_or_permission(&err) => Ok(None),
+            // Only ignore insufficient_privilege (42501); never swallow 42883
+            // (undefined_function / signature mismatch) so SQL drift surfaces immediately.
+            Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("42501") => {
+                Ok(None)
+            }
             Err(err) => Err(DbError::Sqlx(err)),
         }
     }
@@ -36,13 +41,25 @@ impl MailArchiveStore {
         before_sort_at: Option<i64>,
         before_local_id: Option<&str>,
     ) -> Result<Option<Value>, DbError> {
+        let before_at = before_sort_at
+            .map(|ms| {
+                DateTime::from_timestamp_millis(ms)
+                    .ok_or_else(|| DbError::InvalidInput("Invalid cursor timestamp".to_string()))
+            })
+            .transpose()?;
+        let before_id = before_local_id
+            .map(|raw| {
+                Uuid::parse_str(raw)
+                    .map_err(|_| DbError::InvalidInput("Invalid cursor identity".to_string()))
+            })
+            .transpose()?;
         let q = sqlx::query("SELECT facai.list_local_mail_threads($1,$2,$3,$4,$5,$6) AS value")
             .bind(app_id)
             .bind(region)
             .bind(grant_id)
             .bind(view)
-            .bind(before_sort_at)
-            .bind(before_local_id);
+            .bind(before_at)
+            .bind(before_id);
         self.compatible(q).await
     }
 
@@ -55,13 +72,25 @@ impl MailArchiveStore {
         before_sort_at: Option<i64>,
         before_local_id: Option<&str>,
     ) -> Result<Option<Value>, DbError> {
+        let before_at = before_sort_at
+            .map(|ms| {
+                DateTime::from_timestamp_millis(ms)
+                    .ok_or_else(|| DbError::InvalidInput("Invalid cursor timestamp".to_string()))
+            })
+            .transpose()?;
+        let before_id = before_local_id
+            .map(|raw| {
+                Uuid::parse_str(raw)
+                    .map_err(|_| DbError::InvalidInput("Invalid cursor identity".to_string()))
+            })
+            .transpose()?;
         let q = sqlx::query("SELECT facai.read_local_mail_thread_page($1,$2,$3,$4,$5,$6) AS value")
             .bind(app_id)
             .bind(region)
             .bind(grant_id)
             .bind(thread_id)
-            .bind(before_sort_at)
-            .bind(before_local_id);
+            .bind(before_at)
+            .bind(before_id);
         self.compatible(q).await
     }
 

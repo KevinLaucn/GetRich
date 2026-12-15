@@ -18,7 +18,7 @@ export function mapZernioStatus(result?: ZernioCheckResult | null): ZernioMapped
   if (!result) return 'unverified';
   if (result.state === 'verified') {
     if ('reconnectCount' in result && result.reconnectCount > 0) return 'auth_expired';
-    return 'connectedCount' in result && result.connectedCount > 0 ? 'healthy' : 'unverified';
+    return 'healthy';
   }
   if (authExpiredStates.has(result.state)) return 'auth_expired';
   if (result.state === 'not_configured') return 'not_connected';

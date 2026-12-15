@@ -70,7 +70,7 @@ async fn guard_mail_request(
     let Some(origin) = resolve_allowed_origin(headers, &state.config) else {
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
-    if state.config.production_admin {
+    if state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
         let tok = state
             .sessions
             .as_ref()
@@ -217,6 +217,77 @@ fn parse_contacts(val: Option<&Value>, max: usize) -> Vec<MailContact> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_participant_lists(val: Option<&Value>, max: usize) -> Vec<MailContact> {
+    let Some(lists) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for list in lists {
+        for contact in parse_contacts(Some(list), max) {
+            let key = if !contact.email.is_empty() {
+                contact.email.to_ascii_lowercase()
+            } else {
+                contact.name.to_ascii_lowercase()
+            };
+            if seen.insert(key) {
+                out.push(contact);
+                if out.len() >= max {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_sort_at_ms(val: Option<&Value>) -> Option<i64> {
+    let v = val?;
+    if let Some(ms) = v.as_i64() {
+        return Some(ms);
+    }
+    v.as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp_millis())
+}
+
+async fn load_tracking_map(
+    nylas: &NylasRuntime,
+    cfg: &LoadedNylasConfig,
+    grant_id: &str,
+    refs: &[String],
+    by_thread: bool,
+) -> HashMap<String, MailTrackingState> {
+    let Some(ref archive) = nylas.archive else {
+        return HashMap::new();
+    };
+    if refs.is_empty() {
+        return HashMap::new();
+    }
+    archive
+        .list_receipts(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            grant_id,
+            refs,
+            by_thread,
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, opened)| {
+            (
+                k,
+                if opened {
+                    MailTrackingState::Opened
+                } else {
+                    MailTrackingState::Pending
+                },
+            )
+        })
+        .collect()
 }
 
 async fn resolve_thread_ref(
@@ -684,14 +755,14 @@ pub async fn get_inbox(
             .await
         {
             let items = local_val
-                .get("threads")
-                .and_then(|v| v.as_array())
+                .as_array()
+                .or_else(|| local_val.get("threads").and_then(|v| v.as_array()))
                 .cloned()
                 .unwrap_or_default();
             if !items.is_empty() || prev_before.is_some() {
                 let next_cursor = if items.len() > 15 {
                     let c_id = NylasRuntime::new_random_id();
-                    let sort_at = items[14].get("sortAt").and_then(|v| v.as_i64());
+                    let sort_at = parse_sort_at_ms(items[14].get("sortAt"));
                     let local_id = items[14]
                         .get("localId")
                         .and_then(|v| v.as_str())
@@ -716,25 +787,47 @@ pub async fn get_inbox(
                     None
                 };
 
-                let threads: Vec<MailThread> = items
-                    .into_iter()
-                    .take(15)
-                    .map(|item| MailThread {
-                        id: item
-                            .get("localId")
+                let page_items: Vec<Value> = items.into_iter().take(15).collect();
+                let thread_refs: Vec<String> = page_items
+                    .iter()
+                    .filter_map(|item| {
+                        item.get("providerId")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        subject: trunc_text(item.get("subject"), 2048),
-                        unread: item.get("unread").and_then(|v| v.as_bool()) == Some(true),
-                        starred: item.get("starred").and_then(|v| v.as_bool()) == Some(true),
-                        snippet: trunc_text(item.get("snippet"), 512),
-                        participants: parse_contacts(item.get("participants"), 8),
-                        has_attachments: item.get("hasAttachments").and_then(|v| v.as_bool())
-                            == Some(true),
-                        timestamp: valid_ts(item.get("date")),
-                        count: item.get("count").and_then(|v| v.as_u64()),
-                        tracking: None,
+                            .map(ToString::to_string)
+                    })
+                    .collect();
+                let tracking_map =
+                    load_tracking_map(&nylas, &cfg, &acc.id, &thread_refs, true).await;
+
+                let threads: Vec<MailThread> = page_items
+                    .into_iter()
+                    .map(|item| {
+                        let participants = if item.get("participantLists").is_some() {
+                            parse_participant_lists(item.get("participantLists"), 8)
+                        } else {
+                            parse_contacts(item.get("participants"), 8)
+                        };
+                        let tracking = item
+                            .get("providerId")
+                            .and_then(|v| v.as_str())
+                            .and_then(|pid| tracking_map.get(pid).copied());
+                        MailThread {
+                            id: item
+                                .get("localId")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            subject: trunc_text(item.get("subject"), 2048),
+                            unread: item.get("unread").and_then(|v| v.as_bool()) == Some(true),
+                            starred: item.get("starred").and_then(|v| v.as_bool()) == Some(true),
+                            snippet: trunc_text(item.get("snippet"), 512),
+                            participants,
+                            has_attachments: item.get("hasAttachments").and_then(|v| v.as_bool())
+                                == Some(true),
+                            timestamp: valid_ts(item.get("date")),
+                            count: item.get("count").and_then(|v| v.as_u64()),
+                            tracking,
+                        }
                     })
                     .collect();
 
@@ -816,6 +909,8 @@ pub async fn get_inbox(
         HashMap::new()
     };
 
+    let tracking_map = load_tracking_map(&nylas, &cfg, &acc.id, &provider_ids, true).await;
+
     let mut threads = Vec::new();
     let now = chrono::Utc::now().timestamp_millis();
     for t in items.into_iter().take(15) {
@@ -852,7 +947,7 @@ pub async fn get_inbox(
                 .get("message_ids")
                 .and_then(|v| v.as_array())
                 .map(|a| a.len() as u64),
-            tracking: None,
+            tracking: tracking_map.get(pid).copied(),
         });
     }
 
@@ -974,7 +1069,7 @@ pub async fn get_thread(
             if !items.is_empty() || prev_before.is_some() {
                 let next_cursor = if items.len() > 15 {
                     let c_id = NylasRuntime::new_random_id();
-                    let sort_at = items[14].get("sortAt").and_then(|v| v.as_i64());
+                    let sort_at = parse_sort_at_ms(items[14].get("sortAt"));
                     let local_id = items[14]
                         .get("localId")
                         .and_then(|v| v.as_str())
@@ -998,10 +1093,25 @@ pub async fn get_thread(
                 } else {
                     None
                 };
+                let msg_refs: Vec<String> = items
+                    .iter()
+                    .take(15)
+                    .filter_map(|r| {
+                        r.get("id")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                    })
+                    .collect();
+                let tracking_map = load_tracking_map(&nylas, &cfg, &acc.id, &msg_refs, false).await;
                 let mut messages = Vec::new();
                 for row in items.iter().take(15) {
-                    messages
-                        .push(project_message(&nylas, &scope, row, &provider_thread, None).await);
+                    let tracking = row
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .and_then(|id| tracking_map.get(id).copied());
+                    messages.push(
+                        project_message(&nylas, &scope, row, &provider_thread, tracking).await,
+                    );
                 }
                 return json_ok(
                     StatusCode::OK,
@@ -1049,9 +1159,23 @@ pub async fn get_thread(
         })
         .unwrap_or_default();
 
+    let msg_refs: Vec<String> = items
+        .iter()
+        .filter_map(|r| {
+            r.get("id")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        })
+        .collect();
+    let tracking_map = load_tracking_map(&nylas, &cfg, &acc.id, &msg_refs, false).await;
+
     let mut messages = Vec::new();
     for row in &items {
-        messages.push(project_message(&nylas, &scope, row, &provider_thread, None).await);
+        let tracking = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .and_then(|id| tracking_map.get(id).copied());
+        messages.push(project_message(&nylas, &scope, row, &provider_thread, tracking).await);
     }
 
     let next_token = page
@@ -1234,7 +1358,11 @@ pub async fn get_message(
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
     };
-    let msg = project_message(&nylas, &scope, &data, &pthread, None).await;
+    let tracking = load_tracking_map(&nylas, &cfg, &acc.id, std::slice::from_ref(&pid), false)
+        .await
+        .get(&pid)
+        .copied();
+    let msg = project_message(&nylas, &scope, &data, &pthread, tracking).await;
     json_ok(StatusCode::OK, &MailMessageResponse { message: msg })
 }
 

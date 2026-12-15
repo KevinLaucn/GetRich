@@ -92,7 +92,10 @@ function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: 
                   : '查看凭据与社交账号的授权状态。'
               : '联系管理员配置 Zernio 后，可在服务商处授权社交账号。'}>
             {managed ? <Button type="button" size="sm" variant="outline" nativeButton={false}
-              render={<a href={settingsHref} />}>{verified ? 'Zernio 配置' : '配置 Zernio'}</Button> : null}
+              render={<a href={settingsHref} onClick={(event) => {
+                event.preventDefault();
+                navigateTo(settingsHref);
+              }} />}>{verified ? 'Zernio 配置' : '配置 Zernio'}</Button> : null}
           </SettingsRow>
         </SettingsGroup>
       )}
@@ -106,7 +109,10 @@ function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: 
                 <Button size="sm" variant="outline" nativeButton={false}
                   render={verified
                     ? <a href="https://zernio.com" target="_blank" rel="noopener noreferrer" />
-                    : <a href={settingsHref} />}>
+                    : <a href={settingsHref} onClick={(event) => {
+                        event.preventDefault();
+                        navigateTo(settingsHref);
+                      }} />}>
                   {verified ? '前往 Zernio 授权' : '配置 Zernio'}
                 </Button>
               ) : <>
@@ -136,7 +142,10 @@ function WebhookSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: 
       >
         {canConfigure && (
           <Button variant="outline" size="sm" nativeButton={false}
-            render={<a href={integrationSettingsPath('nylas')} />}>
+            render={<a href={integrationSettingsPath('nylas')} onClick={(event) => {
+              event.preventDefault();
+              navigateTo(integrationSettingsPath('nylas'));
+            }} />}>
             配置 Nylas Webhook
           </Button>
         )}

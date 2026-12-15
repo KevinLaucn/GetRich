@@ -14,7 +14,7 @@ COPY app/contracts/openapi.json ./app/contracts/openapi.json
 RUN FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1 npm run build --workspace @getrich/frontend
 
 # Rust workspace release build (zero Node runtime in production)
-FROM rust:1-bookworm AS rust-builder
+FROM rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS rust-builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY app/backend/crates ./app/backend/crates
@@ -22,7 +22,7 @@ COPY app/backend/migrations ./app/backend/migrations
 RUN cargo build --locked --release --bin getrich-app --bin getrich-bootstrap
 
 # Minimal production runtime: only Rust binaries, compiled frontend assets, and CA certs
-FROM debian:bookworm-slim AS production
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS production
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/*

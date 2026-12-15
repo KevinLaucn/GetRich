@@ -206,7 +206,7 @@ async fn require_nylas_session(
     let Some(origin) = resolve_allowed_origin(headers, &state.config) else {
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
-    if state.config.production_admin {
+    if state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
         let tok = state
             .sessions
             .as_ref()
@@ -636,7 +636,7 @@ pub async fn get_callback(
         let Some(ref pending) = *guard else {
             return redirect_oauth("expired", false, None, secure);
         };
-        if state.config.production_admin {
+        if state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
             let active = match (state.sessions.as_ref(), pending.session_id.as_deref()) {
                 (Some(s), Some(sid)) => s.is_admin_session(sid).await,
                 _ => false,
@@ -697,7 +697,7 @@ pub async fn get_callback(
         let Ok(account) = nylas.client.grant(&current.settings, &grant_id).await else {
             return redirect_oauth("failed", true, return_to, secure);
         };
-        if state.config.production_admin {
+        if state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
             let active = match (state.sessions.as_ref(), attempt.session_id.as_deref()) {
                 (Some(s), Some(sid)) => s.is_admin_session(sid).await,
                 _ => false,

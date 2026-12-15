@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   readAccountMailPreferences,
   updateAccountMailPreferences,
@@ -36,7 +36,12 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
   const [loading, setLoading] = useState(usesLocalAccountApi);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const [reloadToken, setReloadToken] = useState(0);
   const saving = useRef(false);
+
+  const reload = useCallback(() => {
+    setReloadToken((current) => current + 1);
+  }, []);
 
   useEffect(() => {
     if (!usesLocalAccountApi) return;
@@ -55,15 +60,22 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
         if (controller.signal.aborted) return;
         setPreferences(stored);
         setReady(true);
-      } catch {
-        // Leave controls disabled when preferences could not be verified.
+      } catch (reason: unknown) {
+        if (controller.signal.aborted) return;
+        const status =
+          typeof reason === 'object' && reason !== null && 'status' in reason
+            ? (reason as { status?: number }).status
+            : undefined;
+        setError(
+          status === 401 ? loginRequired : '无法读取邮件偏好，请检查连接状态后重试。',
+        );
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
     }
     void load();
     return () => controller.abort();
-  }, [accountEmail]);
+  }, [accountEmail, reloadToken]);
 
   async function update(patch: MailPreferencesPatch): Promise<boolean> {
     if (!ready || saving.current) return false;
@@ -96,5 +108,5 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
     }
   }
 
-  return { preferences, ready, loading, pending, error, update };
+  return { preferences, ready, loading, pending, error, update, reload };
 }

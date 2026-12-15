@@ -23,6 +23,7 @@ import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 import { integrationSettingsPath } from '../settings-sections';
+import { navigateTo } from '@/lib/browser-navigation';
 import { AccountChoice } from '../components/AccountChoice';
 import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
 import { MailSyncStatus } from '@/features/mail/MailSyncStatus';
@@ -88,6 +89,7 @@ export interface MailboxSettingsProps {
     pending?: boolean;
     loading?: boolean;
     error?: string;
+    reload?: () => void;
   };
   dataSource: string;
   isSuperAdmin: boolean;
@@ -419,7 +421,10 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         {needsNylas && isSuperAdmin ? (
           <Empty>
             <Button variant="outline" size="sm" nativeButton={false}
-              render={<a href={integrationSettingsPath('nylas')} />}>配置 Nylas</Button>
+              render={<a href={integrationSettingsPath('nylas')} onClick={(event) => {
+                event.preventDefault();
+                navigateTo(integrationSettingsPath('nylas'));
+              }} />}>配置 Nylas</Button>
           </Empty>
         ) : null}
         {state.configured && !needsNylas ? <Separator /> : null}
@@ -536,7 +541,21 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
             管理
           </Button>
         </SettingsRow>
-        {preferenceError && <p role="status" className="text-sm text-muted-foreground">{preferenceError}</p>}
+        {preferenceError && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p role="alert" className="text-sm text-destructive">{preferenceError}</p>
+            {live && !ready && !preferencesLoading && mailPreferences.reload ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => mailPreferences.reload?.()}
+              >
+                重试
+              </Button>
+            ) : null}
+          </div>
+        )}
       </SettingsGroup>
       {blockedModalOpen && (
         <Modal

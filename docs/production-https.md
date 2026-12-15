@@ -116,9 +116,10 @@ networks:
 
 从 `config/integration-import.env.example` 复制一份临时私有文件 `config/integration-import.env`（权限 `0600`），只填写该示例允许的集成变量。若旧版通过 `*_FILE` 读取密钥，复制原值到临时配置，不把旧文件路径带进新容器。不要将整个旧 `.env` 交给导入命令。
 
-先确认现有 PostgreSQL 实际挂载源与备份，参照下节先拉同镜像，确认数据库和初始化任务成功后再导入：
+先确认现有 PostgreSQL 实际挂载源与备份（确保 `./data/postgres/PG_VERSION` 已就绪，若旧部署使用命名卷请先在 `docker-compose.override.yml` 原位保留该外部卷或完成迁移，切勿在未核对前直接拉起新空库），参照下节先拉同镜像，确认数据库和初始化任务成功后再导入：
 
 ```sh
+test -s ./data/postgres/PG_VERSION
 docker compose up -d --wait postgres
 docker compose run --rm --no-deps migrate
 docker compose run --rm --no-deps --env-from-file config/integration-import.env app \

@@ -184,9 +184,21 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
             ? 'OAuth 回调未登记'
             : '凭据已保存，回调待核实'
       : '尚未配置凭据';
+  const zernioState = zernioEntry?.data?.state;
   const zernioDetail = zernioEntry?.pending ? '正在检测连接…'
-    : zernioEntry?.data?.state === 'verified' ? `已授权 ${zernioEntry.data.connectedCount} 个社媒账号`
-    : zernioEntry?.data?.state === 'not_configured' ? '尚未配置 API Key' : undefined;
+    : zernioState === 'verified'
+      ? Number(zernioEntry?.data && 'connectedCount' in zernioEntry.data ? zernioEntry.data.connectedCount : 0) > 0
+        ? `已授权 ${(zernioEntry?.data as { connectedCount: number }).connectedCount} 个社媒账号`
+        : '凭据有效 · 暂未授权社媒账号'
+    : zernioState === 'not_configured' ? '尚未配置 API Key'
+    : zernioState === 'invalid_key' ? 'API Key 无效，请重新配置'
+    : zernioState === 'insufficient_access' ? '凭据权限不足'
+    : zernioState === 'billing_required' ? '请检查 Zernio 工作区账单状态'
+    : zernioState === 'rate_limited' ? '请求过于频繁，请稍后重试'
+    : zernioState === 'unavailable' ? '暂时无法连接 Zernio'
+    : zernioState === 'admin_required' ? '仅管理员可查看连接状态'
+    : zernioState === 'login_required' ? '请重新登录后查看'
+    : undefined;
 
   async function toggleFrankfurter(enabled: boolean): Promise<void> {
     if (frankfurterBusy || !live || !frankfurterConfig) return;

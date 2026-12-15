@@ -100,7 +100,8 @@ test('connection snapshots coalesce consumers and clear stale requests at sign-o
   assert.deepEqual(store.getSnapshot(), {});
   assert.equal(summarizeIntegration({ id: 'zernio' }, { status: 'unverified', data: { state: 'admin_required' } }).connected, false);
   assert.equal(summarizeIntegration({ id: 'zernio' }, { status: 'healthy', data }).connected, true);
-  assert.equal(mapZernioStatus({ state: 'verified', connectedCount: 0, reconnectCount: 0 }), 'unverified');
+  assert.equal(mapZernioStatus({ state: 'verified', connectedCount: 0, reconnectCount: 0 }), 'healthy');
+  assert.equal(summarizeIntegration({ id: 'zernio' }, { status: 'healthy', data: { state: 'verified', connectedCount: 0, reconnectCount: 0 } }).connected, true);
   assert.equal(mapFrankfurterStatus({ enabled: false, lastStatus: 'healthy' }), 'not_connected');
 });
 

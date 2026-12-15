@@ -212,14 +212,9 @@ export function summarizeIntegration<TApp extends IntegrationAppSummaryInput>(
     result &&
     typeof result === 'object' &&
     'state' in result &&
-    (result as ZernioCheckResult).state === 'verified' &&
-    'connectedCount' in result &&
-    'reconnectCount' in result
+    (result as ZernioCheckResult).state === 'verified'
   ) {
-    connected =
-      Number((result as { connectedCount: number }).connectedCount) +
-        Number((result as { reconnectCount: number }).reconnectCount) >
-      0;
+    connected = true;
   }
   return { ...app, connectionStatus: status, connected };
 }

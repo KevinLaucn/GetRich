@@ -36,6 +36,20 @@ const resultMessages: Record<string, string> = {
   not_configured: '请先填写 API Key。',
 };
 
+const apiErrorMessages: Record<string, string> = {
+  invalid_key: '服务商拒绝了此 API Key，请检查后重试。',
+  application_mismatch: 'API Key 与应用 ID 或数据区域不匹配。',
+  insufficient_access: '这组凭据权限不足。',
+  billing_required: '请先检查 Zernio 工作区的账单状态。',
+  provider_limit: '请求过于频繁，请稍后重试。',
+  provider_unavailable: '暂时无法连接服务商，请稍后重试。',
+  mail_tracking_unavailable: '当前环境未配置专用追踪域名，无法开启邮件打开跟踪。',
+  mail_webhook_unavailable: '当前环境未启用 Webhook 接收能力。',
+  mail_sync_unavailable: '当前环境未启用后台同步能力。',
+  integration_busy: '正在进行邮箱授权操作，请稍后再试。',
+  invalid_request: '输入格式有误（请检查应用 ID、目标 ID 或长度不少于 16 位的签名密钥）。',
+};
+
 const webhookStateLabels: Record<IntegrationWebhookState, string> = {
   disabled: '未开启接收',
   pending_secret: '待配置签名密钥（可完成 GET challenge，暂不接收事件）',
@@ -210,7 +224,8 @@ function ProviderConnectionDialog({
       });
       return;
     }
-    setResult({ ok: false, message: fallbackMessage });
+    const mapped = err?.code && Object.hasOwn(apiErrorMessages, err.code) ? apiErrorMessages[err.code] : undefined;
+    setResult({ ok: false, message: mapped ?? fallbackMessage });
   }
 
   async function submit(mode: 'test' | 'save') {
@@ -249,6 +264,18 @@ function ProviderConnectionDialog({
           message: resultMessages[probe.state] ?? '无法验证连接。',
           callback: 'callbackState' in probe ? probe.callbackState : undefined,
         });
+        if (
+          isNylas &&
+          sameScope &&
+          !trimmedKey &&
+          probe.state === 'verified' &&
+          'callbackState' in probe &&
+          nylas &&
+          probe.callbackState !== nylas.callbackState &&
+          generation === integrationStatuses.getGeneration()
+        ) {
+          void integrationStatuses.refresh(provider, { force: true });
+        }
       } else {
         const revision = config.revision ?? null;
         if (isNylas) {

@@ -786,21 +786,42 @@ impl NylasClient {
         settings: &NylasSettings,
         callback: &str,
     ) -> Result<bool, NylasError> {
-        let res = self
-            .request_json(
-                settings,
-                "/v3/applications/redirect-uris",
-                None,
-                RequestOpts::default(),
-            )
-            .await?;
-        let arr = res
-            .get("data")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| NylasError::new("invalid_response", None))?;
-        Ok(arr
-            .iter()
-            .any(|entry| entry.get("url").and_then(|u| u.as_str()) == Some(callback)))
+        let mut cursor: Option<String> = None;
+        let mut seen = HashSet::new();
+        for _ in 0..50 {
+            let path = match cursor.as_deref() {
+                Some(token) => {
+                    let mut qs = url::form_urlencoded::Serializer::new(String::new());
+                    qs.append_pair("page_token", token);
+                    format!("/v3/applications/redirect-uris?{}", qs.finish())
+                }
+                None => "/v3/applications/redirect-uris".to_string(),
+            };
+            let res = self
+                .request_json(settings, &path, None, RequestOpts::default())
+                .await?;
+            let arr = res
+                .get("data")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| NylasError::new("invalid_response", None))?;
+            if arr
+                .iter()
+                .any(|entry| entry.get("url").and_then(|u| u.as_str()) == Some(callback))
+            {
+                return Ok(true);
+            }
+            let next = res
+                .get("next_cursor")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            match next {
+                Some(token) if seen.insert(token.clone()) => cursor = Some(token),
+                _ => break,
+            }
+        }
+        Ok(false)
     }
 
     pub fn authorization_url(

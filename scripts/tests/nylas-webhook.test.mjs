@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import test from 'node:test';
 import {
@@ -74,7 +74,29 @@ test('verify raw webhook bytes; compressed and metadata events enqueue only scop
     digest: jobs[1].digest,
   });
   assert.match(jobs[0].digest, /^[a-f0-9]{64}$/);
-  assert.equal((await send(url, Buffer.alloc(nylasWebhookMaxBytes + 1))).status, 413);
+  const oversize = Buffer.alloc(nylasWebhookMaxBytes + 1);
+  const oversizeStatus = await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'X-Nylas-Signature': sign(oversize),
+          'Content-Length': String(oversize.length),
+        },
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      },
+    );
+    // Server replies 413 with Connection: close before draining the full body.
+    req.on('error', (err) => {
+      if (err?.code !== 'ECONNRESET') reject(err);
+    });
+    req.end(oversize);
+  });
+  assert.equal(oversizeStatus, 413);
 });
 
 test('receipt only acknowledges after durable enqueue; storage errors are retryable', async (t) => {

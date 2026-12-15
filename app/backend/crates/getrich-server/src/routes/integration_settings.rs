@@ -299,7 +299,7 @@ async fn nylas_test_candidate(
     admin: &IntegrationAdministration,
     headers: &HeaderMap,
     body: &Bytes,
-) -> Result<SavedNylasSettings, Response> {
+) -> Result<(Option<(Uuid, SavedNylasSettings)>, SavedNylasSettings), Response> {
     let draft: IntegrationNylasDraft =
         parse_json_body(headers, body, NYLAS_MAX_CONFIG_BYTES).map_err(|_| invalid())?;
     let row = admin
@@ -307,7 +307,7 @@ async fn nylas_test_candidate(
         .read::<SavedNylasSettings>(Provider::Nylas)
         .await
         .map_err(|_| unavailable())?;
-    make_nylas_candidate(
+    let candidate = make_nylas_candidate(
         NylasCandidateInput {
             application_id: &draft.application_id,
             region: draft.region,
@@ -320,7 +320,8 @@ async fn nylas_test_candidate(
         },
         row.as_ref().map(|(_, settings)| settings),
         admin,
-    )
+    )?;
+    Ok((row, candidate))
 }
 
 #[utoipa::path(post, path = "/api/account/integrations/nylas/test", operation_id = "nylasConfigurationTest", request_body = IntegrationNylasDraft,
@@ -337,11 +338,32 @@ pub async fn test_nylas(
         Ok(value) => value,
         Err(error) => return error,
     };
-    let candidate = match nylas_test_candidate(admin, &headers, &body).await {
+    let (saved_row, candidate) = match nylas_test_candidate(admin, &headers, &body).await {
         Ok(value) => value,
         Err(error) => return error,
     };
     let result = probe_nylas(&state, admin, &origin, &candidate).await;
+    // Only refresh persisted callback_state when probing the exact already-saved
+    // credentials; unsaved drafts must never mutate persisted configuration.
+    if matches!(result.state, Test::Verified)
+        && let Some((expected_rev, mut saved)) = saved_row
+        && saved.application_id == candidate.application_id
+        && saved.region == candidate.region
+        && saved.api_key == candidate.api_key
+        && (saved.callback_state != result.callback_state
+            || saved.callback_checked_url.as_deref() != Some(result.callback_url.as_str()))
+    {
+        saved.callback_state = result.callback_state;
+        saved.callback_checked_url = Some(result.callback_url.clone());
+        let _guard = admin.nylas_write.lock().await;
+        if let Ok(Some(_)) = admin
+            .store
+            .write(Provider::Nylas, Some(expected_rev), &saved)
+            .await
+        {
+            admin.nylas.send_replace(Some(saved));
+        }
+    }
     json_ok(StatusCode::OK, &result)
 }
 

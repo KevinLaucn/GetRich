@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
 import { isMailThreadId, mailThreadPath } from '@/config/page-paths';
+import { navigateTo } from '@/lib/browser-navigation';
 import {
   mailNotificationContent,
   newestMailNotification,
@@ -259,7 +260,10 @@ export function NotificationSettings({
               <small role="status" className="text-muted-foreground">{mailPreviewMessages[previewState]}</small>
               {previewState === 'not_connected' && (
                 <Button variant="outline" size="sm" nativeButton={false}
-                  render={<a href={settingsSectionPath('mail')} />}>配置邮箱</Button>
+                  render={<a href={settingsSectionPath('mail')} onClick={(event) => {
+                    event.preventDefault();
+                    navigateTo(settingsSectionPath('mail'));
+                  }} />}>配置邮箱</Button>
               )}
             </div>
           )}

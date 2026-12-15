@@ -169,7 +169,6 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         web_push_enabled: false,
         web_push_vapid_file: String::new(),
         mail_pixel_origin: None,
-        webhook_destination_id: None,
         app_data_dir: Default::default(),
         dist_dir: Default::default(),
     };
@@ -479,6 +478,144 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(sync_reenabled["enabled"], true);
     assert_eq!(sync_reenabled["state"], "running");
+
+    // Seed archived messages + opened receipt and verify local-first inbox/thread/message work while Nylas is offline.
+    let archive = MailArchiveStore::new(pool.clone());
+    archive
+        .save_folder_roles(
+            "fixture-app",
+            "us",
+            "fixture-grant",
+            &json!([{"id": "INBOX", "attributes": ["\\Inbox"]}]),
+        )
+        .await
+        .unwrap();
+    archive
+        .write_message(
+            "fixture-app",
+            "us",
+            "fixture-grant",
+            Some("ops@example.test"),
+            &json!({
+                "id": "msg-local-1",
+                "thread_id": "thread-local-1",
+                "subject": "Local Archive Subject",
+                "snippet": "Local Archive Snippet",
+                "body": "Local archive full body",
+                "date": 1734264000,
+                "unread": true,
+                "starred": false,
+                "folders": ["INBOX"],
+                "from": [{"name": "Ops", "email": "ops@example.test"}],
+                "to": [{"name": "Customer", "email": "buyer@example.test"}]
+            }),
+            chrono::Utc::now(),
+            None,
+        )
+        .await
+        .unwrap();
+    let token_bytes = "local-tracking-token-fixture-00000000000001";
+    let digest = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(token_bytes.as_bytes()))
+    };
+    assert!(
+        archive
+            .prepare_receipt("fixture-app", "us", "fixture-grant", &digest)
+            .await
+            .unwrap()
+    );
+    archive
+        .confirm_receipt(
+            "fixture-app",
+            "us",
+            "fixture-grant",
+            &digest,
+            "msg-local-1",
+            Some("thread-local-1"),
+        )
+        .await
+        .unwrap();
+    // Mark sync_state last_success_at via complete_local_mail_archive or direct SQL if permitted;
+    // since test runs as getrich_mail_app, test the SQL function contract directly if ready, or check list_receipts.
+    let receipts = archive
+        .list_receipts(
+            "fixture-app",
+            "us",
+            "fixture-grant",
+            &["msg-local-1".to_string()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipts.get("msg-local-1"), Some(&false));
+
+    // Also test pagination/cursor parameter types of list_threads & thread_page (must NOT return 42883).
+    assert!(
+        archive
+            .list_threads(
+                "fixture-app",
+                "us",
+                "fixture-grant",
+                "inbox",
+                Some(1734264000000),
+                Some("00000000-0000-0000-0000-000000000000"),
+            )
+            .await
+            .is_ok()
+    );
+    assert!(
+        archive
+            .thread_page(
+                "fixture-app",
+                "us",
+                "fixture-grant",
+                "thread-local-1",
+                Some(1734264000000),
+                Some("00000000-0000-0000-0000-000000000000"),
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let local_thread_id = bindings
+        .index_threads("fixture-grant", &["thread-local-1".to_string()])
+        .await
+        .unwrap()
+        .remove("thread-local-1")
+        .unwrap();
+    nylas_down.store(true, Ordering::SeqCst);
+    let (status, local_thread) = request(
+        &app,
+        "GET",
+        &format!(
+            "/api/integrations/nylas/mail/thread?account={account_id}&thread={local_thread_id}"
+        ),
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(local_thread["source"], "archive");
+    assert_eq!(local_thread["messages"][0]["tracking"], "pending");
+
+    let (status, local_msg) = request(
+        &app,
+        "GET",
+        &format!(
+            "/api/integrations/nylas/mail/message?account={account_id}&thread={local_thread_id}&message={}",
+            local_thread["messages"][0]["id"].as_str().unwrap()
+        ),
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(local_msg["message"]["body"], "Local archive full body");
+    assert_eq!(local_msg["message"]["tracking"], "pending");
+    nylas_down.store(false, Ordering::SeqCst);
 
     let (status, result) = request(
         &app,

@@ -37,7 +37,6 @@ pub struct AppConfig {
     pub web_push_enabled: bool,
     pub web_push_vapid_file: String,
     pub mail_pixel_origin: Option<String>,
-    pub webhook_destination_id: Option<String>,
     pub app_data_dir: PathBuf,
     pub dist_dir: PathBuf,
 }
@@ -86,6 +85,9 @@ impl AppConfig {
             .filter(|s| !s.is_empty());
 
         let production_admin = docker_runtime && !dev_mode && admin_verifier.is_some();
+        if docker_runtime && !dev_mode && (admin_email_raw.is_some() != admin_verifier.is_some()) {
+            return Err("Invalid production administrator configuration.".to_string());
+        }
         if production_admin {
             let valid_email = admin_email_raw
                 .as_deref()
@@ -157,10 +159,6 @@ impl AppConfig {
             web_push_vapid_file: env("FACAI_WEB_PUSH_VAPID_FILE")
                 .unwrap_or_else(|_| "/data/app/web-push-vapid.json".to_string()),
             mail_pixel_origin,
-            webhook_destination_id: std::env::var("NYLAS_WEBHOOK_DESTINATION_ID")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
             app_data_dir,
             dist_dir,
         })
@@ -218,37 +216,6 @@ pub fn env(legacy: &str) -> Result<String, std::env::VarError> {
         std::env::VarError::NotPresent => std::env::var(legacy),
         other => Err(other),
     })
-}
-
-#[derive(Default)]
-pub struct MailServices {
-    pub webhook: bool,
-    pub tracking: bool,
-    pub sync: bool,
-}
-
-impl MailServices {
-    pub fn from_env(config: &AppConfig) -> Result<Self, String> {
-        let enabled = |name: &str| match std::env::var(name).as_deref() {
-            Ok("1") => Ok(true),
-            Ok("0" | "") | Err(std::env::VarError::NotPresent) => Ok(false),
-            _ => Err(format!("{name} must be 0 or 1.")),
-        };
-        let selected = Self {
-            webhook: enabled("GETRICH_MAIL_WEBHOOK_ENABLED")?,
-            tracking: enabled("GETRICH_MAIL_TRACKING_ENABLED")?,
-            sync: enabled("GETRICH_MAIL_SYNC_ENABLED")?,
-        };
-        if (selected.webhook || selected.tracking || selected.sync)
-            && (!config.is_docker() || !config.is_nylas_enabled() || !config.production_admin)
-        {
-            return Err("Integrated mail services require production Docker, Nylas and administrator authentication.".into());
-        }
-        if selected.tracking && config.mail_pixel_origin.is_none() {
-            return Err("GETRICH_MAIL_TRACKING_ENABLED requires GETRICH_MAIL_PIXEL_ORIGIN.".into());
-        }
-        Ok(selected)
-    }
 }
 
 fn env_port(name: &str, default: u16) -> Result<u16, String> {

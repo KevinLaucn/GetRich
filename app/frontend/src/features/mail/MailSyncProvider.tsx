@@ -6,9 +6,11 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { toast } from 'sonner';
+import { integrationStatuses } from '@/services/integrations/connection-state';
 import { createMailSendQueue, type MailSendQueue } from './mail-send-queue';
 import {
   readNylasMailSync,
@@ -107,6 +109,11 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
   const [accounts, setAccounts] = useState<SyncAccountEntry[]>([]);
   const [entries, setEntries] = useState<Record<string, MailSyncEntryState>>({});
   const [pollRevision, setPollRevision] = useState(0);
+  const integrationSnapshot = useSyncExternalStore(
+    integrationStatuses.subscribe,
+    integrationStatuses.getSnapshot,
+  );
+  const nylasSyncEnabled = integrationSnapshot.nylas?.data?.syncEnabled;
   const latest = useRef(new Map<string, NormalizedMailSyncStatus>());
   const retryRequests = useRef(new Map<string, AbortController>());
   const version = useRef(new Map<string, number>());
@@ -205,7 +212,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [accounts, apply, pollRevision]);
+  }, [accounts, apply, pollRevision, nylasSyncEnabled]);
 
   useEffect(
     () => () => {

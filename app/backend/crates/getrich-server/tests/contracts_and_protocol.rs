@@ -34,7 +34,6 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         web_push_enabled: false,
         web_push_vapid_file: String::new(),
         mail_pixel_origin: None,
-        webhook_destination_id: None,
         app_data_dir: std::env::temp_dir().join("getrich-test-data"),
         dist_dir,
     };
