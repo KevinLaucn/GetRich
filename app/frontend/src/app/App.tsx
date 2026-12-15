@@ -22,10 +22,9 @@ import { enterOpenMenuOnArrow, enterOpenModalOnTab, hasOpenKeyboardLayer } from 
 import { WorkspaceShortcuts } from './WorkspaceShortcuts';
 import { readLocalProfile, saveLocalProfile } from '@/services/auth/local-profile';
 import { useAccountMailPreferences } from '@/features/mail/useAccountMailPreferences';
-import { useMailSendQueue } from '@/features/mail/MailSyncProvider';
+import { MailSyncProvider, useMailSendQueue, useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
 import { toast } from 'sonner';
 import { useQuietHours } from './useQuietHours';
-import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
 import { useMailNotifications } from '@/features/mail/useMailNotifications';
 import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
 import { canUseNylasEndpoint } from '@/services/integrations/nylas';
@@ -103,7 +102,15 @@ const dbNotificationKeys: readonly string[] = [
   'mailAutoArchiveOnSend',
 ];
 
-export function App({ route, accountEmail, isSuperAdmin, onSignOut: endSession }: AppProps) {
+export function App(props: AppProps) {
+  return (
+    <MailSyncProvider>
+      <AuthenticatedWorkspace {...props} />
+    </MailSyncProvider>
+  );
+}
+
+function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: endSession }: AppProps) {
   const sendQueue = useMailSendQueue();
   function onSignOut(): Promise<void> | void {
     if (sendQueue.hasPending()) {

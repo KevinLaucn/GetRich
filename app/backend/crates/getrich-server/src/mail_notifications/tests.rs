@@ -82,10 +82,17 @@ async fn foreground_without_ack_falls_back_with_same_notification_identity() {
 }
 
 #[tokio::test]
-#[ignore = "requires an isolated migrated PostgreSQL database: getrich_push_test"]
+#[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
 async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() {
     let owner_url = std::env::var("GETRICH_PUSH_TEST_OWNER_URL").expect("disposable owner URL");
     let app_url = std::env::var("GETRICH_PUSH_TEST_APP_URL").expect("disposable app URL");
+    for (dsn, user) in [(&owner_url, "facai_owner"), (&app_url, "getrich_mail_app")] {
+        let url = url::Url::parse(dsn).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        assert!(url.port().is_some_and(|p| p > 1023 && p != 5432));
+        assert_eq!(url.path(), "/getrich_push_test");
+        assert_eq!(url.username(), user);
+    }
     let owner = open_url_pool(&owner_url, 2).await.unwrap();
     let pool = open_url_pool(&app_url, 4).await.unwrap();
     for db in [&owner, &pool] {

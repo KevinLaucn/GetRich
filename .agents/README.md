@@ -6,6 +6,7 @@
 
 | 技能                    | 什么时候用                                    | 入口                                                     |
 | ----------------------- | --------------------------------------------- | -------------------------------------------------------- |
+| `getrich-bugfix`        | 定位或修复缺陷、回归、异常状态和部署故障 | [SKILL.md](skills/getrich-bugfix/SKILL.md) |
 | `facai-ui`              | 修改搞钱办 UI、修复样式、引入组件或验收交互 | [SKILL.md](skills/facai-ui/SKILL.md) → [docs/ui.md](../docs/ui.md) |
 | `shadcn`                | 查找、安装、组合或更新 shadcn/ReUI 组件       | [SKILL.md](skills/shadcn/SKILL.md)                       |
 | `migrate-radix-to-base` | 只有明确需要把 Radix 组件改为 Base UI 时      | [SKILL.md](skills/migrate-radix-to-base/SKILL.md)        |
@@ -18,6 +19,6 @@
 
 **Nylas 来源：** [官方技能仓库固定版本](https://github.com/nylas/skills/tree/59f2c3616cf0fdc077d04b4ead7b04fb9d3a1993/skills)。技能文件是开发参考，不是访问真实邮箱的授权。默认使用模拟数据；安装技能不安装 Nylas CLI、不配置密钥，也不运行技能里的示例命令。连接邮箱、访问真实数据或实发邮件须在相应任务中另行授权。
 
-**Zernio 来源：** [官方 API 技能固定版本](https://github.com/zernio-dev/zernio-api/tree/ecd706bf86b09504d7326ead36189fddbfd7e4b9)（MIT）。项目后端使用 `@zernio/node` 的 REST API v2 接口；新增功能先核对 v2 契约，不混用 v1 的响应结构。Codex MCP OAuth 与后端 API Key 是两套独立凭据。技能仅作开发参考，默认用模拟数据，不运行示例命令；读取真实私信、发帖、发消息或修改账号、广告及追踪配置需另行授权。
+**Zernio 来源：** [官方 API 技能固定版本](https://github.com/zernio-dev/zernio-api/tree/ecd706bf86b09504d7326ead36189fddbfd7e4b9)（MIT）。项目后端由 Rust 适配器直接调用 REST API v2；新增功能先核对 v2 契约，不混用 v1 的响应结构。Codex MCP OAuth 与后端 API Key 是两套独立凭据。技能仅作开发参考，默认用模拟数据，不运行示例命令；读取真实私信、发帖、发消息或修改账号、广告及追踪配置需另行授权。
 
 **维护规则：** 项目视觉和交互规则只在 [docs/ui.md](../docs/ui.md) 维护；技能文件写触发条件、执行步骤和验收，不复抄规范。新增技能放在 `skills/<技能名>/SKILL.md`，再登记到本页。保留现有第三方技能目录，项目特例不要写进第三方技能。

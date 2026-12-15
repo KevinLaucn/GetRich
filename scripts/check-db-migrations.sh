@@ -72,7 +72,7 @@ secrets:
   webhook_db_password: {file: $scratch/secrets/webhook}
   sync_db_password: {file: $scratch/secrets/sync}
 networks:
-  # This throwaway database only publishes a random IPv4 loopback port for Node tests.
+  # This throwaway database only publishes a random IPv4 loopback port for the Rust queue test.
   isolated: {}
 YAML
 
@@ -137,7 +137,7 @@ fixture_bind="$("${compose[@]}" port postgres 5432)"
 [[ "$fixture_bind" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 fixture_port="${BASH_REMATCH[1]}"
 GETRICH_JOB_FIXTURE_PORT="$fixture_port" GETRICH_JOB_FIXTURE_PASSWORD="$test_db_password" \
-  node "$root/app/backend/tests/background-jobs.mjs"
+  cargo test --locked -p getrich-db --test background_jobs -- --ignored
 
 if [[ -n "$bootstrap_binary" ]]; then
   bootstrap_fixture() {

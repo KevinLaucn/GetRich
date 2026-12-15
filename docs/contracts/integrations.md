@@ -10,8 +10,8 @@
 | `app/frontend/src/config/integrations/frankfurter.js` | 已接入的 Frankfurter 公开配置选项 |
 | `app/frontend/src/assets/brands/integrations/`                     | 独立存放 Logo，按服务 ID 命名                                |
 | `app/frontend/src/services/integrations/connection-state.js` | 共享站内连接状态、在途请求去重与会话切换清理 |
-| `app/backend/legacy-node/src/modules/integrations/`                            | 真正接入时建立；编排连接状态、测试、保存和权限               |
-| `app/backend/legacy-node/src/integrations/<id>/`                               | 真正接入时建立；封装该服务的 API、授权、探测和错误转换       |
+| `app/backend/crates/getrich-server/src/`                            | 真正接入时建立；编排连接状态、测试、保存和权限               |
+| `app/backend/crates/getrich-integrations/src/`                               | 真正接入时建立；封装该服务的 API、授权、探测和错误转换       |
 
 新增集成，先用稳定的小写短横线 ID，例如 `nylas`；前端注册和后端连接器使用同一名称。仅展示目录时不建空连接器、不收凭据、不创建无效开关；实际跨前后端才新增共享契约。服务是否允许多账号、要不要 OAuth 回调、可选哪些同步范围，由各服务能力决定，不强塞成同一套字段。
 

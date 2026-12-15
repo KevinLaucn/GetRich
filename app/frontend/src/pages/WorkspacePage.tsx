@@ -1,12 +1,7 @@
-import type { ComponentType, Dispatch, SetStateAction } from 'react';
+import { lazy, Suspense, type ComponentType, type Dispatch, type SetStateAction } from 'react';
+import { Skeleton } from '@/components/ui/skeleton';
 import type { WorkspaceRoute } from '@/config/navigation';
 import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from '@/app/App';
-import { HomePage } from './dashboard/HomePage';
-import { QuotesPage } from './quotes/QuotesPage';
-import { ContactsPage } from './contacts/ContactsPage';
-import { MailPage } from './mail/MailPage';
-import { ChatPage } from './chat/ChatPage';
-import { SettingsPage } from './settings/SettingsPage';
 import { normalizeDataSource } from '@/config/data-source';
 
 export interface WorkspacePageProps {
@@ -30,25 +25,41 @@ export interface WorkspacePageProps {
   open: (record: WorkspaceRecord) => void;
 }
 
+const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
+  home: lazy(() => import('./dashboard/HomePage').then(({ HomePage }) => ({ default: HomePage }))),
+  quotes: lazy(() =>
+    import('./quotes/QuotesPage').then(({ QuotesPage }) => ({ default: QuotesPage })),
+  ),
+  contacts: lazy(() =>
+    import('./contacts/ContactsPage').then(({ ContactsPage }) => ({ default: ContactsPage })),
+  ),
+  mail: lazy(() => import('./mail/MailPage').then(({ MailPage }) => ({ default: MailPage }))),
+  chat: lazy(() => import('./chat/ChatPage').then(({ ChatPage }) => ({ default: ChatPage }))),
+  settings: lazy(() =>
+    import('./settings/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })),
+  ),
+};
 const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'quotes']);
 
 export function WorkspacePage(props: WorkspacePageProps) {
   const { route } = props;
-  const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
-    home: HomePage,
-    quotes: QuotesPage,
-    contacts: ContactsPage,
-    mail: MailPage,
-    chat: ChatPage,
-    settings: SettingsPage,
-  };
-  const Page = pages[route] ?? HomePage;
+  const Page = pages[route] ?? pages.home;
   return (
     <div
       className={`business-content workspace-content-width ${splitRoutes.has(route) ? 'split-workspace-surface' : ''}`}
       key={route + ':' + normalizeDataSource(props.profile?.dataSource)}
     >
-      <Page {...props} />
+      <Suspense
+        fallback={
+          <Skeleton
+            className="m-4 h-8 w-36 motion-reduce:animate-none"
+            aria-label="正在加载页面"
+            aria-busy="true"
+          />
+        }
+      >
+        <Page {...props} />
+      </Suspense>
     </div>
   );
 }

@@ -304,3 +304,54 @@ async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
 
     let _ = std::fs::remove_dir_all(&dist_dir);
 }
+
+#[tokio::test]
+async fn frankfurter_checks_all_requested_pairs_using_current_adapter() {
+    use axum::{Json, Router, extract::Query, routing::get};
+    use getrich_core::contracts::FrankfurterTestState;
+    use getrich_integrations::frankfurter::{build_no_redirect_client, verify_frankfurter_rates};
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    let fake = Router::new().route(
+        "/rates",
+        get(|Query(q): Query<HashMap<String, String>>| async move {
+            assert_eq!(q["base"], "CNY");
+            match q["quotes"].as_str() {
+                "USD,EUR" => Json(json!([
+                    {"base":"CNY", "quote":"USD", "rate":0.138, "date":"2026-12-14"},
+                    {"base":"USD", "quote":"EUR", "rate":0.92, "date":"2026-12-14"}
+                ])),
+                "USD" => Json(json!([
+                    {"base":"CNY", "quote":"USD", "rate":0.13, "date":"2026-12-13"},
+                    {"base":"CNY", "quote":"USD", "rate":0.138, "date":"2026-12-14"}
+                ])),
+                "JPY" => Json(json!([])),
+                _ => panic!("unexpected quote list"),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    let client = build_no_redirect_client();
+    let partial = verify_frankfurter_rates(
+        &client,
+        Some(&url),
+        "CNY",
+        &["CNY".into(), "USD".into(), "USD".into(), "EUR".into()],
+    )
+    .await;
+    assert!(matches!(partial.state, FrankfurterTestState::Error));
+    assert_eq!(partial.sample_rates.len(), 1);
+    assert!(partial.message.contains("EUR"));
+
+    let complete = verify_frankfurter_rates(&client, Some(&url), "CNY", &["USD".into()]).await;
+    assert!(matches!(complete.state, FrankfurterTestState::Healthy));
+    assert_eq!(complete.sample_date, "2026-12-14");
+
+    let empty = verify_frankfurter_rates(&client, Some(&url), "CNY", &["JPY".into()]).await;
+    assert!(matches!(empty.state, FrankfurterTestState::Error));
+    assert!(empty.sample_rates.is_empty());
+    task.abort();
+}

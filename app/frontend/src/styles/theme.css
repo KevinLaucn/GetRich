@@ -24,31 +24,6 @@
   font-display: optional;
 }
 
-/* Optional faces are fetched by the browser only when their family is used. */
-@font-face {
-  font-family: 'Noto Sans SC';
-  src: url('/src/assets/fonts/NotoSansSC.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Noto Serif SC';
-  src: url('/src/assets/fonts/NotoSerifSC.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 200 900;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'LXGW WenKai';
-  src: local('LXGW WenKai'), url('/src/assets/fonts/LXGWWenKai.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
 /* Single authoring entry: fonts, official shadcn/ReUI colors, and business roles. */
 @font-face {
   font-family: 'Inter Login';

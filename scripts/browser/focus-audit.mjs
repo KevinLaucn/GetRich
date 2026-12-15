@@ -580,23 +580,22 @@ audit: try {
     await openPath(path);
     await routeCheck(path);
     await check(`document.querySelector(${JSON.stringify(control)})?.textContent.includes('HarmonyOS Sans SC')`);
-    assert.equal(await evaluate("performance.getEntriesByType('resource').some(({name}) => /(?:Noto(?:Sans|Serif)SC|LXGWWenKai).*\\.woff2/i.test(name))"), false);
-    for (const [value, name, webfont] of [
-      ['pingfang-sc', 'PingFang SC', false],
-      ['microsoft-yahei', 'Microsoft YaHei', false],
-      ['noto-sans-sc', 'Noto Sans SC', true],
-      ['noto-serif-sc', 'Noto Serif SC', true],
-      ['lxgw-wenkai', 'LXGW WenKai', true],
+    for (const [value, name] of [
+      ['pingfang-sc', 'PingFang SC'],
+      ['microsoft-yahei', 'Microsoft YaHei'],
+      ['noto-sans-sc', 'Noto Sans SC'],
+      ['noto-serif-sc', 'Noto Serif SC'],
+      ['lxgw-wenkai', 'LXGW WenKai'],
     ]) {
       await click(control);
       await click(`[role=menuitemradio][data-glide-row="${value}"]`);
       await check(`document.documentElement.dataset.workspaceFont === ${JSON.stringify(value)}`);
-      assert.ok((await evaluate('getComputedStyle(document.documentElement).fontFamily')).split(',')[0].includes(name));
-      if (webfont) {
-        const loaded = await evaluate(`document.fonts.load(${JSON.stringify('400 16px "' + name + '"')}, '搞钱办字体').then((faces) => faces.length > 0 && faces.every(face => face.status === 'loaded')).catch(() => ({family: getComputedStyle(document.documentElement).fontFamily, resources: performance.getEntriesByType('resource').filter(({initiatorType}) => initiatorType === 'css').map(e => [e.name, e.responseStatus, e.transferSize])}))`);
-        assert.equal(loaded, true, name);
-      }
+      const family = await evaluate('getComputedStyle(document.documentElement).fontFamily');
+      assert.ok(family.split(',')[0].includes(name));
+      assert.ok(family.includes('HarmonyOS Sans SC'), 'Unavailable device fonts must fall back to the default');
     }
+    assert.equal(await evaluate("Array.from(document.fonts).filter(({family}) => /Noto |LXGW WenKai/.test(family)).length"), 0);
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(({name}) => /(?:Noto(?:Sans|Serif)SC|LXGWWenKai).*\\.woff2/i.test(name))"), false);
     await openPath(path);
     await check(`document.documentElement.dataset.workspaceFont === 'lxgw-wenkai' && document.querySelector(${JSON.stringify(control)})?.textContent.includes('LXGW WenKai')`);
     await click(control);
@@ -605,7 +604,7 @@ audit: try {
     await click(control);
     await click('[role=menuitemradio][data-glide-row="harmony"]');
     await check("!document.documentElement.dataset.workspaceFont");
-    console.log('Workspace fonts: five options, three webfonts loaded only on selection, reload persistence and original options verified.');
+    console.log('Workspace fonts: five device font options, fallback, no optional downloads and reload persistence verified.');
     break audit;
   }
   if (process.argv.includes('--settings-layout-only')) {
@@ -649,6 +648,7 @@ audit: try {
   }
   if (process.argv.includes('--chat-data-only')) {
     await check("location.pathname==='/app/mail'");
+    await evaluate(`localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');`);
     await evaluate(`localStorage.setItem('fcj-chat', JSON.stringify([{
       id:'LT-001', status:'open', channel:'web', replies:['浏览器旧版本留言'], unread:true,
     }]));`);
@@ -688,6 +688,8 @@ audit: try {
     break audit;
   }
   if (process.argv.includes('--workspace-width-only')) {
+    await routeCheck('/app/mail');
+    await evaluate(`localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');`);
     const sections = ['home','mail','chat','contacts','quotes','settings/account'];
     const resize = (width) => call('Emulation.setDeviceMetricsOverride',{
       width,height:960,deviceScaleFactor:1,mobile:false,
@@ -698,7 +700,10 @@ audit: try {
         const path='/app/'+route;
         await openPath(path);
         await routeCheck(path);
-        await check('!!document.querySelector("[data-slot=tabs-content]:not([hidden]) > .business-content")');
+        await check(`(() => {
+          const page = document.querySelector('[data-slot=tabs-content]:not([hidden]) > .business-content');
+          return !!page?.firstElementChild && !page.querySelector(':scope > [aria-label="正在加载页面"]');
+        })()`);
         const metrics=await evaluate(`(() => {
           const page=document.querySelector('[data-slot=tabs-content]:not([hidden]) > .business-content');
           const viewport=page.closest('[data-slot=tabs-content]');

@@ -6,7 +6,6 @@ import { parse } from '@babel/parser';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const frontendSrc = join(root, 'app/frontend/src');
-const backendSrc = join(root, 'app/backend/legacy-node/src');
 const contractsDir = join(root, 'app/contracts');
 const scriptsDir = join(root, 'scripts');
 
@@ -83,6 +82,7 @@ assert.deepEqual(json('package.json').workspaces, ['app/frontend']);
 assert(!existsSync(join(root, 'src')), 'Old root src/ must not remain as a second source tree');
 assert(!existsSync(join(root, 'pnpm-lock.yaml')), 'Use the single npm lockfile');
 assert(existsSync(join(root, 'package-lock.json')));
+assert(!existsSync(join(root, 'app/backend/legacy-node')), 'The application backend is Rust-only');
 
 for (const dir of [
   'app',
@@ -100,10 +100,7 @@ for (const dir of [
   assert(existsSync(join(frontendSrc, dir)), 'Missing frontend layer: ' + dir);
 }
 for (const dir of [
-  'app/backend/legacy-node/src/modules',
-  'app/backend/legacy-node/src/core',
   'app/backend/config',
-  'app/backend/legacy-node/src/integrations',
   'app/backend/tests',
   'app/backend/migrations',
   'app/contracts/http',
@@ -117,11 +114,6 @@ for (const dir of [
 ]) {
   assert(existsSync(join(root, dir)), 'Missing project layer: ' + dir);
 }
-assert(
-  !existsSync(join(root, 'app/backend/legacy-node/package.json')),
-  'Backend shares root dependencies; keep a single root package-lock.json without a nested backend package.json',
-);
-
 const registry = json('app/frontend/components.json');
 assert.equal(registry.tailwind.css, 'src/styles/theme.css');
 assert.equal(
@@ -134,13 +126,7 @@ assert.match(readFileSync(join(root, 'app/frontend/.env.example'), 'utf8'), /^RE
 assert.match(readFileSync(join(root, '.gitignore'), 'utf8'), /^\.env\.local$/m);
 
 const runtimeEntries = new Set([
-  'scripts/preview.mjs',
   'preview.mjs',
-  'app/backend/legacy-node/entries/preview.mjs',
-  'app/backend/legacy-node/entries/docker-network.mjs',
-  'app/backend/legacy-node/entries/mail-open-pixel.mjs',
-  'app/backend/legacy-node/entries/nylas-webhook.mjs',
-  'app/backend/legacy-node/entries/nylas-mail-worker.mjs',
 ]);
 const toolingScripts = new Set([
   'scripts/admin-password-verifier.mjs',
@@ -154,7 +140,6 @@ const toolingScripts = new Set([
   'scripts/check-release-image.mjs',
   'scripts/check-tokens.mjs',
   'scripts/create-web-push-vapid.mjs',
-  'scripts/migrate-nylas-docker.mjs',
 ]);
 
 for (const entry of readdirSync(scriptsDir, { withFileTypes: true })) {
@@ -268,52 +253,7 @@ for (const file of walk(contractsDir).filter((item) => /\.(?:m?js)$/.test(item))
   }
 }
 
-// 3. Backend boundaries
-for (const file of walk(backendSrc).filter((item) => /\.(?:m?js)$/.test(item))) {
-  const label = relRoot(file);
-  const name = toPosix(relative(backendSrc, file));
-  const { imports, urls } = collectSpecifiers(file);
-  for (const specifier of imports) {
-    assert(
-      !specifier.startsWith('@/'),
-      `${label}: backend must not use frontend alias ${specifier}`,
-    );
-    const spec = specifier.split('?')[0];
-    if (!spec.startsWith('.')) continue;
-    const found = resolveImport(resolve(dirname(file), spec));
-    assert(found, `${label}: unresolved import ${specifier}`);
-    assert(
-      inside(found, backendSrc) || inside(found, contractsDir),
-      `${label}: backend depends outside backend/src and contracts (${relRoot(found)})`,
-    );
-    if (inside(found, backendSrc)) {
-      const destination = toPosix(relative(backendSrc, found));
-      if (/^(core|config)\//.test(name)) {
-        assert(
-          !/^(modules|integrations)\//.test(destination),
-          `${label}: backend ${name.split('/')[0]} must not depend on ${destination}`,
-        );
-      }
-      if (name.startsWith('integrations/')) {
-        assert(
-          !destination.startsWith('modules/'),
-          `${label}: provider integration must not depend on business module ${destination}`,
-        );
-      }
-    }
-    count++;
-  }
-  for (const urlPath of urls) {
-    if (!urlPath.startsWith('.')) continue;
-    const target = resolve(dirname(file), urlPath);
-    assert(
-      !inside(target, frontendSrc),
-      `${label}: backend must not reference app/frontend/src via URL (${urlPath})`,
-    );
-  }
-}
-
-// 4. Runtime entry scripts vs engineering tooling/test scripts
+// 3. Runtime entry scripts vs engineering tooling/test scripts
 for (const entry of runtimeEntries) {
   const file = join(root, entry);
   assert(existsSync(file), `Missing runtime entry: ${entry}`);
@@ -329,7 +269,7 @@ for (const entry of runtimeEntries) {
     assert(found, `${entry}: unresolved import ${specifier}`);
     const targetRel = relRoot(found);
     assert(
-      runtimeEntries.has(targetRel) || inside(found, backendSrc) || inside(found, contractsDir),
+      runtimeEntries.has(targetRel) || inside(found, contractsDir),
       `${entry}: runtime entry depends on non-runtime or frontend module (${targetRel})`,
     );
     count++;

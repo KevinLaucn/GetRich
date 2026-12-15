@@ -20,7 +20,7 @@ pub struct BackgroundJob {
     pub subject_ref: String,
     pub status: String,
     pub attempts: i32,
-    pub max_attempts: i32,
+    pub max_attempts: i16,
     pub run_at: DateTime<Utc>,
     pub lease_token: Option<Uuid>,
     pub lease_until: Option<DateTime<Utc>>,
@@ -62,7 +62,7 @@ impl BackgroundJobQueue {
         subject_ref: &str,
         dedupe_key: &str,
         run_at: DateTime<Utc>,
-        max_attempts: i32,
+        max_attempts: i16,
     ) -> Result<EnqueueResult, DbError> {
         if !NAME_RE.is_match(kind) {
             return Err(DbError::InvalidInput("kind".to_string()));

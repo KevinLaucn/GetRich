@@ -4,11 +4,6 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from '@babel/parser';
 import { findRoute, routes } from '../app/contracts/http/routes.mjs';
-import {
-  mailReadPaths,
-  mailWritePaths,
-} from '../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
-
 const root = fileURLToPath(new URL('../', import.meta.url));
 const openapi = JSON.parse(readFileSync(join(root, 'app/contracts/openapi.json'), 'utf8'));
 const generatedAccountOperations = new Set(
@@ -33,37 +28,6 @@ for (const [id, route] of Object.entries(routes)) {
   if (['PATCH', 'PUT'].includes(route.method))
     assert(route.body?.safeParse, id + ': body schema required');
 }
-const read = new Set(mailReadPaths);
-const write = new Set([...mailWritePaths, '/mail/sync-retry', '/mail/resync']);
-for (const route of Object.values(routes)) {
-  const prefix = '/api/integrations/nylas';
-  if (!route.path.startsWith(prefix + '/mail/')) continue;
-  assert(
-    (route.method === 'GET' ? read : write).delete(route.path.slice(prefix.length)),
-    'No matching mail handler: ' + route.path,
-  );
-}
-assert.deepEqual([...read, ...write], [], 'Mail API handler missing shared contract');
-
-// Account handlers dispatch by the real operation ID. Read the switch, not a second registry.
-const accountSource = readFileSync(join(root, 'app/backend/legacy-node/src/modules/account/local-account.mjs'), 'utf8');
-const accountBranches = [];
-function findAccountBranches(node) {
-  if (!node || typeof node !== 'object') return;
-  if (node.type === 'SwitchStatement' && node.discriminant.name === 'operation') {
-    accountBranches.push(...node.cases.filter(({ test }) => test).map(({ test }) => test.value));
-    return;
-  }
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) value.forEach(findAccountBranches);
-    else if (value && typeof value === 'object') findAccountBranches(value);
-  }
-}
-findAccountBranches(parse(accountSource, { sourceType: 'module' }));
-assert.deepEqual(accountBranches.sort(), Object.keys(routes).filter((id) =>
-  routes[id].path.startsWith('/api/account/')).sort(), 'Account routes and dispatch must match');
-
-
 function scan(node, file, parent) {
   if (!node || typeof node !== 'object') return;
   if (node.type === 'CallExpression' && node.callee.name === 'requestApi' &&

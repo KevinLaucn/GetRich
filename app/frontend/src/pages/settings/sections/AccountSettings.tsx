@@ -7,12 +7,9 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { WorkspaceFileInput, WorkspaceInput } from '@/components/common/WorkspaceField';
 import { nav } from '@/config/navigation';
-import { workspaceFontOptions } from '@/config/workspace-fonts';
+import { defaultWorkspaceFont, workspaceFontOptions } from '@/config/workspace-fonts';
 import { avatarMimeTypes, prepareAvatar, profileNameLimit } from '@/services/auth/local-profile';
 import harmonyLicense from '@/assets/fonts/HarmonyOS-Sans-LICENSE.txt?url';
-import notoSansLicense from '@/assets/fonts/NotoSansSC-OFL.txt?url';
-import notoSerifLicense from '@/assets/fonts/NotoSerifSC-OFL.txt?url';
-import wenkaiLicense from '@/assets/fonts/LXGWWenKai-OFL.txt?url';
 import { AccountChoice } from '../components/AccountChoice';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 
@@ -22,12 +19,6 @@ const themes = [
   { value: 'dark', label: '深色' },
   { value: 'system', label: '跟随系统' },
 ];
-const fontLicenses = new Map([
-  ['harmony', harmonyLicense],
-  ['noto-sans-sc', notoSansLicense],
-  ['noto-serif-sc', notoSerifLicense],
-  ['lxgw-wenkai', wenkaiLicense],
-]);
 const landingPages = nav
   .filter(([route]) => route !== 'settings')
   .map(([value, label]) => ({ value, label }));
@@ -77,7 +68,7 @@ export function AccountSettings({
   setAssistant,
 }: AccountSettingsProps) {
   const { theme, setTheme } = useTheme();
-  const fontLicense = fontLicenses.get(profile.font);
+  const fontLicense = profile.font === defaultWorkspaceFont ? harmonyLicense : undefined;
   const [fullName, setFullName] = useState<string>(profile.fullName);
   const [feedback, setFeedback] = useState<string>('');
   const [uploading, setUploading] = useState<boolean>(false);
@@ -231,7 +222,7 @@ export function AccountSettings({
           title="字体"
           description={
             <>
-              仅影响工作台。设备未安装苹方或微软雅黑时，会使用默认字体。{' '}
+              仅影响工作台。其他字族使用设备已安装的字体，未安装时回退到默认字体。{' '}
               {fontLicense && (
                 <a className="font-credit underline" href={fontLicense} target="_blank" rel="noopener">
                   字体许可

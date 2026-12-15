@@ -1,20 +1,12 @@
 # Nylas 本机接入
 
-这是 Mac mini 上的单用户开发入口，不是局域网版。现有局域网预览 4178 不接触凭据。只有明确运行以下命令才启用本机服务：
+仅在配置好隔离 PostgreSQL 与 Rust 应用后进行真实授权。普通 Vite 和源码演示预览不连接邮箱。Mac mini 已有环境见 [Nylas 本机 Docker 部署](nylas-docker.md)；凭据和启动配置见 [生产 HTTPS](production-https.md)。
 
-```sh
-npm run build
-FACAI_MAIL_PROVIDER=nylas PORT=4180 node app/backend/legacy-node/entries/preview.mjs
-```
+1. 在「设置 → 集成 → 服务连接」配置 Nylas 应用，核对区域和回调地址。
+2. 在 Nylas 控制台登记实际公开 Origin 或本机回环 Origin 加 `/api/integrations/nylas/callback`。
+3. 在「设置 → 邮件」添加邮箱，自行完成邮箱服务商授权。初始化应用或保存 API Key 不会代为授权。
 
-1. **在 Mac mini 本机**打开 `http://localhost:4180/app/settings/connections?category=mail`，打开 Nylas 配置。
-2. 选择 Nylas 应用所在的 US 或 EU，输入该应用可调用 v3 API 的 API Key，点「测试连接」。应用 ID 从 Nylas 返回，不需要另填。测试不会写入配置。
-3. 点「保存配置」。在 Nylas Dashboard 的 **Hosted authentication → Callback URIs** 登记 `http://localhost:4180/api/integrations/nylas/callback`（Web）。所用邮箱提供方也须已启用 Nylas connector。
-4. 点「添加邮箱」，在 Nylas 和邮箱服务商页面确认授权。OAuth 返回并交换成功后，配置里会显示已授权邮箱。应用配置与邮箱授权是两个独立状态。
-
-换 Windows 浏览器不会让该地址指向 Mac；不要在局域网 HTTP 页面提交密钥。不上传凭据到聊天，不写入前端环境文件。仅首次保存时，在 Mac 用户私有目录写入凭据文件，权限为目录 `0700`、文件 `0600`；这是开发用的文件权限隔离，不是加密凭据库。不要把该模式开放给其他用户；远程使用前需加生产鉴权、HTTPS 和安全凭据存储。授权与保存不会自动导入、同步、读取或发送邮件。
-
-服务端只调用 Nylas 固定区域地址；OAuth state 保留五分钟，绑定 HttpOnly 回调 cookie，且只用一次。状态 API 不返回 API Key、OAuth token 或 grant ID。更换为另一 Nylas 应用或区域不会覆盖旧连接。断开连接需要在邮箱设置中明确确认，见下文。
+自动化验收使用模拟第三方接口，见 [数据库测试](database-tests.md)。不要把开发读写或真实邮箱暴露给局域网。
 
 **设置 → 开发者 → 数据来源**（`/app/settings/data-source`）控制整个工作区。偏好按当前浏览器、站点和登录账号保存；切换不迁移或删除记录，也不改变 Nylas 凭据或授权。聊天、询价、首页指标、标签及 AI 未接入时显示空态，不回退到示例。CRM 的联系人、公司、来源与等级可手动录入到独立本地存储，不会跨模式混用；当前不做服务器同步。
 
@@ -60,13 +52,9 @@ FACAI_MAIL_PROVIDER=nylas PORT=4180 node app/backend/legacy-node/entries/preview
 
 部署到服务器后，可按 [Nylas Webhook 部署说明](nylas-webhook.md) 启用统一应用内的独立 Webhook 路由和后台同步任务。本机开发端无需对公网开放。
 
-## 邮箱与品牌头像
+## 邮箱与联系人头像
 
-- 本人 Google 头像直接通过 Nylas 获取：读取当前绑定的 `GET /v3/grants/{id}`，确认 provider 与邮箱，再使用其 `provider_user_id` 调用 `GET /v3/grants/{id}/contacts/{provider_user_id}?profile_picture=true`。当前 Google 账号已实测返回图片；本人不必出现在通讯录中，也不依赖授权 `id_token` 的可选 `picture` 字段。图片按 grant 做有界的 5 分钟内存缓存，重启后重新读取，无需再授权。此 ID 用法以当前 Google 账号实测为依据，不假设其他提供方支持。
-- 授权回调中的 `id_token.picture` 仅作后备照片元数据，不用于登录或授权；校验其 subject 和邮箱后保存头像地址，不保存 token。回调只记录固定采集状态码，不记录令牌和个人信息。
-- 外部发件人优先读取 `default._bimi.<发件域名>` 的 Logo，无记录时查询其可注册主域名；Google 无公开 BIMI 图片时使用 [Google 官方图标](https://www.gstatic.com/images/branding/product/1x/googleg_48dp.png)。图片用于品牌识别，不显示认证蓝勾。没有品牌图片才回退联系人照片和首字母，避免 Google 自动生成的联系人字母图遮住品牌 Logo。
-- 图像由服务端按需获取，限制 HTTPS、公网地址、重定向、大小及超时；BIMI SVG 转换为 PNG，页面不执行 SVG 或直接请求品牌图片。按域名及邮箱分别做有界的 5 分钟内存缓存；本人头像不回退为邮箱服务商 Logo。图片与正文远程图片开关分别处理。
-- 验证：`node --test scripts/tests/mailbox-avatars.test.mjs scripts/tests/nylas-contact-picture.test.mjs`；`node scripts/browser/mail-reader.mjs`。
+Rust 通过当前已绑定邮箱查找精确匹配的 Nylas 联系人，顺序为通讯录、收件箱联系人；无照片时保留回退样式。旧 Node 实现的 BIMI 品牌查询与 SVG 转换未迁入，不作为现行功能。
 
 ## 本机后台邮件归档
 

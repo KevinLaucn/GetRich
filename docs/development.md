@@ -16,11 +16,11 @@ npm run serve
 
 Mac mini 的本机测试部署位于源码根目录的 `dev/`（整目录忽略，不提交 Git）。应用和数据库由 `dev/docker-compose.yml` 与 `dev/.env` 管理。运行生产镜像，不挂载源码、不启用热更新。访问 `http://localhost:4178/app`，PostgreSQL 不发布端口，数据放在 `dev/data/postgres-rust`。
 
-源码根目录只保留生产编排和环境变量的示例文件。不从源码目录启动 4178，也不要重启已停用的旧开发容器。需要改前端时，从源码目录运行 `npm run dev` 并使用 Vite 提示的开发地址；它不替代 4178 的单用户生产镜像。旧的根目录 `preview.mjs` 与 `dist/` 保留供兼容。
+源码根目录只保留生产编排和环境变量的示例文件。若 4178 已由本机容器占用，从源码预览时请另指定临时端口（例如 `PORT=4380 npm run serve`），不重启现用容器。需要改前端时，从源码目录运行 `npm run dev` 并使用 Vite 提示的开发地址；它不替代 4178 的单用户生产镜像。旧的根目录 `preview.mjs` 与 `dist/` 保留供兼容。
 
 `npm run format` 统一前端、脚本和文档格式；编辑器遵循根目录 `.editorconfig` 与 `.prettierrc.json`。
 
-`npm run build` 仍输出根目录 `dist/`。根目录 `preview.mjs` 是兼容入口，实际服务在 `app/backend/legacy-node/entries/preview.mjs`。旧的独立静态预览已停用。
+`npm run build` 仍输出根目录 `dist/`。根目录 `preview.mjs` 保留兼容路径，由 Cargo 启动 `getrich-app` 读取根目录 `dist/`。默认仅回环；不加载 `dev/` 的配置和数据库。旧 Node HTTP 服务已移除。
 
 ## GitHub 自动构建镜像
 
@@ -28,7 +28,7 @@ CRM 设置与搜索详情运行 `node scripts/browser/crm-settings.mjs`，聊天
 
 Zernio 的本机配置、只读检测与部署边界见 [Zernio 接入](zernio.md)。集成设置用 `node scripts/browser/integration-settings.mjs` 验收；脚本隔离浏览器、拦截业务请求，不触发真实外部连接。
 
-工作流在 `.github/workflows/docker-image.yml`。PR、推送 `main`、推送 `v*` 标签和手动运行都会执行 `npm run check`、`npm test`，并校验生产双容器编排、空 PostgreSQL 初始化与迁移兼容、生产镜像页面与资源、邮件模块是否打包，以及开发 API 是否保持关闭。Node 统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1；Docker 基础镜像固定多架构 digest。
+工作流在 `.github/workflows/docker-image.yml`。PR、推送 `main`、推送 `v*` 标签和手动运行都会执行 `npm run check`、`npm test`，并校验生产双容器编排、空 PostgreSQL 初始化与迁移兼容、生产镜像页面与资源、邮件模块是否打包，以及开发 API 是否保持关闭。Node 构建工具统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1；Docker 基础镜像固定多架构 digest。
 
 校验通过后，推送 `main` 发布 `ghcr.io/kevinlaucn/getrich:main`；推送 `v1.2.3` 发布 `:1.2.3`，预发布标签如 `v1.2.3-rc.1` 也支持。每次发布另带 `sha-<完整提交号>` 标签，运行摘要记录镜像 digest。PR 不发布；手动运行默认只校验，在 `main` 显式勾选 `publish_image` 才发布。镜像支持 `linux/amd64` 和 `linux/arm64`，启动检查在 amd64 执行。
 
@@ -45,7 +45,7 @@ node scripts/check-admin-image.mjs getrich:local
 node scripts/check-https-image.mjs getrich:local
 node scripts/check-release-compose.mjs
 bash scripts/check-db-migrations.sh
-bash app/backend/tests/run-provider-settings.sh
+bash app/backend/tests/run-rust-postgres.sh
 ```
 
 生产部署使用 [HTTPS 与数据库初始化](production-https.md) 的编排与按服务拆分的环境文件。提交不包含私有 `.env` 或实际的 `config/*.env`。服务器用不可变 `GETRICH_IMAGE` 拉取、启动应用和一次性迁移任务，不在服务器构建、克隆源码或人工执行 SQL。宿主机反代独立管理 HTTPS，应用和长期数据库以外不运行其他生产容器；可选邮件任务由 Rust 应用执行，不新增 Compose profile。
@@ -166,5 +166,5 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 - 前端严格类型检查：`./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit`
 - 架构、Token 与 OpenAPI 契约检查：`npm run check`
 - 前端生产构建：`FACAI_ACCOUNT_API_BUILD=1 npm run build --workspace @getrich/frontend`
-- Node 兼容测试：`npm test`
+- 前端与仓库工具测试：`npm test`。旧测试若直接启动 Node 后端，不再计入现行覆盖；以 Rust 实际接口和隔离数据库回归为准。
 - Rust 格式、Lint 与测试：`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

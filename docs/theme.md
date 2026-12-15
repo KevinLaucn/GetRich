@@ -22,7 +22,7 @@
 
 默认本地字体来自 `assets/fonts/` 的 HarmonyOS Sans SC Regular（400）、Medium（500）与 Bold（700），不再加载 Geist。业务正文用 400，标题、数字与强调用 500，不使用原先的 620／650／750。Medium 保留原始 TTF，来自 Jannchie/223 的华为字体包镜像，SHA-256 为 `6ed1553edccddc48eb27ff25d134a4a715cf54211238d4840b3038576cba1944`；字体许可链接仍保留。
 
-「设置 → 账号 → 个人资料偏好」允许为当前浏览器下的账号选择工作台字体，不改变其他账号、退出后的登录页或实际发送的邮件。保留 HarmonyOS Sans SC 为默认，以及「跟随设备」。另有 PingFang SC、Microsoft YaHei 和三款[随应用提供的可选字体](./optional-fonts.md)。可选网络字体仅在使用时请求，不预载。
+「设置 → 账号 → 个人资料偏好」允许为当前浏览器下的账号选择工作台字体，不改变其他账号、退出后的登录页或实际发送的邮件。保留 HarmonyOS Sans SC 为默认，以及「跟随设备」。另有五款[设备可选字体](./optional-fonts.md)，不随应用打包；设备未安装时回退到默认字体。
 
 登录页的邮箱与密码输入值例外：仅使用 Robot Fleet 登录页同款的本地 Latin Inter（400），并附 SIL OFL 许可。密码保留原生遮罩及自然字距，不用负字距挤压光标。标签、其他字段及页面仍使用 HarmonyOS Sans SC。
 

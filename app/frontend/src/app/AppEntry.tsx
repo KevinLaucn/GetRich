@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SignInPage } from '@/pages/sign-in/SignInPage';
 import { readDemoSession, signIn, signOut } from '@/services/auth/demo-session';
@@ -20,11 +20,17 @@ import {
 } from '@/config/page-paths';
 import { movedSettingsPath, settingsSectionFromPath } from '@/pages/settings/settings-sections';
 import { navigateTo, readPath, subscribeToPath } from '@/lib/browser-navigation';
-import { MailSyncProvider } from '@/features/mail/MailSyncProvider';
 import { invalidateMailAccountDirectory } from '@/services/integrations/nylas';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { subscribeAccountSessionRejected } from '@/services/http-client';
-import { App } from './App';
+
+const App = lazy(() => import('./App').then(({ App }) => ({ default: App })));
+
+const workspaceLoading = (
+  <main aria-label="正在加载工作台" aria-busy="true" className="grid min-h-svh place-items-center">
+    <Skeleton className="h-4 w-36 motion-reduce:animate-none" aria-hidden="true" />
+  </main>
+);
 
 interface AccountSession {
   email: string;
@@ -128,11 +134,7 @@ export function AppEntry() {
   }, [path, session, sessionPending]);
 
   if (sessionPending && !session && path !== signInPath) {
-    return (
-      <main aria-label="正在恢复工作台会话" aria-busy="true" className="grid min-h-svh place-items-center">
-        <Skeleton className="h-4 w-36 motion-reduce:animate-none" aria-hidden="true" />
-      </main>
-    );
+    return workspaceLoading;
   }
 
   if (!session) {
@@ -156,8 +158,9 @@ export function AppEntry() {
   }
 
   return (
-    <MailSyncProvider key={session.email}>
+    <Suspense fallback={workspaceLoading}>
       <App
+        key={session.email}
         route={routeFromPath(path)}
         accountEmail={session.email}
         isSuperAdmin={usesLocalAccountApi && session.isSuperAdmin === true}
@@ -173,6 +176,6 @@ export function AppEntry() {
           replaceRoute(signInPath);
         }}
       />
-    </MailSyncProvider>
+    </Suspense>
   );
 }

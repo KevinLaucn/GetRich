@@ -1,46 +1,10 @@
 # Nylas 本机 Docker 部署
 
-先把 Nylas 配置好一次，之后日常操作只需要打开「设置 → 邮件」。Nylas 托管授权返回后自动保存。授权后可读收件箱和邮件详情；不意味着已支持发信或更改邮箱状态。
+Mac mini 本机测试由不纳入 Git 的 `dev/docker-compose.yml` 管理，应用仅发布在 `127.0.0.1:4178`。使用 Rust 镜像，不通过源码预览或 Vite 读取真实邮件。不要用生产模板覆盖现用编排。
 
-## 运行方式及边界
+- 新配置在「设置 → 集成 → 服务连接 → Nylas」保存。凭据由 Rust 应用加密存入 PostgreSQL；不写入浏览器或镜像。
+- 邮箱授权在「设置 → 邮件」单独完成。回调使用访问应用的 Origin 加固定路径 `/api/integrations/nylas/callback`，如 `http://localhost:4178/api/integrations/nylas/callback`。已保存 API Key 不等于已授权邮箱。
+- 主密钥是独立的 32 随机字节，用无填充 base64url 表示。不能覆盖加密现有记录用的主密钥。
+- 旧环境变量仅供 [Rust 一次性导入](production-https.md)，不覆盖数据库中已保存的集成。更早的本机 JSON 授权文件不再提供导入命令，可自行重新授权。
 
-- Mac mini 当前从 `dev/docker-compose.yml` 管理应用与 PostgreSQL，应用仅监听 `127.0.0.1:4178`。这套生产镜像部署与源码开发分开。
-- 这是单用户本机部署，不是公网或多用户鉴权。容器非 root 运行，默认只接受 Docker 网桥网关的入站连接，验证 Host 和发起请求的站点，不相信 HTTP 转发头。不要改成发布所有地址；正式提供远程访问前须配置 HTTPS 和服务端用户授权。
-- 环境文件只保存应用 ID（`NYLAS_CLIENT_ID`）、`NYLAS_REGION` 和本机路径等配置。Key 从 Docker Compose secret 文件读取，不进入浏览器、镜像或授权数据目录。
-- 邮箱授权绑定持久化在 PostgreSQL，按应用 ID 和区域隔离，不保存 API Key 或访问令牌。
-- 回调地址与浏览器使用的端口必须一致。默认在 Nylas 的 Hosted Authentication → Callback URIs 登记 Web 回调：`http://localhost:4178/api/integrations/nylas/callback`。只改部署端口时也要登记对应回调。已登记且端口不变就不用重设。
-
-## 旧版配置迁移参考
-
-以下流程只用于尚未迁移的旧环境；Mac mini 的 `dev/` 已就绪，不重新执行，不用模板覆盖现有编排。
-
-从源码仓库运行 `node scripts/migrate-nylas-docker.mjs` 仅导出旧配置，不迁移数据库。新部署的 Compose 和 .env 放到独立目录；如调用仓库里的数据库脚本，用 `FACAI_DEPLOY_DIR` 指定该目录。已在 PostgreSQL 中的邮箱绑定随原库保留；只有旧版 `grants.json` 的邮箱，请在 Rust 应用里重新授权，不要运行旧的 `import-mail-bindings` 命令。详见 [PostgreSQL 初始化](postgresql.md)。
-
-## 新部署与换 Key
-
-正式部署使用[生产 HTTPS 说明](production-https.md)，不依赖此处的本机旧文件配置。不要用新模板覆盖现有 Mac mini 的 `dev/` 编排。
-
-在既有本机编排轮换 Nylas Key 时，通过本机编辑器安全替换旧配置引用的私有 Key 文件，只重新创建应用，不重建数据库：
-
-```sh
-docker compose up -d --no-build --force-recreate app
-```
-
-## 应用主加密密钥
-
-`FACAI_MASTER_KEY_FILE` 指向 Docker secret，Compose 的 `FACAI_MASTER_KEY_SOURCE` 只配置主机文件路径。该文件存放 32 随机字节的无填充 base64url 表示（43 个字符），不是 32 位数字，也不同于 Nylas API Key。迁移脚本会为新部署生成主密钥；手动部署必须准备该文件，且只能首次创建，不覆盖已有密钥：
-
-```sh
-(umask 077; set -C; node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url")+"\n")' > "$HOME/.facai-zongju/facai_master_key")
-```
-
-在已忽略的 `.env` 用 `FACAI_MASTER_KEY_SOURCE` 指向这个文件的绝对路径。容器启动会校验主密钥；项目中的 `app/backend/legacy-node/src/core/credential-crypto.mjs` 提供版本化 AES-256-GCM 加解密，每次加密用随机 nonce，并绑定用途、工作区和记录。将来由真正存储凭据的后端模块调用；当前不批量加密旧文件或业务表，Nylas Key 仍由它自己的 secret 文件提供。登录密码不做可逆加密。
-
-把主密钥备份到与数据库备份分开的受保护位置。不要用覆盖文件的方式轮换已有密文的主密钥；需先保留旧密钥，分版本迁移并实测恢复。密钥丢失后无法还原用它加密的数据。
-
-以下命令在已有本机部署目录运行，用于查看或停止整套服务。停止不会删除数据；数据库卷是独立外部卷。
-
-```sh
-docker compose ps
-docker compose stop
-```
+真实授权与隔离验证见 [Nylas 本机接入](nylas-local.md)；对公网部署见 [生产 HTTPS](production-https.md)。

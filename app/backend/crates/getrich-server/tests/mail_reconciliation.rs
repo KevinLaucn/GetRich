@@ -98,16 +98,18 @@ fn worker(pool: &PgPool, base: &str) -> MailReconciliation {
 }
 
 #[tokio::test]
-#[ignore = "requires the disposable local PostgreSQL fixture provisioned by tests/run-mail-reconciliation.sh"]
+#[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
 async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     let pg =
         std::env::var("GETRICH_RECONCILE_FIXTURE_OWNER").expect("run disposable fixture harness");
     let sync =
         std::env::var("GETRICH_RECONCILE_FIXTURE_SYNC").expect("run disposable fixture harness");
-    for dsn in [&pg, &sync] {
+    for (dsn, user) in [(&pg, "facai_owner"), (&sync, "getrich_mail_sync")] {
         let url = url::Url::parse(dsn).unwrap();
         assert_eq!(url.host_str(), Some("127.0.0.1"));
         assert_eq!(url.path(), "/reconciliation_fixture");
+        assert!(url.port().is_some_and(|p| p > 1023 && p != 5432));
+        assert_eq!(url.username(), user);
     }
     let owner = PgPool::connect(&pg).await.unwrap();
     let sync = PgPool::connect(&sync).await.unwrap();

@@ -79,13 +79,14 @@ async fn request(
 }
 
 #[tokio::test]
-#[ignore = "requires a freshly migrated, isolated local PostgreSQL fixture"]
+#[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
 async fn provider_settings_are_verified_encrypted_and_admin_only() {
     let url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").expect("fixture database URL");
     let parsed = Url::parse(&url).unwrap();
     assert_eq!(parsed.host_str(), Some("127.0.0.1"));
     assert!(parsed.port().is_some_and(|p| p > 1023 && p != 5432));
     assert_eq!(parsed.username(), "getrich_mail_app");
+    assert_eq!(parsed.path(), "/provider_settings_fixture");
     let pool = open_url_pool(&url, 3).await.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.integration_settings")

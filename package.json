@@ -14,18 +14,14 @@
     "api:generate": "cargo run -p getrich-server --bin getrich-openapi > app/contracts/openapi.json && npm run api:generate --workspace @getrich/frontend",
     "test": "node --test scripts/tests/*.test.mjs",
     "serve": "node preview.mjs",
-    "format": "prettier --write app/frontend/src app/frontend/*.json app/frontend/*.js app/frontend/index.html scripts docs app/backend/legacy-node app/contracts README.md AGENTS.md package.json",
-    "format:check": "prettier --check app/frontend/src app/frontend/*.json app/frontend/*.js app/frontend/index.html scripts docs app/backend/legacy-node app/contracts README.md AGENTS.md package.json"
+    "format": "prettier --write app/frontend/src app/frontend/*.json app/frontend/*.js app/frontend/index.html scripts docs app/contracts README.md AGENTS.md package.json",
+    "format:check": "prettier --check app/frontend/src app/frontend/*.json app/frontend/*.js app/frontend/index.html scripts docs app/contracts README.md AGENTS.md package.json"
   },
   "devDependencies": {
     "@babel/parser": "7.29.19",
     "prettier": "^3.10.2"
   },
   "dependencies": {
-    "@resvg/resvg-js": "2.6.2",
-    "@zernio/node": "^0.4.87",
-    "pg": "8.23.1",
-    "tldts": "7.6.8",
     "web-push": "4.0.0",
     "zod": "4.6.7"
   }

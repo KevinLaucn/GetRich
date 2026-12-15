@@ -253,13 +253,22 @@ mod tests {
         let key_b64 = URL_SAFE_NO_PAD.encode([7u8; 32]);
         let crypto = CredentialCrypto::from_encoded(&key_b64).unwrap();
         let id = crypto.stable_id("mail-account", &["app1", "grant1"]);
-        assert_eq!(id.len(), 64);
+        // Frozen interoperability vectors from the pre-Rust credential format.
+        assert_eq!(
+            id,
+            "7d6b92649f44e163e4e9a328aa3b59a21fb21e55dac6e2bf76cf4b1837432d74"
+        );
 
         let ctx = EncryptionContext {
             purpose: "web-push",
             workspace_id: "ws-1",
             record_id: "rec-1",
         };
+        let fixture = "v1.4bb06f8e4e3a7715d201d573.AQEBAQEBAQEBAQEB.CbUzdDT-gckum-xn8kA6dQ.EIjxw-XNiSO-urBYUEcRSMSUdZA";
+        assert_eq!(
+            crypto.decrypt(fixture, &ctx).unwrap(),
+            "fixture-only payload"
+        );
         let env = crypto.encrypt("secret-payload", &ctx).unwrap();
         let dec = crypto.decrypt(&env, &ctx).unwrap();
         assert_eq!(dec, "secret-payload");

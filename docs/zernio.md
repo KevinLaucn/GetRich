@@ -8,4 +8,4 @@
 
 后台使用 [Zernio REST API v2](https://zernio.com/openapi-v2.json)。权限、工作区计费限制与暂时不可达有各自的检测状态，不能当作账号未授权。Codex MCP OAuth 与应用的 API Key 无关。
 
-升级现有部署时，用[一次性凭据导入](production-https.md)保留已有 Key；导入不覆盖数据库中更新过的配置。旧 Node 本地预览仍可通过其兼容环境变量运行，不使用生产数据库配置入口。
+升级现有部署时，用[一次性凭据导入](production-https.md)保留已有 Key；导入不覆盖数据库中更新过的配置。本机需要真实集成时，用 Rust 应用和隔离的 PostgreSQL；纯前端预览不读取真实凭据。

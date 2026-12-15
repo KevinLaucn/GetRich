@@ -15,7 +15,7 @@ React + Vite 中文运营工作台。应用骨架使用官方 ReUI `@reui/app-sh
 ## 目录与架构
 
 - `app/frontend/`：前端应用，按应用、页面、功能、组件、服务、资源和样式分层。
-- `app/backend/`：四个 Rust crate、PostgreSQL 迁移和数据库回归测试；`legacy-node/` 保留兼容入口、迁移工具及回归仍使用的 Node 实现。
+- `app/backend/`：四个 Rust crate、PostgreSQL 迁移和数据库回归测试；本机预览与生产共用 Rust/Axum。
 - `app/contracts/`：前后端共用的 API 契约和校验。
 - `docs/`：架构和开发说明；`scripts/`：校验与预览运维脚本。
 

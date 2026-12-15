@@ -15,10 +15,7 @@
 │   │   ├── crates/                getrich-core、getrich-db、getrich-integrations、getrich-server
 │   │   ├── migrations/            原编号 SQL，内容与校验和不变
 │   │   ├── tests/                 数据库回归与邮件对账测试入口
-│   │   ├── config/                可提交的配套文件，无真实凭据
-│   │   └── legacy-node/           兼容入口、迁移工具及回归仍使用的 Node 实现
-│   │       ├── entries/           旧预览、Webhook、worker、pixel 等运行入口
-│   │       └── src/               原 core、modules、integrations
+│   │   └── config/                可提交的配套文件，无真实凭据
 │   └── contracts/                 OpenAPI 产物及可执行共享契约
 ├── docs/                          架构、开发、部署、数据库、UI、资源和接口说明
 ├── scripts/                       仓库级生成、检查、测试和运维工具
@@ -77,7 +74,7 @@ flowchart LR
 3. 前端在 `services` 新建真实接口适配器，替换当前 mock 入口，页面和基础组件不直接调用平台 API。
 4. 页面和功能显式处理加载、空结果、错误和权限；完成接口验证后才移除对应演示数据。
 
-生产使用 Rust/Axum 与 PostgreSQL；原 Node 服务仅用于对照和旧本地预览。
+本机源码预览和生产使用同一 Rust/Axum 服务；Node 仅用于前端构建、测试和仓库工具。
 
 ## 系统设置与外部服务
 
