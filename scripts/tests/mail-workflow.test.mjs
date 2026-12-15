@@ -4,9 +4,9 @@ import {
   matchesMailWorkflow,
   toggleMailWorkflowLabel,
   withMailWorkflowLabels,
-} from '../../frontend/src/features/mail/mail-workflow.ts';
-import { indexMailThreads } from '../../frontend/src/features/mail/mail-threads.ts';
-import { mailSeed } from '../../frontend/src/features/mail/data/mail-fixtures.ts';
+} from '../../app/frontend/src/features/mail/mail-workflow.ts';
+import { indexMailThreads } from '../../app/frontend/src/features/mail/mail-threads.ts';
+import { mailSeed } from '../../app/frontend/src/features/mail/data/mail-fixtures.ts';
 
 const incoming = {
   id: 'in',

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { join, relative } from 'node:path';
 import assert from 'node:assert/strict';
 
-const src = fileURLToPath(new URL('../frontend/src/', import.meta.url));
+const src = fileURLToPath(new URL('../app/frontend/src/', import.meta.url));
 const walk = (dir) =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],

@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS facai.schema_migrations (
 );
 COMMIT;
 SQL
-  for file in "$root"/backend/migrations/[0-9]*.sql; do
+  for file in "$root"/app/backend/migrations/[0-9]*.sql; do
     version=$(basename "$file")
     checksum=$(shasum -a 256 "$file" | cut -d' ' -f1)
     {
@@ -139,7 +139,7 @@ if mount["type"] == "volume":
     service_role getrich_mail_sync sync_db_password
     ;;
   import-mail-bindings)
-    "${compose[@]}" run --rm --no-deps -T app node backend/src/integrations/nylas/import-legacy-bindings.mjs </dev/null
+    "${compose[@]}" run --rm --no-deps -T app node app/backend/legacy-node/src/integrations/nylas/import-legacy-bindings.mjs </dev/null
     ;;
   status) "${compose[@]}" ps postgres ;;
   psql) shift; sql "$@" ;;

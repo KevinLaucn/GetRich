@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import test from 'node:test';
-import { createNylasClient } from '../../backend/src/integrations/nylas/client.mjs';
-import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
+import { createNylasClient } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
+import { createNylasLocalHandler } from '../../app/backend/legacy-node/src/modules/integrations/nylas-local.mjs';
 
 test('mail operations require local opt-in, preserve grant scope and correctly distinguish reply from forward', async () => {
   const now = 1_800_000_000_000;

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { NylasError, createNylasClient } from '../../backend/src/integrations/nylas/client.mjs';
-import { archiveMessageRow } from '../../backend/src/integrations/nylas/mail-archive-store.mjs';
-import { createNylasMailSync } from '../../backend/src/modules/integrations/nylas-mail-sync.mjs';
-import { createNylasMailApi } from '../../backend/src/modules/integrations/nylas-mail-api.mjs';
+import { NylasError, createNylasClient } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
+import { archiveMessageRow } from '../../app/backend/legacy-node/src/integrations/nylas/mail-archive-store.mjs';
+import { createNylasMailSync } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-sync.mjs';
+import { createNylasMailApi } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
 
 const account = { id: 'synthetic-grant', email: 'account@example.test', provider: 'google' };
 const settings = {

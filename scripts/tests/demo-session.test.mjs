@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { scryptSync } from 'node:crypto';
 import { test } from 'node:test';
-import { verifyDemoAccount } from '../../frontend/src/services/auth/demo-session.ts';
+import { verifyDemoAccount } from '../../app/frontend/src/services/auth/demo-session.ts';
 
 test('demo account verifies the normalized email and exact password', async () => {
   const salt = 'a'.repeat(32);

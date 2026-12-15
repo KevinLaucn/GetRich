@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { scryptSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { createLocalAccountHandler } from '../../backend/src/modules/account/local-account.mjs';
+import { createLocalAccountHandler } from '../../app/backend/legacy-node/src/modules/account/local-account.mjs';
 
 test('only a verified local account can retrieve or change its email preferences', async (t) => {
   const email = 'fixture-account@example.test';

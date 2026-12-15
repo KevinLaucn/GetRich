@@ -2,11 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rename, writeFile, lstat, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { createLocalNylasStore } from '../backend/src/integrations/nylas/json-binding-store.mjs';
+import { createLocalNylasStore } from '../app/backend/legacy-node/src/integrations/nylas/json-binding-store.mjs';
 import {
   createManagedNylasStore,
   loadManagedNylas,
-} from '../backend/src/integrations/nylas/server-configured-bindings.mjs';
+} from '../app/backend/legacy-node/src/integrations/nylas/server-configured-bindings.mjs';
 
 const source = join(homedir(), '.facai-nylas');
 const target = resolve(process.argv[2] || join(homedir(), '.facai-zongju'));

@@ -4,11 +4,11 @@ import {
   retryAfterSeconds,
   retryMailRead,
   waitForMailRetry,
-} from '../../frontend/src/services/integrations/nylas-retry.ts';
+} from '../../app/frontend/src/services/integrations/nylas-retry.ts';
 import {
   readNylasInbox,
   sendNylasMessage,
-} from '../../frontend/src/services/integrations/nylas.ts';
+} from '../../app/frontend/src/services/integrations/nylas.ts';
 
 const account = 'a'.repeat(64);
 const cursor = 'b'.repeat(64);

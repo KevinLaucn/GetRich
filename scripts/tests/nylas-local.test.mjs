@@ -5,9 +5,9 @@ import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createNylasClient } from '../../backend/src/integrations/nylas/client.mjs';
-import { createLocalNylasStore } from '../../backend/src/integrations/nylas/json-binding-store.mjs';
-import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
+import { createNylasClient } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
+import { createLocalNylasStore } from '../../app/backend/legacy-node/src/integrations/nylas/json-binding-store.mjs';
+import { createNylasLocalHandler } from '../../app/backend/legacy-node/src/modules/integrations/nylas-local.mjs';
 
 test('loopback Nylas preflight, explicit save, OAuth grant, replay protection and secret isolation', async () => {
   const box = await mkdtemp(join(tmpdir(), 'fcj-ny-test-'));

@@ -25,9 +25,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir -p "$scratch/scripts" "$scratch/backend/migrations"
+mkdir -p "$scratch/scripts" "$scratch/app/backend/migrations"
 cp scripts/facai-db.sh "$scratch/scripts/"
-cp backend/migrations/*.sql "$scratch/backend/migrations/"
+cp app/backend/migrations/*.sql "$scratch/app/backend/migrations/"
 : > "$FACAI_COMPOSE_ENV_FILE"
 test_db_password="$(openssl rand -hex 32)"
 # No dotenv, secrets, mounts, volumes or networks from the workbench enter this project.
@@ -58,7 +58,7 @@ networks:
 YAML
 
 index=1
-for file in "$scratch"/backend/migrations/*.sql; do
+for file in "$scratch"/app/backend/migrations/*.sql; do
   name="$(basename "$file")"
   expected="$(printf '%04d' "$index")"
   if [[ ! "$name" =~ ^${expected}_[a-z0-9_]+\.sql$ ]]; then
@@ -87,7 +87,7 @@ fi
 ledger > "$scratch/repeat-ledger"
 diff -u "$scratch/first-ledger" "$scratch/repeat-ledger"
 
-for file in "$root"/backend/tests/*-smoke.sql; do
+for file in "$root"/app/backend/tests/*-smoke.sql; do
   # Some smoke scripts provide their own transaction; other scripts need an outer one.
   if grep -Eiq '^[[:space:]]*BEGIN;[[:space:]]*$' "$file"; then
     "${runner[@]}" psql -q < "$file" > "$scratch/sql-smoke.log" || { cat "$scratch/sql-smoke.log"; exit 1; }
@@ -101,10 +101,10 @@ done
 fixture_bind="$("${compose[@]}" port postgres 5432)"
 [[ "$fixture_bind" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 GETRICH_JOB_FIXTURE_PORT="${BASH_REMATCH[1]}" GETRICH_JOB_FIXTURE_PASSWORD="$test_db_password" \
-  node "$root/backend/tests/background-jobs.mjs"
+  node "$root/app/backend/tests/background-jobs.mjs"
 unset test_db_password
 
-first_migration=("$scratch"/backend/migrations/0001_*.sql)
+first_migration=("$scratch"/app/backend/migrations/0001_*.sql)
 printf '\n-- Checksum drift fixture.\n' >> "${first_migration[0]}"
 if "${runner[@]}" migrate > "$scratch/drift.log" 2>&1; then
   echo 'The migration runner accepted an edited applied file.' >&2

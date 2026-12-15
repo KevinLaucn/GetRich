@@ -4,7 +4,7 @@ import { createECDH, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { generateRequestDetails, generateVAPIDKeys } from 'web-push';
-import { createMailWebPush, validateSubscription, pushQuietHours } from '../../backend/src/modules/notifications/mail-web-push.mjs';
+import { createMailWebPush, validateSubscription, pushQuietHours } from '../../app/backend/legacy-node/src/modules/notifications/mail-web-push.mjs';
 
 const point = createECDH('prime256v1');
 point.generateKeys();
@@ -101,7 +101,7 @@ test('worker delivery works without a page and notification clicks stay on same-
     registration: { showNotification: async (...args) => { shown.push(args); } },
     clients: { matchAll: async () => tabs, openWindow: async (path) => { opened.push(path); } },
   };
-  vm.runInNewContext(await readFile(new URL('../../frontend/public/mail-push-sw.js', import.meta.url),'utf8'), { self, URL });
+  vm.runInNewContext(await readFile(new URL('../../app/frontend/public/mail-push-sw.js', import.meta.url),'utf8'), { self, URL });
   let pending;
   const waitUntil = (work) => { pending=work; };
   const path = '/app/mail?thread=a177aed5-3618-46d7-8ab1-80bf3fe33368';
@@ -124,7 +124,7 @@ test('worker delivery works without a page and notification clicks stay on same-
 
 test('foreground receipts stop the system push, missing receipts fall back and another session cannot acknowledge', async () => {
   const { EventEmitter } = await import('node:events');
-  const { createMailForeground } = await import('../../backend/src/modules/notifications/mail-foreground.mjs');
+  const { createMailForeground } = await import('../../app/backend/legacy-node/src/modules/notifications/mail-foreground.mjs');
   const router = createMailForeground({ wait: 40 });
   const response = new EventEmitter();
   const messages = [];

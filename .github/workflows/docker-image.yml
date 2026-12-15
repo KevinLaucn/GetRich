@@ -38,8 +38,8 @@ jobs:
       - run: npm ci
       - run: npm run api:generate
       - name: Verify generated OpenAPI and TypeScript client are up to date
-        run: git diff --exit-code contracts/openapi.json frontend/src/generated/api
-      - run: ./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit
+        run: git diff --exit-code app/contracts/openapi.json app/frontend/src/generated/api
+      - run: ./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit
       - run: npm run check
       - run: npm test
       - run: cargo fmt --check

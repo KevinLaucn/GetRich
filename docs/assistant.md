@@ -10,9 +10,9 @@
 
 ## 分层
 
-- `frontend/src/services/assistant-demo.js`：无 UI 的演示数据适配，输出 `step → start → delta → result`。未来真实 AI/SSE/WebSocket 只替换这一层。
-- `frontend/src/features/assistant/useWorkbenchAssistant.js`：每页的对话、输入草稿、附件、建议视图和独立 AbortController。切页不会把结果写到另一页，清空或卸载会取消对应请求。
-- `frontend/src/features/assistant/components/`：组合模板视觉和现有 MessageScroller、Message、Bubble、Trace 与 ReUI Badge。
+- `app/frontend/src/services/assistant-demo.js`：无 UI 的演示数据适配，输出 `step → start → delta → result`。未来真实 AI/SSE/WebSocket 只替换这一层。
+- `app/frontend/src/features/assistant/useWorkbenchAssistant.js`：每页的对话、输入草稿、附件、建议视图和独立 AbortController。切页不会把结果写到另一页，清空或卸载会取消对应请求。
+- `app/frontend/src/features/assistant/components/`：组合模板视觉和现有 MessageScroller、Message、Bubble、Trace 与 ReUI Badge。
 
 ## 当前行为
 

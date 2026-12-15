@@ -4,4 +4,4 @@ dist/
 .agents/
 package-lock.json
 skills-lock.json
-frontend/src/assets/fonts/
+app/frontend/src/assets/fonts/

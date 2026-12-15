@@ -4,10 +4,10 @@
 
 | 复现 | 修复前的落点或代码路径 | 修复后 |
 | --- | --- | --- |
-| 在聊天、设置等页签里点非交互内容或按 Tab | 邮件此前单独取消了面板焦点；其他页签仍由 Base UI 生成 `role=tabpanel tabindex=0`，聊天编辑区甚至有两层。浏览器实测两层均为 0。 | 共用 [TabsContent](../frontend/src/components/ui/tabs.jsx#L58) 不再给内容容器制造额外焦点；键盘仍可进入里面真实的按钮、表单和编辑器。 |
-| 打开邮件，按 R，再用 Esc 或 × 关闭，立刻再按 R；右键邮件后按 ↓ | 焦点可以自然落回 `BODY`，不能因此失去线程快捷键。右键后未主动聚焦菜单，原先 ↓ 被邮件行拿走。还有窗口级监听只看元素是否存在，把退出动画中的弹层也算作打开。 | [邮件键盘入口](../frontend/src/features/mail/useMailNavigationKeys.js#L11) 按当前列表／线程决定作用范围；[共用焦点入口](../frontend/src/lib/focus/modalTabEntry.js#L3) 只判断打开的弹层，用户主动按 ↑／↓ 才从外面进入菜单，主动按 Tab 才进入未聚焦的弹窗。 |
-| 客户表格打开「每页条数」再按 Esc | 实测 Select 从选项自动回到「每页条数」按钮。筛选值编辑器另有 `autoFocus`，高级筛选／列取消固定还存在数据更新后恢复焦点的路径。 | [Select](../frontend/src/components/ui/select.jsx#L77)、[Combobox](../frontend/src/components/ui/combobox.jsx#L104) 使用 Base UI 的焦点选项；[筛选值](../frontend/src/components/reui/filters/filters-chip.jsx#L309)、[高级筛选](../frontend/src/components/reui/filters/filters-advanced.jsx#L1359)、[列取消固定](../frontend/src/components/reui/data-grid/data-grid-column-header.jsx#L369) 不再主动抢焦点。关闭 Select 后，选项退出时焦点自然落回页面，不补到触发按钮。 |
-| 富文本浮动工具关闭、编辑链接后，或打开直接使用原语的弹出面板 | 代码中富文本会调用 `editor.focus()`；更新 Lexical 选区也可能带动 DOM 焦点。邮件防护提示和 Cascader 弹出原语没有统一的关闭策略。 | [富文本](../frontend/src/components/editor/RichTextFormatting.jsx#L255) 保留选区逻辑，不把焦点从用户当前控件拉回编辑器；[邮件提示](../frontend/src/features/mail/MailMessageMeta.jsx#L116) 和 [Cascader](../frontend/src/components/reui/cascader/cascader.jsx#L2272) 用 Base UI 支持的开关，关闭时不回送焦点。 |
+| 在聊天、设置等页签里点非交互内容或按 Tab | 邮件此前单独取消了面板焦点；其他页签仍由 Base UI 生成 `role=tabpanel tabindex=0`，聊天编辑区甚至有两层。浏览器实测两层均为 0。 | 共用 [TabsContent](../app/frontend/src/components/ui/tabs.jsx#L58) 不再给内容容器制造额外焦点；键盘仍可进入里面真实的按钮、表单和编辑器。 |
+| 打开邮件，按 R，再用 Esc 或 × 关闭，立刻再按 R；右键邮件后按 ↓ | 焦点可以自然落回 `BODY`，不能因此失去线程快捷键。右键后未主动聚焦菜单，原先 ↓ 被邮件行拿走。还有窗口级监听只看元素是否存在，把退出动画中的弹层也算作打开。 | [邮件键盘入口](../app/frontend/src/features/mail/useMailNavigationKeys.ts#L11) 按当前列表／线程决定作用范围；[共用焦点入口](../app/frontend/src/lib/focus/modalTabEntry.ts#L3) 只判断打开的弹层，用户主动按 ↑／↓ 才从外面进入菜单，主动按 Tab 才进入未聚焦的弹窗。 |
+| 客户表格打开「每页条数」再按 Esc | 实测 Select 从选项自动回到「每页条数」按钮。筛选值编辑器另有 `autoFocus`，高级筛选／列取消固定还存在数据更新后恢复焦点的路径。 | [Select](../app/frontend/src/components/ui/select.jsx#L77)、[Combobox](../app/frontend/src/components/ui/combobox.jsx#L104) 使用 Base UI 的焦点选项；[筛选值](../app/frontend/src/components/reui/filters/filters-chip.jsx#L309)、[高级筛选](../app/frontend/src/components/reui/filters/filters-advanced.jsx#L1359)、[列取消固定](../app/frontend/src/components/reui/data-grid/data-grid-column-header.jsx#L369) 不再主动抢焦点。关闭 Select 后，选项退出时焦点自然落回页面，不补到触发按钮。 |
+| 富文本浮动工具关闭、编辑链接后，或打开直接使用原语的弹出面板 | 代码中富文本会调用 `editor.focus()`；更新 Lexical 选区也可能带动 DOM 焦点。邮件防护提示和 Cascader 弹出原语没有统一的关闭策略。 | [富文本](../app/frontend/src/components/editor/RichTextFormatting.tsx#L255) 保留选区逻辑，不把焦点从用户当前控件拉回编辑器；[邮件提示](../app/frontend/src/features/mail/MailMessageMeta.tsx#L116) 和 [Cascader](../app/frontend/src/components/reui/cascader/cascader.jsx#L2272) 用 Base UI 支持的开关，关闭时不回送焦点。 |
 
 ## 保留的焦点行为
 

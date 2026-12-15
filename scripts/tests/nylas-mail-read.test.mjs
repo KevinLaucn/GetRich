@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
-import { createNylasClient } from '../../backend/src/integrations/nylas/client.mjs';
-import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
+import { createNylasClient } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
+import { createNylasLocalHandler } from '../../app/backend/legacy-node/src/modules/integrations/nylas-local.mjs';
 
 test('authorized inbox projects metadata, scopes cursors by grant and keeps reads non-mutating', async () => {
   let now = 0;

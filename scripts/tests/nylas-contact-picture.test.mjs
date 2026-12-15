@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNylasMailApi } from '../../backend/src/modules/integrations/nylas-mail-api.mjs';
-import { createNylasClient, NylasError } from '../../backend/src/integrations/nylas/client.mjs';
+import { createNylasMailApi } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
+import { createNylasClient, NylasError } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
 const url = 'data:image/png;base64,' + png;

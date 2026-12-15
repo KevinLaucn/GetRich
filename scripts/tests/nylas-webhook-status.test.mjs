@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { createNylasClient } from '../../backend/src/integrations/nylas/client.mjs';
-import { createNylasLocalHandler } from '../../backend/src/modules/integrations/nylas-local.mjs';
+import { createNylasClient } from '../../app/backend/legacy-node/src/integrations/nylas/client.mjs';
+import { createNylasLocalHandler } from '../../app/backend/legacy-node/src/modules/integrations/nylas-local.mjs';
 
 const settings = {
   region: 'eu', apiKey: 'fixture-key', applicationId: 'test-app',

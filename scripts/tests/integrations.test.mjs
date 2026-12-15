@@ -2,18 +2,18 @@ import assert from 'node:assert/strict';
 import { scryptSync } from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
-import { createLocalAccountHandler } from '../../backend/src/modules/account/local-account.mjs';
-import { createFrankfurterService, verifyFrankfurterRates } from '../../backend/src/modules/integrations/frankfurter.mjs';
+import { createLocalAccountHandler } from '../../app/backend/legacy-node/src/modules/account/local-account.mjs';
+import { createFrankfurterService, verifyFrankfurterRates } from '../../app/backend/legacy-node/src/modules/integrations/frankfurter.mjs';
 import {
   integrationCategories,
   integrationCategoryFromLocation,
   listIntegrationCatalog,
-} from '../../frontend/src/config/integrations/index.ts';
+} from '../../app/frontend/src/config/integrations/index.ts';
 import {
   createIntegrationStatusStore, integrationStatuses, mapFrankfurterStatus, summarizeIntegration,
   readFrankfurterConfig, testFrankfurterConnection, updateFrankfurterConfig,
-} from '../../frontend/src/services/integrations/connection-state.ts';
-import { mapZernioStatus } from '../../frontend/src/services/integrations/zernio.ts';
+} from '../../app/frontend/src/services/integrations/connection-state.ts';
+import { mapZernioStatus } from '../../app/frontend/src/services/integrations/zernio.ts';
 
 test('integration directory contains each service once and excludes managed mail', () => {
   const all = listIntegrationCatalog();

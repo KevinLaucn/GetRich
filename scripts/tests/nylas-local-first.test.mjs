@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNylasMailApi } from '../../backend/src/modules/integrations/nylas-mail-api.mjs';
+import { createNylasMailApi } from '../../app/backend/legacy-node/src/modules/integrations/nylas-mail-api.mjs';
 
 const id = (value) => '709e1111-0000-4000-8000-' + String(value).padStart(12, '0');
 const settings = { applicationId: 'fixture-app', region: 'us', accounts: [
