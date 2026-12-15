@@ -2,6 +2,8 @@
 
 `.github/workflows/cis-image.yml` 在 `Build and publish image` 工作流成功结束后运行，并核实触发它的那一次运行中，`publish` 任务为同一个提交成功发布。PR 和未发布镜像的手动构建不执行同步；不检出或执行触发方代码。
 
+上游 amd64 和 arm64 镜像分别使用 `ubuntu-24.04`、`ubuntu-24.04-arm` 原生 runner 构建，各自通过生产页面和管理员登录 smoke 检查后，由最终的 `publish` 任务合并镜像清单并更新正式标签。全套源码与空库迁移验收仍是构建的前置门槛；正式清单必须同时包含两个架构。原单机 QEMU 方式在 ARM64 Rust 编译阶段触达了 30 分钟超时，因此改用原生构建，保留构建超时及原有检查。原生 runner 标签见 [GitHub 官方说明](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
+
 从 GHCR 的 `sha-<完整提交号>` 标签解析并固定镜像清单 digest，验证 Linux amd64、arm64 和两个架构的提交标签，再按 digest 复制，不重新构建。完整复制原清单（包括证明条目），验证 CIS 标签的清单原始字节 digest 与上游一致，并按 digest 检查两个架构的清单可读取。现阶段上游不传递独立的构建 digest；同一提交重跑并重写 GHCR 的 SHA 标签时，同步以本次解析到的 SHA 标签为准。
 
 先同步 `cis-hub-jinan-1.cmecloud.cn/git/getrich:sha-<完整提交号>`，再从 CIS 上已经验证的 digest 复制出 `main` 或版本别名，同一仓库的镜像层可复用。若 GHCR 的对应别名已经指向另一个 digest，保留此次 SHA 镜像，但不回退 CIS 别名。
