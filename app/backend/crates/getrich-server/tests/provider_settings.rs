@@ -221,7 +221,8 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     ));
     let (token, _) = sessions.authenticate(email, password, None).await.unwrap();
     let cookie = sessions.cookie_header(&token, 600);
-    let cookie = Some(cookie.split(';').next().unwrap());
+    let session_cookie = cookie.split(';').next().unwrap();
+    let cookie = Some(session_cookie);
     let crypto =
         CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let store = IntegrationSettingsStore::new(pool.clone(), crypto);
@@ -787,7 +788,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                 Request::builder()
                     .uri(attachment_url("proof.pdf", preview))
                     .header(header::HOST, HOST)
-                    .header(header::COOKIE, cookie.unwrap())
+                    .header(header::COOKIE, session_cookie)
                     .header("sec-fetch-site", "same-origin")
                     .header("sec-fetch-mode", "navigate")
                     .body(Body::empty())
