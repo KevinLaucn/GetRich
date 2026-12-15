@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   enterMailThread,
+  mailFolderRoutes,
+  isPlannedMailFolder,
   mailLocation,
   readMailFolderFromUrl,
   writeMailFolderToUrl,
@@ -39,5 +41,13 @@ test('mail list folder survives a thread deep-link without entering the shared U
   writeMailFolderToUrl('草稿', { replace: true });
   assert.equal(location.search, '?tab=drafts');
   assert.equal(readMailFolderFromUrl(), '草稿');
-  assert.equal(readMailFolderFromUrl({ onlyLive: true }), '收件箱');
+  assert.equal(readMailFolderFromUrl({ onlyLive: true }), '草稿');
+  for (const slug of ['shared', 'scheduled', 'reminders']) {
+    location.search = '?tab=' + slug;
+    assert.equal(readMailFolderFromUrl(), '收件箱');
+    assert.equal(readMailFolderFromUrl({ onlyLive: true }), '收件箱');
+  }
+  assert.ok(!mailFolderRoutes.some(([, , slug]) => slug === 'shared'));
+  assert.ok(isPlannedMailFolder('scheduled') && isPlannedMailFolder('reminders'));
+  assert.equal(mailFolderRoutes.find(([name]) => name === '收藏')?.[1], 'starred');
 });

@@ -175,6 +175,7 @@ export interface MailComposeFormProps {
   quotedPreview?: ReactNode;
   readOnlyFields?: boolean;
   sendDisabled?: boolean;
+  localDraftEnabled?: boolean;
 }
 
 export function MailComposeForm({
@@ -189,6 +190,7 @@ export function MailComposeForm({
   quotedPreview,
   readOnlyFields = false,
   sendDisabled = false,
+  localDraftEnabled = false,
 }: MailComposeFormProps) {
   const [ccOpen, setCcOpen] = useState(() => Boolean(draft.cc));
   const [bccOpen, setBccOpen] = useState(() => Boolean(draft.bcc));
@@ -201,11 +203,13 @@ export function MailComposeForm({
   const canSave = Boolean(
     draft.body.trim() || draft.files?.length || (live && draft.kind === 'forward'),
   );
+  const canSaveLocal = canSave || (localDraftEnabled && Boolean(draft.name.trim() || draft.to.trim()));
   const canSend = !sendDisabled && canSave && hasMailAddress(draft.to);
   const busy = Boolean(draft.imagePending || draft.saving);
 
   function deliver(mode: 'send' | 'draft' | 'schedule', at?: number): void {
-    if (busy || !(mode === 'draft' ? canSave : canSend) || !form.current?.reportValidity()) return;
+    if (busy || !(mode === 'draft' ? canSaveLocal : canSend)) return;
+    if (mode !== 'draft' && !form.current?.reportValidity()) return;
     onDeliver(mode, at);
   }
 
@@ -379,10 +383,10 @@ export function MailComposeForm({
         formatId={formatId}
         onFormatting={() => setFormatting((open) => !open)}
         canSend={canSend}
-        canSave={canSave}
+        canSave={canSaveLocal}
         busy={busy}
         error={draft.saveError || attachmentError}
-        onDraft={() => deliver('draft')}
+        onDraft={!live || (localDraftEnabled && !readOnlyFields) ? () => deliver('draft') : undefined}
         onSchedule={(at) => deliver('schedule', at)}
         onFiles={pickFiles}
         live={live}

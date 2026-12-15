@@ -52,3 +52,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.workspace-nav-row:disabled,
+.workspace-nav-row[data-disabled] {
+  color: var(--color-text-muted);
+}

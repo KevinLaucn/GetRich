@@ -2,11 +2,12 @@
 use crate::integration_settings::SavedNylasSettings;
 use crate::mail_reconciliation::MailReconciliation;
 use chrono::{Duration as ChronoDuration, Utc};
+use getrich_db::pool::DbError;
 use getrich_db::{
     mail_archive::MailArchiveStore, nylas_bindings::PostgresNylasStore,
     webhook_queue::NylasWebhookQueue,
 };
-use getrich_integrations::nylas::{NylasClient, NylasSettings};
+use getrich_integrations::nylas::{NylasClient, NylasError, NylasSettings};
 use sqlx::PgPool;
 use std::time::{Duration, Instant};
 use tokio::{
@@ -119,7 +120,7 @@ pub async fn supervise_persisted(
     }
 }
 
-/// One queue consumer and one checkpoint reconciler. They share neither database
+/// Mail consumption, archive reconciliation and derived-text cleanup share neither database
 /// credentials with HTTP ingress nor in-memory queue state. On shutdown finish
 /// the current item/page before exiting. A crash leaves an expiring DB lease;
 /// its successful reclaim and lease-token check protect against stale completions.
@@ -145,6 +146,7 @@ pub async fn run(
         webhook_destination,
         webhook_health: None,
     };
+    let clean_accounts = reconciliation.accounts.clone();
     let queue = NylasWebhookQueue::new(pool, &settings.application_id, settings.region_str());
     let mut tasks = JoinSet::new();
     let mut stopping = shutdown.clone();
@@ -163,6 +165,13 @@ pub async fn run(
             }
         }
     });
+    tasks.spawn(clean_archived_bodies(
+        clean_accounts,
+        archive.clone(),
+        client.clone(),
+        settings.clone(),
+        shutdown.clone(),
+    ));
     tasks.spawn(consume(queue, archive, client, settings, shutdown));
 
     // JoinSet cancels the sibling if one panics. The app supervisor decides
@@ -171,6 +180,115 @@ pub async fn run(
         result?;
     }
     Ok(())
+}
+
+#[derive(Debug)]
+pub enum CleanArchiveError {
+    Storage,
+    Provider(NylasError),
+}
+
+impl From<DbError> for CleanArchiveError {
+    fn from(_: DbError) -> Self {
+        Self::Storage
+    }
+}
+
+pub async fn clean_archive_batch(
+    archive: &MailArchiveStore,
+    client: &NylasClient,
+    settings: &NylasSettings,
+    grant: &str,
+    batch_size: i32,
+) -> Result<Option<usize>, CleanArchiveError> {
+    let scope = (
+        settings.application_id.as_str(),
+        settings.region_str(),
+        grant,
+    );
+    let lease = Uuid::new_v4();
+    let ids = archive
+        .claim_clean_batch(scope.0, scope.1, scope.2, lease, batch_size)
+        .await?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let cleaned = client
+        .clean_messages(settings, grant, &ids)
+        .await
+        .map_err(CleanArchiveError::Provider)?;
+    let mut written = 0;
+    for (id, body) in cleaned {
+        if archive.finish_clean_body(scope, &id, lease, &body).await? {
+            written += 1;
+        }
+    }
+    if written < ids.len() {
+        tracing::debug!(
+            requested = ids.len(),
+            saved = written,
+            "Some clean results were absent or superseded."
+        );
+    }
+    Ok(Some(written))
+}
+
+async fn clean_archived_bodies(
+    accounts: PostgresNylasStore,
+    archive: MailArchiveStore,
+    client: NylasClient,
+    settings: NylasSettings,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    const INTERVAL: Duration = Duration::from_secs(60);
+    let mut delay = INTERVAL;
+    let mut offset = 0;
+    let mut batch_size = 10;
+    while poll_after(&mut shutdown, delay).await {
+        delay = INTERVAL;
+        let Ok(mut mailboxes) = accounts.list_accounts().await else {
+            tracing::warn!("Could not read mailbox scope for clean text.");
+            continue;
+        };
+        mailboxes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        for _ in 0..mailboxes.len() {
+            if *shutdown.borrow() || shutdown.has_changed().is_err() {
+                return;
+            }
+            offset %= mailboxes.len();
+            let grant = &mailboxes[offset].id;
+            offset += 1;
+            match clean_archive_batch(&archive, &client, &settings, grant, batch_size).await {
+                Ok(None) => continue,
+                Ok(Some(_)) => {
+                    batch_size = 10;
+                }
+                Err(CleanArchiveError::Storage) => {
+                    tracing::warn!("Could not persist clean text.");
+                }
+                Err(CleanArchiveError::Provider(error)) => {
+                    if matches!(
+                        error.code,
+                        "provider_not_found" | "provider_rejected" | "mail_size_limit"
+                    ) {
+                        // A single stale or large message should not stall the rest of a batch.
+                        batch_size = 1;
+                    }
+                    if let Ok(wait) =
+                        (retry_delay(error.retry_after.as_deref(), 1) - Utc::now()).to_std()
+                    {
+                        delay = delay.max(wait);
+                    }
+                    tracing::warn!(
+                        code = error.code,
+                        "Nylas clean text request failed; original archive remains available."
+                    );
+                }
+            }
+            // Bound additional Nylas traffic to one batch per interval across accounts.
+            break;
+        }
+    }
 }
 
 async fn consume(

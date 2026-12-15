@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::get,
+    routing::{get, put},
 };
 use getrich_core::contracts::NylasRegion;
 use getrich_db::{
@@ -28,6 +28,7 @@ const REGION: &str = "us";
 
 #[derive(Default)]
 struct Calls {
+    clean_calls: AtomicUsize,
     first_page: AtomicUsize,
     second_page: AtomicUsize,
     first_body: AtomicUsize,
@@ -78,6 +79,25 @@ async fn detail(State(calls): State<Arc<Calls>>, Path(id): Path<String>) -> impl
         json!({"data":{"id":id,"thread_id":"thread","body":"fixture full body","date":1700000000}}),
     )
     .into_response()
+}
+
+async fn clean_fixture(
+    State(calls): State<Arc<Calls>>,
+    Query(query): Query<HashMap<String, String>>,
+    Json(request): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    assert_eq!(query["select"], "id,grant_id,conversation");
+    assert_eq!(request["ignore_tables"], true);
+    assert_eq!(request["html_as_markdown"], false);
+    let ids = request["message_id"].as_array().unwrap();
+    assert!((1..=10).contains(&ids.len()));
+    if calls.clean_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+        return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")], "").into_response();
+    }
+    let rows: Vec<_> = ids.iter().rev().map(|id| {
+        json!({"id":id,"grant_id": GRANT, "conversation":format!("Cleaned {}", id.as_str().unwrap())})
+    }).collect();
+    Json(json!({"data": rows})).into_response()
 }
 
 fn worker(pool: &PgPool, base: &str) -> MailReconciliation {
@@ -132,6 +152,10 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
             get(|| async { Json(json!({"data":[{"id":"inbox","attributes":["\\Inbox"]}]})) }),
         )
         .route("/v3/grants/fixture-rust-history-grant/messages", get(pages))
+        .route(
+            "/v3/grants/fixture-rust-history-grant/messages/clean",
+            put(clean_fixture),
+        )
         .route(
             "/v3/grants/fixture-rust-history-grant/messages/{id}",
             get(detail),
@@ -196,6 +220,101 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
         .unwrap()
         .unwrap();
     assert_eq!(stored["body"], "fixture full body");
+
+    // Derivation may fail without touching the original or the archive checkpoint.
+    let failed =
+        mail_worker::clean_archive_batch(&b.archive, &b.client, &b.settings, GRANT, 10).await;
+    assert!(
+        matches!(failed, Err(mail_worker::CleanArchiveError::Provider(ref e))
+        if e.code == "provider_limit" && e.retry_after.as_deref() == Some("30"))
+    );
+    assert_eq!(status().await.unwrap()["syncedCount"], 2);
+    assert!(
+        mail_worker::clean_archive_batch(&b.archive, &b.client, &b.settings, GRANT, 10)
+            .await
+            .unwrap()
+            .is_none(),
+        "claimed rows must not be immediately retried"
+    );
+    sqlx::query("UPDATE facai.mail_message_bodies SET clean_due_at='-infinity'")
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        mail_worker::clean_archive_batch(&b.archive, &b.client, &b.settings, GRANT, 10)
+            .await
+            .unwrap(),
+        Some(2)
+    );
+    let copies: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT m.external_id,b.original_body,b.cleaned_text FROM facai.mail_messages m
+         JOIN facai.mail_message_bodies b ON b.message_id=m.id ORDER BY m.external_id",
+    )
+    .fetch_all(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        copies,
+        vec![
+            (
+                "one".into(),
+                "fixture full body".into(),
+                "Cleaned one".into()
+            ),
+            (
+                "two".into(),
+                "fixture full body".into(),
+                "Cleaned two".into()
+            ),
+        ]
+    );
+    assert!(
+        b.archive
+            .claim_clean_batch(APP, REGION, "another-grant", uuid::Uuid::new_v4(), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let app_can_write: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege('getrich_mail_app', 'facai.finish_local_mail_clean(text,text,text,text,uuid,text)', 'EXECUTE')",
+    ).fetch_one(&owner).await.unwrap();
+    assert!(!app_can_write);
+
+    // Changing the original cancels an in-flight result from an older body.
+    sqlx::query(
+        "UPDATE facai.mail_message_bodies b SET original_body = original_body || ' edited'
+        FROM facai.mail_messages m WHERE b.message_id=m.id AND m.external_id='one'",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    let old_lease = uuid::Uuid::new_v4();
+    assert_eq!(
+        b.archive
+            .claim_clean_batch(APP, REGION, GRANT, old_lease, 10)
+            .await
+            .unwrap(),
+        vec!["one"]
+    );
+    sqlx::query(
+        "UPDATE facai.mail_message_bodies b SET original_body = original_body || ' again'
+        FROM facai.mail_messages m WHERE b.message_id=m.id AND m.external_id='one'",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    assert!(
+        !b.archive
+            .finish_clean_body((APP, REGION, GRANT), "one", old_lease, "stale")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        mail_worker::clean_archive_batch(&b.archive, &b.client, &b.settings, GRANT, 10)
+            .await
+            .unwrap(),
+        Some(1)
+    );
 
     sqlx::query("DELETE FROM facai.mail_message_bodies b USING facai.mail_messages m, facai.mail_accounts a WHERE a.provider_application_id=$1 AND m.account_id=a.id AND b.message_id=m.id AND m.external_id='two'")
         .bind(APP).execute(&owner).await.unwrap();

@@ -11,7 +11,6 @@ import {
   ShieldBan,
   Star,
   Trash2,
-  UsersRound,
   type LucideIcon,
 } from 'lucide-react';
 import { WorkspaceSplitSidebar } from '@/components/common/WorkspaceSplit';
@@ -20,7 +19,7 @@ import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { Button } from '@/components/ui/button';
 import { MailAccountMenu, type MailAccountMenuOption } from './MailAccountMenu';
-import { mailFolderRoutes } from './mail-location';
+import { isPlannedMailFolder, mailFolderRoutes } from './mail-location';
 
 const folderIcons: Record<string, LucideIcon> = {
   inbox: Inbox,
@@ -32,14 +31,9 @@ const folderIcons: Record<string, LucideIcon> = {
   reminders: Bell,
   all: Mail,
   archive: Archive,
-  shared: UsersRound,
   junk: ShieldBan,
   trash: Trash2,
 };
-
-const mailFolders: Array<[string, LucideIcon, string | undefined]> = mailFolderRoutes.map(
-  ([name, view, slug]) => [name, folderIcons[slug] ?? Mail, view],
-);
 
 export interface MailSidebarProps {
   folder: string | null;
@@ -132,14 +126,14 @@ export function MailSidebar({
         label="邮箱导航"
         current={folder ?? ''}
         onSelect={onFolderChange}
-        rows={mailFolders.map(([name, icon, liveView], index) => ({
+        rows={mailFolderRoutes.map(([name, liveView, slug], index) => ({
           id: name,
           name,
-          icon,
+          icon: folderIcons[slug] ?? Mail,
           compact: index < 7,
           className: 'mx-folder',
-          disabled: readOnly && !liveView,
-          title: readOnly && !liveView ? '真实邮箱暂未接入此功能' : undefined,
+          disabled: isPlannedMailFolder(slug) || (readOnly && !liveView && slug !== 'drafts'),
+          title: isPlannedMailFolder(slug) ? '暂未开放' : undefined,
           before: name === '所有邮件' ? <small className="mx-nav-section">资料库</small> : null,
           trailing:
             (name === '收件箱' && unreadCount > 0) || (name === '所有邮件' && totalLabel) ? (

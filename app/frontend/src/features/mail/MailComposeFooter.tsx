@@ -168,6 +168,11 @@ export function MailComposeFooter({
             </WorkspaceMenuContent>
           </DropdownMenu>
         )}
+        {live && onDraft && (
+          <Button type="button" variant="outline" disabled={!canSave || busy} onClick={onDraft}>
+            保存本地草稿
+          </Button>
+        )}
         <ComposerTools
           busy={busy}
           onFiles={onFiles}

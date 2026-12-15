@@ -39,6 +39,8 @@ export interface LiveMailComposerSpec {
   draft?: MailComposeDraft;
   retryPayload?: MailSendRequest;
   sendError?: string;
+  localDraftId?: string;
+  localDraftMailbox?: string;
 }
 
 export interface LiveMailComposerProps {
@@ -46,6 +48,8 @@ export interface LiveMailComposerProps {
   accounts: MailComposeSenderOption[];
   composer: LiveMailComposerSpec;
   onClose: () => void;
+  onSaveLocalDraft: (composer: LiveMailComposerSpec) => Promise<void>;
+  onPersistDraftAttempt: (composer: LiveMailComposerSpec) => Promise<void>;
   onSent: (result: { accountId: string; kind: 'new' | 'reply' | 'forward'; thread?: string }) => void;
   onScheduleSend?: (args: {
     accountId: string;
@@ -163,6 +167,8 @@ export function LiveMailComposer({
   accounts,
   composer,
   onClose,
+  onSaveLocalDraft,
+  onPersistDraftAttempt,
   onSent,
   onScheduleSend,
   trackingRequested,
@@ -207,6 +213,20 @@ export function LiveMailComposer({
   };
 
   async function deliver(mode: 'send' | 'draft' | 'schedule'): Promise<void> {
+    if (mode === 'draft' && !uncertain && !inFlight.current) {
+      inFlight.current = true;
+      setPending(true);
+      setError('');
+      try {
+        await onSaveLocalDraft({ ...composer, accountId: sender?.id ?? sendAccountId, draft: { ...draft, signature } });
+      } catch {
+        setError('无法保存本地草稿，内容仍保留在编辑窗口。');
+      } finally {
+        inFlight.current = false;
+        setPending(false);
+      }
+      return;
+    }
     if (mode !== 'send' || inFlight.current || !sender || sender.canWrite !== true) return;
     inFlight.current = true;
     setPending(true);
@@ -265,6 +285,21 @@ export function LiveMailComposer({
         }
         previous.current = payload;
       }
+      if (composer.localDraftId) {
+        // Keep the request key before network I/O so opening this draft again
+        // cannot silently turn an uncertain delivery into a fresh send.
+        try {
+          await onPersistDraftAttempt({
+            ...composer,
+            accountId: sender.id,
+            draft: { ...draft, signature },
+            retryPayload: previous.current,
+            sendError: '请先查看「已发送」；再次发送会使用同一发送编号。',
+          });
+        } catch {
+          throw new Error('无法保存本地发送状态，邮件尚未发送。');
+        }
+      }
       if (!uncertain && undoSendSeconds > 0 && onScheduleSend) {
         onScheduleSend({
           accountId: sender.id,
@@ -320,12 +355,13 @@ export function LiveMailComposer({
     >
       <MailComposeForm
         live
+        localDraftEnabled
         readOnlyFields={uncertain}
         draft={{
           ...draft,
           signature,
           saving: pending,
-          saveError: sender?.canWrite ? error : '此邮箱不可发信，草稿尚未发送。',
+          saveError: error || (sender?.canWrite ? '' : '此邮箱不可发信，可保存为本地草稿。'),
         }}
         sendDisabled={sender?.canWrite !== true}
         accounts={writableAccounts}

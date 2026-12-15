@@ -1019,6 +1019,76 @@ impl NylasClient {
         .await
     }
 
+    /// The provider returns the cleaned plain text as `conversation`.
+    /// Match by message ID rather than response position; missing rows retry later.
+    pub async fn clean_messages(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        message_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, NylasError> {
+        if message_ids.is_empty() || message_ids.len() > 20 {
+            return Err(NylasError::new("invalid_input", None));
+        }
+        let path = Self::mailbox_path(
+            grant,
+            "messages/clean",
+            &[("select", "id,grant_id,conversation")],
+        );
+        let payload = serde_json::json!({
+            "message_id": message_ids,
+            "ignore_links": true,
+            "ignore_images": true,
+            "images_as_markdown": false,
+            "ignore_tables": true,
+            "remove_conclusion_phrases": true,
+            "html_as_markdown": false,
+        });
+        let value = self
+            .request_json(
+                settings,
+                &path,
+                Some(&payload),
+                RequestOpts {
+                    method: Some(Method::PUT),
+                    json_limit: Some(12 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let rows = value
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        if rows.len() > message_ids.len() {
+            return Err(NylasError::new("invalid_response", None));
+        }
+        let mut cleaned = std::collections::HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            let id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| message_ids.iter().any(|requested| requested == id))
+                .ok_or_else(|| NylasError::new("invalid_response", None))?;
+            if !seen.insert(id)
+                || row
+                    .get("grant_id")
+                    .is_some_and(|id| id.as_str() != Some(grant))
+            {
+                return Err(NylasError::new("invalid_response", None));
+            }
+            if let Some(text) = row
+                .get("conversation")
+                .and_then(Value::as_str)
+                .filter(|s| s.len() <= 1024 * 1024 && !s.contains('\0'))
+            {
+                cleaned.insert(id.to_owned(), text.to_owned());
+            }
+        }
+        Ok(cleaned)
+    }
+
     pub async fn folders(
         &self,
         settings: &NylasSettings,

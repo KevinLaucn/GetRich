@@ -92,6 +92,7 @@ import {
 import { useLiveContactPictures } from './useLiveContactPictures';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
 import type { BaseThread, BlockedSender, MailAttachmentMeta, MailMessageDetail, MailSendRequest, MailThread, Mailbox } from '@/services/http-client';
+import { localMailDraftStore, type StoredMailDraft } from './local-mail-drafts';
 import type { MailComposeDraft } from './MailComposeForm';
 import './mail-workspace.css';
 
@@ -116,6 +117,7 @@ export interface LiveMailSendPreferences {
 }
 
 export interface LiveMailWorkspaceProps {
+  accountEmail: string;
   onContactChange?: (contact: MailContactSelection | null) => void;
   renderEmpty?: (message: string) => ReactNode;
   view?: string;
@@ -1051,6 +1053,7 @@ const fetchAccounts: FetchLiveMailPage<LiveMailbox, 'accounts'> = async (_cursor
   > & { accounts: LiveMailbox[] };
 
 function LocalInbox({
+  accountEmail,
   onContactChange,
   renderEmpty,
   view = defaultMailView,
@@ -1152,6 +1155,67 @@ function LocalInbox({
     accounts.find(({ id }) => id === defaultAccountId) ??
     accounts[0];
 
+  const mailboxId = account?.id;
+  const [draftList, setDraftList] = useState<{
+    mailbox: string; rows?: StoredMailDraft[]; error?: boolean;
+  } | null>(null);
+  const [draftRevision, setDraftRevision] = useState(0);
+  const inDrafts = folder === '草稿' && !workflow && !opened && !routeId;
+  useEffect(() => {
+    if (!inDrafts || !mailboxId) return;
+    let active = true;
+    localMailDraftStore(accountEmail, mailboxId).list().then(
+      (rows) => { if (active) setDraftList({ mailbox: mailboxId, rows }); },
+      () => { if (active) setDraftList({ mailbox: mailboxId, error: true }); },
+    );
+    return () => { active = false; };
+  }, [accountEmail, mailboxId, inDrafts, draftRevision]);
+  const currentDrafts = draftList?.mailbox === mailboxId ? draftList : null;
+  const draftQuery = query.trim().toLowerCase();
+  const visibleDrafts = currentDrafts?.rows?.filter(({ composer: item }) =>
+    [item.draft?.name, item.draft?.to, item.draft?.body]
+      .some((value) => value?.toLowerCase().includes(draftQuery)),
+  ) ?? [];
+
+  async function persistDraftAttempt(spec: LiveMailComposerSpec) {
+    if (!spec.localDraftId || !spec.localDraftMailbox) return;
+    await localMailDraftStore(accountEmail, spec.localDraftMailbox).put({
+      id: spec.localDraftId,
+      updatedAt: Date.now(),
+      composer: spec,
+    });
+    setDraftRevision((revision) => revision + 1);
+  }
+
+  async function saveLocalDraft(spec: LiveMailComposerSpec) {
+    const mailbox = spec.localDraftMailbox ?? account?.id;
+    if (!mailbox) throw new Error('Missing local mailbox');
+    const id = spec.localDraftId ?? crypto.randomUUID();
+    await localMailDraftStore(accountEmail, mailbox).put({
+      id,
+      updatedAt: Date.now(),
+      composer: { ...spec, localDraftId: id, localDraftMailbox: mailbox },
+    });
+    setDraftRevision((revision) => revision + 1);
+    setComposer(null);
+    toast.success('已保存到本地草稿');
+  }
+
+  async function removeLocalDraft(mailbox: string, id: string) {
+    try {
+      await localMailDraftStore(accountEmail, mailbox).remove(id);
+      setDraftRevision((revision) => revision + 1);
+    } catch {
+      toast.error('未能移除本地草稿，请重试。');
+    }
+  }
+
+  function removeSentDraft(spec: LiveMailComposerSpec) {
+    if (spec.localDraftMailbox && spec.localDraftId) {
+      void removeLocalDraft(spec.localDraftMailbox, spec.localDraftId);
+    }
+  }
+
   const unread = useLiveUnreadCount(showUnreadCount ? account?.id : undefined);
   const total = useLiveMailTotal(account?.id);
   const goSettings = () => navigateTo(workspaceSettingsPath('mail'));
@@ -1194,7 +1258,7 @@ function LocalInbox({
     writableAccounts.find(({ id }) => id === defaultAccountId) ??
     writableAccounts[0];
   const composerAccount = composer
-    ? (accounts.find(({ id }) => id === composer.accountId) ?? account)
+    ? (accounts.find(({ id }) => id === composer.accountId) ?? (composer.localDraftId ? null : account))
     : null;
 
   useEffect(() => {
@@ -1232,6 +1296,7 @@ function LocalInbox({
       },
       onSuccess: () => {
         toast.success('已成功发送', { id, action: undefined });
+        removeSentDraft(pendingComposer);
         finishSent({ accountId, kind: pendingComposer.kind, thread: pendingComposer.thread });
       },
       onFailure: (_error, recover, discard) => {
@@ -1268,7 +1333,12 @@ function LocalInbox({
       action: {
         label: '撤销',
         onClick: () => {
-          if (undo()) toast.dismiss(id);
+          if (undo()) {
+            void persistDraftAttempt(previousDraft).catch(() => {
+              toast.error('未能更新已撤销发送的本地草稿。');
+            });
+            toast.dismiss(id);
+          }
         },
       },
     });
@@ -1327,15 +1397,14 @@ function LocalInbox({
     <WorkspaceSplit className="mx" sheetEdges={opened ? 'start' : 'start end'}>
       <MailSidebar
         readOnly
-        canCompose={Boolean(preferredSender)}
+        canCompose={Boolean(account)}
         onCompose={() => {
-          if (!preferredSender) return;
           setSentNotice(false);
-          setComposer({ kind: 'new', accountId: preferredSender.id });
+          setComposer({ kind: 'new', accountId: (preferredSender ?? account).id });
         }}
         folder={workflow ? null : folder}
         query={query}
-        searchLabel="搜索已加载邮件"
+        searchLabel={inDrafts ? "搜索本地草稿" : "搜索已加载邮件"}
         onSearch={(value) => {
           setQuery(value);
           closeThread();
@@ -1388,6 +1457,46 @@ function LocalInbox({
             <MailState title={`暂无${view}邮件`} description="真实邮箱暂未接入此工作流。" />
           </div>
         </WorkspaceSplitMain>
+      ) : inDrafts ? (
+        <WorkspaceSplitMain className="mx-main" aria-label="本地草稿">
+          <div className="mx-scroll workspace-split-scroll mx-message-list workspace-pane-inset">
+            {!currentDrafts ? <MailLoading fillList /> : currentDrafts.error ? (
+              <MailState title="无法读取本地草稿" action={
+                <Button type="button" variant="outline" onClick={() => {
+                  setDraftList(null);
+                  setDraftRevision((revision) => revision + 1);
+                }}>重试</Button>
+              } />
+            ) : currentDrafts.rows?.length ? (
+              <>
+                {visibleDrafts.map(({ id, composer: item }) => {
+                  const unavailable = !accounts.some((entry) => entry.id === item.accountId);
+                  return (
+                    <div key={id} className="flex items-center justify-between">
+                      <Button type="button" variant="ghost" disabled={unavailable}
+                        onClick={() => {
+                          if (sendQueue.hasPending()) {
+                            toast.info('请先等待邮件发送完成或撤销发送。');
+                            return;
+                          }
+                          setComposer(item);
+                        }}
+                        title={unavailable ? '原发件邮箱未连接' : undefined}
+                      >
+                        {item.draft?.name.trim() || '（无主题）'}
+                      </Button>
+                      <Button type="button" variant="ghost"
+                        aria-label={`删除草稿：${item.draft?.name.trim() || '无主题'}`}
+                        onClick={() => void removeLocalDraft(account.id, id)}
+                      >删除</Button>
+                    </div>
+                  );
+                })}
+                {!visibleDrafts.length && <MailState title="没有匹配的本地草稿" />}
+              </>
+            ) : <MailState title="暂无本地草稿" description="草稿仅保存在当前浏览器，不同步到 Gmail 或其他邮箱。" />}
+          </div>
+        </WorkspaceSplitMain>
       ) : (
         <LiveInbox
           key={account.id + ':' + folder}
@@ -1427,8 +1536,11 @@ function LocalInbox({
           replyMode={sendPreferences?.defaultReplyMode ?? 'reply'}
           undoSendSeconds={sendPreferences?.undoSendSeconds ?? 5}
           onClose={() => setComposer(null)}
+          onSaveLocalDraft={saveLocalDraft}
+          onPersistDraftAttempt={persistDraftAttempt}
           onScheduleSend={scheduleSend}
           onSent={(info) => {
+            removeSentDraft(composer);
             setComposer(null);
             finishSent(
               info ?? {
@@ -1445,6 +1557,7 @@ function LocalInbox({
 }
 
 export function LiveMailWorkspace({
+  accountEmail,
   onContactChange,
   renderEmpty,
   view,
@@ -1467,6 +1580,7 @@ export function LiveMailWorkspace({
   }
   return (
     <LocalInbox
+      accountEmail={accountEmail}
       onContactChange={onContactChange}
       renderEmpty={renderEmpty}
       showUnreadCount={showUnreadCount}

@@ -16,6 +16,46 @@ impl MailArchiveStore {
         Self { pool }
     }
 
+    pub async fn claim_clean_batch(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        lease: Uuid,
+        batch_size: i32,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT provider_ref FROM facai.claim_local_mail_clean_batch($1,$2,$3,$4,$5)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(lease)
+        .bind(batch_size)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn finish_clean_body(
+        &self,
+        scope: (&str, &str, &str),
+        provider_ref: &str,
+        lease: Uuid,
+        cleaned_text: &str,
+    ) -> Result<bool, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT facai.finish_local_mail_clean($1,$2,$3,$4,$5,$6)")
+                .bind(scope.0)
+                .bind(scope.1)
+                .bind(scope.2)
+                .bind(provider_ref)
+                .bind(lease)
+                .bind(cleaned_text)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
     async fn compatible(
         &self,
         query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,

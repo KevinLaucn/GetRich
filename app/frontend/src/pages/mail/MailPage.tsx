@@ -8,6 +8,7 @@ import { navigateTo } from '@/lib/browser-navigation';
 import { workspaceSettingsPath } from '@/config/page-paths';
 
 export interface MailPageProps {
+  accountEmail: string;
   tab: string;
   selectTab: (view: string) => void;
   onContactChange: (contact: WorkspaceRecord | null) => void;
@@ -17,6 +18,7 @@ export interface MailPageProps {
 }
 
 export function MailPage({
+  accountEmail,
   tab,
   selectTab,
   onContactChange,
@@ -58,6 +60,7 @@ export function MailPage({
   if (live && local)
     return (
       <LiveMailWorkspace
+        accountEmail={accountEmail}
         view={tab}
         selectView={selectTab}
         onContactChange={(contact) => onContactChange?.(contact as WorkspaceRecord | null)}

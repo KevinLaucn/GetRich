@@ -25,21 +25,24 @@ export const mailFolderRoutes: MailFolderRouteTuple[] = [
   ['提醒', undefined, 'reminders'],
   ['所有邮件', 'all', 'all'],
   ['已归档', 'archive', 'archive'],
-  ['共享', undefined, 'shared'],
   ['垃圾邮件', 'junk', 'junk'],
   ['废纸篓', 'trash', 'trash'],
 ];
 
+export const isPlannedMailFolder = (slug: string): boolean =>
+  slug === 'scheduled' || slug === 'reminders';
+
 const folderToSlug = new Map(mailFolderRoutes.map(([name, , slug]) => [name, slug]));
 const slugToFolder = new Map(
-  mailFolderRoutes.map(([name, liveView, slug]) => [slug, { name, liveView }]),
+  mailFolderRoutes.map(([name, liveView, slug]) => [slug, { name, liveView, slug }]),
 );
 
 export function readMailFolderFromUrl({ onlyLive = false }: { onlyLive?: boolean } = {}): string {
   if (typeof window === 'undefined') return defaultMailFolder;
   const slug = readMailTab();
   const match = slug ? slugToFolder.get(slug) : null;
-  if (!match || (onlyLive && !match.liveView)) return defaultMailFolder;
+  if (!match || isPlannedMailFolder(match.slug) || (onlyLive && !match.liveView && match.slug !== 'drafts'))
+    return defaultMailFolder;
   return match.name;
 }
 
@@ -49,6 +52,7 @@ export function writeMailFolderToUrl(
 ): void {
   if (typeof window === 'undefined') return;
   const slug = folderToSlug.get(name);
+  if (slug && isPlannedMailFolder(slug)) return;
   navigateTo(workspacePaths.mail + (slug ? '?' + new URLSearchParams({ tab: slug }) : ''), {
     replace,
   });

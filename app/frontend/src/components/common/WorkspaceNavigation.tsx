@@ -55,7 +55,7 @@ export function WorkspaceNavigation<TId extends string = string>({
             {before}
             <WorkspaceAction
               type="button"
-              data-glide-row={id}
+              data-glide-row={disabled ? undefined : id}
               data-nav-compact={compact ? '' : undefined}
               data-hovered={glide.isHovered(id)}
               className={'workspace-nav-row workspace-current-row ' + (rowClass ?? '')}
