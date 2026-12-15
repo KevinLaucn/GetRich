@@ -5,13 +5,17 @@ use axum::{
     routing::get,
 };
 use getrich_core::crypto::CredentialCrypto;
-use getrich_db::{integration_settings::IntegrationSettingsStore, pool::open_url_pool};
+use getrich_db::{
+    integration_settings::IntegrationSettingsStore, mail_archive::MailArchiveStore,
+    nylas_bindings::PostgresNylasStore, pool::open_url_pool,
+};
+use getrich_integrations::nylas::NylasClient;
 use getrich_server::{
     auth::AccountSessionStore,
     config::{AppConfig, MailProviderMode, RuntimeMode},
     integration_settings::IntegrationAdministration,
     routes::build_router,
-    state::AppState,
+    state::{AppState, NylasRuntime, PersistedNylasRuntime},
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -51,7 +55,8 @@ async fn request(
         .method(method)
         .uri(path)
         .header(header::HOST, HOST)
-        .header(header::ORIGIN, origin);
+        .header(header::ORIGIN, origin)
+        .header("sec-fetch-site", "same-origin");
     if let Some(cookie) = cookie {
         builder = builder.header(header::COOKIE, cookie);
     }
@@ -186,15 +191,37 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     admin.nylas_origin_override = Some(mock.clone());
     admin.zernio_origin_override = Some(format!("{mock}/v2"));
     let current = admin.nylas.subscribe();
+    let nylas_runtime = Arc::new(NylasRuntime {
+        client: NylasClient::new(),
+        managed: true,
+        write_enabled: false,
+        tracking_available: false,
+        sync_available: true,
+        persisted: Some(PersistedNylasRuntime {
+            pool: pool.clone(),
+            settings: current.clone(),
+            api_origin_override: Some(mock.clone()),
+        }),
+        archive: Some(MailArchiveStore::new(pool.clone())),
+        local_json_path: Default::default(),
+        draft: Mutex::default(),
+        authorization: Mutex::default(),
+        op_lock: Mutex::default(),
+        handles: Default::default(),
+        handle_secret: [0; 32],
+        picture_cache: Mutex::default(),
+    });
     let app = build_router(Arc::new(AppState {
         config,
-        crypto: None,
+        crypto: Some(
+            CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+        ),
         sessions: Some(sessions),
         prefs_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
         http_client: reqwest::Client::new(),
-        nylas: None,
+        nylas: Some(nylas_runtime),
         push: None,
         integrations: Some(admin),
     }));
@@ -368,7 +395,90 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert!(!current.borrow().as_ref().unwrap().sync_enabled);
     assert!(!current.borrow().as_ref().unwrap().webhook_enabled);
 
+    let rev5 = disabled_via_endpoint["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
     nylas_down.store(false, Ordering::SeqCst);
+
+    // Bind a mailbox and verify sync_enabled gates sync-status, resync, and sync-retry while preserving bindings/checkpoints.
+    let bindings = PostgresNylasStore::new(pool.clone(), "fixture-app", "us", NYLAS_KEY, true);
+    let binding_rev = bindings.revision().to_string();
+    bindings
+        .bind_account(
+            "fixture-grant",
+            Some("ops@example.test"),
+            Some("google"),
+            &binding_rev,
+        )
+        .await
+        .unwrap();
+    let (_, accounts_list) = request(
+        &app,
+        "GET",
+        "/api/integrations/nylas/mail/accounts",
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    let account_id = accounts_list["accounts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, sync_disabled) = request(
+        &app,
+        "GET",
+        &format!("/api/integrations/nylas/mail/sync-status?account={account_id}"),
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sync_disabled["enabled"], false);
+    assert_eq!(sync_disabled["state"], "disabled");
+
+    for path in [
+        format!("/api/integrations/nylas/mail/resync?account={account_id}"),
+        format!("/api/integrations/nylas/mail/sync-retry?account={account_id}"),
+    ] {
+        let (status, err) = request(&app, "POST", &path, cookie, ORIGIN, json!({})).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(err["error"], "mail_sync_unavailable");
+    }
+
+    // Re-enable sync and verify mailbox binding survived key/switch updates and resync works again.
+    let (status, reenabled) = request(
+        &app,
+        "PUT",
+        NYLAS_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": rev5,
+            "applicationId": "fixture-app",
+            "region": "us",
+            "syncEnabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reenabled["syncEnabled"], true);
+    let (status, sync_reenabled) = request(
+        &app,
+        "POST",
+        &format!("/api/integrations/nylas/mail/resync?account={account_id}"),
+        cookie,
+        ORIGIN,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sync_reenabled["enabled"], true);
+    assert_eq!(sync_reenabled["state"], "running");
 
     let (status, result) = request(
         &app,

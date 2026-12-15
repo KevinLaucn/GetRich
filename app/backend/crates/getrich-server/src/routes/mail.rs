@@ -1711,13 +1711,14 @@ pub async fn get_sync_status(
             },
         );
     };
-    sync_status_response(archive, &cfg.settings, &acc.id, None).await
+    sync_status_response(archive, &cfg.settings, &acc.id, cfg.sync_enabled, None).await
 }
 
 async fn sync_status_response(
     archive: &getrich_db::mail_archive::MailArchiveStore,
     settings: &NylasSettings,
     grant: &str,
+    sync_enabled: bool,
     requested: Option<bool>,
 ) -> Response {
     match archive
@@ -1725,13 +1726,18 @@ async fn sync_status_response(
         .await
     {
         Ok(val) => {
+            let raw_state = val
+                .get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("idle")
+                .to_string();
             let status = MailSyncStatus {
-                enabled: true,
-                state: val
-                    .get("state")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("idle")
-                    .to_string(),
+                enabled: sync_enabled,
+                state: if sync_enabled {
+                    raw_state
+                } else {
+                    "disabled".to_string()
+                },
                 synced_count: val.get("syncedCount").and_then(|v| v.as_u64()).unwrap_or(0),
                 total_count: val.get("totalCount").and_then(|v| v.as_u64()),
                 last_completed_at: val
@@ -1797,6 +1803,9 @@ pub async fn post_sync_retry(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if !cfg.sync_enabled {
+        return json_error(StatusCode::CONFLICT, "mail_sync_unavailable");
+    }
     let Some(ref archive) = nylas.archive else {
         return json_error(StatusCode::CONFLICT, "mail_sync_unavailable");
     };
@@ -1811,7 +1820,7 @@ pub async fn post_sync_retry(
     {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
     }
-    sync_status_response(archive, &cfg.settings, &acc.id, None).await
+    sync_status_response(archive, &cfg.settings, &acc.id, cfg.sync_enabled, None).await
 }
 
 #[utoipa::path(
@@ -1839,6 +1848,9 @@ pub async fn post_resync(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if !cfg.sync_enabled {
+        return json_error(StatusCode::CONFLICT, "mail_sync_unavailable");
+    }
     let Some(ref archive) = nylas.archive else {
         return json_error(StatusCode::CONFLICT, "mail_sync_unavailable");
     };
@@ -1853,7 +1865,14 @@ pub async fn post_resync(
         Ok(requested) => requested,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     };
-    sync_status_response(archive, &cfg.settings, &acc.id, Some(requested)).await
+    sync_status_response(
+        archive,
+        &cfg.settings,
+        &acc.id,
+        cfg.sync_enabled,
+        Some(requested),
+    )
+    .await
 }
 
 #[utoipa::path(

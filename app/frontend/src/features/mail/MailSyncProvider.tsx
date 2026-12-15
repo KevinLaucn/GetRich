@@ -187,6 +187,8 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       );
       inFlight = false;
       if (signal.aborted) return;
+      const anyEnabled = accounts.some(({ id }) => latest.current.get(id)?.enabled !== false);
+      if (!anyEnabled) return;
       const fast = accounts.some(({ id }) => {
         const status = latest.current.get(id);
         return !status || (status.enabled && (status.state === 'idle' || isSyncInProgress(status)));
@@ -239,7 +241,19 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         }
       } catch (error: unknown) {
         if (!controller.signal.aborted) {
-          const message = error instanceof Error ? error.message : '';
+          const code =
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as { code?: unknown }).code)
+              : '';
+          if (['mail_not_connected', 'mail_sync_unavailable'].includes(code)) {
+            apply(account, { enabled: false });
+          }
+          const message =
+            code === 'mail_sync_unavailable'
+              ? '后台同步已关闭。'
+              : error instanceof Error
+                ? error.message
+                : '';
           setEntries((current) => ({
             ...current,
             [id]: {
@@ -247,7 +261,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
               retryError:
                 action === 'resync'
                   ? message || '未能启动同步，请稍后再试。'
-                  : '未能重试，请稍后再试。',
+                  : message || '未能重试，请稍后再试。',
             },
           }));
         }

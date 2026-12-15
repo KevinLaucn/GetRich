@@ -270,6 +270,7 @@ async fn main() {
             managed: config.is_docker(),
             write_enabled: config.write_enabled,
             tracking_available: pixel_pool.is_some(),
+            sync_available: worker_pool.is_some(),
             persisted,
             archive,
             local_json_path: config.app_data_dir.join("nylas-config.json"),

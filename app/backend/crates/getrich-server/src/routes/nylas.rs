@@ -66,6 +66,7 @@ pub struct LoadedNylasConfig {
     pub accounts: Vec<LocalNylasJsonAccount>,
     pub pg_store: Option<PostgresNylasStore>,
     pub webhook_destination_id: Option<String>,
+    pub sync_enabled: bool,
     pub tracking_enabled: bool,
     pub callback_checked_url: Option<String>,
 }
@@ -100,6 +101,7 @@ pub async fn load_current_nylas_config(
             accounts,
             pg_store: Some(pg),
             webhook_destination_id: stored.webhook_destination_id,
+            sync_enabled: nylas.sync_available && stored.sync_enabled,
             tracking_enabled: nylas.tracking_available && stored.tracking_enabled,
             callback_checked_url: stored.callback_checked_url,
         }));
@@ -129,6 +131,7 @@ pub async fn load_current_nylas_config(
                 accounts: parsed.accounts,
                 pg_store: None,
                 webhook_destination_id: None,
+                sync_enabled: nylas.archive.is_some(),
                 tracking_enabled: false,
                 callback_checked_url: None,
             }))

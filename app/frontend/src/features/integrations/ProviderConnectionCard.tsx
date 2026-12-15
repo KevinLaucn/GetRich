@@ -152,13 +152,38 @@ function ProviderConnectionDialog({
     return () => controller.abort();
   }, [isNylas, attempt]);
 
+  const sameScope =
+    !isNylas ||
+    (Boolean(nylas?.configured) &&
+      applicationId.trim() === (nylas?.applicationId ?? '') &&
+      region === (nylas?.region ?? 'us'));
+
   const canSubmit =
     secure &&
     !busy &&
     !conflictStale &&
     !!config &&
-    Boolean(apiKey.trim() || config.hasApiKey) &&
+    Boolean(apiKey.trim() || (config.hasApiKey && sameScope)) &&
     (!isNylas || !!applicationId.trim());
+
+  function updateScope(nextAppId: string, nextRegion: 'us' | 'eu') {
+    const wasSameScope =
+      Boolean(nylas?.configured) &&
+      applicationId.trim() === (nylas?.applicationId ?? '') &&
+      region === (nylas?.region ?? 'us');
+    const willBeSameScope =
+      Boolean(nylas?.configured) &&
+      nextAppId.trim() === (nylas?.applicationId ?? '') &&
+      nextRegion === (nylas?.region ?? 'us');
+    setApplicationId(nextAppId);
+    setRegion(nextRegion);
+    setResult(undefined);
+    if (wasSameScope && !willBeSameScope) {
+      setWebhookDestinationId('');
+      setWebhookSecret('');
+      setFlags((previous) => ({ ...previous, webhookEnabled: false }));
+    }
+  }
 
   const activeFlags = nylas
     ? {
@@ -198,7 +223,7 @@ function ProviderConnectionDialog({
     const trimmedDest = webhookDestinationId.trim();
     const initialDest = (nylas?.webhookDestinationId ?? '').trim();
     const destPayload =
-      mode === 'test'
+      mode === 'test' || !sameScope
         ? trimmedDest || null
         : trimmedDest
           ? trimmedDest
@@ -333,8 +358,7 @@ function ProviderConnectionDialog({
                         type="text"
                         value={applicationId}
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                          setApplicationId(event.target.value);
-                          setResult(undefined);
+                          updateScope(event.target.value, region);
                         }}
                       />
                     </label>
@@ -348,8 +372,7 @@ function ProviderConnectionDialog({
                           variant={region === item ? 'default' : 'outline'}
                           aria-pressed={region === item}
                           onClick={() => {
-                            setRegion(item);
-                            setResult(undefined);
+                            updateScope(applicationId, item);
                           }}
                         >
                           {item === 'us' ? '美国' : '欧洲'}
@@ -364,7 +387,13 @@ function ProviderConnectionDialog({
                     type="password"
                     autoComplete="new-password"
                     value={apiKey}
-                    placeholder={config.hasApiKey ? '已保存，留空则保留' : '输入 API Key'}
+                    placeholder={
+                      config.hasApiKey && sameScope
+                        ? '已保存，留空则保留'
+                        : isNylas && nylas?.configured && !sameScope
+                          ? '切换应用或区域后请填写新 API Key'
+                          : '输入 API Key'
+                    }
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                       setApiKey(event.target.value);
                       setResult(undefined);
@@ -394,7 +423,9 @@ function ProviderConnectionDialog({
                         autoComplete="new-password"
                         value={webhookSecret}
                         placeholder={
-                          nylas.hasWebhookSecret ? '已保存，留空则保留' : '不启用 Webhook 时可留空'
+                          nylas.hasWebhookSecret && sameScope
+                            ? '已保存，留空则保留'
+                            : '不启用 Webhook 时可留空'
                         }
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                           setWebhookSecret(event.target.value);
@@ -402,7 +433,9 @@ function ProviderConnectionDialog({
                         }}
                       />
                     </label>
-                    {flags.webhookEnabled && !nylas.hasWebhookSecret && !webhookSecret.trim() ? (
+                    {flags.webhookEnabled &&
+                    !(nylas.hasWebhookSecret && sameScope) &&
+                    !webhookSecret.trim() ? (
                       <small className="text-muted-foreground">
                         尚未填写签名密钥：保存后仅可完成 GET challenge 验证，配置有效 Secret 后才会接收事件。
                       </small>
