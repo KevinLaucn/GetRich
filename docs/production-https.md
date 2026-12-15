@@ -47,6 +47,7 @@ unset password
 
 ```sh
 cd /opt/GetRich
+grep -qE '^GETRICH_IMAGE=[^[:space:]]+@sha256:[0-9a-f]{64}$' .env
 docker compose config --quiet
 docker compose pull
 docker compose up -d --wait
@@ -133,7 +134,9 @@ docker compose run --rm --no-deps --env-from-file config/integration-import.env 
 ```sh
 cd /opt/GetRich
 set -e
+grep -qE '^GETRICH_IMAGE=[^[:space:]]+@sha256:[0-9a-f]{64}$' .env
 docker compose config --quiet
+# 如部署目录可运行仓库预检脚本，可执行：node /path/to/GetRich/scripts/check-production-deploy.mjs --dir /opt/GetRich
 # 旧库必须在线且仍挂原目录；先验证容器中的 PostgreSQL 数据目录已初始化。
 docker compose exec -T postgres test -s /var/lib/postgresql/data/PG_VERSION
 test "$(docker inspect "$(docker compose ps -q postgres)" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}')" = "$PWD/data/postgres"

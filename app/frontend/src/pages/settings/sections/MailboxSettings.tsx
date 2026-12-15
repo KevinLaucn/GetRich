@@ -273,8 +273,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
   }
 
   const missingCallback = live && ['missing', 'not_registered'].includes(state.configured?.callback ?? '');
-  const needsNylas = live && local && !state.loading && !state.loadFailed &&
-    !state.configured;
+  const needsNylas = live && local && !state.loading && !state.loadFailed && !state.configured;
   const accounts = state.mailAccounts ?? state.configured?.accounts ?? [];
   const defaultAccountOptions = [
     { value: 'primary', label: '主邮箱' },

@@ -330,6 +330,26 @@ impl MailPreferencesPatch {
 // Zernio & Frankfurter
 // ============================================================================
 
+mod nullable_field {
+    use serde::{Deserialize, Deserializer};
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<String>::deserialize(deserializer).map(Some)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationWebhookState {
+    #[default]
+    Disabled,
+    PendingSecret,
+    Enabled,
+}
+
 #[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrationNylasDraft {
@@ -339,13 +359,46 @@ pub struct IntegrationNylasDraft {
     pub api_key: Option<String>,
     #[schema(write_only = true)]
     pub webhook_secret: Option<String>,
-    pub webhook_destination_id: Option<String>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub webhook_destination_id: Option<Option<String>>,
+    pub webhook_state: Option<IntegrationWebhookState>,
     pub webhook_enabled: Option<bool>,
     pub sync_enabled: Option<bool>,
     pub tracking_enabled: Option<bool>,
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrationNylasUpdateRequest {
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, required = true, nullable = true)]
+    pub revision: Option<Option<String>>,
+    pub application_id: String,
+    pub region: NylasRegion,
+    #[schema(write_only = true)]
+    pub api_key: Option<String>,
+    #[schema(write_only = true)]
+    pub webhook_secret: Option<String>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub webhook_destination_id: Option<Option<String>>,
+    pub webhook_state: Option<IntegrationWebhookState>,
+    pub webhook_enabled: Option<bool>,
+    pub sync_enabled: Option<bool>,
+    pub tracking_enabled: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrationNylasDisableRequest {
+    pub revision: String,
+    pub disable_webhook: Option<bool>,
+    pub disable_sync: Option<bool>,
+    pub disable_tracking: Option<bool>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationCallbackState {
     #[default]
@@ -354,7 +407,7 @@ pub enum IntegrationCallbackState {
     NotRegistered,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationNylasTestState {
     Verified,
@@ -369,11 +422,13 @@ pub enum IntegrationNylasTestState {
 #[serde(rename_all = "camelCase")]
 pub struct NylasIntegrationConfigurationResponse {
     pub configured: bool,
+    pub revision: Option<String>,
     pub application_id: Option<String>,
     pub region: Option<NylasRegion>,
     pub has_api_key: bool,
     pub has_webhook_secret: bool,
     pub webhook_destination_id: Option<String>,
+    pub webhook_state: IntegrationWebhookState,
     pub webhook_enabled: bool,
     pub sync_enabled: bool,
     pub tracking_enabled: bool,
@@ -398,10 +453,21 @@ pub struct IntegrationZernioDraft {
     pub api_key: Option<String>,
 }
 
+#[derive(Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrationZernioUpdateRequest {
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, required = true, nullable = true)]
+    pub revision: Option<Option<String>>,
+    #[schema(write_only = true)]
+    pub api_key: Option<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ZernioIntegrationConfigurationResponse {
     pub configured: bool,
+    pub revision: Option<String>,
     pub has_api_key: bool,
 }
 

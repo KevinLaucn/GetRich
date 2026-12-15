@@ -120,7 +120,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IntegrationNylasDraft"
+                "$ref": "#/components/schemas/IntegrationNylasUpdateRequest"
               }
             }
           },
@@ -149,6 +149,53 @@
           },
           "422": {
             "description": "Provider did not verify candidate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/nylas/disable": {
+      "post": {
+        "operationId": "nylasConfigurationDisable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationNylasDisableRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Runtime flags disabled locally without calling Nylas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NylasIntegrationConfigurationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configuration changed or not configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -219,7 +266,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IntegrationZernioDraft"
+                "$ref": "#/components/schemas/IntegrationZernioUpdateRequest"
               }
             }
           },
@@ -2063,6 +2110,36 @@
           "not_registered"
         ]
       },
+      "IntegrationNylasDisableRequest": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "disableSync": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disableTracking": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disableWebhook": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "IntegrationNylasDraft": {
         "type": "object",
         "required": [
@@ -2113,6 +2190,16 @@
               "null"
             ],
             "writeOnly": true
+          },
+          "webhookState": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/IntegrationWebhookState"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -2128,6 +2215,85 @@
           "rate_limited"
         ]
       },
+      "IntegrationNylasUpdateRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "applicationId",
+          "region"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "applicationId": {
+            "type": "string"
+          },
+          "region": {
+            "$ref": "#/components/schemas/NylasRegion"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "syncEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "trackingEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "webhookDestinationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "webhookEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "webhookSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "webhookState": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/IntegrationWebhookState"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "IntegrationWebhookState": {
+        "type": "string",
+        "enum": [
+          "disabled",
+          "pending_secret",
+          "enabled"
+        ]
+      },
       "IntegrationZernioDraft": {
         "type": "object",
         "properties": {
@@ -2137,6 +2303,28 @@
               "null"
             ],
             "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "IntegrationZernioUpdateRequest": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -3673,6 +3861,7 @@
           "configured",
           "hasApiKey",
           "hasWebhookSecret",
+          "webhookState",
           "webhookEnabled",
           "syncEnabled",
           "trackingEnabled",
@@ -3713,6 +3902,12 @@
               }
             ]
           },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "syncEnabled": {
             "type": "boolean"
           },
@@ -3730,6 +3925,9 @@
           },
           "webhookEnabled": {
             "type": "boolean"
+          },
+          "webhookState": {
+            "$ref": "#/components/schemas/IntegrationWebhookState"
           },
           "webhookUrl": {
             "type": "string"
@@ -4081,6 +4279,12 @@
           },
           "hasApiKey": {
             "type": "boolean"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

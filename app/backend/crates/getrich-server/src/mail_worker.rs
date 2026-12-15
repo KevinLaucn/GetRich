@@ -82,7 +82,7 @@ pub async fn supervise_persisted(
         let (stop_worker, worker_rx) = watch::channel(false);
         let config = snapshot.settings(override_origin.clone());
         let destination = snapshot
-            .webhook_enabled
+            .webhook_active()
             .then_some(snapshot.webhook_destination_id)
             .flatten();
         let job = run(pool.clone(), config, destination, worker_rx);

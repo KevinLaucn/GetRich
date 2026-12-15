@@ -9,6 +9,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import {
   requestAccountOperation,
+  type ApiContractError,
+  type IntegrationWebhookState,
   type NylasIntegrationConfigurationResponse,
   type ZernioIntegrationConfigurationResponse,
 } from '@/services/http-client';
@@ -32,6 +34,12 @@ const resultMessages: Record<string, string> = {
   rate_limited: '请求过于频繁，请稍后重试。',
   unavailable: '暂时无法连接服务商。',
   not_configured: '请先填写 API Key。',
+};
+
+const webhookStateLabels: Record<IntegrationWebhookState, string> = {
+  disabled: '未开启接收',
+  pending_secret: '待配置签名密钥（可完成 GET challenge，暂不接收事件）',
+  enabled: '已启用验签接收',
 };
 
 const mailSwitches = [
@@ -103,8 +111,9 @@ function ProviderConnectionDialog({
     syncEnabled: false,
     trackingEnabled: false,
   });
-  const [busy, setBusy] = useState<'test' | 'save'>();
+  const [busy, setBusy] = useState<'test' | 'save' | 'disable'>();
   const [readError, setReadError] = useState(false);
+  const [conflictStale, setConflictStale] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     ok: boolean;
@@ -124,6 +133,7 @@ function ProviderConnectionDialog({
         (value: NylasIntegrationConfigurationResponse | ZernioIntegrationConfigurationResponse) => {
           if (signal.aborted) return;
           setConfig(value);
+          setConflictStale(false);
           if ('callbackUrl' in value) {
             setApplicationId(value.applicationId ?? '');
             setRegion(value.region === 'eu' ? 'eu' : 'us');
@@ -142,31 +152,97 @@ function ProviderConnectionDialog({
     return () => controller.abort();
   }, [isNylas, attempt]);
 
+  const sameScope =
+    !isNylas ||
+    (Boolean(nylas?.configured) &&
+      applicationId.trim() === (nylas?.applicationId ?? '') &&
+      region === (nylas?.region ?? 'us'));
+
   const canSubmit =
     secure &&
     !busy &&
+    !conflictStale &&
     !!config &&
-    Boolean(apiKey.trim() || config.hasApiKey) &&
+    Boolean(apiKey.trim() || (config.hasApiKey && sameScope)) &&
     (!isNylas || !!applicationId.trim());
 
+  function updateScope(nextAppId: string, nextRegion: 'us' | 'eu') {
+    const wasSameScope =
+      Boolean(nylas?.configured) &&
+      applicationId.trim() === (nylas?.applicationId ?? '') &&
+      region === (nylas?.region ?? 'us');
+    const willBeSameScope =
+      Boolean(nylas?.configured) &&
+      nextAppId.trim() === (nylas?.applicationId ?? '') &&
+      nextRegion === (nylas?.region ?? 'us');
+    setApplicationId(nextAppId);
+    setRegion(nextRegion);
+    setResult(undefined);
+    if (wasSameScope && !willBeSameScope) {
+      setWebhookDestinationId('');
+      setWebhookSecret('');
+      setFlags((previous) => ({ ...previous, webhookEnabled: false }));
+    }
+  }
+
+  const activeFlags = nylas
+    ? {
+        disableWebhook: nylas.webhookEnabled === true && !flags.webhookEnabled,
+        disableSync: nylas.syncEnabled === true && !flags.syncEnabled,
+        disableTracking: nylas.trackingEnabled === true && !flags.trackingEnabled,
+      }
+    : undefined;
+  const hasAnyActiveRuntime = Boolean(
+    nylas?.configured && (nylas.webhookEnabled || nylas.syncEnabled || nylas.trackingEnabled),
+  );
+  const hasPendingTurnOff = Boolean(
+    activeFlags && (activeFlags.disableWebhook || activeFlags.disableSync || activeFlags.disableTracking),
+  );
+  const canDisableRuntime = secure && !busy && !conflictStale && Boolean(nylas?.revision) && hasAnyActiveRuntime;
+
+  function applyFailure(reason: unknown, fallbackMessage: string) {
+    const err = reason as Partial<ApiContractError> | undefined;
+    if (err?.status === 409 && err?.code === 'integration_changed') {
+      setConflictStale(true);
+      setResult({
+        ok: false,
+        message: '配置已在其他窗口更新，请重新加载后再试。',
+      });
+      return;
+    }
+    setResult({ ok: false, message: fallbackMessage });
+  }
+
   async function submit(mode: 'test' | 'save') {
-    if (!canSubmit) return;
+    if (!canSubmit || !config) return;
     const generation = integrationStatuses.getGeneration();
     setBusy(mode);
     setResult(undefined);
-    const key = { apiKey: apiKey.trim() || undefined };
-    const mail = {
+    const trimmedKey = apiKey.trim();
+    const trimmedSecret = webhookSecret.trim();
+    const trimmedDest = webhookDestinationId.trim();
+    const initialDest = (nylas?.webhookDestinationId ?? '').trim();
+    const destPayload =
+      mode === 'test' || !sameScope
+        ? trimmedDest || null
+        : trimmedDest
+          ? trimmedDest
+          : initialDest
+            ? null
+            : undefined;
+    const key = { apiKey: trimmedKey || undefined };
+    const mailDraft = {
       ...key,
       applicationId: applicationId.trim(),
       region,
-      webhookSecret: webhookSecret.trim() || undefined,
-      webhookDestinationId: webhookDestinationId.trim() || undefined,
+      webhookSecret: trimmedSecret || undefined,
+      webhookDestinationId: destPayload,
       ...flags,
     };
     try {
       if (mode === 'test') {
         const probe = isNylas
-          ? await requestAccountOperation('nylasConfigurationTest', { body: mail })
+          ? await requestAccountOperation('nylasConfigurationTest', { body: mailDraft })
           : await requestAccountOperation('zernioConfigurationTest', { body: key });
         setResult({
           ok: probe.state === 'verified',
@@ -174,10 +250,24 @@ function ProviderConnectionDialog({
           callback: 'callbackState' in probe ? probe.callbackState : undefined,
         });
       } else {
-        const next = isNylas
-          ? await requestAccountOperation('nylasConfigurationUpdate', { body: mail })
-          : await requestAccountOperation('zernioConfigurationUpdate', { body: key });
-        setConfig(next);
+        const revision = config.revision ?? null;
+        if (isNylas) {
+          const next = await requestAccountOperation('nylasConfigurationUpdate', {
+            body: { ...mailDraft, revision },
+          });
+          setConfig(next);
+          setWebhookDestinationId(next.webhookDestinationId ?? '');
+          setFlags({
+            webhookEnabled: next.webhookEnabled === true,
+            syncEnabled: next.syncEnabled === true,
+            trackingEnabled: next.trackingEnabled === true,
+          });
+        } else {
+          const next = await requestAccountOperation('zernioConfigurationUpdate', {
+            body: { ...key, revision },
+          });
+          setConfig(next);
+        }
         setApiKey('');
         setWebhookSecret('');
         setResult({ ok: true, message: '已保存配置。' });
@@ -185,12 +275,42 @@ function ProviderConnectionDialog({
           void integrationStatuses.refresh(provider, { force: true });
         }
       }
-    } catch {
-      setResult({
-        ok: false,
-        message:
-          mode === 'save' ? '未保存。请先测试连接，再检查配置。' : '暂时无法检测连接，请重试。',
+    } catch (reason: unknown) {
+      applyFailure(
+        reason,
+        mode === 'save' ? '未保存。请先测试连接，再检查配置。' : '暂时无法检测连接，请重试。',
+      );
+    } finally {
+      setBusy(undefined);
+    }
+  }
+
+  async function disableRuntimeSwitches() {
+    if (!canDisableRuntime || !nylas?.revision) return;
+    const generation = integrationStatuses.getGeneration();
+    setBusy('disable');
+    setResult(undefined);
+    try {
+      const next = await requestAccountOperation('nylasConfigurationDisable', {
+        body: {
+          revision: nylas.revision,
+          disableWebhook: hasPendingTurnOff ? activeFlags?.disableWebhook : nylas.webhookEnabled,
+          disableSync: hasPendingTurnOff ? activeFlags?.disableSync : nylas.syncEnabled,
+          disableTracking: hasPendingTurnOff ? activeFlags?.disableTracking : nylas.trackingEnabled,
+        },
       });
+      setConfig(next);
+      setFlags({
+        webhookEnabled: next.webhookEnabled === true,
+        syncEnabled: next.syncEnabled === true,
+        trackingEnabled: next.trackingEnabled === true,
+      });
+      setResult({ ok: true, message: '已停用对应运行开关（无需连接 Nylas）。' });
+      if (generation === integrationStatuses.getGeneration()) {
+        void integrationStatuses.refresh(provider, { force: true });
+      }
+    } catch (reason: unknown) {
+      applyFailure(reason, '停用运行开关失败，请重试。');
     } finally {
       setBusy(undefined);
     }
@@ -238,8 +358,7 @@ function ProviderConnectionDialog({
                         type="text"
                         value={applicationId}
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                          setApplicationId(event.target.value);
-                          setResult(undefined);
+                          updateScope(event.target.value, region);
                         }}
                       />
                     </label>
@@ -253,8 +372,7 @@ function ProviderConnectionDialog({
                           variant={region === item ? 'default' : 'outline'}
                           aria-pressed={region === item}
                           onClick={() => {
-                            setRegion(item);
-                            setResult(undefined);
+                            updateScope(applicationId, item);
                           }}
                         >
                           {item === 'us' ? '美国' : '欧洲'}
@@ -269,7 +387,13 @@ function ProviderConnectionDialog({
                     type="password"
                     autoComplete="new-password"
                     value={apiKey}
-                    placeholder={config.hasApiKey ? '已保存，留空则保留' : '输入 API Key'}
+                    placeholder={
+                      config.hasApiKey && sameScope
+                        ? '已保存，留空则保留'
+                        : isNylas && nylas?.configured && !sameScope
+                          ? '切换应用或区域后请填写新 API Key'
+                          : '输入 API Key'
+                    }
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                       setApiKey(event.target.value);
                       setResult(undefined);
@@ -289,6 +413,9 @@ function ProviderConnectionDialog({
                       Webhook 地址
                       <Input type="url" readOnly value={nylas.webhookUrl} />
                     </label>
+                    <small className="text-muted-foreground" role="status">
+                      Webhook 状态：{webhookStateLabels[nylas.webhookState]}
+                    </small>
                     <label className="grid gap-1">
                       Webhook 签名密钥
                       <Input
@@ -296,7 +423,9 @@ function ProviderConnectionDialog({
                         autoComplete="new-password"
                         value={webhookSecret}
                         placeholder={
-                          nylas.hasWebhookSecret ? '已保存，留空则保留' : '不启用 Webhook 时可留空'
+                          nylas.hasWebhookSecret && sameScope
+                            ? '已保存，留空则保留'
+                            : '不启用 Webhook 时可留空'
                         }
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                           setWebhookSecret(event.target.value);
@@ -304,10 +433,18 @@ function ProviderConnectionDialog({
                         }}
                       />
                     </label>
+                    {flags.webhookEnabled &&
+                    !(nylas.hasWebhookSecret && sameScope) &&
+                    !webhookSecret.trim() ? (
+                      <small className="text-muted-foreground">
+                        尚未填写签名密钥：保存后仅可完成 GET challenge 验证，配置有效 Secret 后才会接收事件。
+                      </small>
+                    ) : null}
                     <label className="grid gap-1">
                       Webhook 目标 ID
                       <Input
                         type="text"
+                        placeholder="留空则不绑定目标 ID"
                         value={webhookDestinationId}
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                           setWebhookDestinationId(event.target.value);
@@ -331,6 +468,26 @@ function ProviderConnectionDialog({
                         />
                       </label>
                     ))}
+                    {hasAnyActiveRuntime ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <small className="text-muted-foreground">
+                          停用开关不校验第三方连接，可直接生效。
+                        </small>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={!canDisableRuntime}
+                          onClick={() => void disableRuntimeSwitches()}
+                        >
+                          {busy === 'disable'
+                            ? '正在停用…'
+                            : hasPendingTurnOff
+                              ? '停用已关闭的开关'
+                              : '全部停用'}
+                        </Button>
+                      </div>
+                    ) : null}
                   </>
                 ) : null}
               </fieldset>
@@ -347,6 +504,22 @@ function ProviderConnectionDialog({
           </Alert>
         )}
         <div className="flex flex-wrap justify-end gap-2">
+          {conflictStale ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!!busy}
+              onClick={() => {
+                setResult(undefined);
+                setConflictStale(false);
+                setConfig(undefined);
+                setAttempt((current) => current + 1);
+              }}
+            >
+              重新加载配置
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"

@@ -150,6 +150,7 @@ const toolingScripts = new Set([
   'scripts/check-architecture.mjs',
   'scripts/check-release-compose.mjs',
   'scripts/check-production-compose-image.mjs',
+  'scripts/check-production-deploy.mjs',
   'scripts/check-release-image.mjs',
   'scripts/check-tokens.mjs',
   'scripts/create-web-push-vapid.mjs',

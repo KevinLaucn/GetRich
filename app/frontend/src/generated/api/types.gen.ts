@@ -85,6 +85,13 @@ export type FrankfurterUpdateRequest = {
 
 export type IntegrationCallbackState = 'unknown' | 'registered' | 'not_registered';
 
+export type IntegrationNylasDisableRequest = {
+    disableSync?: boolean | null;
+    disableTracking?: boolean | null;
+    disableWebhook?: boolean | null;
+    revision: string;
+};
+
 export type IntegrationNylasDraft = {
     applicationId: string;
     region: NylasRegion;
@@ -92,12 +99,30 @@ export type IntegrationNylasDraft = {
     trackingEnabled?: boolean | null;
     webhookDestinationId?: string | null;
     webhookEnabled?: boolean | null;
+    webhookState?: null | IntegrationWebhookState;
 };
 
 export type IntegrationNylasTestState = 'verified' | 'invalid_key' | 'application_mismatch' | 'unavailable' | 'insufficient_access' | 'rate_limited';
 
+export type IntegrationNylasUpdateRequest = {
+    applicationId: string;
+    region: NylasRegion;
+    revision: string | null;
+    syncEnabled?: boolean | null;
+    trackingEnabled?: boolean | null;
+    webhookDestinationId?: string | null;
+    webhookEnabled?: boolean | null;
+    webhookState?: null | IntegrationWebhookState;
+};
+
+export type IntegrationWebhookState = 'disabled' | 'pending_secret' | 'enabled';
+
 export type IntegrationZernioDraft = {
     apiKey?: string | null;
+};
+
+export type IntegrationZernioUpdateRequest = {
+    revision: string | null;
 };
 
 export type LoginRequest = {
@@ -475,11 +500,13 @@ export type NylasIntegrationConfigurationResponse = {
     hasApiKey: boolean;
     hasWebhookSecret: boolean;
     region?: null | NylasRegion;
+    revision?: string | null;
     syncEnabled: boolean;
     trackingAvailable: boolean;
     trackingEnabled: boolean;
     webhookDestinationId?: string | null;
     webhookEnabled: boolean;
+    webhookState: IntegrationWebhookState;
     webhookUrl: string;
 };
 
@@ -581,6 +608,7 @@ export type SessionResponse = {
 export type ZernioIntegrationConfigurationResponse = {
     configured: boolean;
     hasApiKey: boolean;
+    revision?: string | null;
 };
 
 export type ZernioStatusResponse = {
@@ -612,6 +640,25 @@ export type IntegrationNylasDraftWritable = {
     webhookDestinationId?: string | null;
     webhookEnabled?: boolean | null;
     webhookSecret?: string | null;
+    webhookState?: null | IntegrationWebhookState;
+};
+
+export type IntegrationNylasUpdateRequestWritable = {
+    apiKey?: string | null;
+    applicationId: string;
+    region: NylasRegion;
+    revision: string | null;
+    syncEnabled?: boolean | null;
+    trackingEnabled?: boolean | null;
+    webhookDestinationId?: string | null;
+    webhookEnabled?: boolean | null;
+    webhookSecret?: string | null;
+    webhookState?: null | IntegrationWebhookState;
+};
+
+export type IntegrationZernioUpdateRequestWritable = {
+    apiKey?: string | null;
+    revision: string | null;
 };
 
 export type FrankfurterReadData = {
@@ -692,7 +739,7 @@ export type NylasConfigurationReadResponses = {
 export type NylasConfigurationReadResponse = NylasConfigurationReadResponses[keyof NylasConfigurationReadResponses];
 
 export type NylasConfigurationUpdateData = {
-    body: IntegrationNylasDraftWritable;
+    body: IntegrationNylasUpdateRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/nylas/configuration';
@@ -719,6 +766,35 @@ export type NylasConfigurationUpdateResponses = {
 };
 
 export type NylasConfigurationUpdateResponse = NylasConfigurationUpdateResponses[keyof NylasConfigurationUpdateResponses];
+
+export type NylasConfigurationDisableData = {
+    body: IntegrationNylasDisableRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/nylas/disable';
+};
+
+export type NylasConfigurationDisableErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Configuration changed or not configured
+     */
+    409: ApiErrorResponse;
+};
+
+export type NylasConfigurationDisableError = NylasConfigurationDisableErrors[keyof NylasConfigurationDisableErrors];
+
+export type NylasConfigurationDisableResponses = {
+    /**
+     * Runtime flags disabled locally without calling Nylas
+     */
+    200: NylasIntegrationConfigurationResponse;
+};
+
+export type NylasConfigurationDisableResponse = NylasConfigurationDisableResponses[keyof NylasConfigurationDisableResponses];
 
 export type NylasConfigurationTestData = {
     body: IntegrationNylasDraftWritable;
@@ -762,7 +838,7 @@ export type ZernioConfigurationReadResponses = {
 export type ZernioConfigurationReadResponse = ZernioConfigurationReadResponses[keyof ZernioConfigurationReadResponses];
 
 export type ZernioConfigurationUpdateData = {
-    body: IntegrationZernioDraft;
+    body: IntegrationZernioUpdateRequestWritable;
     path?: never;
     query?: never;
     url: '/api/account/integrations/zernio/configuration';

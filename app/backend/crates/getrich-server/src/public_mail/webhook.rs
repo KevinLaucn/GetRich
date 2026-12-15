@@ -460,4 +460,68 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
+
+    #[tokio::test]
+    async fn persisted_webhook_without_secret_allows_challenge_but_rejects_events() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://unused@127.0.0.1/unused")
+            .unwrap();
+        let saved = SavedNylasSettings {
+            application_id: "fixture-app".into(),
+            region: getrich_core::contracts::NylasRegion::Us,
+            api_key: "fixture-key".into(),
+            webhook_secret: None,
+            webhook_destination_id: None,
+            webhook_enabled: true,
+            sync_enabled: false,
+            tracking_enabled: false,
+            callback_state: Default::default(),
+            callback_checked_url: None,
+        };
+        let (tx, rx) = watch::channel(Some(saved.clone()));
+        let app = router_from_settings(vec![HOST.to_string()], rx, pool);
+
+        let challenge = app
+            .clone()
+            .oneshot(
+                Request::get("/webhooks/nylas?challenge=setup-123")
+                    .header("host", HOST)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(challenge.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(challenge.into_body(), 256).await.unwrap(),
+            "setup-123"
+        );
+
+        let post = app
+            .clone()
+            .oneshot(
+                Request::post(WEBHOOK_PATH)
+                    .header("host", HOST)
+                    .body(Body::from(r#"{"specversion":"1.0"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        tx.send_replace(Some(SavedNylasSettings {
+            webhook_enabled: false,
+            ..saved
+        }));
+        let disabled_challenge = app
+            .oneshot(
+                Request::get("/webhooks/nylas?challenge=setup-123")
+                    .header("host", HOST)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disabled_challenge.status(), StatusCode::NOT_FOUND);
+    }
 }

@@ -65,12 +65,13 @@ impl IntegrationSettingsStore {
 
     /// Compare-and-set: None inserts only if absent; an existing revision is
     /// required to update a record. Imports can never overwrite a saved value.
+    /// Returns the newly committed revision on success, or None on conflict.
     pub async fn write<T: Serialize>(
         &self,
         provider: Provider,
         expected: Option<Uuid>,
         config: &T,
-    ) -> Result<bool, IntegrationSettingsError> {
+    ) -> Result<Option<Uuid>, IntegrationSettingsError> {
         let context = provider.context();
         let payload =
             serde_json::to_string(config).map_err(|_| IntegrationSettingsError::Unavailable)?;
@@ -79,25 +80,26 @@ impl IntegrationSettingsStore {
             .encrypt(&payload, &context)
             .map_err(|_| IntegrationSettingsError::Unavailable)?;
         let query = if let Some(revision) = expected {
-            sqlx::query(
+            sqlx::query_scalar::<_, Uuid>(
                 "UPDATE facai.integration_settings SET revision = gen_random_uuid(),
-                encrypted_config = $2 WHERE provider = $1 AND revision = $3",
+                encrypted_config = $2 WHERE provider = $1 AND revision = $3
+                RETURNING revision",
             )
             .bind(context.record_id)
             .bind(sealed)
             .bind(revision)
         } else {
-            sqlx::query(
+            sqlx::query_scalar::<_, Uuid>(
                 "INSERT INTO facai.integration_settings(provider, encrypted_config)
-                VALUES ($1, $2) ON CONFLICT (provider) DO NOTHING",
+                VALUES ($1, $2) ON CONFLICT (provider) DO NOTHING
+                RETURNING revision",
             )
             .bind(context.record_id)
             .bind(sealed)
         };
         query
-            .execute(&self.pool)
+            .fetch_optional(&self.pool)
             .await
-            .map(|done| done.rows_affected() == 1)
             .map_err(|_| IntegrationSettingsError::Unavailable)
     }
 }

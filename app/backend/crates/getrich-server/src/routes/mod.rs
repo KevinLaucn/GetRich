@@ -87,6 +87,7 @@ pub fn build_openapi_router(
                 integration_settings::get_nylas,
                 integration_settings::put_nylas
             ))
+            .routes(routes!(integration_settings::post_nylas_disable))
             .routes(routes!(integration_settings::test_nylas))
             .routes(routes!(
                 integration_settings::get_zernio,

@@ -209,6 +209,7 @@ pub struct NylasRuntime {
     pub managed: bool,
     pub write_enabled: bool,
     pub tracking_available: bool,
+    pub sync_available: bool,
     pub persisted: Option<PersistedNylasRuntime>,
     pub archive: Option<MailArchiveStore>,
     pub local_json_path: std::path::PathBuf,
