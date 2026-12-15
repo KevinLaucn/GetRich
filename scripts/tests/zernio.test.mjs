@@ -10,7 +10,7 @@ import { createLocalAccountHandler } from '../../app/backend/legacy-node/src/mod
 import { createZernioStatus } from '../../app/backend/legacy-node/src/modules/integrations/zernio-status.mjs';
 
 test('an empty Docker secret falls back to the server environment', async () => {
-  const blankSecret = new URL('../../app/backend/legacy-node/config/no-provider-secret', import.meta.url);
+  const blankSecret = new URL('../../app/backend/config/no-provider-secret', import.meta.url);
   assert.equal(await readZernioKey({ ZERNIO_API_KEY_FILE: blankSecret }), '');
   assert.equal(
     await readZernioKey({ ZERNIO_API_KEY_FILE: blankSecret, ZERNIO_API_KEY: ' fixture ' }),

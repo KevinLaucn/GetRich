@@ -15,10 +15,10 @@
 │   │   ├── crates/                getrich-core、getrich-db、getrich-integrations、getrich-server
 │   │   ├── migrations/            原编号 SQL，内容与校验和不变
 │   │   ├── tests/                 数据库回归与邮件对账测试入口
+│   │   ├── config/                可提交的配套文件，无真实凭据
 │   │   └── legacy-node/           兼容入口、迁移工具及回归仍使用的 Node 实现
 │   │       ├── entries/           旧预览、Webhook、worker、pixel 等运行入口
-│   │       ├── src/               原 core、modules、integrations
-│   │       └── config/            无凭据占位文件
+│   │       └── src/               原 core、modules、integrations
 │   └── contracts/                 OpenAPI 产物及可执行共享契约
 ├── docs/                          架构、开发、部署、数据库、UI、资源和接口说明
 ├── scripts/                       仓库级生成、检查、测试和运维工具

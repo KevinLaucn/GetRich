@@ -19,7 +19,7 @@ React + Vite 中文运营工作台。应用骨架使用官方 ReUI `@reui/app-sh
 - `app/contracts/`：前后端共用的 API 契约和校验。
 - `docs/`：架构和开发说明；`scripts/`：校验与预览运维脚本。
 
-详细目录和数据流程见 [架构说明](docs/architecture.md)，新功能放置及命令见 [开发说明](docs/development.md)。做界面先读 [UI 开发规范](docs/UI.md)；Codex 技能见 [项目技能入口](.agents/README.md)。统一使用 npm workspaces 和根目录一份依赖锁文件。
+详细目录和数据流程见 [架构说明](docs/architecture.md)，新功能放置及命令见 [开发说明](docs/development.md)。做界面先读 [UI 开发规范](docs/ui.md)；Codex 技能见 [项目技能入口](.agents/README.md)。统一使用 npm workspaces 和根目录一份依赖锁文件。
 
 ## 本机启动
 

@@ -102,7 +102,7 @@ for (const dir of [
 for (const dir of [
   'app/backend/legacy-node/src/modules',
   'app/backend/legacy-node/src/core',
-  'app/backend/legacy-node/config',
+  'app/backend/config',
   'app/backend/legacy-node/src/integrations',
   'app/backend/tests',
   'app/backend/migrations',
@@ -134,6 +134,7 @@ assert.match(readFileSync(join(root, 'app/frontend/.env.example'), 'utf8'), /^RE
 assert.match(readFileSync(join(root, '.gitignore'), 'utf8'), /^\.env\.local$/m);
 
 const runtimeEntries = new Set([
+  'scripts/preview.mjs',
   'preview.mjs',
   'app/backend/legacy-node/entries/preview.mjs',
   'app/backend/legacy-node/entries/docker-network.mjs',

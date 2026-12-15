@@ -11,10 +11,10 @@ app/
     crates/                 原四个 Rust crate
     migrations/             原 29 个 SQL
     tests/                  数据库与对账回归
+    config/                 可提交的后端配套文件，无真实凭据
     legacy-node/
       entries/              旧 Node 运行入口
       src/                  core、modules、integrations
-      config/               无凭据占位文件
   contracts/                OpenAPI 与可执行共享契约
 docs/                       普通文档与 UI 规范
 scripts/                    仓库级检查、测试、生成与运维
@@ -33,10 +33,11 @@ dev/                        忽略的本机配置、数据库，原位保留
 | `crates/` | `app/backend/crates/` |
 | `backend/migrations/*.sql` | `app/backend/migrations/*.sql` |
 | `backend/tests/` | `app/backend/tests/` |
-| `backend/src/`、`backend/config/` | `app/backend/legacy-node/src/`、`config/` |
+| `backend/src/` | `app/backend/legacy-node/src/` |
+| `backend/config/` | `app/backend/config/` |
 | `scripts/preview.mjs`、`docker-network.mjs`、`nylas-webhook.mjs`、`nylas-mail-worker.mjs`、`mail-open-pixel.mjs` | `app/backend/legacy-node/entries/` 中的同名文件 |
 | `contracts/` | `app/contracts/` |
-| `UI.md` | [UI 规范](UI.md) |
+| `UI.md` | [UI 规范](ui.md) |
 | `backend/README.md` 及各层 README | [后端说明](backend.md)、`backend-{config,core,integrations,modules}.md` |
 | `backend/migrations/README.md`、`backend/tests/README.md` | [迁移](migrations.md)、[数据库测试](database-tests.md) |
 | 品牌、字体、聊天资源 Markdown | [品牌](brands.md)、[字体](optional-fonts.md)、[聊天资源](chat-assets.md) |
@@ -45,7 +46,7 @@ Cargo crate 间相对路径和前端 `@/`、`@contracts/` 别名的相对关系�
 
 ## 保留的兼容入口
 
-- 根目录 `preview.mjs`：已安装预览入口的兼容转发，实际 Node 服务归入 `legacy-node/entries/`。
+- 根目录 `preview.mjs` 与 `scripts/preview.mjs`：两层兼容转发，实际 Node 服务归入 `legacy-node/entries/`。开发模式的动态导入、Vite 根目录和静态白名单按实际文件位置解析，只放行原有三个共享契约，不放开整个契约目录。
 - Node core、modules、integrations：183 项 Node 回归、契约检查、数据库后台任务测试、旧数据导入及旧预览仍直接使用；不因 Rust 合并而删除。
 - Node Webhook、worker、pixel：保留旧运行入口及其原有鉴权边界；本次未启动这些入口或接入真实 Nylas。生产镜像仍只含四个 Rust 二进制和静态资源，不含 Node；旧 Node 导入命令仍需要原有 Node 执行环境。
 - `scripts/facai-db.sh`、`scripts/migrate-nylas-docker.mjs`：保留迁移与运维兼容调用，只更新源码路径。本次未对真实部署执行。
@@ -60,7 +61,9 @@ Cargo crate 间相对路径和前端 `@/`、`@contracts/` 别名的相对关系�
 | `refactor/rust-axum-typescript` | 无未提交源码或私有配置，仅忽略的依赖/构建产物；非强制移除 worktree 后注册已解除，但旧目录仍残留生成文件，未强制删除；分支已删除 |
 | `codex/production-admin-login` | 仅两个指向主工作区依赖目录的未跟踪符号链接；核实后仅解除链接，目标未动；非强制移除干净 worktree，再删除分支 |
 
-本地仅保留 `main` 和本次待审查的 `refactor/repo-layout`。本次 worktree 位于 `/Users/kevin/.codex/worktrees/repo-layout/GetRich`，等待用户同意并完成合并后再清理。未删除 GitHub 远端分支。
+用户随后明确要求本地只保留 `main`：本次 `refactor/repo-layout` 在提交完整推送到同名远端、核对内容且确认无用户文件后，使用非强制 worktree 移除和 `git branch -d` 清理。此分支尚未合并，因此该清理依据用户的最新明确指令及远端保存证据，不将其误报为已合并分支。PR 和远端分支保留，未合并或部署。
+
+只读核对发现 `/Users/kevin/Library/LaunchAgents/local.getrich.preview.plist` 的命令仍指向根目录 `preview.mjs`；`launchctl print gui/501/local.getrich.preview` 当前报告服务未注册。未修改 plist、加载或重启 LaunchAgent。
 
 主工作区原有 Obsidian 文件最初保留；用户随后明确要求删除后，仅删除已确认的 `.obsidian/` 五个文件、`2026-12-15.md`、`未命名.base`、`未命名.canvas`。这些文件未进入提交。`dev/`、现用 Compose、数据库与 4178 服务均未改动。
 
@@ -86,6 +89,7 @@ Cargo crate 间相对路径和前端 `@/`、`@contracts/` 别名的相对关系�
 | `node scripts/check-admin-image.mjs getrich:repo-layout-review` | 随机回环端口与测试管理员；登录、拒绝错误凭据、跨源拒绝、Cookie、会话与登出通过 |
 | 生产镜像 + 临时 PostgreSQL | 额外临时夹具复用管理员检查，并验证已登录后读取数据库支持的邮件偏好返回 200；邮件 provider 为 none，无真实邮箱请求 |
 | 根目录 `preview.mjs` | 临时 19478 端口验证首页、邮件、客户和登录页面 HTTP 200 |
+| 开发预览兼容 | 隔离 Node 容器和随机回环端口，验证两层兼容入口、Vite 前端源码和三个共享契约可访问；其他契约、后端源码、仓库 package.json 与 dotenv 不可访问 |
 | Markdown 与残留路径检查 | 普通文档归入 docs；项目文档和自有技能的本地 Markdown 链接检查通过；历史不存在的第三方审计引用改为明确的历史路径文字 |
 | `git diff --check` 及提交内容检查 | 通过；未加入凭据、本机资料、Obsidian 文件、数据库、依赖目录或构建产物 |
 

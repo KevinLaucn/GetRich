@@ -10,6 +10,17 @@ import {
   workspaceRedirectPath,
 } from '../../../contracts/navigation/page-paths.mjs';
 const dist = fileURLToPath(new URL('../../../../dist/', import.meta.url));
+const frontendRoot = fileURLToPath(new URL('../../../frontend/', import.meta.url));
+const developmentModuleRoots = [
+  frontendRoot,
+  fileURLToPath(new URL('../../../../node_modules/', import.meta.url)),
+  '/tmp/getrich-vite/',
+].map((path) => '/@fs' + path);
+const developmentContractPaths = [
+  '../../../contracts/http/routes.mjs',
+  '../../../contracts/navigation/page-paths.mjs',
+  '../../../contracts/mail/notification-content.mjs',
+].map((path) => '/@fs' + fileURLToPath(new URL(path, import.meta.url)));
 const runtime = process.env.FACAI_RUNTIME || 'host';
 const mailProvider = process.env.FACAI_MAIL_PROVIDER || 'none';
 if (!['host', 'docker'].includes(runtime)) throw new Error('Invalid application runtime.');
@@ -264,17 +275,13 @@ async function start(bind, accept, allowed) {
           res.end(req.method === 'HEAD' ? undefined : source);
         }, () => res.writeHead(404).end());
       } else if (
-        /^\/(?:src\/|assets\/|@id\/|@fs\/(?:app\/(?:frontend|node_modules)\/|tmp\/getrich-vite\/))/.test(
-          p,
-        ) ||
+        /^\/(?:src\/|assets\/|@id\/)/.test(p) ||
+        developmentModuleRoots.some((root) => p.startsWith(root)) ||
+        developmentContractPaths.includes(p) ||
         [
           '/index.html',
           '/@vite/client',
           '/@react-refresh',
-          // Only expose shared modules imported by the browser, not all of app/contracts/.
-          '/@fs/app/app/contracts/http/routes.mjs',
-          '/@fs/app/app/contracts/navigation/page-paths.mjs',
-          '/@fs/app/app/contracts/mail/notification-content.mjs',
         ].includes(p)
       ) {
         vite.middlewares(req, res, () => res.writeHead(404).end());
@@ -325,7 +332,7 @@ async function start(bind, accept, allowed) {
   });
   if (devMode) {
     const { createServer: createVite } = await import('vite');
-    const root = fileURLToPath(new URL('../../../frontend/', import.meta.url));
+    const root = frontendRoot;
     const cacheDir = '/tmp/getrich-vite';
     const hmrPath = '/__getrich_hmr';
     server.on('upgrade', (req, socket) => {

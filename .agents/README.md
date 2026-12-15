@@ -2,11 +2,11 @@
 
 项目通用约定以 [根目录 AGENTS.md](../AGENTS.md) 为准。按任务选择相应技能，非 UI 任务不必加载 UI 技能。
 
-页面、组件和动画任务统一遵循 [UI 规范的固定执行流程](../docs/UI.md#固定执行流程)：先查现有实现，再问 ReUI MCP 推荐，读取官方 API 与示例后复用接入；不要自行手搓替代组件或动画。
+页面、组件和动画任务统一遵循 [UI 规范的固定执行流程](../docs/ui.md#固定执行流程)：先查现有实现，再问 ReUI MCP 推荐，读取官方 API 与示例后复用接入；不要自行手搓替代组件或动画。
 
 | 技能                    | 什么时候用                                    | 入口                                                     |
 | ----------------------- | --------------------------------------------- | -------------------------------------------------------- |
-| `facai-ui`              | 修改搞钱办 UI、修复样式、引入组件或验收交互 | [SKILL.md](skills/facai-ui/SKILL.md) → [docs/UI.md](../docs/UI.md) |
+| `facai-ui`              | 修改搞钱办 UI、修复样式、引入组件或验收交互 | [SKILL.md](skills/facai-ui/SKILL.md) → [docs/ui.md](../docs/ui.md) |
 | `shadcn`                | 查找、安装、组合或更新 shadcn/ReUI 组件       | [SKILL.md](skills/shadcn/SKILL.md)                       |
 | `migrate-radix-to-base` | 只有明确需要把 Radix 组件改为 Base UI 时      | [SKILL.md](skills/migrate-radix-to-base/SKILL.md)        |
 | `facai-api-contracts` | 新增、修改或验收 API、数据访问和接口兼容性 | [SKILL.md](skills/facai-api-contracts/SKILL.md) → [共享契约](../docs/contracts/README.md) |
@@ -20,4 +20,4 @@
 
 **Zernio 来源：** [官方 API 技能固定版本](https://github.com/zernio-dev/zernio-api/tree/ecd706bf86b09504d7326ead36189fddbfd7e4b9)（MIT）。项目后端使用 `@zernio/node` 的 REST API v2 接口；新增功能先核对 v2 契约，不混用 v1 的响应结构。Codex MCP OAuth 与后端 API Key 是两套独立凭据。技能仅作开发参考，默认用模拟数据，不运行示例命令；读取真实私信、发帖、发消息或修改账号、广告及追踪配置需另行授权。
 
-**维护规则：** 项目视觉和交互规则只在 [docs/UI.md](../docs/UI.md) 维护；技能文件写触发条件、执行步骤和验收，不复抄规范。新增技能放在 `skills/<技能名>/SKILL.md`，再登记到本页。保留现有第三方技能目录，项目特例不要写进第三方技能。
+**维护规则：** 项目视觉和交互规则只在 [docs/ui.md](../docs/ui.md) 维护；技能文件写触发条件、执行步骤和验收，不复抄规范。新增技能放在 `skills/<技能名>/SKILL.md`，再登记到本页。保留现有第三方技能目录，项目特例不要写进第三方技能。

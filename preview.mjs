@@ -1,2 +1,2 @@
 // Compatibility entry for the installed LaunchAgent.
-import './app/backend/legacy-node/entries/preview.mjs';
+import './scripts/preview.mjs';
