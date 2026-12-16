@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-17
+
+### Fixed
+- 同步更新 `Cargo.lock` 中的桌面端 crate 版本记录至 `0.1.6`，修复 CI 执行 `cargo test --locked` 时因锁文件版本未同步导致的失败。
+
 ## [0.1.5] - 2026-12-17
 
 ### Fixed
