@@ -19,7 +19,7 @@ import {
   shouldAutoPrefetch,
   type VirtualListRow,
 } from '@/lib/list';
-import { cachePolicies, queryKeys } from '@/lib/query-client';
+import { cachePolicies, invalidateMailAfterSend, queryKeys } from '@/lib/query-client';
 import { ariaShortcut, mailNavigationBindings } from '@/lib/shortcuts/bindings';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
 import { useLiveMailTotal, useLiveUnreadCount } from './useLiveMailCount';
@@ -372,7 +372,6 @@ interface LiveThreadProps {
   onTrash?: (thread: BaseThread) => Promise<void>;
   onArchive?: (thread: BaseThread) => Promise<void>;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
-  sentVersion: number;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   blockTrackers?: boolean;
   showTracking?: boolean;
@@ -397,7 +396,6 @@ function LiveThread({
   onTrash,
   onArchive,
   onCompose,
-  sentVersion,
   remoteImages,
   blockTrackers,
   showTracking,
@@ -451,9 +449,6 @@ function LiveThread({
   const [preparing, setPreparing] = useState(false);
   const prepare = useRef<AbortController | null>(null);
   useEffect(() => () => prepare.current?.abort(), []);
-  useEffect(() => {
-    if (sentVersion) void page.refresh();
-  }, [sentVersion, page.refresh]);
 
   async function respond(action: string, message: { id: string } | undefined = latest): Promise<void> {
     if (!canWrite || !message || prepare.current || (action !== 'reply' && action !== 'forward')) {
@@ -662,7 +657,6 @@ interface LiveInboxProps {
   refreshUnread: () => void;
   canWrite: boolean;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
-  sentVersion: number;
   sentNotice: boolean;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   blockTrackers?: boolean;
@@ -687,7 +681,6 @@ function LiveInbox({
   refreshUnread,
   canWrite,
   onCompose,
-  sentVersion,
   sentNotice,
   remoteImages,
   blockTrackers,
@@ -762,9 +755,6 @@ function LiveInbox({
       if (view === 'inbox' || view === 'unread') refreshUnread();
     }
   }, [syncMarker, syncStatus, view, page.pending, page.refresh, refreshUnread]);
-  useEffect(() => {
-    if (sentVersion) void page.refresh();
-  }, [sentVersion, page.refresh]);
   useEffect(() => {
     if (archivedThreadId) {
       page.updateEntry(archivedThreadId, () => null);
@@ -1042,7 +1032,6 @@ function LiveInbox({
               if (ok) toast.success(restoring ? '已恢复到收件箱' : '已移至废纸篓');
             }}
             onCompose={onCompose}
-            sentVersion={sentVersion}
             remoteImages={remoteImages}
             blockTrackers={blockTrackers}
             showTracking={showTracking}
@@ -1249,7 +1238,6 @@ function LocalInbox({
       ? openRecord
       : null;
   const [composer, setComposer] = useState<LiveMailComposerSpec | null>(null);
-  const [sentVersion, setSentVersion] = useState(0);
   const [sentNotice, setSentNotice] = useState(false);
   const [archivedThreadId, setArchivedThreadId] = useState<string | null>(null);
   const sendQueue = useMailSendQueue();
@@ -1388,9 +1376,7 @@ function LocalInbox({
   const finishSent = useCallback(
     ({ accountId, kind, thread }: { accountId: string; kind: string; thread?: string }) => {
       setSentNotice(true);
-      setSentVersion((version) => version + 1);
-      void total.refresh();
-      void unread.refresh();
+      void invalidateMailAfterSend(accountId, thread);
       if (
         sendPreferences?.autoArchiveOnSend !== false &&
         kind === 'reply' &&
@@ -1405,7 +1391,7 @@ function LocalInbox({
           .catch(() => {});
       }
     },
-    [folder, sendPreferences?.autoArchiveOnSend, total, unread],
+    [folder, sendPreferences?.autoArchiveOnSend],
   );
 
   const writableAccounts = accounts.filter(({ canWrite }) => canWrite);
@@ -1715,7 +1701,6 @@ function LocalInbox({
             setSentNotice(false);
             setComposer({ ...next, accountId: account.id });
           }}
-          sentVersion={sentVersion}
           sentNotice={sentNotice}
           remoteImages={remoteImages}
           blockTrackers={blockTrackers}
