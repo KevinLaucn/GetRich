@@ -37,21 +37,20 @@ test('installer uses shared theme and real alpha-composited brand PNG', () => {
   assert.equal(bitmap.readUInt16LE(28), 24);
 });
 
-test('actual NSIS dialog geometry accommodates both directory rows and inline errors', () => {
-  const child = resource.match(/CONTROL "", 1018, "Static", 0x[0-9a-f]+, (\d+), (\d+), (\d+), (\d+)/i);
-  assert.ok(child);
-  const [, , , width, height] = child.map(Number);
+test('the custom page paints under real controls and owns the full window', () => {
+  const window = read('app/desktop/windows/installer/brand-window.cpp');
   const setup = nsisFunction(template, 'BrandedSetupCreate');
-  let inputs = 0;
-  for (const [, control, x, y, w, h] of setup.matchAll(/\$\{NSD_Create(Label|Text|Button)\} (\d+)u (\d+)u (\d+u|100%) (\d+)u/g)) {
-    assert.ok(Number(y) + Number(h) <= height, `${control} overflows vertically`);
-    assert.ok(Number(x) + (w === '100%' ? width : parseInt(w, 10)) <= width);
-    if (control === 'Text') inputs++;
-  }
-  assert.equal(inputs, 2);
-  assert.ok(template.includes('ChangeUI IDD_INST '));
-  assert.ok(template.includes('ChangeUI IDD_INSTFILES '));
-  for (const id of [1, 2, 3, 1018, 1028, 1004, 1006, 1016, 1027, 1200, 1201, 1202]) {
+  assert.equal([...setup.matchAll(/NSD_CreateText/g)].length, 2);
+  assert.match(setup, /BrandWindow::Attach .*\$InstallInputCtl .*\$DataInputCtl/);
+  assert.doesNotMatch(template, /NSD_CreateBitmap|NSD_SetStretchedImage/);
+  assert.match(window, /case WM_PAINT:/);
+  assert.match(window, /WS_CLIPCHILDREN/);
+  assert.match(window, /MonitorFromWindow/);
+  assert.match(window, /width = 500, height = 480/);
+  assert.match(window, /case Toggle: p.toggle/);
+  assert.match(window, /place\(paths\[i\].*expanded/);
+  assert.match(window, /place\(browse\[i\].*expanded/);
+  for (const id of [1, 2, 3, 1018, 1028, 1004, 1006, 1016, 1027]) {
     assert.match(resource, new RegExp(`[, ]${id},`));
   }
 });

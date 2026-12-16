@@ -1,0 +1,74 @@
+# Run the actual PR installer without installing anything. Capture only its own HWND.
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class InstallerWindow {
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int index);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr h, IntPtr after, string cls, string name);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, uint param, out Rect rect, uint flags);
+}
+'@
+$exe = Get-ChildItem 'target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+if (!$exe) { throw 'No NSIS installer' }
+$out = New-Item -ItemType Directory -Force -Path target/installer-captures
+$process = Start-Process -FilePath $exe.FullName -PassThru
+try {
+    $toggle = [IntPtr]::Zero
+    for ($i = 0; $i -lt 120; $i++) {
+        Start-Sleep -Milliseconds 250
+        $process.Refresh()
+        if ($process.HasExited) { throw "Installer exited with $($process.ExitCode)" }
+        $frame = $process.MainWindowHandle
+        if (!$frame.ToInt64()) { continue }
+        $page = [InstallerWindow]::FindWindowEx($frame, [IntPtr]::Zero, '#32770', $null)
+        $toggle = [InstallerWindow]::GetDlgItem($page, 7403)
+        if ([InstallerWindow]::IsWindowVisible($toggle)) { break }
+    }
+    if (![InstallerWindow]::IsWindowVisible($toggle)) { throw 'Installer disclosure button missing' }
+    $rect = New-Object InstallerWindow+Rect
+    $work = New-Object InstallerWindow+Rect
+    [void][InstallerWindow]::GetWindowRect($frame, [ref]$rect)
+    [void][InstallerWindow]::SystemParametersInfoW(48, 0, [ref]$work, 0)
+    $width = $rect.right - $rect.left
+    $height = $rect.bottom - $rect.top
+    $scale = [InstallerWindow]::GetDpiForWindow($frame) / 96.0
+    Write-Host "Installer client $width x $height at $scale"
+    if (([InstallerWindow]::GetWindowLongW($frame,-16) -band 0xC00000) -ne 0) { throw 'Native caption remains' }
+    if ([Math]::Abs($width - 500*$scale) -gt 2 -or [Math]::Abs($height - 480*$scale) -gt 2) { throw 'Unexpected installer size' }
+    if ([Math]::Abs($rect.left+$rect.right-$work.left-$work.right) -gt 4 -or [Math]::Abs($rect.top+$rect.bottom-$work.top-$work.bottom) -gt 4) { throw 'Installer is off center' }
+    foreach ($state in @('setup','directories')) {
+        if ($state -eq 'directories') {
+            [void][InstallerWindow]::SendMessageW($toggle,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+        }
+        Start-Sleep -Milliseconds 450
+        $bitmap = [Drawing.Bitmap]::new($width,$height)
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        $dc = $graphics.GetHdc()
+        try { $ok = [InstallerWindow]::PrintWindow($frame,$dc,2) }
+        finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+        if (!$ok) { throw 'PrintWindow failed' }
+        $bitmap.Save((Join-Path $out.FullName "$state.png"),[Drawing.Imaging.ImageFormat]::Png)
+        $button = $bitmap.GetPixel([int](170*$scale),[int](398*$scale))
+        $bitmap.Dispose()
+        if ($button.GetBrightness() -gt 0.55) { throw "Primary button obscured in $state" }
+        $count = 0
+        $edit = [IntPtr]::Zero
+        do {
+            $edit = [InstallerWindow]::FindWindowEx($page,$edit,'Edit',$null)
+            if ([InstallerWindow]::IsWindowVisible($edit)) { $count++ }
+        } while ($edit.ToInt64())
+        if ($count -ne $(if ($state -eq 'setup') { 0 } else { 2 })) { throw "Unexpected visible directory count $count" }
+        Write-Host "$state captured. Visible directory fields = $count"
+    }
+} finally {
+    if (!$process.HasExited) { $process.Kill() }
+}

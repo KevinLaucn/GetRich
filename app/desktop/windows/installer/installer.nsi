@@ -90,10 +90,6 @@ Var LaunchArgs
 ; 双目录变量与自定义界面控件句柄
 Var DataDir
 Var BrandDialog
-Var BrandBackgroundCtl
-Var BrandBackgroundHandle
-Var BrandTitleFont
-Var BrandSubtitleFont
 Var InstallInputCtl
 Var DataInputCtl
 Var InstallBrowseCtl
@@ -154,7 +150,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !endif
 
 
-!define MUI_CUSTOMFUNCTION_GUIINIT BrandGuiInit
+!addplugindir /x86-unicode "${GETRICH_BRAND_DIR}"
 !define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
@@ -195,6 +191,7 @@ ChangeUI IDD_INSTFILES "${GETRICH_BRAND_DIR}\brand-ui.exe"
 ; ---------------------------------------------------------------------------
 Function .onInit
   InitPluginsDir
+  File "/oname=$PLUGINSDIR\expanded.bmp" "${GETRICH_BRAND_DIR}\expanded.bmp"
   File "/oname=$PLUGINSDIR\brand-background.bmp" "${GETRICH_BRAND_DIR}\brand-background.bmp"
 
   ${GetParameters} $InstallerArgs
@@ -252,40 +249,6 @@ FunctionEnd
 ; ---------------------------------------------------------------------------
 ; Branded Setup Page (Logo + Title + Dual Directories + Install Now)
 ; ---------------------------------------------------------------------------
-Function BrandGuiInit
-  SetCtlColors $HWNDPARENT ${GETRICH_BRAND_INK} ${GETRICH_BRAND_BASE}
-  CreateFont $BrandTitleFont "Microsoft YaHei UI" 16 700
-  CreateFont $BrandSubtitleFont "Microsoft YaHei UI" 9 400
-FunctionEnd
-
-Function .onGUIEnd
-  ${If} $BrandTitleFont != ""
-    System::Call 'gdi32::DeleteObject(p $BrandTitleFont)'
-  ${EndIf}
-  ${If} $BrandSubtitleFont != ""
-    System::Call 'gdi32::DeleteObject(p $BrandSubtitleFont)'
-  ${EndIf}
-  ${If} $BrandBackgroundHandle != ""
-    ${NSD_FreeImage} $BrandBackgroundHandle
-  ${EndIf}
-FunctionEnd
-
-; Background is a real NSIS bitmap control, behind the native inputs, not a
-; screenshot of the UI. The logo is composited from the app's transparent PNG.
-Function BrandCreateBackground
-  ${NSD_CreateBitmap} 0 0 100% 100% ""
-  Pop $BrandBackgroundCtl
-  ${NSD_SetStretchedImage} $BrandBackgroundCtl "$PLUGINSDIR\brand-background.bmp" $BrandBackgroundHandle
-  System::Call 'user32::SetWindowPos(p $BrandBackgroundCtl, p 1, i 0, i 0, i 0, i 0, i 0x13)'
-FunctionEnd
-
-Function BrandFreeBackground
-  ${If} $BrandBackgroundHandle != ""
-    ${NSD_FreeImage} $BrandBackgroundHandle
-    StrCpy $BrandBackgroundHandle ""
-  ${EndIf}
-FunctionEnd
-
 Function BrandedSetupCreate
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
@@ -305,47 +268,25 @@ Function BrandedSetupCreate
   ${If} $BrandDialog == error
     Abort
   ${EndIf}
-  SetCtlColors $BrandDialog ${GETRICH_BRAND_INK} ${GETRICH_BRAND_BASE}
-  Call BrandCreateBackground
-
-  ${NSD_CreateLabel} 0u 57u 100% 20u "搞钱办"
-  Pop $0
-  SetCtlColors $0 ${GETRICH_BRAND_INK} transparent
-  SendMessage $0 ${WM_SETFONT} $BrandTitleFont 0
-  ${NSD_AddStyle} $0 ${SS_CENTER}
-
-  ${NSD_CreateLabel} 0u 80u 100% 14u "全域运营平台 · v${VERSION}"
-  Pop $0
-  SetCtlColors $0 ${GETRICH_BRAND_MUTED} transparent
-  SendMessage $0 ${WM_SETFONT} $BrandSubtitleFont 0
-  ${NSD_AddStyle} $0 ${SS_CENTER}
-
-  ${NSD_CreateLabel} 24u 103u 252u 11u "安装目录"
-  Pop $0
-  SetCtlColors $0 ${GETRICH_BRAND_INK} transparent
-  ${NSD_CreateText} 24u 115u 198u 16u "$INSTDIR"
+  ; The native page owns layout, drawing and disclosure. NSIS retains the
+  ; edit handles for path validation and folder selection on the same page.
+  ${NSD_CreateText} 0 0 1 1 "$INSTDIR"
   Pop $InstallInputCtl
-  ${NSD_CreateButton} 228u 115u 48u 16u "浏览"
+  ${NSD_CreateButton} 0 0 1 1 "浏览"
   Pop $InstallBrowseCtl
   ${NSD_OnClick} $InstallBrowseCtl OnBrowseInstallDir
-  ${NSD_CreateLabel} 24u 132u 252u 11u ""
+  ${NSD_CreateLabel} 0 0 1 1 ""
   Pop $InstallErrCtl
-  SetCtlColors $InstallErrCtl 0xDC2626 transparent
-
-  ${NSD_CreateLabel} 24u 147u 252u 11u "数据存储目录"
-  Pop $0
-  SetCtlColors $0 ${GETRICH_BRAND_INK} transparent
-  ${NSD_CreateText} 24u 159u 198u 16u "$DataDir"
+  ${NSD_CreateText} 0 0 1 1 "$DataDir"
   Pop $DataInputCtl
-  ${NSD_CreateButton} 228u 159u 48u 16u "浏览"
+  ${NSD_CreateButton} 0 0 1 1 "浏览"
   Pop $DataBrowseCtl
   ${NSD_OnClick} $DataBrowseCtl OnBrowseDataDir
-  ${NSD_CreateLabel} 24u 176u 252u 11u ""
+  ${NSD_CreateLabel} 0 0 1 1 ""
   Pop $DataErrCtl
-  SetCtlColors $DataErrCtl 0xDC2626 transparent
 
+  BrandWindow::Attach /NOUNLOAD $BrandDialog 0 "$PLUGINSDIR" "v${VERSION}" "Windows · ${ARCH}" $InstallInputCtl $InstallBrowseCtl $InstallErrCtl $DataInputCtl $DataBrowseCtl $DataErrCtl
   nsDialogs::Show
-  Call BrandFreeBackground
 FunctionEnd
 
 Function OnBrowseInstallDir
@@ -355,6 +296,7 @@ Function OnBrowseInstallDir
   ${If} $1 != error
     ${NSD_SetText} $InstallInputCtl "$1"
     ${NSD_SetText} $InstallErrCtl ""
+    SendMessage $BrandDialog 0x8047 0 0
   ${EndIf}
 FunctionEnd
 
@@ -365,6 +307,7 @@ Function OnBrowseDataDir
   ${If} $1 != error
     ${NSD_SetText} $DataInputCtl "$1"
     ${NSD_SetText} $DataErrCtl ""
+    SendMessage $BrandDialog 0x8047 0 0
   ${EndIf}
 FunctionEnd
 
@@ -467,6 +410,7 @@ Function BrandedSetupLeave
   Call ValidateDirectoryPath
   ${If} $ValidationErrorMsg != ""
     ${NSD_SetText} $InstallErrCtl "$ValidationErrorMsg"
+    SendMessage $BrandDialog 0x8047 0 0
     Abort
   ${EndIf}
   StrCpy $R8 "$R1"
@@ -476,6 +420,7 @@ Function BrandedSetupLeave
   Call ValidateDirectoryPath
   ${If} $ValidationErrorMsg != ""
     ${NSD_SetText} $DataErrCtl "$ValidationErrorMsg"
+    SendMessage $BrandDialog 0x8047 0 0
     Abort
   ${EndIf}
   StrCpy $R9 "$R1"
@@ -483,16 +428,19 @@ Function BrandedSetupLeave
   ; 检查两目录是否相同或互相嵌套
   ${If} $R8 == $R9
     ${NSD_SetText} $DataErrCtl "安装目录与数据存储目录不能相同，请分别选择。"
+    SendMessage $BrandDialog 0x8047 0 0
     Abort
   ${EndIf}
   ${StrLoc} $R3 "$R9\" "$R8\" ">"
   ${If} $R3 == "0"
     ${NSD_SetText} $DataErrCtl "数据目录不能位于安装目录内部，请选择独立位置。"
+    SendMessage $BrandDialog 0x8047 0 0
     Abort
   ${EndIf}
   ${StrLoc} $R3 "$R8\" "$R9\" ">"
   ${If} $R3 == "0"
     ${NSD_SetText} $InstallErrCtl "安装目录不能位于数据目录内部，请选择独立位置。"
+    SendMessage $BrandDialog 0x8047 0 0
     Abort
   ${EndIf}
 
@@ -502,24 +450,11 @@ FunctionEnd
 
 Function BrandedInstFilesShow
   FindWindow $BrandDialog "#32770" "" $HWNDPARENT
-  GetDlgItem $BrandBackgroundCtl $BrandDialog 1200
-  ${NSD_SetStretchedImage} $BrandBackgroundCtl "$PLUGINSDIR\brand-background.bmp" $BrandBackgroundHandle
-  System::Call 'user32::SetWindowPos(p $BrandBackgroundCtl, p 1, i 0, i 0, i 0, i 0, i 0x13)'
-  GetDlgItem $0 $BrandDialog 1201
   ${If} $UpdateMode = 1
-  ${OrIf} $PassiveMode = 1
-    ${NSD_SetText} $0 "正在更新搞钱办"
+    BrandWindow::Attach /NOUNLOAD $BrandDialog 2 "$PLUGINSDIR" "v${VERSION}" "Windows · ${ARCH}"
   ${Else}
-    ${NSD_SetText} $0 "正在安装搞钱办"
+    BrandWindow::Attach /NOUNLOAD $BrandDialog 1 "$PLUGINSDIR" "v${VERSION}" "Windows · ${ARCH}"
   ${EndIf}
-  SetCtlColors $0 ${GETRICH_BRAND_INK} transparent
-  SendMessage $0 ${WM_SETFONT} $BrandTitleFont 0
-  GetDlgItem $0 $BrandDialog 1202
-  ${NSD_SetText} $0 "全域运营平台 · v${VERSION}"
-  SetCtlColors $0 ${GETRICH_BRAND_MUTED} transparent
-  SendMessage $0 ${WM_SETFONT} $BrandSubtitleFont 0
-  GetDlgItem $0 $BrandDialog 1006
-  SetCtlColors $0 ${GETRICH_BRAND_MUTED} transparent
   ; The NSIS engine owns this progress control; no timer/fake percentage.
   GetDlgItem $0 $BrandDialog 1004
   System::Call 'uxtheme::SetWindowTheme(p $0, w "", w "")'
@@ -536,7 +471,6 @@ FunctionEnd
 ; Branded Finish Page (interactive installs only)
 ; ---------------------------------------------------------------------------
 Function BrandedFinishCreate
-  Call BrandFreeBackground
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
   ${OrIf} ${Silent}
@@ -554,25 +488,8 @@ Function BrandedFinishCreate
   ${If} $BrandDialog == error
     Abort
   ${EndIf}
-  SetCtlColors $BrandDialog ${GETRICH_BRAND_INK} ${GETRICH_BRAND_BASE}
-  Call BrandCreateBackground
-
-  ${NSD_CreateLabel} 0u 57u 100% 20u "安装完成"
-  Pop $0
-  SetCtlColors $0 ${GETRICH_BRAND_INK} transparent
-  SendMessage $0 ${WM_SETFONT} $BrandTitleFont 0
-  ${NSD_AddStyle} $0 ${SS_CENTER}
-  ${NSD_CreateLabel} 0u 80u 100% 14u "搞钱办 v${VERSION} 已准备就绪"
-  Pop $0
-  SetCtlColors $0 ${GETRICH_BRAND_MUTED} transparent
-  SendMessage $0 ${WM_SETFONT} $BrandSubtitleFont 0
-  ${NSD_AddStyle} $0 ${SS_CENTER}
-  ${NSD_CreateLabel} 0u 120u 100% 14u "全域运营平台"
-  Pop $0
-  SetCtlColors $0 ${GETRICH_BRAND_MUTED} transparent
-  ${NSD_AddStyle} $0 ${SS_CENTER}
+  BrandWindow::Attach /NOUNLOAD $BrandDialog 3 "$PLUGINSDIR" "v${VERSION}" "Windows · ${ARCH}"
   nsDialogs::Show
-  Call BrandFreeBackground
 FunctionEnd
 
 Function BrandedFinishLeave
@@ -703,8 +620,6 @@ Function un.BrandedInstFilesShow
   ${NSD_SetText} $1 "正在卸载搞钱办"
   GetDlgItem $1 $0 1202
   ${NSD_SetText} $1 "全域运营平台"
-  GetDlgItem $1 $0 1200
-  ShowWindow $1 ${SW_HIDE}
   GetDlgItem $1 $0 1027
   ShowWindow $1 ${SW_HIDE}
   GetDlgItem $1 $0 1016

@@ -33,6 +33,8 @@ export function paletteFromTheme(css) {
     base: rgb('shell-page-base'),
     ink: rgb('palette-mauve-600'),
     muted: rgb('palette-mauve-500'),
+    hover: rgb('palette-mauve-800'),
+    paper: rgb('palette-mauve-100'),
     progress: rgb('palette-violet-300'),
     opacity,
     layers: [
@@ -106,7 +108,7 @@ export function decodeLogo(png) {
 
 // 24-bit BMP is supported by NSIS natively. Render with the actual logo's alpha
 // composited onto the shared pastel gradient. NSIS stretches to the dialog size.
-export function createBrandBitmap(palette, logo, width = 600, height = 376) {
+export function createBrandBitmap(palette, logo, width = 1000, height = 960, expanded = false) {
   const stride = Math.ceil(width * 3 / 4) * 4;
   const bmp = Buffer.alloc(54 + stride * height);
   bmp.write('BM');
@@ -118,12 +120,16 @@ export function createBrandBitmap(palette, logo, width = 600, height = 376) {
   bmp.writeUInt16LE(1, 26);
   bmp.writeUInt16LE(24, 28);
   bmp.writeUInt32LE(stride * height, 34);
-  const size = Math.round(height * 0.23);
+  const size = Math.round(height * (expanded ? 64 : 86) / 480);
   const left = Math.round((width - size) / 2);
-  const top = Math.round(height * 0.045);
+  const top = Math.round(height * (expanded ? 44 : 98) / 480);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       let color = backgroundAt(palette, x / (width - 1), y / (height - 1));
+      const radius = Math.hypot(x - width / 2, y - top - size / 2) * 480 / height;
+      const rim = expanded ? 36 : 48;
+      if (radius <= rim) color = blend(color, [255, 255, 255], radius > rim - 1.5 ? 0.85 : 0.42);
+      else if (radius < rim + 11) color = blend(color, palette.ink, 0.07 * (1 - (radius - rim) / 11));
       if (x >= left && x < left + size && y >= top && y < top + size) {
         const lx = Math.min(logo.width - 1, Math.floor((x - left) / size * logo.width));
         const ly = Math.min(logo.height - 1, Math.floor((y - top) / size * logo.height));
@@ -155,7 +161,9 @@ function findWindowsTools() {
   const result = spawnSync(vswhere, ['-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-find', 'VC\\Tools\\MSVC\\**\\bin\\Hostx64\\x86\\link.exe'], { encoding: 'utf8' });
   const link = result.stdout?.trim().split(/\r?\n/).find(existsSync);
   if (!rc || !link) throw new Error('Windows SDK rc.exe and MSVC link.exe are required to build the native installer UI.');
-  return { rc, link };
+  const vcvars = resolve(dirname(link), '../../../../../../Auxiliary/Build/vcvarsall.bat');
+  if (!existsSync(vcvars)) throw new Error('Missing MSVC environment: ' + vcvars);
+  return { rc, link, vcvars };
 }
 
 function main() {
@@ -163,6 +171,11 @@ function main() {
   const theme = paletteFromTheme(readFileSync(join(root, 'app/frontend/src/styles/theme.css'), 'utf8'));
   const logo = decodeLogo(readFileSync(join(root, 'app/frontend/src/assets/brand/getrich-logo-round.png')));
   writeFileSync(join(generated, 'brand-background.bmp'), createBrandBitmap(theme, logo));
+  writeFileSync(join(generated, 'expanded.bmp'), createBrandBitmap(theme, logo, 1000, 960, true));
+  const colors = { Ink: theme.ink, Muted: theme.muted, Hover: theme.hover, Paper: theme.paper };
+  writeFileSync(join(generated, 'brand-colors.h'), Object.entries(colors)
+    .map(([name, rgb]) => `constexpr COLORREF ${name} = RGB(${rgb.join(',')});`)
+    .join('\n') + '\n');
   const hex = (rgb) => rgb.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
   const colorref = (rgb) => hex([...rgb].reverse());
   writeFileSync(join(generated, 'brand-theme.nsh'), [
@@ -174,7 +187,12 @@ function main() {
   ].join('\n'));
   if (process.argv.includes('--assets-only')) return;
   if (process.platform !== 'win32') throw new Error('NSIS installer UI resource compilation requires Windows.');
-  const { rc, link } = findWindowsTools();
+  const { rc, link, vcvars } = findWindowsTools();
+  run('cmd.exe', ['/d', '/c', 'call build-window.cmd "%GETRICH_VCVARS%"'], {
+    cwd: installer,
+    env: { ...process.env, GETRICH_VCVARS: vcvars },
+    windowsVerbatimArguments: true,
+  });
   const res = join(generated, 'brand-ui.res');
   run(rc, ['/nologo', '/fo', res, join(installer, 'brand-ui.rc')]);
   run(link, ['/NOLOGO', '/DLL', '/NOENTRY', '/MACHINE:X86', `/OUT:${join(generated, 'brand-ui.exe')}`, res]);

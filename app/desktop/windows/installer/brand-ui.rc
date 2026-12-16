@@ -37,5 +37,4 @@ BEGIN
     CONTROL "", 1004, "msctls_progress32", 0x50000001, 30, 133, 240, 9
     CONTROL "", 1027, "Button", 0x40010000, 16, 155, 80, 14
     CONTROL "", 1016, "SysListView32", 0x4001000D, 16, 170, 268, 16
-    CONTROL "", 1200, "Static", 0x5000000E, 0, 0, 300, 188
 END
