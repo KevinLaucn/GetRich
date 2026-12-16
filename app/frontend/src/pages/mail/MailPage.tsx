@@ -37,7 +37,7 @@ export function MailPage({
       Modal={Modal}
       onContactChange={onContactChange}
       showUnreadCount={showUnreadCount}
-      notificationProfile={profile}
+      defaultSendArchive={accountMailPreferences?.preferences.mailAutoArchiveOnSend !== false}
       example={example}
       sourceNotice={sourceNotice}
       onConnectAccount={live && local ? () => navigateTo(workspaceSettingsPath('mail')) : undefined}

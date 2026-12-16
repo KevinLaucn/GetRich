@@ -419,6 +419,7 @@ export type MailSendRecipient = {
 };
 
 export type MailSendRequest = {
+    archiveAfterSend?: boolean | null;
     bcc?: Array<MailSendRecipient> | null;
     body: string;
     cc?: Array<MailSendRecipient> | null;
@@ -465,6 +466,7 @@ export type MailSenderNameResponse = {
 };
 
 export type MailSentResponse = {
+    errorCode?: string | null;
     jobId?: string | null;
     sent: boolean;
     state?: null | MailSendState;
@@ -566,7 +568,7 @@ export type MailUnreadResponse = {
     unread: boolean;
 };
 
-export type MailView = 'inbox' | 'unread' | 'starred' | 'sent' | 'all' | 'archive' | 'junk' | 'trash';
+export type MailView = 'inbox' | 'important' | 'other' | 'unread' | 'starred' | 'sent' | 'all' | 'archive' | 'junk' | 'trash';
 
 export type MailWebhookStatusResponse = {
     messageEvents: Array<string>;

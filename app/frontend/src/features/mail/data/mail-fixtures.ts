@@ -23,6 +23,7 @@ export interface MailSeedMessage {
   cc?: string;
   bcc?: string;
   unread: boolean;
+  important?: boolean;
   folder: string;
   date: string;
   time?: string;
@@ -348,6 +349,7 @@ export function mailSeed(now: Date = new Date()): MailSeedMessage[] {
         threadId: i === 1 ? weddingThread : undefined,
         cc: i === 1 ? 'proofs@oliveandoak.example' : undefined,
         unread,
+        important: i === 0 || i === 3,
         folder,
         date: dates[period],
         clock: fixtureClocks[i % fixtureClocks.length],

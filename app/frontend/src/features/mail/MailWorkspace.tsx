@@ -14,7 +14,6 @@ import { demoMailSignature, mailSeed } from './data/mail-fixtures.ts';
 import type { MailSeedMessage } from './data/mail-fixtures.ts';
 import { exampleMailLabels } from './data/mail-labels.ts';
 import { defaultMailAccount, demoMailAccounts, inboxMailAccounts } from './data/mail-accounts.ts';
-import { mailAccountUnreadEnabled } from '@/services/notification-preferences';
 import { MailDate } from './MailMessageMeta';
 import { MailThreadReader } from './MailThreadReader';
 import { MailComposeForm, type MailComposeDraft } from './MailComposeForm';
@@ -52,6 +51,7 @@ import './mail-workspace.css';
 
 interface DemoMailItem extends MailSeedMessage {
   kind?: 'new' | 'reply' | 'forward';
+  replyToId?: string;
   signature?: string | null;
   recipientNames?: Record<string, string>;
   localAttachments?: LocalMailAttachment[];
@@ -68,6 +68,7 @@ interface DemoMailItem extends MailSeedMessage {
 }
 
 interface DemoMailDraft extends MailComposeDraft {
+  replyToId?: string;
   id?: string;
   accountId?: string;
   senderAccountId?: string;
@@ -90,7 +91,7 @@ export interface MailWorkspaceProps {
   Modal: React.ComponentType<MailWorkspaceModalProps>;
   onContactChange?: (message: DemoMailItem | null) => void;
   showUnreadCount?: boolean;
-  notificationProfile?: Record<string, unknown>;
+  defaultSendArchive?: boolean;
   example?: boolean;
   sourceNotice?: string;
   onConnectAccount?: () => void;
@@ -112,8 +113,6 @@ const draftSender = (draft?: DemoMailDraft | null): MailAccountMenuOption =>
   mailAccount(draft?.senderAccountId) ?? mailAccount(draft?.accountId) ?? defaultMailAccount;
 const key = 'fcj-mail';
 const deepLink = 'mail';
-const inAllMail = (mail: DemoMailItem): boolean =>
-  !['草稿', '垃圾邮件', '废纸篓', scheduledFolder].includes(mail.folder);
 const scheduleDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 function localMailTime(date: Date): { date: string; clock: string } {
   return { date: dayKey(date), clock: mailClock(date) };
@@ -209,7 +208,7 @@ export function MailWorkspace({
   Modal,
   onContactChange,
   showUnreadCount = true,
-  notificationProfile = {},
+  defaultSendArchive = false,
   example = true,
   sourceNotice,
   onConnectAccount,
@@ -330,15 +329,8 @@ export function MailWorkspace({
   const isSnoozed = (x: DemoMailItem): boolean =>
     typeof x.snoozeUntil === 'number' && x.snoozeUntil > now;
   const inInbox = (x: DemoMailItem): boolean => x.folder === '收件箱' && !isSnoozed(x);
-  const count = showUnreadCount
-    ? items.filter(
-        (x) =>
-          inInbox(x) &&
-          x.unread &&
-          mailAccountUnreadEnabled(notificationProfile, x.accountId ?? defaultMailAccount.id),
-      ).length
-    : 0;
   const labels = example ? exampleMailLabels() : [];
+
   function commit(rows: DemoMailItem[], { requirePersistence = false }: { requirePersistence?: boolean } = {}): boolean {
     if (!example) return false;
     try {
@@ -402,6 +394,7 @@ export function MailWorkspace({
         const sender = mailAccount(x.accountId) ?? defaultMailAccount;
         setDraft({
           ...replyRecipients(x, sender.email),
+          replyToId: x.id,
           cc: '',
           bcc: '',
           recipientNames: replyRecipientNames(x),
@@ -529,6 +522,7 @@ export function MailWorkspace({
       accountId: x.accountId,
       senderAccountId: x.senderAccountId,
       threadId: x.threadId,
+      replyToId: x.replyToId,
     });
   }
   function changeSender(id: string) {
@@ -547,7 +541,7 @@ export function MailWorkspace({
       };
     });
   }
-  async function deliverDraft(mode: 'send' | 'draft' | 'schedule', scheduleAt?: number) {
+  async function deliverDraft(mode: 'send' | 'draft' | 'schedule', scheduleAt?: number, archiveAfterSend = false) {
     if (!draft || deliveryLock.current || draft.imagePending || (!draft.body.trim() && !draft.files?.length))
       return;
     if (mode !== 'draft' && !hasMailAddress(draft.to)) return;
@@ -569,6 +563,7 @@ export function MailWorkspace({
       cc: draft.cc?.trim() || '',
       bcc: draft.bcc?.trim() || '',
       kind: draft.kind,
+      replyToId: draft.replyToId,
       signature: draft.signature,
       recipientNames: draft.recipientNames,
       files: draft.files || [],
@@ -589,6 +584,7 @@ export function MailWorkspace({
       scheduleAt: mode === 'schedule' && typeof scheduleAt === 'number' ? scheduleAt : null,
       localDelivery: mode !== 'draft',
     };
+    const archiveReply = mode === 'send' && draft.kind === 'reply' && archiveAfterSend && Boolean(draft.replyToId);
     try {
       await storeLocalAttachments(newAttachments);
       const rows = load();
@@ -605,7 +601,14 @@ export function MailWorkspace({
             },
             ...rows,
           ];
-      if (!commit(next, { requirePersistence: true })) throw new Error('Local storage unavailable');
+      const original = archiveReply ? rows.find(({ id }) => id === draft.replyToId) : null;
+      const archiveIds = new Set(original
+        ? (readMailThread(threads, original) as DemoMailItem[])
+          .filter(({ folder }) => folder === '收件箱')
+          .map(({ id }) => id)
+        : []);
+      const finalRows = archiveIds.size ? applyMailBatch(next, archiveIds, 'archive').rows : next;
+      if (!commit(finalRows, { requirePersistence: true })) throw new Error('Local storage unavailable');
     } catch {
       await removeLocalAttachments(newAttachments).catch(() => {});
       setDraft((current) =>
@@ -625,7 +628,7 @@ export function MailWorkspace({
     changeFolder(targetFolder);
     setStatus(
       mode === 'send'
-        ? '演示邮件已移到「已发送」，没有实际发信。'
+        ? archiveReply ? '演示邮件已发送并归档，没有实际发信。' : '演示邮件已移到「已发送」，没有实际发信。'
         : mode === 'schedule' && typeof scheduleAt === 'number'
           ? `已安排 ${scheduleDate.format(scheduleAt)} 本地演示发送，不会实际发信。`
           : '草稿已保存在这台浏览器，未发送。',
@@ -649,13 +652,13 @@ export function MailWorkspace({
       (x) =>
         (workflowView
           ? matchesMailWorkflow(x, view)
-          : folder === '未读'
-            ? inInbox(x) && x.unread
-            : folder === '所有邮件'
-              ? inAllMail(x)
+          : folder === '重要'
+            ? inInbox(x) && Boolean(x.important)
+            : folder === '其他'
+              ? inInbox(x) && !x.important
               : folder === '收藏'
                 ? x.star && x.folder !== '废纸篓'
-                : folder === '收件箱'
+                : folder === '所有邮件'
                   ? inInbox(x)
                   : folder === '提醒'
                     ? isSnoozed(x) || (x.taskAdded && x.folder !== '废纸篓')
@@ -663,7 +666,7 @@ export function MailWorkspace({
         matches(q, x.name, x.from, x.body, x.tag, ...(x.labels ?? [])),
     )
     .sort((a, b) =>
-      !workflowView && folder === '收件箱'
+      !workflowView && folder === '所有邮件'
         ? (isSnoozed(b) ? 0 : b.snoozeUntil || 0) - (isSnoozed(a) ? 0 : a.snoozeUntil || 0) ||
           dateOf(b).localeCompare(dateOf(a))
         : dateOf(b).localeCompare(dateOf(a)),
@@ -721,7 +724,7 @@ export function MailWorkspace({
   const groups = visibleThreads.reduce<Map<string, typeof visibleThreads>>((m, entry) => {
     const x = entry.mail as DemoMailItem;
     const key = group(
-      folder === '收件箱' && x.snoozeUntil && !isSnoozed(x)
+      folder === '所有邮件' && x.snoozeUntil && !isSnoozed(x)
         ? dayKey(new Date(x.snoozeUntil))
         : dateOf(x),
     );
@@ -766,8 +769,7 @@ export function MailWorkspace({
         onFolderChange={changeFolder}
         note={example ? '当前演示账号 · 未连接邮箱服务' : undefined}
         status={example ? '演示邮箱 · 未连接 Nylas' : undefined}
-        unreadCount={count}
-        totalCount={items.filter(inAllMail).length}
+        totalCount={items.filter(inInbox).length}
       />
       <WorkspaceSplitMain className="mx-main" ref={navigation.detail} aria-label={listTitle}>
         {read ? (
@@ -1034,6 +1036,8 @@ export function MailWorkspace({
             onChange={(fields) =>
               setDraft((current) => current && { ...current, saveError: '', ...fields })
             }
+            canArchiveReply={draft.kind === 'reply' && Boolean(draft.replyToId)}
+            defaultSendArchive={draft.kind === 'reply' && Boolean(draft.replyToId) && defaultSendArchive}
             onDeliver={deliverDraft}
           />
         </Modal>

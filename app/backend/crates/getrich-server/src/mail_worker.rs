@@ -419,6 +419,57 @@ pub const MAIL_SEND_QUEUE: &str = "mail_send";
 pub const MAIL_SEND_KIND: &str = "mail.send";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReplyArchiveTarget {
+    pub thread: String,
+    pub inbox_folder: String,
+    #[serde(default)]
+    pub gmail: bool,
+}
+
+pub(crate) const MAIL_SENT_ARCHIVE_FAILED: &str = "mail_sent_archive_failed";
+
+pub(crate) async fn archive_sent_reply(
+    client: &NylasClient,
+    settings: &NylasSettings,
+    grant: &str,
+    archive: Option<&MailArchiveStore>,
+    target: &ReplyArchiveTarget,
+) -> bool {
+    let archive_request = async {
+        if target.gmail {
+            client
+                .archive_gmail_thread(settings, grant, &target.thread, &target.inbox_folder)
+                .await
+        } else {
+            client
+                .archive_thread(settings, grant, &target.thread, Some(&target.inbox_folder))
+                .await
+                .map(|_| ())
+        }
+    };
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(15), archive_request).await,
+        Ok(Ok(()))
+    ) {
+        return false;
+    }
+    if let Some(archive) = archive {
+        let _ = archive
+            .patch_thread(
+                &settings.application_id,
+                settings.region_str(),
+                grant,
+                &target.thread,
+                Utc::now(),
+                None,
+                Some(&target.inbox_folder),
+            )
+            .await;
+    }
+    true
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MailSendPayload {
     pub account_id: String,
     pub app_id: String,
@@ -427,6 +478,8 @@ pub struct MailSendPayload {
     pub payload: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_target: Option<ReplyArchiveTarget>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -661,8 +714,22 @@ async fn execute_mail_send_job(
                     return;
                 }
             }
+            let archive_warning = if let Some(target) = &send_job.archive_target {
+                (!archive_sent_reply(
+                    client,
+                    settings,
+                    &send_job.account_id,
+                    Some(archive),
+                    target,
+                )
+                .await)
+                    .then_some(MAIL_SENT_ARCHIVE_FAILED)
+            } else {
+                None
+            };
+            // Sending is already confirmed. Archive errors never retry delivery.
             let _ = queue
-                .finish(job.id, lease_token, "succeeded", None, None)
+                .finish(job.id, lease_token, "succeeded", archive_warning, None)
                 .await;
         }
         Err(err) => match classify_send_error(err.code) {
@@ -712,6 +779,118 @@ mod tests {
         let (send, mut receive) = watch::channel(false);
         drop(send);
         assert!(!poll_after(&mut receive, Duration::ZERO).await);
+    }
+
+    #[tokio::test]
+    async fn reply_archive_preserves_labels_and_never_writes_without_inbox() {
+        use axum::{Json, Router, routing::get};
+        use getrich_core::contracts::NylasRegion;
+        use serde_json::{Value, json};
+        let (writes, mut written) = tokio::sync::mpsc::unbounded_channel();
+        let provider = Router::new()
+            .route(
+                "/v3/grants/fixture/threads/reply",
+                get(|| async { Json(json!({"data":{"folders":["INBOX","IMPORTANT","CUSTOM"]}})) })
+                    .put(move |Json(value): Json<Value>| {
+                        let writes = writes.clone();
+                        async move {
+                            writes.send(value).unwrap();
+                            Json(json!({"data":{"id":"reply"}}))
+                        }
+                    }),
+            )
+            .route(
+                "/v3/grants/fixture/threads/already-archived",
+                get(|| async { Json(json!({"data":{"folders":["IMPORTANT"]}})) }),
+            )
+            .route(
+                "/v3/grants/fixture/threads/missing-labels",
+                get(|| async { Json(json!({"data":{"id":"missing-labels"}})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, provider).await.unwrap();
+        });
+        let settings = NylasSettings {
+            application_id: "fixture".into(),
+            api_key: "fixture-key".into(),
+            region: NylasRegion::Us,
+            base_url_override: Some(format!("http://{addr}")),
+        };
+        let client = NylasClient::new();
+        for (thread, succeeded) in [
+            ("reply", true),
+            ("already-archived", true),
+            ("missing-labels", false),
+        ] {
+            let target = ReplyArchiveTarget {
+                thread: thread.into(),
+                inbox_folder: "INBOX".into(),
+                gmail: false,
+            };
+            assert_eq!(
+                archive_sent_reply(&client, &settings, "fixture", None, &target).await,
+                succeeded
+            );
+        }
+        assert_eq!(
+            written.try_recv().unwrap(),
+            json!({"folders":["IMPORTANT","CUSTOM"]})
+        );
+        assert!(written.try_recv().is_err());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn gmail_archive_updates_each_inbox_message_without_writing_sent_label() {
+        use axum::{Json, Router, routing::get};
+        use getrich_core::contracts::NylasRegion;
+        use serde_json::{Value, json};
+        let (writes, mut written) = tokio::sync::mpsc::unbounded_channel();
+        let provider = Router::new()
+            .route(
+                "/v3/grants/fixture/messages",
+                get(|| async {
+                    Json(json!({"data":[
+                        {"id":"one","thread_id":"target","folders":["INBOX","SENT","IMPORTANT","CUSTOM"]},
+                        {"id":"two","thread_id":"target","folders":["DIFFERENT"]},
+                    ]}))
+                }),
+            )
+            .route(
+                "/v3/grants/fixture/messages/one",
+                axum::routing::put(move |Json(body): Json<Value>| {
+                    let writes = writes.clone();
+                    async move {
+                        writes.send(body).unwrap();
+                        Json(json!({"data":{"id":"one","folders":["SENT","IMPORTANT","CUSTOM"]}}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, provider).await.unwrap();
+        });
+        let settings = NylasSettings {
+            application_id: "fixture".into(),
+            api_key: "fixture-key".into(),
+            region: NylasRegion::Us,
+            base_url_override: Some(format!("http://{addr}")),
+        };
+        let target = ReplyArchiveTarget {
+            thread: "target".into(),
+            inbox_folder: "INBOX".into(),
+            gmail: true,
+        };
+        assert!(archive_sent_reply(&NylasClient::new(), &settings, "fixture", None, &target).await);
+        assert_eq!(
+            written.try_recv().unwrap(),
+            json!({"folders":["IMPORTANT","CUSTOM"]})
+        );
+        assert!(written.try_recv().is_err());
+        task.abort();
     }
 
     #[test]

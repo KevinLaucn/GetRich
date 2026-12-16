@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-17
+
+### Added
+- 回复邮件可以选择「发送」或「发送并归档」，默认动作可在邮件设置中更改。
+
+### Changed
+- Gmail「重要」和「其他」仅覆盖原生收件箱，「所有邮件」显示原生收件箱的已读及未读邮件。
+
+### Fixed
+- 修复邮件偏好无法读取和保存的问题。
+- Gmail 归档只移除收件箱标签并保留其他标签；回复发出但归档失败时单独提示，不会重复发送。
+
 ## [0.1.6] - 2026-12-17
 
 ### Fixed

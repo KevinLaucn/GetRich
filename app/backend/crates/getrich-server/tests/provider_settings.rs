@@ -800,8 +800,8 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         complete_total,
-        json!({"totalCount":2}),
-        "all-mail total counts visible messages, not archived bodies"
+        json!({"totalCount":1}),
+        "the sidebar total counts only native inbox messages, not the Sent-only message"
     );
     let digest = {
         use sha2::{Digest, Sha256};

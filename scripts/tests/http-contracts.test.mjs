@@ -86,3 +86,32 @@ test('JSON SDK dispatch preserves the account query, false PATCH and request con
   assert.equal(patch.response.status, 400);
   assert.deepEqual(patch.data, { error: 'invalid_request' });
 });
+
+test('mail settings accept the Rust response with or without the newer chat preference', async (t) => {
+  const base = {
+    mailRemoteImagesEnabled: false, mailRemoteImagesMode: 'manual',
+    mailOpenTrackingEnabled: false, mailBlockTrackersEnabled: true,
+    mailNotificationsEnabled: true, mailNotificationScope: 'all',
+    mailNotificationPreview: true, mailNotificationSound: false,
+    quietHoursEnabled: false, quietHoursStart: '22:00', quietHoursEnd: '08:00',
+    browserNotificationsEnabled: false, mailDefaultSendAccount: 'primary',
+    mailDefaultReplyMode: 'reply', mailUndoSendSeconds: 5, mailAutoArchiveOnSend: true,
+    mailBlockedSenders: [],
+  };
+  const cases = [base, { ...base, chatNotificationsEnabled: false }];
+  const mock = t.mock.method(globalThis, 'fetch', async (request) => {
+    const value = cases[mock.mock.callCount() % cases.length];
+    return Response.json(request.method === 'PATCH'
+      ? { ...value, chatNotificationsEnabled: false, mailAutoArchiveOnSend: false }
+      : value);
+  });
+  const results = [
+    (await requestApi('preferencesRead')).data,
+    (await requestApi('preferencesRead')).data,
+  ];
+  assert.ok(results.some((value) => value.chatNotificationsEnabled === false));
+  assert.ok(results.some((value) => !('chatNotificationsEnabled' in value)));
+  const saved = await requestApi('preferencesUpdate', { payload: { mailAutoArchiveOnSend: false } });
+  assert.equal(saved.data.mailAutoArchiveOnSend, false);
+  assert.equal(saved.data.chatNotificationsEnabled, false);
+});

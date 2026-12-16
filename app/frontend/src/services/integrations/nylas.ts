@@ -29,6 +29,8 @@ export interface MailRawMessageResult {
 }
 
 const errorText: Record<string, string> = {
+  mail_inbox_classification_pending: '首次同步完成后可查看分类。现在可以先查看「所有邮件」。',
+  mail_inbox_classification_unsupported: '此邮箱不提供 Gmail 的重要标记。',
   mail_sync_unavailable: '邮件同步未启用。',
   invalid_input: '请检查连接名称、区域和 API Key。',
   invalid_sender_name: '发件昵称最多 100 个字符，不能包含换行。',
@@ -321,10 +323,14 @@ export const readNylasInbox = (
 ): Promise<unknown> =>
   withDesktopCache({
     namespace: 'mail-inbox',
-    cacheKey: `mail:inbox:${account}:${view}:${cursor ?? 'first'}`,
+    cacheKey: `mail:inbox:${account}:${view === 'archive' ? 'archive-v2' : view}:${cursor ?? 'first'}`,
     signal,
     localFirst: !cursor,
-    localReader: () => desktopPlatform.readMailInboxLocal(account, view, cursor),
+    // The native projection lacks message-level importance and Gmail's
+    // implicit archive. Reuse the scoped server response cache for these views.
+    localReader: view === 'important' || view === 'other' || view === 'archive'
+      ? undefined
+      : () => desktopPlatform.readMailInboxLocal(account, view, cursor),
     onBackgroundRefresh,
     fetcher: () =>
       request<unknown>(
@@ -473,23 +479,11 @@ export const updateNylasUnread = (
 ): Promise<MailUnreadResponse> =>
   request<MailUnreadResponse>('mailUnread', { account }, { thread, unread });
 
-export interface MailSendQueuedResponse {
-  sent: boolean;
-  jobId?: string;
-  state?: 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed';
-}
+export type MailSendQueuedResponse = import('@/generated/api').MailSentResponse;
 
-export interface MailSendStatusResult {
-  jobId: string;
-  state: 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed';
-  errorCode?: string;
-}
+export type MailSendStatusResult = import('@/generated/api').MailSendStatusResponse;
 
-export interface MailSendCancelResult {
-  jobId: string;
-  cancelled: boolean;
-  state: 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed';
-}
+export type MailSendCancelResult = import('@/generated/api').MailSendCancelResponse;
 
 export const sendNylasMessage = (
   account: string,

@@ -1663,11 +1663,18 @@ pub struct MailSendRequest {
     pub tracking: Option<bool>,
     #[serde(rename = "delaySeconds")]
     pub delay_seconds: Option<u8>,
+    #[serde(rename = "archiveAfterSend")]
+    pub archive_after_send: Option<bool>,
     pub files: Option<Vec<MailSendFile>>,
 }
 
 impl MailSendRequest {
     pub fn is_valid(&self) -> bool {
+        if self.archive_after_send == Some(true)
+            && (self.kind != MailSendKind::Reply || self.thread.is_none() || self.message.is_none())
+        {
+            return false;
+        }
         if self.subject.len() > 998 || self.body.is_empty() {
             return false;
         }
@@ -1728,6 +1735,8 @@ pub enum MailSendState {
 #[serde(deny_unknown_fields)]
 pub struct MailSentResponse {
     pub sent: bool,
+    #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     #[serde(rename = "jobId", skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1848,6 +1857,8 @@ impl AccountQuery {
 #[serde(rename_all = "lowercase")]
 pub enum MailView {
     Inbox,
+    Important,
+    Other,
     Unread,
     Starred,
     Sent,
@@ -1861,6 +1872,8 @@ impl MailView {
     pub fn as_str(&self) -> &'static str {
         match self {
             MailView::Inbox => "inbox",
+            MailView::Important => "important",
+            MailView::Other => "other",
             MailView::Unread => "unread",
             MailView::Starred => "starred",
             MailView::Sent => "sent",

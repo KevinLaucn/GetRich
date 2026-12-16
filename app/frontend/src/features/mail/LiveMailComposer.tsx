@@ -61,6 +61,7 @@ export interface LiveMailComposerProps {
   trackingRequested?: boolean;
   replyMode?: 'reply' | 'replyAll';
   undoSendSeconds?: number;
+  defaultSendArchive?: boolean;
 }
 
 function composeDraft(
@@ -173,6 +174,7 @@ export function LiveMailComposer({
   trackingRequested,
   replyMode = 'reply',
   undoSendSeconds = 0,
+  defaultSendArchive = false,
 }: LiveMailComposerProps) {
   const { kind, original, thread } = composer;
   const [sendAccountId, setSendAccountId] = useState(() => composer.accountId ?? account.id);
@@ -276,7 +278,7 @@ export function LiveMailComposer({
     }
   };
 
-  async function deliver(mode: 'send' | 'draft' | 'schedule'): Promise<void> {
+  async function deliver(mode: 'send' | 'draft' | 'schedule', archiveAfterSend = false): Promise<void> {
     if (mode !== 'send' || inFlight.current || !sender || sender.canWrite !== true) return;
     inFlight.current = true;
     setPending(true);
@@ -329,6 +331,7 @@ export function LiveMailComposer({
           cc: recipientList(draft.cc),
           bcc: recipientList(draft.bcc),
           ...(original ? { thread, message: original.id } : {}),
+          ...(kind === 'reply' && thread && archiveAfterSend ? { archiveAfterSend: true } : {}),
         };
         if (new Blob([JSON.stringify(payload)]).size > 2_900_000) {
           throw new Error('正文与附件超过当前发送大小限制，请减少附件。');
@@ -419,7 +422,10 @@ export function LiveMailComposer({
         directory={draft.recipientNames ?? {}}
         onSenderChange={selectSender}
         onChange={change}
-        onDeliver={(mode) => void deliver(mode)}
+        canArchiveReply={kind === 'reply' && Boolean(thread && original) && !previous.current}
+        defaultSendArchive={kind === 'reply' && Boolean(thread && original) &&
+          (previous.current ? previous.current.archiveAfterSend === true : defaultSendArchive)}
+        onDeliver={(mode, _at, archiveAfterSend) => void deliver(mode, archiveAfterSend)}
         quotedPreview={
           kind === 'forward' &&
           original && (

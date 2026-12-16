@@ -170,7 +170,9 @@ export interface MailComposeFormProps {
   directory: Record<string, string>;
   onSenderChange: (id: string) => void;
   onChange: (patch: Partial<MailComposeDraft>) => void;
-  onDeliver: (mode: 'send' | 'draft' | 'schedule', at?: number) => void;
+  onDeliver: (mode: 'send' | 'draft' | 'schedule', at?: number, archiveAfterSend?: boolean) => void;
+  defaultSendArchive?: boolean;
+  canArchiveReply?: boolean;
   live?: boolean;
   quotedPreview?: ReactNode;
   readOnlyFields?: boolean;
@@ -185,6 +187,8 @@ export function MailComposeForm({
   onSenderChange,
   onChange,
   onDeliver,
+  defaultSendArchive = false,
+  canArchiveReply = false,
   live = false,
   quotedPreview,
   readOnlyFields = false,
@@ -204,10 +208,10 @@ export function MailComposeForm({
   const canSend = !sendDisabled && canSave && hasMailAddress(draft.to);
   const busy = Boolean(draft.imagePending || draft.saving);
 
-  function deliver(mode: 'send' | 'draft' | 'schedule', at?: number): void {
+  function deliver(mode: 'send' | 'draft' | 'schedule', at?: number, archiveAfterSend = false): void {
     if (busy || !(mode === 'draft' ? canSave : canSend)) return;
     if (mode !== 'draft' && !form.current?.reportValidity()) return;
-    onDeliver(mode, at);
+    onDeliver(mode, at, mode === 'send' && draft.kind === 'reply' && archiveAfterSend);
   }
 
   function pickFiles(fileList: FileList | File[]): void {
@@ -245,7 +249,7 @@ export function MailComposeForm({
       ref={form}
       onSubmit={(event) => {
         event.preventDefault();
-        deliver('send');
+        deliver('send', undefined, defaultSendArchive);
       }}
     >
       <fieldset
@@ -380,6 +384,8 @@ export function MailComposeForm({
         formatId={formatId}
         onFormatting={() => setFormatting((open) => !open)}
         canSend={canSend}
+        defaultSendArchive={defaultSendArchive}
+        onAlternateSend={canArchiveReply ? () => deliver('send', undefined, !defaultSendArchive) : undefined}
         canSave={canSave}
         busy={busy}
         error={draft.saveError || attachmentError}

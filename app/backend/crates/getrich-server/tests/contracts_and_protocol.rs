@@ -177,6 +177,24 @@ fn dto_deserialization_rejects_unknown_fields_and_invalid_values() {
     assert!(empty_recipients.is_ok());
     assert!(!empty_recipients.unwrap().is_valid());
 
+    for (kind, include_target, valid) in [
+        ("new", true, false),
+        ("forward", true, false),
+        ("reply", false, false),
+        ("reply", true, true),
+    ] {
+        let mut input = serde_json::json!({
+            "kind": kind, "subject": "Hi", "body": "Test", "requestKey": "fixture",
+            "to": [{"email": "fixture@example.test"}], "archiveAfterSend": true,
+        });
+        if include_target {
+            input["thread"] = serde_json::json!("00000000-0000-4000-8000-000000000040");
+            input["message"] = serde_json::json!("a".repeat(64));
+        }
+        let send: MailSendRequest = serde_json::from_value(input).unwrap();
+        assert_eq!(send.is_valid(), valid);
+    }
+
     // Field omission vs explicit null, boolean false vs string "false", empty PATCH
     let empty_patch = serde_json::from_str::<MailPreferencesPatch>(r#"{}"#).unwrap();
     assert!(

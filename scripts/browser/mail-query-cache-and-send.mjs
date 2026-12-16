@@ -112,8 +112,13 @@ regression: try {
   const inboxRequests = [];
   const sendRequests = [];
   const cancelRequests = [];
+  const replyOptionsAudit = process.argv.includes('--reply-send-options');
+  const preferencesAudit = process.argv.includes('--mail-preferences');
+  let savedSendArchive = true;
+  let preferenceWrites = 0;
   let sendPollCount = 0;
   let retryConfirmed = false;
+  let bulkInbox = false;
   let archiveShouldFail = true;
   let slowStarredMs = 0;
   const mailTotalCount = process.argv.includes('--unknown-total')
@@ -159,6 +164,12 @@ regression: try {
       });
     }
     if (path === '/api/account/mail-preferences') {
+      if (preferencesAudit && request.method === 'PATCH') {
+        const patch = JSON.parse(request.postData || '{}');
+        assert.equal(typeof patch.mailAutoArchiveOnSend, 'boolean');
+        savedSendArchive = patch.mailAutoArchiveOnSend;
+        preferenceWrites++;
+      }
       return reply(200, {
         mailRemoteImagesEnabled: false,
         mailRemoteImagesMode: 'manual',
@@ -175,7 +186,9 @@ regression: try {
         mailDefaultSendAccount: 'primary',
         mailDefaultReplyMode: 'reply',
         mailUndoSendSeconds: noUndo ? 0 : 5,
-        mailAutoArchiveOnSend: true,
+        mailAutoArchiveOnSend: preferencesAudit
+          ? savedSendArchive : !replyOptionsAudit || process.argv.includes('--default-archive'),
+        ...(preferencesAudit ? { chatNotificationsEnabled: false } : {}),
         mailBlockedSenders: [],
       });
     }
@@ -219,6 +232,15 @@ regression: try {
       const view = url.searchParams.get('view') || 'inbox';
       const cursor = url.searchParams.get('cursor') || '';
       inboxRequests.push({ account, view, cursor });
+      if (view === 'important' || view === 'other') {
+        return reply(200, { threads: [{
+          id: view === 'important' ? T_STARRED : T_PAGE2,
+          subject: view === 'important' ? 'Important inbox fixture' : 'Other inbox fixture',
+          snippet: '', unread: view === 'other', starred: false, hasAttachments: false,
+          timestamp: 1700000200, count: 1, participants: [],
+        }], nextCursor: null, source: 'archive' });
+      }
+
       if (view === 'starred' && slowStarredMs > 0) {
         await wait(slowStarredMs);
       }
@@ -234,7 +256,7 @@ regression: try {
           nextCursor: null,
         });
       }
-      if (view === 'all') {
+      if (bulkInbox && view === 'inbox' && !cursor) {
         const bulk = Array.from({ length: 1000 }, (_, i) => ({
           id: i.toString(16).padStart(64, '0'),
           subject: `Bulk Thread ${i}`,
@@ -265,6 +287,13 @@ regression: try {
         nextCursor: CURSOR_P2,
       });
     }
+    if (replyOptionsAudit && (path.endsWith('/mail/thread') || path.endsWith('/mail/message'))) {
+      const message = { id: '3'.repeat(64), subject: 'Cold Inbox Thread', body: '<p>Original fixture</p>',
+        snippet: 'Original fixture', from: [{ name: 'Sender', email: 'sender@example.test' }],
+        to: [{ name: 'Alice', email: 'alice@example.com' }], cc: [], replyTo: [], timestamp: 1700000090,
+        bodyMissing: false, truncated: false, inlineIds: [], files: [], attachments: [] };
+      return reply(200, path.endsWith('/thread') ? { messages: [message], nextCursor: null } : { message });
+    }
     if (path === '/api/integrations/nylas/mail/archive') {
       await wait(80);
       if (archiveShouldFail) {
@@ -275,6 +304,13 @@ regression: try {
     if (path === '/api/integrations/nylas/mail/send') {
       const body = request.postData ? JSON.parse(request.postData) : {};
       sendRequests.push(body);
+      if (replyOptionsAudit) {
+        return reply(200, { sent: true, ...(
+          body.archiveAfterSend && process.argv.includes('--archive-failure')
+            ? { errorCode: 'mail_sent_archive_failed' } : {}
+        ) });
+      }
+
       if (sendRequests.length === 3) {
         retryConfirmed = true;
         return reply(200, { sent: true });
@@ -299,6 +335,29 @@ regression: try {
   if (process.argv.includes('--row-layout')) {
     await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, deviceScaleFactor: 1, mobile: false });
   }
+  if (preferencesAudit) {
+    const until = async (expression) => {
+      for (let i = 0; i < 200; i++) {
+        if (await evaluate(expression)) return;
+        await wait(40);
+      }
+      throw new Error('Mail preference did not become available: ' + expression);
+    };
+    await call('Page.navigate', { url: `${BASE_URL}/app/settings/mail` });
+    const findTrigger = (label) => `document.querySelector('button[aria-label="默认发送动作：${label}"]:not(:disabled)')`;
+    await until(`Boolean(${findTrigger('发送并归档')})`);
+    await evaluate(`${findTrigger('发送并归档')}.click()`);
+    const send = `[...document.querySelectorAll('[role=menuitemradio]')].find(el => el.textContent.trim() === '发送')`;
+    await until(`Boolean(${send})`);
+    await evaluate(`(${send}).click()`);
+    await until(`Boolean(${findTrigger('发送')})`);
+    assert.equal(preferenceWrites, 1);
+    assert.equal(savedSendArchive, false);
+    await call('Page.navigate', { url: `${BASE_URL}/app/settings/mail?verifyPreference=1` });
+    await until(`Boolean(${findTrigger('发送')})`);
+    console.log('Browser: strict preference read, save, and retained selection verified.');
+    break regression;
+  }
   await call('Page.navigate', { url: `${BASE_URL}/app/mail` });
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 15000;
@@ -310,6 +369,78 @@ regression: try {
     };
     tick();
   })`);
+  if (replyOptionsAudit) {
+    const until = async (expression) => {
+      for (let i = 0; i < 130; i++) {
+        if (await evaluate(expression)) return;
+        await wait(35);
+      }
+      throw new Error('Not observed: ' + expression + '; ' + await evaluate('document.body.innerText.slice(0,750)'));
+    };
+    const click = async (selector) => {
+      await until(`!!document.querySelector(${JSON.stringify(selector)})`);
+      await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    };
+    const defaultArchive = process.argv.includes('--default-archive');
+    for (const alternate of [false, true]) {
+      const button = '[data-mail-action=reply]:not(:disabled)';
+      if (!await evaluate(`!!document.querySelector('${button}')`)) {
+        await click('.mx-row');
+        await until(`!!document.querySelector('${button},.mx-thread-trigger')`);
+        if (!await evaluate(`!!document.querySelector('${button}')`)) await click('.mx-thread-trigger');
+      }
+      await click(button);
+      const modal = '.mx-mail-compose-dialog[data-open]';
+      const editor = modal + ' [contenteditable=true]';
+      const send = modal + ' button[type=submit]:not(:disabled)';
+      await until(`!!document.querySelector('${editor}')`);
+      await evaluate(`document.querySelector('${editor}').focus()`);
+      await call('Input.insertText', { text: 'Reply and archive fixture' });
+      await until(`document.querySelector('${send}')?.textContent.trim() === '${defaultArchive ? '发送并归档' : '发送'}'`);
+      if (alternate) {
+        await click(modal + ' button[aria-label="更多发送选项"]');
+        const option = `[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === '${defaultArchive ? '发送' : '发送并归档'}')`;
+        await until(`Boolean(${option})`);
+        await evaluate(`(${option}).click()`);
+      } else {
+        await click(send);
+      }
+      await until(`!document.querySelector('${modal}')`);
+      const sent = sendRequests.at(-1);
+      assert.equal(sent.kind, 'reply');
+      assert.equal(sent.archiveAfterSend === true, alternate ? !defaultArchive : defaultArchive);
+      if (sent.archiveAfterSend && process.argv.includes('--archive-failure')) {
+        await until("document.body.innerText.includes('邮件已发送，但未能确认归档')");
+      }
+    }
+    assert.equal(sendRequests.length, 2);
+    console.log('Verified both reply actions, their per-send archive flags, and warning handling.');
+    break regression;
+  }
+  if (process.argv.includes('--inbox-classification')) {
+    const labels = () => evaluate(`[...document.querySelectorAll('nav[aria-label="邮箱导航"] .workspace-nav-label')].map(e => e.textContent)`);
+    assert.deepEqual(await labels(), [
+      '重要', '其他', '收藏', '草稿', '已发送', '定时发送', '提醒',
+      '所有邮件', '已归档', '垃圾邮件', '废纸篓',
+    ]);
+    const select = (label) => evaluate(`[...document.querySelectorAll('nav[aria-label="邮箱导航"] button')].find(e => e.querySelector('.workspace-nav-label')?.textContent === ${JSON.stringify(label)})?.click()`);
+    for (const [label, subject, view] of [
+      ['重要', 'Important inbox fixture', 'important'],
+      ['其他', 'Other inbox fixture', 'other'],
+      ['所有邮件', 'Cold Inbox Thread', 'inbox'],
+    ]) {
+      await select(label);
+      for (let n = 0; n < 120; n++) {
+        if (await evaluate(`document.body.innerText.includes(${JSON.stringify(subject)})`)) break;
+        if (n === 119) throw new Error('Missing inbox fixture: ' + subject);
+        await wait(30);
+      }
+      assert.ok(inboxRequests.some((request) => request.view === view));
+    }
+    assert.ok(!inboxRequests.some(({view}) => view === 'all' || view === 'unread'));
+    console.log('Sidebar order, Gmail partition endpoints and native inbox view verified.');
+    break regression;
+  }
   if (process.argv.includes('--row-layout')) {
     async function waitFor(expression) {
       for (let n = 0; n < 100; n++) {
@@ -459,7 +590,7 @@ regression: try {
   const beforeHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'inbox').length;
   const hotStart = performance.now();
   await evaluate(`(() => {
-    const link = [...document.querySelectorAll('a,button')].find((el) => el.textContent?.trim().startsWith('收件箱'));
+    const link = [...document.querySelectorAll('a,button')].find((el) => el.querySelector('.workspace-nav-label')?.textContent === '所有邮件');
     if (!link) throw new Error('Inbox nav missing');
     link.click();
   })()`);
@@ -624,11 +755,17 @@ regression: try {
   assert.equal(sendRequests[2].requestKey, sendRequests[1].requestKey);
   assert.equal(sentReads() - beforeConfirmation, 1, 'Each confirmed send must refresh the active folder once');
 
-  // 5. Virtualized rendering check with 1,000 items (DOM row count must stay bounded)
+  // 5. Virtualized rendering check with 1,000 native inbox items.
+  bulkInbox = true;
   await evaluate(`(() => {
-    const link = [...document.querySelectorAll('a,button')].find((el) => el.textContent?.trim().startsWith('所有邮件'));
+    const link = [...document.querySelectorAll('a,button')].find((el) => el.querySelector('.workspace-nav-label')?.textContent === '所有邮件');
     if (!link) throw new Error('All mail nav missing');
     link.click();
+  })()`);
+  await evaluate(`(() => {
+    const refresh = document.querySelector('button[aria-label="刷新 alice@example.com"]');
+    if (!refresh) throw new Error('Inbox refresh control missing');
+    refresh.click();
   })()`);
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 5000;

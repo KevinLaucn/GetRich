@@ -32,3 +32,9 @@
 读取原文使用 `GET /api/integrations/nylas/mail/raw-message?account=…&thread=…&message=…`。消息引用必须来自相同邮箱和线程的详情接口。后端从 Nylas 单封 Messages API 获取 `fields=raw_mime`，确认服务返回的邮箱和邮件标识，解码后直接下载原字节，不拼装正文、头信息或附件，不写入归档。上限 32 MiB；无原文或超限时提示从原邮箱查看。
 
 含发件人及日期头的结果用 `.eml`。如果上游只返回 MIME 实体，界面提示缺少完整邮件头，按 `.mime` 下载，不伪造字段。列表与线程菜单默认读取最新一封，每封展开邮件可单独查看；文本预览只显示开头，下载不截断。参见 [Nylas 原始 MIME 文档](https://developer.nylas.com/docs/v3/email/headers-mime-data/#get-mime-data-from-messages)。
+
+### 邮件侧栏中的收件箱分类
+
+- 「所有邮件」使用原生收件箱（API `view=inbox`），不是全归档查询；数字统计该文件夹中的邮件，不限已读状态。
+- Gmail 的 `important` 与 `other` 在已完成首轮同步的归档中查询，按线程分页。线程中任一仍在收件箱的邮件同时具有 `IMPORTANT` 则归「重要」，否则归「其他」。已归档的同线程旧邮件不能把当前的收件箱邮件归为重要。
+- 分类暂不可用时不猜测，不从已加载的分页结果做前端分流。无可靠分类标记的邮箱继续使用原生收件箱。Gmail 的已归档由移除收件箱标签得到，发件、草稿、垃圾邮件与废纸篓不因此计作归档。

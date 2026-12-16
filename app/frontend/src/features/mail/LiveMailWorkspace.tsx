@@ -36,7 +36,7 @@ import {
 } from '@/lib/query-client';
 import { ariaShortcut, mailNavigationBindings } from '@/lib/shortcuts/bindings';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
-import { useLiveMailTotal, useLiveUnreadCount } from './useLiveMailCount';
+import { useLiveMailTotal } from './useLiveMailCount';
 import {
   useMailSendQueue,
   useMailSyncStatus,
@@ -83,6 +83,9 @@ import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
 import { isMailThreadId, workspaceSettingsPath } from '@/config/page-paths';
 import {
   defaultMailFolder,
+  isClassifiedMailFolder,
+  isInboxMailFolder,
+  supportsInboxClassification,
   enterMailThread,
   mailFolderRoutes,
   mailLocation,
@@ -193,8 +196,9 @@ function getErrorInfo(err: unknown): { message: string; retryAfter?: number; cod
 }
 
 const folderEmptyCopy: Record<string, { title: string; description: string }> = {
-  收件箱: { title: '收件箱暂无邮件', description: '新收到的邮件与跟进会话将显示在此处。' },
-  未读: { title: '暂无未读邮件', description: '当前已加载的未读邮件已全部处理。' },
+  所有邮件: { title: '收件箱暂无邮件', description: '' },
+  重要: { title: '暂无重要邮件', description: '' },
+  其他: { title: '暂无其他邮件', description: '' },
   收藏: { title: '暂无收藏邮件', description: '标记星标或收藏的重要邮件将显示在此处。' },
   草稿: {
     title: '暂无草稿',
@@ -208,7 +212,6 @@ const folderEmptyCopy: Record<string, { title: string; description: string }> = 
     description: '已连接收件箱中标记为垃圾或广告的邮件将显示在此处。',
   },
   废纸篓: { title: '废纸篓为空', description: '已删除的邮件将暂存在此处。' },
-  所有邮件: { title: '暂无邮件', description: '已授权邮箱中的所有历史邮件将显示在此处。' },
 };
 
 function MailState({
@@ -721,7 +724,7 @@ interface LiveInboxProps {
   openThread: (thread: LiveThreadItem) => void;
   closeThread: () => void;
   onContactChange?: (contact: MailContactSelection | null) => void;
-  refreshUnread: () => void;
+  refreshTotal: () => void;
   canWrite: boolean;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
   sentNotice: boolean;
@@ -745,7 +748,7 @@ function LiveInbox({
   openThread,
   closeThread,
   onContactChange,
-  refreshUnread,
+  refreshTotal,
   canWrite,
   onCompose,
   sentNotice,
@@ -840,14 +843,14 @@ function LiveInbox({
     lastSyncMarker.current = syncMarker;
     if (syncStatus?.enabled && syncStatus.state === 'complete') {
       void page.refresh();
-      if (view === 'inbox' || view === 'unread') refreshUnread();
+      if (isInboxMailFolder(folder)) refreshTotal();
     }
-  }, [syncMarker, syncStatus, view, page.pending, page.refresh, refreshUnread]);
+  }, [syncMarker, syncStatus, folder, page.pending, page.refresh, refreshTotal]);
   useEffect(() => {
-    if (archivedThreadId) {
+    if (archivedThreadId && isInboxMailFolder(folder)) {
       page.updateEntry(archivedThreadId, () => null);
     }
-  }, [archivedThreadId, page.updateEntry]);
+  }, [archivedThreadId, folder, page.updateEntry]);
 
   async function moveThread(
     thread: BaseThread,
@@ -872,7 +875,11 @@ function LiveInbox({
         await spamNylasThread(account, thread.id);
       }
       if (threadOpSeq.current.get(thread.id) === seq) {
-        refreshUnread();
+        refreshTotal();
+        void appQueryClient.invalidateQueries({
+          queryKey: queryKeys.mail.lists(account),
+          refetchType: 'none',
+        });
       }
       return true;
     } catch (error: unknown) {
@@ -935,12 +942,8 @@ function LiveInbox({
     threadOpSeq.current.set(thread.id, seq);
     const prevUnread = thread.unread;
     const optimisticUnread = !prevUnread;
-    const snapshotIndex = page.entries.findIndex((item) => item.id === thread.id);
-    const snapshotItem = snapshotIndex >= 0 ? page.entries[snapshotIndex] : null;
     setMutationError('');
-    page.updateEntry(thread.id, (entry) =>
-      view === 'unread' && !optimisticUnread ? null : { ...entry, unread: optimisticUnread },
-    );
+    page.updateEntry(thread.id, (entry) => ({ ...entry, unread: optimisticUnread }));
     patchOpened((current) =>
       current?.id === thread.id ? { ...current, unread: optimisticUnread } : current,
     );
@@ -948,20 +951,17 @@ function LiveInbox({
       const { unread } = await updateNylasUnread(account, thread.id, optimisticUnread);
       if (threadOpSeq.current.get(thread.id) === seq) {
         if (unread !== optimisticUnread) {
-          page.updateEntry(thread.id, (entry) =>
-            view === 'unread' && !unread ? null : { ...entry, unread },
-          );
+          page.updateEntry(thread.id, (entry) => ({ ...entry, unread }));
           patchOpened((current) => (current?.id === thread.id ? { ...current, unread } : current));
         }
-        refreshUnread();
+        void appQueryClient.invalidateQueries({
+          queryKey: queryKeys.mail.lists(account),
+          refetchType: 'none',
+        });
       }
     } catch (error: unknown) {
       if (threadOpSeq.current.get(thread.id) === seq) {
-        if (view === 'unread' && !optimisticUnread && snapshotItem && snapshotIndex >= 0) {
-          page.restoreEntry(snapshotItem, snapshotIndex);
-        } else {
-          page.updateEntry(thread.id, (entry) => ({ ...entry, unread: prevUnread }));
-        }
+        page.updateEntry(thread.id, (entry) => ({ ...entry, unread: prevUnread }));
         patchOpened((current) =>
           current?.id === thread.id ? { ...current, unread: prevUnread } : current,
         );
@@ -1084,7 +1084,7 @@ function LiveInbox({
               showStatus={false}
               onRefresh={() => {
                 void (page.entries.length ? page.refresh({ manual: true }) : page.load());
-                refreshUnread();
+                refreshTotal();
               }}
             />
           )}
@@ -1111,7 +1111,7 @@ function LiveInbox({
             folder={folder}
             canWrite={canWrite}
             setUnread={setUnread}
-            onArchive={view === 'inbox' && canWrite ? async (item) => {
+            onArchive={isInboxMailFolder(folder) && canWrite ? async (item) => {
               if (await moveThread(item, 'archive')) toast.success('已归档');
             } : undefined}
             onTrash={async (item) => {
@@ -1308,18 +1308,19 @@ function LocalInbox({
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     getUiViewState<string | null>('mail:selectedAccountId', null),
   );
-  const [folder, setFolder] = useState(() => {
+  const [requestedFolder, setFolder] = useState(() => {
     const fromUrl = readMailFolderFromUrl({ onlyLive: true });
-    if (window.location.search.includes('folder=')) return fromUrl;
-    return getUiViewState<string>('mail:folder', fromUrl);
+    if (new URLSearchParams(window.location.search).has('tab')) return fromUrl;
+    const saved = getUiViewState<string>('mail:folder', fromUrl);
+    return mailFolderRoutes.some(([name]) => name === saved) ? saved : fromUrl;
   });
   const [query, setQuery] = useState(() => getUiViewState<string>('mail:query', ''));
   useEffect(() => {
     setUiViewState('mail:selectedAccountId', selectedId);
   }, [selectedId]);
   useEffect(() => {
-    setUiViewState('mail:folder', folder);
-  }, [folder]);
+    setUiViewState('mail:folder', requestedFolder);
+  }, [requestedFolder]);
   useEffect(() => {
     setUiViewState('mail:query', query);
   }, [query]);
@@ -1373,6 +1374,7 @@ function LocalInbox({
       {
         id,
         email,
+        provider,
         canWrite,
         canTrack,
         senderName,
@@ -1384,6 +1386,7 @@ function LocalInbox({
       i,
     ) => ({
       id,
+      provider,
       avatarUrl: mailboxPictures[id],
       email: email || `已授权邮箱 ${i + 1}`,
       name: senderName || '',
@@ -1406,6 +1409,10 @@ function LocalInbox({
     accounts.find(({ id }) => id === defaultAccountId) ??
     accounts[0];
 
+  const classifyInbox = supportsInboxClassification(account?.provider);
+  const folder = isClassifiedMailFolder(requestedFolder) && !classifyInbox
+    ? defaultMailFolder
+    : requestedFolder;
   const mailboxId = account?.id;
   useEffect(() => {
     if (!mailboxId || !isDesktopRuntime()) return;
@@ -1413,7 +1420,7 @@ function LocalInbox({
   }, [mailboxId]);
   useEffect(() => {
     if (!mailboxId) return;
-    const commonViews = ['inbox', 'unread', 'sent'] as const;
+    const commonViews = ['inbox', 'sent'] as const;
     const currentView = liveViews.get(folder) ?? 'inbox';
     for (const candidate of commonViews) {
       if (candidate === currentView) continue;
@@ -1475,7 +1482,6 @@ function LocalInbox({
     }
   }
 
-  const unread = useLiveUnreadCount(showUnreadCount ? account?.id : undefined);
   const { status: archiveStatus } = useMailSyncStatus(account?.id ?? '');
   const total = useLiveMailTotal(
     account?.id,
@@ -1493,24 +1499,16 @@ function LocalInbox({
   };
 
   const finishSent = useCallback(
-    ({ accountId, kind, thread }: { accountId: string; kind: string; thread?: string }) => {
+    ({ accountId, thread, archived }: { accountId: string; thread?: string; archived: boolean }) => {
       setSentNotice(true);
       void invalidateMailAfterSend(accountId, thread);
-      if (
-        sendPreferences?.autoArchiveOnSend !== false &&
-        kind === 'reply' &&
-        thread &&
-        folder === '收件箱'
-      ) {
-        void archiveNylasThread(accountId, thread)
-          .then(() => {
-            setArchivedThreadId(thread);
-            setOpened((current) => (current?.id === thread ? null : current));
-          })
-          .catch(() => {});
+      if (archived && thread) {
+        setArchivedThreadId(thread);
+        setOpened((current) => (current?.id === thread ? null : current));
+        if (readMailThreadRoute() === thread) navigateTo(mailLocation(null), { replace: true });
       }
     },
-    [folder, sendPreferences?.autoArchiveOnSend],
+    [],
   );
 
   const writableAccounts = accounts.filter(({ canWrite }) => canWrite);
@@ -1543,6 +1541,16 @@ function LocalInbox({
   }): Promise<void> {
     const id = `mail-undo-send:${payload.requestKey}`;
     const previousDraft: LiveMailComposerSpec = { ...pendingComposer, accountId, draft };
+    const reportConfirmedSend = (errorCode?: string | null) => {
+      const archived = payload.archiveAfterSend === true && !errorCode;
+      if (errorCode === 'mail_sent_archive_failed') {
+        toast.warning('邮件已发送，但未能确认归档', { id, action: undefined });
+      } else {
+        toast.success(archived ? '已发送并归档' : '已成功发送', { id, action: undefined });
+      }
+      removeSentDraft(pendingComposer);
+      finishSent({ accountId, thread: pendingComposer.thread, archived });
+    };
     // Persist the send job on the server immediately so browser refresh/close cannot lose it.
     const accepted = await sendNylasMessage(accountId, {
       ...payload,
@@ -1550,9 +1558,7 @@ function LocalInbox({
     });
     if (accepted.sent) {
       setComposer(null);
-      toast.success('已成功发送', { id, action: undefined });
-      removeSentDraft(pendingComposer);
-      finishSent({ accountId, kind: pendingComposer.kind, thread: pendingComposer.thread });
+      reportConfirmedSend(accepted.errorCode);
       return;
     }
     const jobId = accepted.jobId;
@@ -1562,7 +1568,7 @@ function LocalInbox({
       const deadline = Date.now() + 90_000;
       while (Date.now() < deadline) {
         const status = await readNylasSendStatus(jobId);
-        if (status.state === 'sent') return { sent: true };
+        if (status.state === 'sent') return { sent: true, errorCode: status.errorCode };
         if (status.state === 'cancelled') return { cancelled: true };
         if (status.state === 'unconfirmed') {
           throw Object.assign(new Error('send_unconfirmed'), { code: status.errorCode ?? 'send_unconfirmed' });
@@ -1588,9 +1594,7 @@ function LocalInbox({
           toast.dismiss(id);
           return;
         }
-        toast.success('已成功发送', { id, action: undefined });
-        removeSentDraft(pendingComposer);
-        finishSent({ accountId, kind: pendingComposer.kind, thread: pendingComposer.thread });
+        reportConfirmedSend((result as { errorCode?: string | null } | null)?.errorCode);
       },
       onFailure: (_error, recover, discard) => {
         toast.error('未能确认发送结果', {
@@ -1734,7 +1738,7 @@ function LocalInbox({
           selectView?.(defaultMailView);
         }}
         onConnect={goSettings}
-        unreadCount={unread.count}
+        showInboxClassification={classifyInbox}
         totalCount={total.count}
       />
       {routeId && !opened ? (
@@ -1821,7 +1825,7 @@ function LocalInbox({
           aliases={account.aliases ?? undefined}
           folder={folder}
           query={query}
-          refreshUnread={() => void unread.refresh()}
+          refreshTotal={total.refresh}
           opened={opened}
           patchOpened={setOpened}
           openThread={openThread}
@@ -1849,6 +1853,7 @@ function LocalInbox({
           composer={composer}
           trackingRequested={showTracking}
           replyMode={sendPreferences?.defaultReplyMode ?? 'reply'}
+          defaultSendArchive={sendPreferences?.autoArchiveOnSend !== false}
           undoSendSeconds={sendPreferences?.undoSendSeconds ?? 5}
           onClose={() => setComposer(null)}
           draftMailbox={account.id}

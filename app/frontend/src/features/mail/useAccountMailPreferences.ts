@@ -120,7 +120,7 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
   const loadError = query.error
     ? errorStatus(query.error) === 401
       ? loginRequired
-      : '无法读取邮件偏好，请检查连接状态后重试。'
+      : '未能加载邮件设置。'
     : '';
 
   return {

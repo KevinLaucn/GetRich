@@ -4342,6 +4342,12 @@
           "to"
         ],
         "properties": {
+          "archiveAfterSend": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "bcc": {
             "type": [
               "array",
@@ -4545,6 +4551,12 @@
           "sent"
         ],
         "properties": {
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "jobId": {
             "type": [
               "string",
@@ -4958,6 +4970,8 @@
         "type": "string",
         "enum": [
           "inbox",
+          "important",
+          "other",
           "unread",
           "starred",
           "sent",

@@ -48,6 +48,7 @@ export declare const Badge: LooseComponent;
 export declare const badgeVariants: (options?: Record<string, unknown>) => string;
 export declare const Bubble: LooseComponent;
 export declare const ButtonGroup: LooseComponent;
+export declare const ButtonGroupSeparator: LooseComponent;
 export declare const Calendar: LooseComponent;
 export declare const Card: LooseComponent;
 export declare const CardContent: LooseComponent;

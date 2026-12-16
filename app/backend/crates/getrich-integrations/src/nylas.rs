@@ -1279,6 +1279,99 @@ impl NylasClient {
         .await
     }
 
+    /// Gmail's thread folders are a union, not a writable label set. Keep
+    /// each message's labels and remove only INBOX from inbox members.
+    pub async fn archive_gmail_thread(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        inbox: &str,
+    ) -> Result<(), NylasError> {
+        let invalid = || NylasError::new("invalid_response", None);
+        let mut updates = Vec::new();
+        let mut cursor = None;
+        let mut cursors = HashSet::new();
+        let mut message_ids = HashSet::new();
+        loop {
+            let mut params = vec![
+                ("thread_id", thread_id),
+                ("in", inbox),
+                ("limit", "50"),
+                ("select", "id,thread_id,folders"),
+            ];
+            if let Some(value) = cursor.as_deref() {
+                params.push(("page_token", value));
+            }
+            let path = Self::mailbox_path(grant, "messages", &params);
+            let page = self
+                .request_json(settings, &path, None, RequestOpts::default())
+                .await?;
+            for message in page
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(invalid)?
+            {
+                if message.get("thread_id").and_then(Value::as_str) != Some(thread_id) {
+                    return Err(invalid());
+                }
+                let id = message
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(invalid)?;
+                let labels = message
+                    .get("folders")
+                    .and_then(Value::as_array)
+                    .filter(|v| v.iter().all(Value::is_string))
+                    .ok_or_else(invalid)?;
+                let is_inbox = |label: &Value| {
+                    label
+                        .as_str()
+                        .is_some_and(|id| id == inbox || id.eq_ignore_ascii_case("INBOX"))
+                };
+                if labels.iter().any(is_inbox) && message_ids.insert(id.to_owned()) {
+                    // Gmail owns SENT. Nylas rejects it in a write (including
+                    // a self-addressed message with both SENT and INBOX).
+                    let remaining = labels
+                        .iter()
+                        .filter(|label| !is_inbox(label) && label.as_str() != Some("SENT"))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    updates.push((id.to_owned(), remaining));
+                }
+            }
+            match page
+                .get("next_cursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                None => break,
+                Some(next) if cursors.len() < 20 && cursors.insert(next.to_owned()) => {
+                    cursor = Some(next.to_owned());
+                }
+                Some(_) => return Err(invalid()),
+            }
+        }
+        // Collect before updating so changing INBOX cannot move a page boundary.
+        for (id, folders) in updates {
+            let encoded: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+            let path = Self::mailbox_path(grant, &format!("messages/{encoded}"), &[]);
+            let body = serde_json::json!({ "folders": folders });
+            self.request_json(
+                settings,
+                &path,
+                Some(&body),
+                RequestOpts {
+                    method: Some(Method::PUT),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub async fn archive_thread(
         &self,
         settings: &NylasSettings,
@@ -1293,16 +1386,20 @@ impl NylasClient {
             .await?;
         let existing = current
             .pointer("/data/folders")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
+            .and_then(Value::as_array)
+            .filter(|folders| folders.iter().all(Value::is_string))
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
         let folders: Vec<Value> = existing
-            .into_iter()
+            .iter()
             .filter(|f| {
                 let s = f.as_str().unwrap_or("");
                 Some(s) != inbox_folder_id && !s.eq_ignore_ascii_case("INBOX")
             })
+            .cloned()
             .collect();
+        if folders.len() == existing.len() {
+            return Ok(current);
+        }
         let body = serde_json::json!({ "folders": folders });
         self.request_json(
             settings,

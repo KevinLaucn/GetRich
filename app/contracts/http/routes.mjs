@@ -27,6 +27,7 @@ const preferences = z.strictObject({
   mailOpenTrackingEnabled: b,
   mailBlockTrackersEnabled: b,
   mailNotificationsEnabled: b,
+  chatNotificationsEnabled: b.optional(),
   mailNotificationScope: preferenceText,
   mailNotificationPreview: b,
   mailNotificationSound: b,
@@ -173,6 +174,7 @@ const send = z.strictObject({
   message: opaqueId.optional(),
   tracking: optBool,
   delaySeconds: z.number().int().min(0).max(30).optional(),
+  archiveAfterSend: optBool,
   files: z
     .array(
       z.strictObject({
@@ -185,10 +187,11 @@ const send = z.strictObject({
     .max(40)
     .optional(),
 });
-const view = z.enum(['inbox', 'unread', 'starred', 'sent', 'all', 'archive', 'junk', 'trash']);
+const view = z.enum(['inbox', 'important', 'other', 'unread', 'starred', 'sent', 'all', 'archive', 'junk', 'trash']);
 const mailSendState = z.enum(['pending', 'running', 'sent', 'cancelled', 'failed', 'unconfirmed']);
 const mailSendResult = z.strictObject({
   sent: b,
+  errorCode: s.optional(),
   jobId: s.optional(),
   state: mailSendState.optional(),
 });

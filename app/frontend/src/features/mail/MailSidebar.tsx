@@ -5,6 +5,7 @@ import {
   Clock,
   FileText,
   Inbox,
+  Flag,
   Mail,
   Plus,
   Send,
@@ -19,11 +20,11 @@ import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { Button } from '@/components/ui/button';
 import { MailAccountMenu, type MailAccountMenuOption } from './MailAccountMenu';
-import { isPlannedMailFolder, mailFolderRoutes } from './mail-location';
+import { isClassifiedMailFolder, isPlannedMailFolder, mailFolderRoutes } from './mail-location';
 
 const folderIcons: Record<string, LucideIcon> = {
-  inbox: Inbox,
-  unread: Mail,
+  important: Flag,
+  other: Inbox,
   starred: Star,
   drafts: FileText,
   sent: Send,
@@ -48,7 +49,7 @@ export interface MailSidebarProps {
   onFolderChange: (folder: string) => void;
   note?: string;
   status?: ReactNode;
-  unreadCount?: number | null;
+  showInboxClassification?: boolean;
   totalCount?: number | null;
   readOnly?: boolean;
   canCompose?: boolean;
@@ -68,15 +69,14 @@ export function MailSidebar({
   onFolderChange,
   note,
   status,
-  unreadCount = null,
+  showInboxClassification = true,
   totalCount = null,
   readOnly = false,
   canCompose = !readOnly,
   composeDisabled = false,
 }: MailSidebarProps) {
   const totalLabel = totalCount === null ? '' : String(totalCount);
-  const unreadLabel = unreadCount !== null && unreadCount > 0 ? String(unreadCount) : '';
-  const countLength = Math.max(unreadLabel.length, totalLabel.length);
+  const countLength = totalLabel.length;
   return (
     <WorkspaceSplitSidebar className="mx-nav workspace-split-scroll" aria-label="邮件文件夹">
       <Button
@@ -127,26 +127,22 @@ export function MailSidebar({
         label="邮箱导航"
         current={folder ?? ''}
         onSelect={onFolderChange}
-        rows={mailFolderRoutes.map(([name, liveView, slug], index) => ({
+        rows={mailFolderRoutes.filter(([name]) => showInboxClassification || !isClassifiedMailFolder(name)).map(([name, liveView, slug], index) => ({
           id: name,
           name,
           icon: folderIcons[slug] ?? Mail,
-          compact: index < 7,
+          compact: slug !== 'all' && index < (showInboxClassification ? 7 : 5),
           className: 'mx-folder',
           disabled: isPlannedMailFolder(slug) || (readOnly && !liveView && slug !== 'drafts'),
           title: isPlannedMailFolder(slug) ? '暂未开放' : undefined,
           before: name === '所有邮件' ? <small className="mx-nav-section">资料库</small> : null,
           trailing:
-            (name === '收件箱' && unreadLabel) || (name === '所有邮件' && totalLabel) ? (
+            name === '所有邮件' && totalLabel ? (
               <span
                 className="mx-folder-count"
                 style={{ '--mail-count-length': countLength } as CSSProperties}
               >
-                {name === '收件箱' ? (
-                  <small className="workspace-nav-badge">{unreadLabel}</small>
-                ) : (
-                  <span className="text-muted-foreground">{totalLabel}</span>
-                )}
+<span className="text-muted-foreground">{totalLabel}</span>
               </span>
             ) : null,
         }))}

@@ -62,6 +62,12 @@ fn account_opaque_id(
     }
 }
 
+fn is_gmail_account(account: &StoredNylasAccount) -> bool {
+    account.provider.as_deref().is_some_and(|provider| {
+        provider.eq_ignore_ascii_case("google") || provider.eq_ignore_ascii_case("gmail")
+    })
+}
+
 async fn guard_mail_request(
     state: &AppState,
     headers: &HeaderMap,
@@ -851,6 +857,13 @@ pub async fn get_inbox(
         Err(r) => return r,
     };
     let view = q.view.unwrap_or(MailView::Inbox);
+    let classified_inbox = matches!(view, MailView::Important | MailView::Other);
+    if classified_inbox && !is_gmail_account(&acc) {
+        return json_error(
+            StatusCode::CONFLICT,
+            "mail_inbox_classification_unsupported",
+        );
+    }
     let view_str = view.as_str();
 
     // Check cursor if present
@@ -999,9 +1012,17 @@ pub async fn get_inbox(
         }
     }
 
+    // Nylas thread labels are a union across messages. They cannot prove that
+    // a currently-inbox message (rather than an archived sibling) is important.
+    // Do not infer "Other" from incomplete data.
+    if classified_inbox {
+        return json_error(StatusCode::CONFLICT, "mail_inbox_classification_pending");
+    }
+
     // Fallback to live Nylas API
     let (attr, filters): (Option<&str>, Vec<(&str, &str)>) = match view {
         MailView::Inbox => (Some("inbox"), vec![]),
+        MailView::Important | MailView::Other => unreachable!("handled by archive"),
         MailView::Unread => (Some("inbox"), vec![("unread", "true")]),
         MailView::Starred => (None, vec![("starred", "true")]),
         MailView::Sent => (Some("sent"), vec![]),
@@ -2574,19 +2595,30 @@ pub async fn post_archive(
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
-    let inbox_id = find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox")
-        .await
-        .ok();
-    if let Err(e) = nylas
-        .client
-        .archive_thread(
-            &cfg.settings,
-            &acc.id,
-            &provider_thread,
-            inbox_id.as_deref(),
-        )
-        .await
-    {
+    let gmail = is_gmail_account(&acc);
+    let inbox_id = match find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox").await {
+        Ok(id) => Some(id),
+        Err(e) if gmail => return nylas_error_response(e),
+        Err(_) => None,
+    };
+    let archived = if let Some(id) = inbox_id.as_deref().filter(|_| gmail) {
+        nylas
+            .client
+            .archive_gmail_thread(&cfg.settings, &acc.id, &provider_thread, id)
+            .await
+    } else {
+        nylas
+            .client
+            .archive_thread(
+                &cfg.settings,
+                &acc.id,
+                &provider_thread,
+                inbox_id.as_deref(),
+            )
+            .await
+            .map(|_| ())
+    };
+    if let Err(e) = archived {
         return nylas_error_response(e);
     }
     if let Some(ref archive) = nylas.archive {
@@ -2903,6 +2935,7 @@ pub async fn post_send(
         }
     }
 
+    let mut archive_target = None;
     if req.kind != MailSendKind::New {
         let (Some(msg_id), Some(thread_id)) = (req.message.as_deref(), req.thread.as_deref())
         else {
@@ -2924,6 +2957,18 @@ pub async fn post_send(
             return json_error(StatusCode::NOT_FOUND, "provider_not_found");
         }
         if req.kind == MailSendKind::Reply {
+            if req.archive_after_send == Some(true) {
+                let inbox_folder =
+                    match find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox").await {
+                        Ok(id) => id,
+                        Err(e) => return nylas_error_response(e),
+                    };
+                archive_target = Some(crate::mail_worker::ReplyArchiveTarget {
+                    thread: pthread,
+                    inbox_folder,
+                    gmail: is_gmail_account(&acc),
+                });
+            }
             let is_imap = matches!(
                 acc.provider.as_deref(),
                 Some("imap") | Some("icloud") | Some("yahoo")
@@ -3037,6 +3082,7 @@ pub async fn post_send(
             request_key: req.request_key.clone(),
             payload: payload_val,
             prepared_digest,
+            archive_target,
         };
         let payload_json = match serde_json::to_value(&job_payload) {
             Ok(v) => v,
@@ -3071,6 +3117,11 @@ pub async fn post_send(
             StatusCode::OK,
             &MailSentResponse {
                 sent: state == getrich_core::contracts::MailSendState::Sent,
+                error_code: if state == getrich_core::contracts::MailSendState::Sent {
+                    queue.latest_error_code(outcome.job.id).await.ok().flatten()
+                } else {
+                    None
+                },
                 job_id: Some(outcome.job.id.to_string()),
                 state: Some(state),
             },
@@ -3094,10 +3145,24 @@ pub async fn post_send(
         return json_error(StatusCode::BAD_GATEWAY, "invalid_response");
     }
 
+    let archive_warning = if let Some(target) = &archive_target {
+        (!crate::mail_worker::archive_sent_reply(
+            &nylas.client,
+            &cfg.settings,
+            &acc.id,
+            None,
+            target,
+        )
+        .await)
+            .then(|| crate::mail_worker::MAIL_SENT_ARCHIVE_FAILED.to_owned())
+    } else {
+        None
+    };
     json_ok(
         StatusCode::OK,
         &MailSentResponse {
             sent: true,
+            error_code: archive_warning,
             job_id: None,
             state: Some(getrich_core::contracts::MailSendState::Sent),
         },
@@ -3151,7 +3216,8 @@ pub async fn get_send_status(
     let send_state = map_mail_send_state(&job.status);
     let error_code = if matches!(
         send_state,
-        getrich_core::contracts::MailSendState::Failed
+        getrich_core::contracts::MailSendState::Sent
+            | getrich_core::contracts::MailSendState::Failed
             | getrich_core::contracts::MailSendState::Unconfirmed
     ) {
         queue.latest_error_code(id).await.ok().flatten()

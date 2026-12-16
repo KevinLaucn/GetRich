@@ -11,19 +11,25 @@ export const readMailTab = (): string | null =>
     ? ((history.state as { mailTab?: string | null } | null)?.mailTab ?? null)
     : null);
 
-export const defaultMailFolder = '收件箱';
+export const defaultMailFolder = '所有邮件';
+
+export const isClassifiedMailFolder = (name: string) => name === '重要' || name === '其他';
+export const isInboxMailFolder = (name: string) =>
+  name === defaultMailFolder || isClassifiedMailFolder(name);
+export const supportsInboxClassification = (provider?: string | null) =>
+  ['google', 'gmail'].includes(provider?.trim().toLowerCase() ?? '');
 
 export type MailFolderRouteTuple = [string, string | undefined, string];
 
 export const mailFolderRoutes: MailFolderRouteTuple[] = [
-  ['收件箱', 'inbox', 'inbox'],
-  ['未读', 'unread', 'unread'],
+  ['重要', 'important', 'important'],
+  ['其他', 'other', 'other'],
   ['收藏', 'starred', 'starred'],
   ['草稿', undefined, 'drafts'],
   ['已发送', 'sent', 'sent'],
   [scheduledFolder, undefined, 'scheduled'],
   ['提醒', undefined, 'reminders'],
-  ['所有邮件', 'all', 'all'],
+  ['所有邮件', 'inbox', 'all'],
   ['已归档', 'archive', 'archive'],
   ['垃圾邮件', 'junk', 'junk'],
   ['废纸篓', 'trash', 'trash'],

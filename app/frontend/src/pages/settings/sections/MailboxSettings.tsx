@@ -52,6 +52,10 @@ const replyModeOptions = [
   { value: 'reply', label: '回复' },
   { value: 'replyAll', label: '回复全部' },
 ];
+const sendActionOptions = [
+  { value: 'send', label: '发送' },
+  { value: 'send-archive', label: '发送并归档' },
+];
 const undoSendOptions = [
   { value: '0', label: '关闭' },
   { value: '3', label: '3 秒' },
@@ -494,12 +498,14 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
             onChange={(value: string) => savePreference({ mailUndoSendSeconds: Number(value) })}
           />
         </SettingsRow>
-        <SettingsRow title="发送后自动归档" labelFor="mail-auto-archive-send" loading={preferencesLoading}
-          description="在收件箱回复邮件发送完成后，自动将原邮件移出收件箱归档。">
-          <Switch id="mail-auto-archive-send" aria-label="发送后自动归档"
-            checked={preferences.mailAutoArchiveOnSend !== false}
-            disabled={!ready} aria-busy={pending}
-            onCheckedChange={(mailAutoArchiveOnSend: boolean) => savePreference({ mailAutoArchiveOnSend })} />
+        <SettingsRow title="默认发送动作" loading={preferencesLoading}>
+          <AccountChoice
+            label="默认发送动作"
+            options={sendActionOptions}
+            value={preferences.mailAutoArchiveOnSend !== false ? 'send-archive' : 'send'}
+            disabled={!ready || pending}
+            onChange={(value: string) => savePreference({ mailAutoArchiveOnSend: value === 'send-archive' })}
+          />
         </SettingsRow>
       </SettingsGroup>
       <SettingsGroup id="mail-privacy" title="图片与跟踪" icon={Shield}>

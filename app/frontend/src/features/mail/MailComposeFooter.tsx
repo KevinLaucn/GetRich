@@ -1,8 +1,9 @@
 import { lazy, Suspense, useState } from 'react';
-import { CalendarClock, Clock, FileText, Send } from 'lucide-react';
+import { Archive, CalendarClock, ChevronDown, Clock, FileText, Send } from 'lucide-react';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { ComposerTools } from '@/components/common/ComposerTools';
 import { Button } from '@/components/ui/button';
+import { ButtonGroup, ButtonGroupSeparator } from '@/components/ui/button-group';
 import {
   DropdownMenu,
   DropdownMenuSeparator,
@@ -27,6 +28,8 @@ const MailScheduleDialog = lazy(() =>
 
 export interface MailComposeFooterProps {
   canSend: boolean;
+  defaultSendArchive?: boolean;
+  onAlternateSend?: () => void;
   canSave?: boolean;
   busy?: boolean;
   error?: string;
@@ -41,6 +44,8 @@ export interface MailComposeFooterProps {
 
 export function MailComposeFooter({
   canSend,
+  defaultSendArchive = false,
+  onAlternateSend,
   canSave = false,
   busy = false,
   error,
@@ -53,6 +58,19 @@ export function MailComposeFooter({
   live = false,
 }: MailComposeFooterProps) {
   const [custom, setCustom] = useState(false);
+  const sendLabel = defaultSendArchive ? '发送并归档' : '发送';
+  const alternateLabel = defaultSendArchive ? '发送' : '发送并归档';
+  const sendButton = (
+    <ActionTooltip
+      label={live ? (defaultSendArchive ? sendLabel : '发送邮件') : '模拟发送，不会实际发信'}
+      disabled={!canSend || busy}
+      trigger={
+        <Button type="submit" className={onAlternateSend ? undefined : 'rounded-full'} disabled={!canSend || busy}>
+          <Send aria-hidden="true" /> {sendLabel}
+        </Button>
+      }
+    />
+  );
   return (
     <>
       {error && !custom && (
@@ -114,15 +132,29 @@ export function MailComposeFooter({
         </Dialog>
       )}
       <div className="mx-compose-footer">
-        <ActionTooltip
-          label={live ? '发送邮件' : '模拟发送，不会实际发信'}
-          disabled={!canSend || busy}
-          trigger={
-            <Button type="submit" className="rounded-full" disabled={!canSend || busy}>
-              <Send aria-hidden="true" /> 发送
-            </Button>
-          }
-        />
+        {onAlternateSend ? (
+          <ButtonGroup aria-label="发送选项">
+            {sendButton}
+            <ButtonGroupSeparator orientation="vertical" />
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={<Button type="button" size="icon" aria-label="更多发送选项" />}
+                disabled={!canSend || busy}
+              >
+                <ChevronDown aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <WorkspaceMenuContent align="end" side="top" aria-label="更多发送选项">
+                <WorkspaceMenuItem
+                  rowId="alternate-send"
+                  label={alternateLabel}
+                  icon={defaultSendArchive ? Send : Archive}
+                  disabled={!canSend || busy}
+                  onClick={onAlternateSend}
+                />
+              </WorkspaceMenuContent>
+            </DropdownMenu>
+          </ButtonGroup>
+        ) : sendButton}
         {!live && (
           <DropdownMenu>
             <ActionTooltip

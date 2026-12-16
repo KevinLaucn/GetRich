@@ -345,6 +345,7 @@ export const zMailSendRecipient = z.object({
 });
 
 export const zMailSendRequest = z.object({
+    archiveAfterSend: z.boolean().nullish(),
     bcc: z.array(zMailSendRecipient).nullish(),
     body: z.string(),
     cc: z.array(zMailSendRecipient).nullish(),
@@ -404,6 +405,7 @@ export const zMailSenderNameResponse = z.object({
 });
 
 export const zMailSentResponse = z.object({
+    errorCode: z.string().nullish(),
     jobId: z.string().nullish(),
     sent: z.boolean(),
     state: zMailSendState.nullish()
@@ -538,6 +540,8 @@ export const zMailUnreadResponse = z.object({
 
 export const zMailView = z.enum([
     'inbox',
+    'important',
+    'other',
     'unread',
     'starred',
     'sent',
