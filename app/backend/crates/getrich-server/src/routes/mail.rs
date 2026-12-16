@@ -760,7 +760,7 @@ pub async fn get_contact_picture(
                 }
             }
             if had_upstream_error {
-                Err(())
+                Err(crate::state::PictureCacheError::Upstream)
             } else {
                 Ok(None)
             }

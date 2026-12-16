@@ -166,7 +166,20 @@ struct PictureCacheEntry {
 const MAX_PICTURE_IN_FLIGHT: usize = 256;
 const PICTURE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 
-type PictureWaiter = Arc<watch::Sender<Option<Option<String>>>>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PictureCacheError {
+    #[error("picture lookup concurrency limit reached")]
+    AtCapacity,
+    #[error("picture lookup failed upstream")]
+    Upstream,
+    #[error("picture lookup cancelled")]
+    Cancelled,
+    #[error("timed out waiting for picture lookup")]
+    WaitTimeout,
+}
+
+type PictureResult = Result<Option<String>, PictureCacheError>;
+type PictureWaiter = Arc<watch::Sender<Option<PictureResult>>>;
 
 struct InFlightGuard<'a> {
     in_flight: &'a std::sync::Mutex<HashMap<PictureCacheKey, PictureWaiter>>,
@@ -175,25 +188,21 @@ struct InFlightGuard<'a> {
 }
 
 impl<'a> InFlightGuard<'a> {
-    fn finish(&mut self, value: Option<Option<String>>) {
+    fn finish(&mut self, value: PictureResult) {
         if let Some(key) = self.key.take() {
             let mut map = self.in_flight.lock().unwrap();
             if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &self.tx)) {
                 map.remove(&key);
             }
         }
-        let _ = self.tx.send(value);
+        let _ = self.tx.send(Some(value));
     }
 }
 
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
-        if let Some(key) = self.key.take() {
-            let mut map = self.in_flight.lock().unwrap();
-            if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &self.tx)) {
-                map.remove(&key);
-            }
-            let _ = self.tx.send(None);
+        if self.key.is_some() {
+            self.finish(Err(PictureCacheError::Cancelled));
         }
     }
 }
@@ -288,17 +297,17 @@ impl PictureCache {
         key: PictureCacheKey,
         now_ms: i64,
         fetcher: F,
-    ) -> Result<Option<String>, ()>
+    ) -> PictureResult
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<Option<String>, ()>>,
+        Fut: std::future::Future<Output = PictureResult>,
     {
         if let Some(cached) = self.get_fresh(&key, now_ms) {
             return Ok(cached);
         }
         let start_gen = self.generation.load(Ordering::Acquire);
         enum Slot<'a> {
-            Waiter(watch::Receiver<Option<Option<String>>>),
+            Waiter(watch::Receiver<Option<PictureResult>>),
             Leader(InFlightGuard<'a>),
         }
         let slot = {
@@ -306,7 +315,7 @@ impl PictureCache {
             if let Some(tx) = in_flight.get(&key) {
                 Slot::Waiter(tx.subscribe())
             } else if in_flight.len() >= MAX_PICTURE_IN_FLIGHT {
-                return Err(());
+                return Err(PictureCacheError::AtCapacity);
             } else {
                 let (tx, _) = watch::channel(None);
                 let tx = Arc::new(tx);
@@ -321,35 +330,22 @@ impl PictureCache {
 
         match slot {
             Slot::Waiter(mut rx) => {
-                if rx.borrow().is_none()
-                    && tokio::time::timeout(PICTURE_WAIT_TIMEOUT, rx.changed())
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .is_none()
-                {
-                    return Err(());
-                }
-                match rx.borrow().clone() {
-                    Some(val) => Ok(val),
-                    None => Err(()),
-                }
+                tokio::time::timeout(PICTURE_WAIT_TIMEOUT, rx.changed())
+                    .await
+                    .map_err(|_| PictureCacheError::WaitTimeout)?
+                    .map_err(|_| PictureCacheError::Cancelled)?;
+                rx.borrow().clone().ok_or(PictureCacheError::Cancelled)?
             }
             Slot::Leader(mut guard) => {
                 let result = fetcher().await;
                 let finish_now_ms = chrono::Utc::now().timestamp_millis().max(now_ms);
                 let same_generation = self.generation.load(Ordering::Acquire) == start_gen;
-                match &result {
-                    Ok(url) => {
-                        if same_generation {
-                            self.insert(key, url.clone(), finish_now_ms);
-                        }
-                        guard.finish(Some(url.clone()));
-                    }
-                    Err(()) => {
-                        guard.finish(None);
-                    }
+                if let Ok(url) = &result
+                    && same_generation
+                {
+                    self.insert(key, url.clone(), finish_now_ms);
                 }
+                guard.finish(result.clone());
                 result
             }
         }
@@ -696,10 +692,18 @@ mod foreground_shutdown_tests {
         assert!(cache.get_fresh(&key_b, 1000).is_none());
 
         // Upstream error does not write negative cache.
-        let err_res = cache
-            .lookup_or_fetch(key_b.clone(), 1000, || async { Err(()) })
-            .await;
-        assert!(err_res.is_err());
+        let (leader, waiter) = tokio::join!(
+            biased;
+            cache.lookup_or_fetch(key_b.clone(), 1000, || async {
+                tokio::task::yield_now().await;
+                Err(PictureCacheError::Upstream)
+            }),
+            cache.lookup_or_fetch(key_b.clone(), 1000, || async {
+                panic!("waiter must share the upstream result")
+            }),
+        );
+        assert_eq!(leader, Err(PictureCacheError::Upstream));
+        assert_eq!(waiter, leader);
         assert!(cache.get_fresh(&key_b, 1000).is_none());
 
         // Confirmed no-avatar writes short negative cache.
@@ -713,6 +717,31 @@ mod foreground_shutdown_tests {
         cache.invalidate_account("nylas", "acc-a");
         assert!(cache.get_fresh(&key_a, 1000).is_none());
         assert_eq!(cache.get_fresh(&key_b, 1000), Some(None));
+    }
+
+    #[tokio::test]
+    async fn picture_cache_rejects_excess_lookups_without_caching_the_error() {
+        let cache = PictureCache::default();
+        let key = |i: usize| PictureCacheKey {
+            provider: "nylas",
+            config_scope: "app-1:us".into(),
+            account_id: "acc-a".into(),
+            email: format!("person{i}@example.com"),
+        };
+        let mut pending = Vec::new();
+        for i in 0..MAX_PICTURE_IN_FLIGHT {
+            let mut lookup = Box::pin(cache.lookup_or_fetch(key(i), 1000, std::future::pending));
+            assert!(futures::poll!(&mut lookup).is_pending());
+            pending.push(lookup);
+        }
+        let extra = key(MAX_PICTURE_IN_FLIGHT);
+        let result = cache
+            .lookup_or_fetch(extra.clone(), 1000, || async { Ok(None) })
+            .await;
+        assert_eq!(result, Err(PictureCacheError::AtCapacity));
+        assert!(cache.get_fresh(&extra, 1000).is_none());
+        drop(pending);
+        assert!(cache.in_flight.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -752,7 +781,7 @@ mod foreground_shutdown_tests {
         tokio::task::yield_now().await;
         leader.abort();
         let waiter_res = waiter.await.unwrap();
-        assert!(waiter_res.is_err());
+        assert_eq!(waiter_res, Err(PictureCacheError::Cancelled));
         assert!(cache.in_flight.lock().unwrap().is_empty());
 
         // Generation isolation: invalidation during an in-flight fetch prevents stale write-back.
