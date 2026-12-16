@@ -1738,17 +1738,6 @@ function LocalInbox({
           draftMailbox={account.id}
           onPersistDraft={persistDraft}
           onScheduleSend={scheduleSend}
-          onSent={(info, sentComposer) => {
-            removeSentDraft(sentComposer);
-            setComposer(null);
-            finishSent(
-              info ?? {
-                accountId: composerAccount.id,
-                kind: composer.kind,
-                thread: composer.thread,
-              },
-            );
-          }}
         />
       )}
     </WorkspaceSplit>

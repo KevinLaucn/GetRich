@@ -60,8 +60,9 @@ const chrome = spawn(
   { stdio: 'ignore' },
 );
 
+const noUndo = process.argv.includes('--no-undo');
 let ws;
-try {
+regression: try {
   let dev;
   for (let n = 0; n < 50; n++) {
     try {
@@ -154,7 +155,7 @@ try {
         ],
       });
     }
-    if (path === '/api/account/preferences/mail') {
+    if (path === '/api/account/mail-preferences') {
       return reply(200, {
         mailRemoteImagesEnabled: false,
         mailRemoteImagesMode: 'manual',
@@ -170,7 +171,7 @@ try {
         browserNotificationsEnabled: false,
         mailDefaultSendAccount: 'primary',
         mailDefaultReplyMode: 'reply',
-        mailUndoSendSeconds: 2,
+        mailUndoSendSeconds: noUndo ? 0 : 5,
         mailAutoArchiveOnSend: true,
         mailBlockedSenders: [],
       });
@@ -408,6 +409,26 @@ try {
   })()`);
   acceptSubmission.resolve();
   assert.equal(locked, true, 'Submission must stay locked until the server responds');
+  if (noUndo) {
+    // A zero-delay send still returns a job when the backend queue is enabled.
+    await evaluate(`new Promise((resolve, reject) => {
+      const deadline = Date.now() + 5000;
+      const tick = () => {
+        if (document.body.innerText.includes('继续处理')) return resolve(true);
+        if (Date.now() > deadline) return reject(new Error('Queued send status was not handled'));
+        setTimeout(tick, 30);
+      };
+      tick();
+    })`);
+    assert.equal(sendRequests.length, 1);
+    assert.equal(sendRequests[0].delaySeconds, 0);
+    assert.equal(sendPollCount, 1);
+    const text = await evaluate('document.body.innerText');
+    assert.ok(text.includes('未能确认发送结果'));
+    assert.ok(!text.includes('已成功发送') && !text.includes('等待发送'));
+    console.log('Verified zero-delay queue polling and unconfirmed delivery.');
+    break regression;
+  }
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 5000;
     const tick = () => {

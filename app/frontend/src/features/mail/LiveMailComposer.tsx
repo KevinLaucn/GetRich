@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Modal } from '@/components/common/Modal';
 import { cleanMailHtml } from './clean-mail-html';
-import { sendNylasMessage } from '@/services/integrations/nylas';
 import {
   MailComposeForm,
   type MailComposeDraft,
@@ -51,8 +50,7 @@ export interface LiveMailComposerProps {
   onClose: () => void;
   draftMailbox: string;
   onPersistDraft: (composer: LiveMailComposerSpec) => Promise<void>;
-  onSent: (result: { accountId: string; kind: 'new' | 'reply' | 'forward'; thread?: string }, composer: LiveMailComposerSpec) => void;
-  onScheduleSend?: (args: {
+  onScheduleSend: (args: {
     accountId: string;
     payload: MailSendRequest;
     draft: MailComposeDraft;
@@ -170,7 +168,6 @@ export function LiveMailComposer({
   onClose,
   draftMailbox,
   onPersistDraft,
-  onSent,
   onScheduleSend,
   trackingRequested,
   replyMode = 'reply',
@@ -355,19 +352,14 @@ export function LiveMailComposer({
           throw new Error('无法保存本地发送状态，邮件尚未发送。');
         }
       }
-      if (!uncertain && undoSendSeconds > 0 && onScheduleSend) {
-        await onScheduleSend({
-          accountId: sender.id,
-          payload: previous.current,
-          draft,
-          composer: spec,
-          seconds: undoSendSeconds,
-        });
-        return;
-      }
-      const result = (await sendNylasMessage(sender.id, previous.current)) as { sent?: boolean } | null;
-      if (result?.sent !== true) throw Object.assign(new Error(), { code: 'invalid_response' });
-      onSent({ accountId: sender.id, kind, thread }, spec);
+      // Even a zero-delay submission can return a pending server job.
+      await onScheduleSend({
+        accountId: sender.id,
+        payload: previous.current,
+        draft,
+        composer: spec,
+        seconds: uncertain ? 0 : undoSendSeconds,
+      });
     } catch (cause: unknown) {
       const code =
         typeof cause === 'object' && cause !== null && 'code' in cause
