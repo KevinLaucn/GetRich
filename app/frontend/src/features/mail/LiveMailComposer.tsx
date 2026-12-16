@@ -58,7 +58,7 @@ export interface LiveMailComposerProps {
     draft: MailComposeDraft;
     composer: LiveMailComposerSpec;
     seconds: number;
-  }) => void;
+  }) => Promise<void>;
   trackingRequested?: boolean;
   replyMode?: 'reply' | 'replyAll';
   undoSendSeconds?: number;
@@ -356,7 +356,7 @@ export function LiveMailComposer({
         }
       }
       if (!uncertain && undoSendSeconds > 0 && onScheduleSend) {
-        onScheduleSend({
+        await onScheduleSend({
           accountId: sender.id,
           payload: previous.current,
           draft,

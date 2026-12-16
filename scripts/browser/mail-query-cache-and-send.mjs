@@ -114,6 +114,8 @@ try {
   let sendPollCount = 0;
   let archiveShouldFail = true;
   let slowStarredMs = 0;
+  const firstSubmission = Promise.withResolvers();
+  const acceptSubmission = Promise.withResolvers();
 
   await call('Page.enable');
   await call('Fetch.enable', { patterns: [{ urlPattern: `${BASE_URL}/api/*` }] });
@@ -258,6 +260,10 @@ try {
       return reply(200, { archived: true });
     }
     if (path === '/api/integrations/nylas/mail/send') {
+      if (!sendRequests.length) {
+        firstSubmission.resolve();
+        await acceptSubmission.promise;
+      }
       const body = request.postData ? JSON.parse(request.postData) : {};
       sendRequests.push(body);
       return reply(200, { sent: false, jobId: '00000000-0000-0000-0000-000000000099', state: 'pending' });
@@ -390,6 +396,18 @@ try {
     if (!sendBtn) throw new Error('Send button missing');
     sendBtn.click();
   })()`);
+  // Keep the server response pending while checking the live composer.
+  await Promise.race([
+    firstSubmission.promise,
+    wait(5000).then(() => { throw new Error('Send request did not start'); }),
+  ]);
+  const locked = await evaluate(`(() => {
+    const form = document.querySelector('form.mx-compact-compose');
+    const button = form?.querySelector('button[type="submit"]');
+    return button?.disabled === true && form.querySelector('fieldset')?.disabled === true;
+  })()`);
+  acceptSubmission.resolve();
+  assert.equal(locked, true, 'Submission must stay locked until the server responds');
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 5000;
     const tick = () => {
