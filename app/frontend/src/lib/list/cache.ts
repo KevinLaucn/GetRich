@@ -117,12 +117,24 @@ export function restoreItemInPages<TPage, TItem, TPageParam = unknown>(
   if (data.pages.some((page) => getItems(page).some((existing) => getItemKey(existing) === targetKey))) {
     return data;
   }
-  const firstPage = data.pages[0];
-  const list = [...getItems(firstPage)];
-  const clamped = Math.max(0, Math.min(index, list.length));
-  list.splice(clamped, 0, item);
-  return {
-    ...data,
-    pages: [setItems(firstPage, list), ...data.pages.slice(1)],
-  };
+  // The snapshot index comes from flattenPages, where only the first occurrence
+  // of each key contributes a position. Insert before the next distinct row.
+  const seen = new Set<string>();
+  const pages = data.pages.slice();
+  for (const [pageIndex, page] of pages.entries()) {
+    const items = getItems(page);
+    const offset = items.findIndex((entry) => {
+      const key = getItemKey(entry);
+      if (seen.has(key)) return false;
+      if (seen.size >= index) return true;
+      seen.add(key);
+      return false;
+    });
+    if (offset < 0 && pageIndex < pages.length - 1) continue;
+    const restored = [...items];
+    restored.splice(offset < 0 ? items.length : offset, 0, item);
+    pages[pageIndex] = setItems(page, restored);
+    break;
+  }
+  return { ...data, pages };
 }
