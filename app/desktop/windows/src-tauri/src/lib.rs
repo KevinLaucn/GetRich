@@ -87,6 +87,7 @@ impl DesktopRuntime {
         );
         let settings_store = DesktopSettingsStore::new(&paths);
         let settings = settings_store.load_settings();
+        #[allow(clippy::default_constructed_unit_structs)]
         let auth = DesktopAuthManager::new(&paths, PlatformCredentialStore::default());
         let http = DesktopHttpClient::new().map_err(|e| e.to_string())?;
         let sync = SyncController::new(settings.sync_mode, settings.sync_history_range);

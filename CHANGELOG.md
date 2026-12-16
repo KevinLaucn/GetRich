@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-17
+
+### Fixed
+- 修复桌面端 `app/desktop/windows/src-tauri/src/lib.rs` 在 Windows 目标下触发 `clippy::default-constructed-unit-structs` 报错的问题，同时保持 macOS 开发预览编译兼容。
+
 ## [0.1.4] - 2026-12-17
 
 ### Fixed
