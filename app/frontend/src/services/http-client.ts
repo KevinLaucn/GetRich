@@ -139,16 +139,25 @@ type AccountOperationResponse<K extends keyof typeof sdk> = NonNullable<
 type AccountOperationOptions<K extends keyof typeof sdk> =
   NonNullable<Parameters<(typeof sdk)[K]>[0]>;
 
-function generatedResponseSchema(id: string): { safeParse: (value: unknown) => { success: boolean } } | null {
-  const pascal = id.charAt(0).toUpperCase() + id.slice(1);
+function findGeneratedSchema(candidates: string[]): { safeParse: (value: unknown) => { success: boolean } } | null {
   const schemas = zodSchemas as Record<string, unknown>;
-  for (const candidate of [`z${pascal}Response2`, `z${pascal}Response`]) {
+  for (const candidate of candidates) {
     const schema = schemas[candidate];
     if (schema && typeof schema === 'object' && 'safeParse' in schema && typeof schema.safeParse === 'function') {
       return schema as { safeParse: (value: unknown) => { success: boolean } };
     }
   }
   return null;
+}
+
+function generatedResponseSchema(id: string): { safeParse: (value: unknown) => { success: boolean } } | null {
+  const pascal = id.charAt(0).toUpperCase() + id.slice(1);
+  return findGeneratedSchema([`z${pascal}Response2`, `z${pascal}Response`]);
+}
+
+function generatedBodySchema(id: string): { safeParse: (value: unknown) => { success: boolean } } | null {
+  const pascal = id.charAt(0).toUpperCase() + id.slice(1);
+  return findGeneratedSchema([`z${pascal}Body`]);
 }
 
 // Rust-native operations have no legacy Node/Zod contract. The generated SDK
@@ -162,6 +171,16 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
     query?: AccountOperationOptions<K> extends { query?: infer Q } ? Q : never;
   } = {},
 ): Promise<AccountOperationResponse<K>> {
+  const responseSchema = generatedResponseSchema(String(id));
+  if (!responseSchema) {
+    throw invalid(502, 'missing_response_schema');
+  }
+  if (options.body !== undefined) {
+    const bodySchema = generatedBodySchema(String(id));
+    if (bodySchema && !bodySchema.safeParse(options.body).success) {
+      throw invalid(400, 'invalid_request');
+    }
+  }
   const request = sdk[id] as unknown as (options: {
     signal?: AbortSignal;
     body?: unknown;
@@ -196,8 +215,7 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
         : 'connection_request_failed';
     throw invalid(response?.status ?? 502, errorCode);
   }
-  const responseSchema = generatedResponseSchema(String(id));
-  if (responseSchema && !responseSchema.safeParse(data).success) {
+  if (!responseSchema.safeParse(data).success) {
     throw invalid(502, 'invalid_response');
   }
   return data as AccountOperationResponse<K>;

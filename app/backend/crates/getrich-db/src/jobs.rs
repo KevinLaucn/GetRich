@@ -339,6 +339,16 @@ impl JobQueueStore for BackgroundJobQueue {
         submission: &'a JobSubmission,
     ) -> BoxFuture<'a, Result<JobEnqueueOutcome, JobQueueError>> {
         Box::pin(async move {
+            if submission.correlation.workflow_instance_id.is_some()
+                || submission.correlation.workflow_step_id.is_some()
+                || submission.correlation.integration_provider.is_some()
+                || submission.correlation.trace_id.is_some()
+            {
+                return Err(JobQueueError::InvalidInput(
+                    "job correlation fields are not yet persisted in facai.background_jobs"
+                        .to_string(),
+                ));
+            }
             let res = self
                 .enqueue(
                     &submission.kind,

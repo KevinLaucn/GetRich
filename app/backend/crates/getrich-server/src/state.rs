@@ -163,12 +163,46 @@ struct PictureCacheEntry {
     seq: u64,
 }
 
+const MAX_PICTURE_IN_FLIGHT: usize = 256;
+const PICTURE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
 type PictureWaiter = Arc<watch::Sender<Option<Option<String>>>>;
+
+struct InFlightGuard<'a> {
+    in_flight: &'a std::sync::Mutex<HashMap<PictureCacheKey, PictureWaiter>>,
+    key: Option<PictureCacheKey>,
+    tx: PictureWaiter,
+}
+
+impl<'a> InFlightGuard<'a> {
+    fn finish(&mut self, value: Option<Option<String>>) {
+        if let Some(key) = self.key.take() {
+            let mut map = self.in_flight.lock().unwrap();
+            if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &self.tx)) {
+                map.remove(&key);
+            }
+        }
+        let _ = self.tx.send(value);
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let mut map = self.in_flight.lock().unwrap();
+            if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &self.tx)) {
+                map.remove(&key);
+            }
+            let _ = self.tx.send(None);
+        }
+    }
+}
 
 pub struct PictureCache {
     entries: std::sync::Mutex<HashMap<PictureCacheKey, PictureCacheEntry>>,
     in_flight: std::sync::Mutex<HashMap<PictureCacheKey, PictureWaiter>>,
     seq: AtomicU64,
+    generation: AtomicU64,
 }
 
 impl Default for PictureCache {
@@ -177,6 +211,7 @@ impl Default for PictureCache {
             entries: std::sync::Mutex::new(HashMap::new()),
             in_flight: std::sync::Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
         }
     }
 }
@@ -201,10 +236,12 @@ impl PictureCache {
     }
 
     pub fn invalidate_all(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
         self.entries.lock().unwrap().clear();
     }
 
     pub fn invalidate_account(&self, provider: &str, account_id: &str) {
+        self.generation.fetch_add(1, Ordering::Release);
         self.entries
             .lock()
             .unwrap()
@@ -259,43 +296,63 @@ impl PictureCache {
         if let Some(cached) = self.get_fresh(&key, now_ms) {
             return Ok(cached);
         }
-        let existing_rx = {
+        let start_gen = self.generation.load(Ordering::Acquire);
+        enum Slot<'a> {
+            Waiter(watch::Receiver<Option<Option<String>>>),
+            Leader(InFlightGuard<'a>),
+        }
+        let slot = {
             let mut in_flight = self.in_flight.lock().unwrap();
             if let Some(tx) = in_flight.get(&key) {
-                Some(tx.subscribe())
+                Slot::Waiter(tx.subscribe())
+            } else if in_flight.len() >= MAX_PICTURE_IN_FLIGHT {
+                return Err(());
             } else {
                 let (tx, _) = watch::channel(None);
-                in_flight.insert(key.clone(), Arc::new(tx));
-                None
+                let tx = Arc::new(tx);
+                in_flight.insert(key.clone(), Arc::clone(&tx));
+                Slot::Leader(InFlightGuard {
+                    in_flight: &self.in_flight,
+                    key: Some(key.clone()),
+                    tx,
+                })
             }
         };
-        if let Some(mut rx) = existing_rx {
-            if rx.borrow().is_none() && rx.changed().await.is_err() {
-                return Err(());
-            }
-            return match rx.borrow().clone() {
-                Some(val) => Ok(val),
-                None => Err(()),
-            };
-        }
 
-        let result = fetcher().await;
-        let finish_now_ms = chrono::Utc::now().timestamp_millis().max(now_ms);
-        let tx = self.in_flight.lock().unwrap().remove(&key);
-        match &result {
-            Ok(url) => {
-                self.insert(key, url.clone(), finish_now_ms);
-                if let Some(tx) = tx {
-                    let _ = tx.send(Some(url.clone()));
+        match slot {
+            Slot::Waiter(mut rx) => {
+                if rx.borrow().is_none()
+                    && tokio::time::timeout(PICTURE_WAIT_TIMEOUT, rx.changed())
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .is_none()
+                {
+                    return Err(());
+                }
+                match rx.borrow().clone() {
+                    Some(val) => Ok(val),
+                    None => Err(()),
                 }
             }
-            Err(()) => {
-                if let Some(tx) = tx {
-                    let _ = tx.send(None);
+            Slot::Leader(mut guard) => {
+                let result = fetcher().await;
+                let finish_now_ms = chrono::Utc::now().timestamp_millis().max(now_ms);
+                let same_generation = self.generation.load(Ordering::Acquire) == start_gen;
+                match &result {
+                    Ok(url) => {
+                        if same_generation {
+                            self.insert(key, url.clone(), finish_now_ms);
+                        }
+                        guard.finish(Some(url.clone()));
+                    }
+                    Err(()) => {
+                        guard.finish(None);
+                    }
                 }
+                result
             }
         }
-        result
     }
 }
 
@@ -439,8 +496,14 @@ pub struct LocalNylasJsonAccount {
     pub provider: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalNylasJsonConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     pub name: String,
     #[serde(rename = "applicationId")]
     pub application_id: String,
@@ -650,5 +713,68 @@ mod foreground_shutdown_tests {
         cache.invalidate_account("nylas", "acc-a");
         assert!(cache.get_fresh(&key_a, 1000).is_none());
         assert_eq!(cache.get_fresh(&key_b, 1000), Some(None));
+    }
+
+    #[tokio::test]
+    async fn picture_cache_cleans_up_on_cancellation_and_ignores_stale_generation() {
+        let cache = Arc::new(PictureCache::default());
+        let key = PictureCacheKey {
+            provider: "nylas",
+            config_scope: "app-1:us".into(),
+            account_id: "acc-1".into(),
+            email: "bob@example.com".into(),
+        };
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_clone = Arc::clone(&started);
+        let cache_clone = Arc::clone(&cache);
+        let key_clone = key.clone();
+        let leader = tokio::spawn(async move {
+            cache_clone
+                .lookup_or_fetch(key_clone, 1000, || async move {
+                    started_clone.notify_one();
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    Ok(Some("https://cdn.example.com/never.jpg".into()))
+                })
+                .await
+        });
+        started.notified().await;
+
+        let cache_waiter = Arc::clone(&cache);
+        let key_waiter = key.clone();
+        let waiter = tokio::spawn(async move {
+            cache_waiter
+                .lookup_or_fetch(key_waiter, 1000, || async {
+                    Ok(Some("https://cdn.example.com/fallback.jpg".into()))
+                })
+                .await
+        });
+        tokio::task::yield_now().await;
+        leader.abort();
+        let waiter_res = waiter.await.unwrap();
+        assert!(waiter_res.is_err());
+        assert!(cache.in_flight.lock().unwrap().is_empty());
+
+        // Generation isolation: invalidation during an in-flight fetch prevents stale write-back.
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let gate_clone = Arc::clone(&gate);
+        let started2 = Arc::new(tokio::sync::Notify::new());
+        let started2_clone = Arc::clone(&started2);
+        let cache_gen = Arc::clone(&cache);
+        let key_gen = key.clone();
+        let inflight = tokio::spawn(async move {
+            cache_gen
+                .lookup_or_fetch(key_gen, 2000, || async move {
+                    started2_clone.notify_one();
+                    gate_clone.notified().await;
+                    Ok(Some("https://cdn.example.com/stale.jpg".into()))
+                })
+                .await
+        });
+        started2.notified().await;
+        cache.invalidate_all();
+        gate.notify_one();
+        let _ = inflight.await.unwrap();
+        assert!(cache.get_fresh(&key, 2000).is_none());
     }
 }

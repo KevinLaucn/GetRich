@@ -55,7 +55,7 @@ async fn handle_pixel(
         !settings
             .borrow()
             .as_ref()
-            .is_some_and(|settings| settings.tracking_enabled)
+            .is_some_and(|settings| settings.enabled && settings.tracking_enabled)
     }) {
         return not_found();
     }

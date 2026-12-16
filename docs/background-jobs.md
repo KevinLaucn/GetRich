@@ -10,7 +10,7 @@
 4. **租约、续期与重启恢复**：Worker 通过 `claim`（`FOR UPDATE SKIP LOCKED`）领取到期任务或租约已过期的 `running` 任务（同时在 `background_job_runs` 记录 `lease_expired`），持 `lease_token` 执行并用 `renew` 续期，长任务必须响应续期失败取消信号。应用重启后未完成任务自动按断点或过期租约恢复。
 5. **唤醒与补偿扫描**：必要时可通过 `BackgroundJobQueue::notify_due()`（PostgreSQL `LISTEN / NOTIFY`）即时唤醒 Worker，同时必须保留低频补偿扫描机制与进程级错误退避，防止通知丢失导致任务饥饿。
 6. **集成启停与作用域联动**：涉及第三方集成的任务在领取或执行前必须检查统一集成生命周期状态（`enabled == true`）及账号授权；集成停用后应暂停领取并保留断点，不得删除队列或历史记录。
-7. **未来工作流预留**：`JobCorrelation` 预留 `workflow_instance_id`、`workflow_step_id`、`integration_provider` 与 `trace_id`，用于未来 Automation / Workflow 步骤关联、延迟调度与上下文追踪；当前不提前开发完整工作流引擎。
+7. **未来工作流预留**：`JobCorrelation` 预留 `workflow_instance_id`、`workflow_step_id`、`integration_provider` 与 `trace_id`，用于未来 Automation / Workflow 步骤关联、延迟调度与上下文追踪；**当前阶段 `facai.background_jobs` 尚未新增这些持久化列，`BackgroundJobQueue::enqueue` 会显式拒绝非空 `JobCorrelation` 字段**，不提前开发完整工作流引擎，也不静默丢弃未持久化字段。
 
 ## 发布边界与未来 Redis 评估准则
 

@@ -114,8 +114,15 @@ walk(join(root, 'app/frontend/src'));
 walk(join(root, 'app/frontend/public'));
 
 const sdkText = readFileSync(join(root, 'app/frontend/src/generated/api/sdk.gen.ts'), 'utf8');
+const zodText = readFileSync(join(root, 'app/frontend/src/generated/api/zod.gen.ts'), 'utf8');
 for (const id of generatedAccountOperations) {
   assert(sdkText.includes(`export const ${id} =`), `${id}: missing generated account SDK operation`);
+  const pascal = id.charAt(0).toUpperCase() + id.slice(1);
+  assert(
+    zodText.includes(`export const z${pascal}Response =`) ||
+      zodText.includes(`export const z${pascal}Response2 =`),
+    `${id}: missing generated account Zod response schema`,
+  );
 }
 for (const [id, route] of Object.entries(routes)) {
   const pathSpec = openapi.paths?.[route.path];

@@ -19,9 +19,10 @@ import { Frame, FramePanel } from '@/components/reui/frame';
 import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
 import { integrationCategories, integrationCategoryFromLocation, listIntegrationCatalog } from '@/config/integrations';
 import {
+  getLifecycleSummary,
   integrationStatuses,
+  setIntegrationEnabled,
   summarizeIntegration,
-  updateFrankfurterConfig,
   type IntegrationStatusEntry,
 } from '@/services/integrations/connection-state';
 import { usesLocalAccountApi } from '@/services/auth/account-session';
@@ -29,7 +30,10 @@ import { Switch } from '@/components/ui/switch';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
 import { ProviderConnectionCard } from '@/features/integrations/ProviderConnectionCard';
-import type { NylasIntegrationConfigurationResponse } from '@/services/http-client';
+import type {
+  IntegrationLifecycleListResponse,
+  NylasIntegrationConfigurationResponse,
+} from '@/services/http-client';
 import type { ZernioCheckResult } from '@/services/integrations/zernio';
 import { readNylasAuthOutcome } from '@/features/mail/mailbox-auth-outcome';
 import { settingsSectionPath } from '../settings-sections';
@@ -129,6 +133,7 @@ interface IntegrationSnapshot {
   frankfurter?: IntegrationStatusEntry<FrankfurterConfig>;
   zernio?: IntegrationStatusEntry<ZernioCheckResult>;
   nylas?: IntegrationStatusEntry<NylasIntegrationConfigurationResponse>;
+  lifecycle?: IntegrationStatusEntry<IntegrationLifecycleListResponse>;
   [key: string]: IntegrationStatusEntry<unknown> | undefined;
 }
 
@@ -203,14 +208,21 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     : zernioState === 'login_required' ? '请重新登录后查看'
     : undefined;
 
+  const frankfurterLifecycle = live ? getLifecycleSummary(snapshot, 'frankfurter') : undefined;
+
   async function toggleFrankfurter(enabled: boolean): Promise<void> {
     if (frankfurterBusy || !live || !frankfurterConfig) return;
     setFrankfurterBusy(true);
     setFrankfurterError('');
     try {
-      await updateFrankfurterConfig({ enabled });
-    } catch {
-      setFrankfurterError('未能更新 Frankfurter 启用状态，请重试。');
+      await setIntegrationEnabled('frankfurter', enabled, frankfurterLifecycle?.revision);
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+      setFrankfurterError(
+        code === 'integration_changed'
+          ? '配置已在其他窗口更新，请刷新后重试。'
+          : '未能更新 Frankfurter 启用状态，请重试。',
+      );
     } finally {
       setFrankfurterBusy(false);
     }
@@ -227,6 +239,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
 
   useEffect(() => {
     if (!live || legacyMailbox) return;
+    void integrationStatuses.refresh('lifecycle');
     void integrationStatuses.refresh('frankfurter');
     if (isSuperAdmin) {
       void integrationStatuses.refresh('nylas');

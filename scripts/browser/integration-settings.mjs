@@ -95,8 +95,14 @@ try {
       window.inboxReplyAccepted=false;
       const socialAccount={id:'fixture-wa',channel:'whatsapp',label:'Studio Business'};
       window.frankfurter={apiUrl:'https://api.frankfurter.dev/v2',enabled:false,baseCurrency:'CNY',enabledAssets:['USD','EUR'],syncFrequency:'hourly',lastStatus:'unverified',lastCheckedAt:null};
-      window.nylas={configured:false,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookState:'disabled',callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
-      window.zernio={configured:false,revision:null,hasApiKey:false};
+      window.nylas={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookState:'disabled',webhookEnabled:false,syncEnabled:false,trackingEnabled:false,trackingAvailable:false,callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
+      window.zernio={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookUrl:'https://test.example.test/webhooks/zernio'};
+      const caps={canConfigure:true,canToggle:true,canAuthorize:true,canSync:true,canWebhook:true,canHealthCheck:true};
+      const lifecycleList=()=>({integrations:[
+        {providerId:'nylas',enabled:window.nylas.enabled,configured:window.nylas.configured,health:window.nylas.configured?(window.nylas.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.nylas.configured?(window.nylas.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.nylas.configured?0:null,lastCheckedAt:null,updatedAt:null,revision:window.nylas.revision,capabilities:{...caps,canToggle:window.nylas.configured}},
+        {providerId:'zernio',enabled:window.zernio.enabled,configured:window.zernio.configured,health:window.zernio.configured?(window.zernio.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.zernio.configured?(window.zernio.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.zernio.configured?2:null,lastCheckedAt:null,updatedAt:null,revision:window.zernio.revision,capabilities:{...caps,canSync:false,canToggle:window.zernio.configured}},
+        {providerId:'frankfurter',enabled:window.frankfurter.enabled,configured:true,health:window.frankfurter.enabled?'healthy':'disabled',runtimeState:window.frankfurter.enabled?'active':'paused',connectedAccounts:null,lastCheckedAt:window.frankfurter.lastCheckedAt,updatedAt:null,revision:null,capabilities:{...caps,canAuthorize:false,canSync:false,canWebhook:false}},
+      ]});
       const now='2026-12-14T07:20:00.000Z';
       window.fetch=async (uri,init) => {
         const req = uri instanceof Request ? uri : new Request(new URL(uri,location.origin),init);
@@ -112,7 +118,7 @@ try {
             if(input.revision!=='inbox-revision' || input.accountIds.some(x=>x!==socialAccount.id)) throw Error('Wrong inbox scope');
             window.inboxBound=input.accountIds.includes(socialAccount.id);
           }
-          return Response.json({configured:true,revision:'inbox-revision',accounts:[socialAccount],selectedAccountIds:window.inboxBound?[socialAccount.id]:[]});
+          return Response.json({configured:true,accountsUnavailable:false,revision:'inbox-revision',accounts:[socialAccount],selectedAccountIds:window.inboxBound?[socialAccount.id]:[]});
         }
         if(pathname==='/api/account/chat/inbox'){
           return Response.json({accounts:window.inboxBound?[socialAccount]:[],failedAccountIds:[],truncated:false,webhookChangeToken:window.inboxToken,
@@ -168,16 +174,30 @@ try {
         if(pathname==='/api/account/integrations/zernio/configuration'){
           if(method==='PUT'){
             if((await readBody()).apiKey!=='fixture-zernio-key') throw Error('Wrong Zernio draft');
-            window.zernio={configured:true,revision:'rev-z1',hasApiKey:true};
+            window.zernio={...window.zernio,configured:true,enabled:true,revision:'rev-z1',hasApiKey:true};
             window.zernioStatus={state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,
               authorizedAccounts:[{platform:'whatsapp',label:'Studio Business'},{platform:'facebook',label:'Studio FB page'}],
               channels:{whatsapp:{connectedCount:1,reconnectCount:0,parkedCount:0},facebook:{connectedCount:1,reconnectCount:0,parkedCount:0},instagram:{connectedCount:0,reconnectCount:1,parkedCount:0}}};
           }
           return Promise.resolve(Response.json(window.zernio));
         }
+        if(pathname==='/api/account/integrations/lifecycle'){
+          return Promise.resolve(Response.json(lifecycleList()));
+        }
+        if(pathname.startsWith('/api/account/integrations/') && pathname.endsWith('/enabled') && method==='PATCH'){
+          const providerId=pathname.split('/')[4];
+          const input=await readBody();
+          window.integrationRequests.push({method:'PATCH',providerId,input});
+          if(window.failNextToggle){ window.failNextToggle=false; return Response.json({error:'integration_changed'},{status:409}); }
+          if(providerId==='nylas'){ window.nylas={...window.nylas,enabled:input.enabled}; }
+          if(providerId==='zernio'){ window.zernio={...window.zernio,enabled:input.enabled}; window.zernioStatus=input.enabled?{state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,authorizedAccounts:[],channels:{}}: {state:'disabled'}; }
+          if(providerId==='frankfurter'){ window.frankfurter={...window.frankfurter,enabled:input.enabled,lastStatus:input.enabled?'healthy':'unverified',lastCheckedAt:input.enabled?now:null}; }
+          const integration=lifecycleList().integrations.find(x=>x.providerId===providerId);
+          return Promise.resolve(Response.json({integration}));
+        }
         if(pathname==='/api/account/integrations/zernio/test'){
           if(sessionStorage.getItem('fixture-session-expired')) return Promise.resolve(Response.json({error:'login_required'},{status:401}));
-          return Promise.resolve(Response.json({state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0}));
+          return Promise.resolve(Response.json({state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,channels:{},authorizedAccounts:[]}));
         }
         if(pathname==='/api/account/integrations/zernio/status'){
           if(sessionStorage.getItem('fixture-session-expired')) return Promise.resolve(Response.json({error:'login_required'},{status:401}));
@@ -277,6 +297,16 @@ try {
   await revealSaved('API Key', 'nylas_api_key', 'fixture-nylas-key');
   await revealSaved('Webhook 签名密钥', 'nylas_webhook_secret', 'fixture-nylas-webhook-key', true);
   assert.deepEqual(await evaluate('window.revealCalls'), ['nylas_api_key', 'nylas_webhook_secret']);
+  await evaluate("document.querySelector('[role=dialog] button[aria-label=关闭]')?.click()");
+  await check("!document.querySelector('[role=dialog][data-open]')");
+  const nylasSwitch = 'document.querySelector(\'[role=switch][aria-label="启用 Nylas"]\')';
+  await check(nylasSwitch + "?.getAttribute('aria-checked')==='true'");
+  await evaluate(nylasSwitch + '.click()');
+  await check(nylasSwitch + "?.getAttribute('aria-checked')==='false' && " + nylasSwitch + "?.getAttribute('aria-disabled')!=='true'");
+  await evaluate('window.failNextToggle=true;' + nylasSwitch + '.click()');
+  await check("document.body.textContent.includes('配置已在其他窗口更新') && " + nylasSwitch + "?.getAttribute('aria-checked')==='false' && " + nylasSwitch + "?.getAttribute('aria-disabled')!=='true'");
+  await evaluate(nylasSwitch + '.click()');
+  await check(nylasSwitch + "?.getAttribute('aria-checked')==='true'");
   await call('Page.navigate', { url: base + '/app/settings/chat' });
   const zernioGuide = 'section[aria-labelledby="zernio-channel-connection"]';
   const zernioGuideLink = zernioGuide + ' a[href*="service=zernio"]';
@@ -364,7 +394,7 @@ try {
   await evaluate(testButton + '.click()');
   await check("document.querySelector('[role=dialog]').textContent.includes('测试草稿结果')");
   assert.deepEqual(await evaluate('window.integrationRequests'), [
-    { method: 'PATCH', input: { enabled: true } },
+    { method: 'PATCH', providerId: 'frankfurter', input: { enabled: true, revision: null } },
     {
       method: 'POST',
       input: {
@@ -408,7 +438,8 @@ try {
   await check(toggle + "?.getAttribute('aria-checked')==='false'");
   assert.deepEqual(await evaluate('window.integrationRequests.at(-1)'), {
     method: 'PATCH',
-    input: { enabled: false },
+    providerId: 'frankfurter',
+    input: { enabled: false, revision: null },
   });
   await evaluate("sessionStorage.setItem('fixture-mode','sample')");
   await call('Emulation.setDeviceMetricsOverride', {

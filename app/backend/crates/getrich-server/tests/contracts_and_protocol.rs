@@ -409,3 +409,186 @@ async fn frankfurter_checks_all_requested_pairs_using_current_adapter() {
     assert!(empty.sample_rates.is_empty());
     task.abort();
 }
+
+#[tokio::test]
+async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
+    use axum::{Router, routing::any};
+    use getrich_core::contracts::{IntegrationCallbackState, NylasRegion};
+    use getrich_db::integration_settings::IntegrationSettingsStore;
+    use getrich_integrations::nylas::NylasClient;
+    use getrich_server::integration_settings::{IntegrationAdministration, SavedNylasSettings};
+    use getrich_server::state::NylasRuntime;
+    use sqlx::postgres::PgPoolOptions;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::{Mutex, watch};
+
+    let upstream_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&upstream_hits);
+    let mock_nylas = Router::new().fallback(any(move || {
+        let hits = Arc::clone(&hits_clone);
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            StatusCode::OK
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _mock_origin = format!("http://{}", listener.local_addr().unwrap());
+    let mock_task = tokio::spawn(async move { axum::serve(listener, mock_nylas).await.unwrap() });
+
+    let pool = PgPoolOptions::new()
+        .connect_lazy("postgres://unused@127.0.0.1/unused")
+        .unwrap();
+    let crypto = getrich_core::crypto::CredentialCrypto::from_encoded(
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    )
+    .unwrap();
+    let disabled_settings = SavedNylasSettings {
+        enabled: false,
+        application_id: "fixture-app".into(),
+        region: NylasRegion::Us,
+        api_key: "fixture-key".into(),
+        webhook_secret: None,
+        webhook_destination_id: None,
+        webhook_enabled: false,
+        sync_enabled: false,
+        tracking_enabled: false,
+        callback_state: IntegrationCallbackState::Registered,
+        callback_checked_url: None,
+    };
+    let temp_dir =
+        std::env::temp_dir().join(format!("getrich-nylas-disabled-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let json_path = temp_dir.join("nylas-config.json");
+    std::fs::write(
+        &json_path,
+        serde_json::json!({
+            "enabled": false,
+            "name": "Nylas",
+            "applicationId": "fixture-app",
+            "region": "us",
+            "apiKey": "fixture-key",
+            "revision": "rev-1",
+            "accounts": [{"id": "acc-1", "email": "a@example.test", "provider": "google"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (tx, _rx) = watch::channel(Some(disabled_settings));
+    let nylas_runtime = Arc::new(NylasRuntime {
+        client: NylasClient::new(),
+        managed: false,
+        tracking_available: false,
+        sync_available: false,
+        persisted: None,
+        archive: None,
+        local_json_path: json_path,
+        draft: Mutex::default(),
+        authorization: Mutex::default(),
+        op_lock: Mutex::default(),
+        handles: Default::default(),
+        handle_secret: [7; 32],
+        picture_cache: Default::default(),
+    });
+    let admin = IntegrationAdministration {
+        store: IntegrationSettingsStore::new(pool, crypto.clone()),
+        nylas: tx,
+        nylas_write: Mutex::default(),
+        zernio_write: Mutex::default(),
+        nylas_origin_override: None,
+        zernio_origin_override: None,
+        tracking_available: false,
+        webhook_available: false,
+        sync_available: false,
+    };
+
+    const VERIFIER: &str = "0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036";
+    let email = "admin@example.test";
+    let sessions = Arc::new(getrich_server::auth::AccountSessionStore::new(
+        Some(VERIFIER.into()),
+        Some(email.into()),
+        false,
+        4178,
+    ));
+    let (token, _) = sessions
+        .authenticate(email, "correct-horse-battery-staple", None)
+        .await
+        .unwrap();
+    let cookie = format!("getrich_session_4178={token}");
+
+    let mut config = AppConfig::from_env().unwrap();
+    config.production_admin = false;
+    config.allowed_hosts = vec!["127.0.0.1:4178".into()];
+    let app = build_router(Arc::new(AppState {
+        config,
+        crypto: Some(crypto),
+        sessions: Some(sessions),
+        prefs_store: None,
+        frankfurter_store: None,
+        frankfurter_mem: Mutex::default(),
+        http_client: reqwest::Client::new(),
+        nylas: Some(Arc::clone(&nylas_runtime)),
+        push: None,
+        integrations: Some(admin),
+    }));
+
+    let thread_handle =
+        nylas_runtime.opaque_handle(&["thread", "fixture-app:us:acc-1", "provider-thread-1"]);
+    nylas_runtime
+        .keep_handle(
+            thread_handle.clone(),
+            getrich_server::state::HandleEntry::Thread {
+                scope: "fixture-app:us:acc-1".into(),
+                provider_id: "provider-thread-1".into(),
+                expires_ms: chrono::Utc::now().timestamp_millis() + 60_000,
+            },
+        )
+        .await;
+    let thread_body = serde_json::json!({ "thread": thread_handle }).to_string();
+    let unread_body = serde_json::json!({ "thread": thread_handle, "unread": true }).to_string();
+
+    for (method, path, body) in [
+        (
+            "POST",
+            "/api/integrations/nylas/mail/send?account=acc-1",
+            r#"{"to":[{"email":"a@b.com"}],"subject":"s","body":"b"}"#.to_string(),
+        ),
+        (
+            "POST",
+            "/api/integrations/nylas/mail/archive?account=acc-1",
+            thread_body.clone(),
+        ),
+        (
+            "POST",
+            "/api/integrations/nylas/mail/trash?account=acc-1",
+            thread_body,
+        ),
+        (
+            "POST",
+            "/api/integrations/nylas/mail/unread?account=acc-1",
+            unread_body,
+        ),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("host", "127.0.0.1:4178")
+                    .header("origin", "http://127.0.0.1:4178")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{method} {path}");
+        let bytes = to_bytes(res.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("integration_disabled"));
+    }
+
+    assert_eq!(upstream_hits.load(Ordering::SeqCst), 0);
+    mock_task.abort();
+}

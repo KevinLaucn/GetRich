@@ -117,7 +117,7 @@ pub async fn load_current_nylas_config(
             let parsed: LocalNylasJsonConfig =
                 serde_json::from_str(&raw).map_err(|_| "storage_error")?;
             Ok(Some(LoadedNylasConfig {
-                enabled: true,
+                enabled: parsed.enabled,
                 settings: NylasSettings {
                     application_id: parsed.application_id,
                     region: parsed.region,
@@ -442,6 +442,7 @@ pub async fn post_save(
     let accounts = current.map(|c| c.accounts).unwrap_or_default();
     let revision = hex::encode(Sha256::digest(NylasRuntime::new_random_id().as_bytes()));
     let saved = LocalNylasJsonConfig {
+        enabled: true,
         name: draft.name,
         application_id: draft.settings.application_id,
         region: draft.settings.region,

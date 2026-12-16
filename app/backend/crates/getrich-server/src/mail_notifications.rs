@@ -104,9 +104,12 @@ where
     if scopes.is_empty() {
         return Ok(());
     }
-    let Some((_, settings, store)) = nylas.saved_configuration() else {
+    let Some((stored, settings, store)) = nylas.saved_configuration() else {
         return Ok(());
     };
+    if !stored.enabled {
+        return Ok(());
+    }
     scan.inboxes.retain(|_, (at, _)| at.elapsed() < INBOX_TTL);
     for account in store.list_accounts().await? {
         let local_id = crypto.stable_id("mail-account", &[&settings.application_id, &account.id]);

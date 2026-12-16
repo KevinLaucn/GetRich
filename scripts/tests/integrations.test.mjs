@@ -75,7 +75,8 @@ test('connection snapshots coalesce consumers and clear stale requests at sign-o
   assert.equal(summarizeIntegration({ id: 'zernio' }, { status: 'healthy', data }).connected, true);
   assert.equal(mapZernioStatus({ state: 'verified', connectedCount: 0, reconnectCount: 0 }), 'healthy');
   assert.equal(summarizeIntegration({ id: 'zernio' }, { status: 'healthy', data: { state: 'verified', connectedCount: 0, reconnectCount: 0 } }).connected, true);
-  assert.equal(mapFrankfurterStatus({ enabled: false, lastStatus: 'healthy' }), 'not_connected');
+  assert.equal(mapFrankfurterStatus({ enabled: false, lastStatus: 'healthy' }), 'disabled');
+  assert.equal(mapFrankfurterStatus(null), 'not_connected');
 });
 
 test('opening Frankfurter settings prefers a concurrent save, but never reads across sessions', async () => {

@@ -1,6 +1,8 @@
 import {
   requestAccountOperation,
   requestApi,
+  type IntegrationLifecycleListResponse,
+  type IntegrationLifecycleSummary,
   type NylasIntegrationConfigurationResponse,
   type ApiErrorResponse,
   type FrankfurterSettings,
@@ -66,12 +68,14 @@ type BuiltinIntegrationDataMap = {
   zernio: ZernioCheckResult;
   nylas: NylasIntegrationConfigurationResponse;
   frankfurter: FrankfurterSettings;
+  lifecycle: IntegrationLifecycleListResponse;
 };
 
 export function mapFrankfurterStatus(
   config?: FrankfurterSettings | null,
 ): IntegrationConnectionStatus {
-  if (!config || !config.enabled) return 'not_connected';
+  if (!config) return 'not_connected';
+  if (!config.enabled) return 'disabled';
   if (config.lastStatus === 'healthy') return 'healthy';
   if (config.lastStatus === 'error') return 'error';
   return 'unverified';
@@ -195,7 +199,18 @@ export const integrationStatuses = createIntegrationStatusStore<BuiltinIntegrati
             : 'unverified',
   },
   frankfurter: { read: fetchFrankfurterConfig, map: mapFrankfurterStatus },
+  lifecycle: {
+    read: (signal) => requestAccountOperation('integrationLifecycleList', { signal }),
+    map: () => 'healthy',
+  },
 });
+
+export function getLifecycleSummary(
+  snapshot: { lifecycle?: IntegrationStatusEntry<IntegrationLifecycleListResponse> },
+  providerId: string,
+): IntegrationLifecycleSummary | undefined {
+  return snapshot.lifecycle?.data?.integrations?.find((item) => item.providerId === providerId);
+}
 
 const toggleSequence = new Map<string, number>();
 
@@ -207,8 +222,28 @@ export async function setIntegrationEnabled(
   const generation = integrationStatuses.getGeneration();
   const seq = (toggleSequence.get(providerId) ?? 0) + 1;
   toggleSequence.set(providerId, seq);
-  const previous = integrationStatuses.getSnapshot()[providerId];
+  const snap = integrationStatuses.getSnapshot();
+  const previous = snap[providerId];
+  const prevLifecycle = snap.lifecycle;
 
+  if (prevLifecycle?.data?.integrations) {
+    integrationStatuses.set(
+      'lifecycle',
+      {
+        integrations: prevLifecycle.data.integrations.map((item) =>
+          item.providerId === providerId
+            ? {
+                ...item,
+                enabled,
+                runtimeState: enabled ? 'active' : 'paused',
+                health: enabled ? (item.health === 'disabled' ? 'unverified' : item.health) : 'disabled',
+              }
+            : item,
+        ),
+      },
+      generation,
+    );
+  }
   if (providerId === 'nylas' && previous?.data && typeof previous.data === 'object') {
     integrationStatuses.set(
       'nylas',
@@ -228,7 +263,7 @@ export async function setIntegrationEnabled(
   }
 
   try {
-    await requestAccountOperation('integrationSetEnabled', {
+    const result = await requestAccountOperation('integrationSetEnabled', {
       path: { provider: providerId },
       body: { enabled, revision: revision ?? null },
     });
@@ -238,14 +273,30 @@ export async function setIntegrationEnabled(
     ) {
       return;
     }
-    await integrationStatuses.refresh(providerId, { force: true });
+    const latestLifecycle = integrationStatuses.getSnapshot().lifecycle;
+    if (latestLifecycle?.data?.integrations) {
+      integrationStatuses.set(
+        'lifecycle',
+        {
+          integrations: latestLifecycle.data.integrations.map((item) =>
+            item.providerId === providerId ? result.integration : item,
+          ),
+        },
+        generation,
+      );
+    }
+    await Promise.allSettled([
+      integrationStatuses.refresh('lifecycle', { force: true }),
+      integrationStatuses.refresh(providerId, { force: true }),
+    ]);
   } catch (error) {
-    if (
-      generation === integrationStatuses.getGeneration() &&
-      toggleSequence.get(providerId) === seq &&
-      previous?.data !== undefined
-    ) {
-      integrationStatuses.set(providerId, previous.data as never, generation);
+    if (generation === integrationStatuses.getGeneration() && toggleSequence.get(providerId) === seq) {
+      if (prevLifecycle?.data !== undefined) {
+        integrationStatuses.set('lifecycle', prevLifecycle.data as never, generation);
+      }
+      if (previous?.data !== undefined) {
+        integrationStatuses.set(providerId, previous.data as never, generation);
+      }
     }
     throw error;
   }

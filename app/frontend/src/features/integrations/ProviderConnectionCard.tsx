@@ -17,7 +17,11 @@ import {
   type NylasIntegrationConfigurationResponse,
   type ZernioIntegrationConfigurationResponse,
 } from '@/services/http-client';
-import { integrationStatuses, setIntegrationEnabled } from '@/services/integrations/connection-state';
+import {
+  getLifecycleSummary,
+  integrationStatuses,
+  setIntegrationEnabled,
+} from '@/services/integrations/connection-state';
 import { IntegrationCard, type IntegrationCardApp } from './IntegrationCard';
 import { IntegrationBrand } from './IntegrationBrand';
 import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
@@ -90,21 +94,21 @@ export function ProviderConnectionCard({
     integrationStatuses.getSnapshot,
   );
   const nylasData = provider === 'nylas' ? snapshot.nylas?.data : undefined;
-  const zernioData = provider === 'zernio' ? snapshot.zernio?.data : undefined;
-  const configured =
-    provider === 'nylas'
+  const lifecycle = getLifecycleSummary(snapshot, provider);
+  const configured = lifecycle
+    ? lifecycle.configured
+    : provider === 'nylas'
       ? Boolean(nylasData?.configured)
-      : Boolean(zernioData && zernioData.state !== 'not_configured');
-  const isEnabled =
-    provider === 'nylas'
-      ? Boolean(nylasData?.configured && nylasData.enabled !== false)
-      : Boolean(configured && zernioData?.state !== 'disabled');
+      : false;
+  const isEnabled = lifecycle
+    ? lifecycle.enabled
+    : Boolean(nylasData?.configured && nylasData.enabled !== false);
 
   async function handleToggle(nextEnabled: boolean) {
     setToggleBusy(true);
     setToggleError(undefined);
     try {
-      const revision = provider === 'nylas' ? nylasData?.revision : undefined;
+      const revision = lifecycle?.revision ?? (provider === 'nylas' ? nylasData?.revision : undefined);
       await setIntegrationEnabled(provider, nextEnabled, revision);
     } catch (error) {
       const code =
@@ -462,6 +466,7 @@ function ProviderConnectionDialog({
           generation === integrationStatuses.getGeneration()
         ) {
           void integrationStatuses.refresh(provider, { force: true });
+          void integrationStatuses.refresh('lifecycle', { force: true });
         }
       } else {
         const revision = config.revision ?? null;
@@ -491,6 +496,7 @@ function ProviderConnectionDialog({
         setResult({ ok: true, message: '已保存配置。' });
         if (generation === integrationStatuses.getGeneration()) {
           void integrationStatuses.refresh(provider, { force: true });
+          void integrationStatuses.refresh('lifecycle', { force: true });
         }
       }
     } catch (reason: unknown) {
@@ -527,6 +533,7 @@ function ProviderConnectionDialog({
       setResult({ ok: true, message: '已停用对应运行开关（无需连接 Nylas）。' });
       if (generation === integrationStatuses.getGeneration()) {
         void integrationStatuses.refresh(provider, { force: true });
+        void integrationStatuses.refresh('lifecycle', { force: true });
       }
     } catch (reason: unknown) {
       applyFailure(reason, '停用运行开关失败，请重试。');

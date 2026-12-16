@@ -1343,6 +1343,9 @@ pub async fn get_thread_route(
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "provider_not_found"),
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     let t_res = match nylas
         .client
         .thread(&cfg.settings, &resolved.grant_ref, &resolved.external_id)
@@ -1392,6 +1395,9 @@ async fn load_scoped_message(
         && cached.get("body").and_then(|v| v.as_str()).is_some()
     {
         return Ok(cached);
+    }
+    if !cfg.enabled {
+        return Err(NylasError::new("integration_disabled", None));
     }
     let res = nylas
         .client
@@ -1482,6 +1488,9 @@ pub async fn get_inline_image(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
@@ -1575,6 +1584,9 @@ pub async fn get_raw_message(
             Ok(v) => v,
             Err(e) => return nylas_error_response(e),
         };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     let decoded = match nylas.client.raw_message(&cfg.settings, &acc.id, &pid).await {
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
@@ -1622,6 +1634,9 @@ pub async fn get_attachment(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
@@ -1756,6 +1771,12 @@ pub async fn get_unread_count(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if !cfg.enabled {
+        return json_ok(
+            StatusCode::OK,
+            &MailUnreadCountResponse { unread_count: None },
+        );
+    }
     let unread = find_folder(&nylas, &cfg.settings, &acc.id, "inbox")
         .await
         .ok()
@@ -1835,6 +1856,9 @@ pub async fn get_notification_preview(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     let folder = find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox")
         .await
         .ok();
@@ -2131,6 +2155,9 @@ pub async fn get_connection_check(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     match nylas.client.grant_details(&cfg.settings, &acc.id).await {
         Ok(details) => json_ok(
             StatusCode::OK,
@@ -2340,6 +2367,9 @@ pub async fn get_aliases(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     match nylas
         .client
         .grant_aliases_full(&cfg.settings, &acc.id, acc.email.as_deref())
@@ -2369,6 +2399,9 @@ pub async fn post_unread(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
@@ -2391,6 +2424,9 @@ pub async fn post_unread(
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     if let Err(e) = nylas
         .client
         .update_unread(&cfg.settings, &acc.id, &provider_thread, req.unread)
@@ -2433,6 +2469,9 @@ pub async fn post_archive(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
@@ -2527,6 +2566,9 @@ pub async fn post_spam(
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     let junk_id = match find_folder_id(&nylas, &cfg.settings, &acc.id, "junk").await {
         Ok(id) => id,
         Err(e) => return nylas_error_response(e),
@@ -2560,6 +2602,9 @@ pub async fn post_trash(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
@@ -2582,6 +2627,9 @@ pub async fn post_trash(
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     let target_attr = if req.restore == Some(true) {
         "inbox"
     } else {
@@ -2630,6 +2678,9 @@ pub async fn post_send(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
