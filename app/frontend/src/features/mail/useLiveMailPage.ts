@@ -55,9 +55,10 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
     refetchOnWindowFocus: false,
   });
 
-  const cursor = list.pages.length
-    ? (list.pages[list.pages.length - 1]?.nextCursor ?? null)
-    : null;
+  const cursor =
+    list.hasNextPage && list.pages.length
+      ? (list.pages[list.pages.length - 1]?.nextCursor ?? null)
+      : null;
   const refreshing = list.pages[0]?.refreshing === true;
   const source = list.pages[0]?.source ?? null;
 

@@ -383,22 +383,22 @@ impl<'a> ZernioClient<'a> {
         &self,
         account: &SocialInboxAccount,
         archived: bool,
-    ) -> Result<(Vec<SocialInboxConversation>, bool), ZernioReadError> {
+        cursor: Option<&str>,
+    ) -> Result<(Vec<SocialInboxConversation>, Option<String>), ZernioReadError> {
         let platform = platform(account.channel);
         let status = if archived { "archived" } else { "active" };
-        let page: ConversationList = self
-            .get(
-                "/conversations",
-                &[
-                    ("accountId", &account.id),
-                    ("platform", platform),
-                    ("status", status),
-                    ("limit", "50"),
-                    ("sort", "last-message-desc"),
-                    ("include", "unreadCount"),
-                ],
-            )
-            .await?;
+        let mut query = vec![
+            ("accountId", account.id.as_str()),
+            ("platform", platform),
+            ("status", status),
+            ("limit", "50"),
+            ("sort", "last-message-desc"),
+            ("include", "unreadCount"),
+        ];
+        if let Some(c) = cursor.filter(|s| !s.is_empty() && s.len() <= 2048) {
+            query.push(("cursor", c));
+        }
+        let page: ConversationList = self.get("/conversations", &query).await?;
         if page.meta.accounts_failed > 0
             || page.data.iter().any(|item| {
                 item.account_id != account.id || item.platform != platform || item.status != status
@@ -425,7 +425,7 @@ impl<'a> ZernioClient<'a> {
                 })
             })
             .collect();
-        Ok((data, page.pagination.has_more))
+        Ok((data, page.pagination.next()?))
     }
 
     pub async fn inbox_messages(

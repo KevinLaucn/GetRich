@@ -1,0 +1,343 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+
+const PORT = 4191;
+const BASE_URL = `http://127.0.0.1:${PORT}`;
+const folder = await mkdtemp(join(tmpdir(), 'getrich-chat-p2-'));
+const screenshotDir = process.env.CHAT_SCREENSHOT_DIR || '';
+
+const vite = spawn(
+  'npm',
+  ['run', 'dev', '--workspace', '@getrich/frontend', '--', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
+  {
+    env: { ...process.env, GETRICH_PRODUCTION_BUILD: '1', FACAI_ACCOUNT_API_BUILD: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  },
+);
+
+let viteReady = false;
+for (let i = 0; i < 60; i++) {
+  try {
+    const res = await fetch(`${BASE_URL}/`);
+    if (res.ok) {
+      viteReady = true;
+      break;
+    }
+  } catch {
+    await wait(200);
+  }
+}
+if (!viteReady) {
+  vite.kill('SIGKILL');
+  throw new Error('Vite dev server failed to start on ' + BASE_URL);
+}
+
+const chrome = spawn(
+  process.env.CHROME_BINARY ||
+    (process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : 'chromium'),
+  [
+    '--headless',
+    '--no-first-run',
+    '--no-proxy-server',
+    '--disable-background-networking',
+    '--window-size=1440,900',
+    '--remote-debugging-port=0',
+    '--user-data-dir=' + folder,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+
+let ws;
+try {
+  let dev;
+  for (let n = 0; n < 50; n++) {
+    try {
+      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
+      break;
+    } catch {
+      await wait(100);
+    }
+  }
+  const [page] = await fetch(`http://127.0.0.1:${dev}/json/list`).then((r) => r.json());
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((ok, fail) => {
+    ws.addEventListener('open', ok, { once: true });
+    ws.addEventListener('error', fail, { once: true });
+  });
+
+  let id = 0;
+  const listeners = new Set();
+  ws.addEventListener('message', ({ data }) => {
+    const msg = JSON.parse(data);
+    for (const fn of listeners) fn(msg);
+  });
+  const call = (method, params = {}) =>
+    new Promise((ok, fail) => {
+      const seq = ++id;
+      const read = (msg) => {
+        if (msg.id !== seq) return;
+        listeners.delete(read);
+        if (msg.error) fail(msg.error);
+        else ok(msg.result);
+      };
+      listeners.add(read);
+      ws.send(JSON.stringify({ id: seq, method, params }));
+    });
+  const evaluate = async (expression) => {
+    const r = await call('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (r.exceptionDetails) {
+      throw Error(r.exceptionDetails.exception?.description ?? 'Browser evaluation failed');
+    }
+    return r.result.value;
+  };
+
+  const inboxPageRequests = [];
+  const messageHistoryRequests = [];
+  const bulk1000 = Array.from({ length: 1000 }, (_, i) => ({
+    id: `conv-${i}`,
+    accountId: 'acc-ig-1',
+    channel: 'instagram',
+    name: `Customer ${i}`,
+    preview: `Latest message preview ${i}`,
+    updatedAt: new Date(1700000000000 - i * 60_000).toISOString(),
+    archived: false,
+    unread: i < 2,
+  }));
+
+  await call('Page.enable');
+  await call('Fetch.enable', { patterns: [{ urlPattern: `${BASE_URL}/api/*` }] });
+
+  listeners.add(async (msg) => {
+    if (msg.method !== 'Fetch.requestPaused') return;
+    const { requestId, request } = msg.params;
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    const reply = async (status, body) => {
+      const json = JSON.stringify(body);
+      await call('Fetch.fulfillRequest', {
+        requestId,
+        responseCode: status,
+        responseHeaders: [
+          { name: 'content-type', value: 'application/json' },
+          { name: 'cache-control', value: 'no-store' },
+        ],
+        body: Buffer.from(json).toString('base64'),
+      });
+    };
+
+    if (path === '/api/account/session') {
+      return reply(200, { email: 'admin@example.com', isSuperAdmin: true });
+    }
+    if (path === '/api/account/integrations/lifecycle') {
+      return reply(200, {
+        providers: [
+          { providerId: 'nylas', enabled: false, configured: false, health: 'disabled', connectedAccounts: 0 },
+          { providerId: 'zernio', enabled: true, configured: true, health: 'healthy', connectedAccounts: 1 },
+          { providerId: 'frankfurter', enabled: true, configured: true, health: 'healthy', connectedAccounts: 0 },
+        ],
+      });
+    }
+    if (path === '/api/account/chat/inbox/page') {
+      const body = request.postData ? JSON.parse(request.postData) : {};
+      inboxPageRequests.push(body);
+      if (body.cursor === 'page-2') {
+        return reply(200, {
+          accounts: [{ id: 'acc-ig-1', channel: 'instagram', label: '@studio.ig' }],
+          conversations: [
+            {
+              id: 'conv-1000',
+              accountId: 'acc-ig-1',
+              channel: 'instagram',
+              name: 'Customer 1000',
+              preview: 'Page 2 conversation',
+              updatedAt: new Date(1699000000000).toISOString(),
+              archived: false,
+              unread: false,
+            },
+          ],
+          failedAccountIds: [],
+          truncated: false,
+          webhookChangeToken: '1:0',
+        });
+      }
+      return reply(200, {
+        accounts: [{ id: 'acc-ig-1', channel: 'instagram', label: '@studio.ig' }],
+        conversations: bulk1000,
+        failedAccountIds: [],
+        truncated: true,
+        webhookChangeToken: '1:0',
+        nextCursor: 'page-2',
+      });
+    }
+    if (path === '/api/account/chat/inbox/messages') {
+      const body = request.postData ? JSON.parse(request.postData) : {};
+      messageHistoryRequests.push(body);
+      return reply(200, {
+        messages: [
+          {
+            id: 'msg-1',
+            text: `Hello from ${body.conversationId}`,
+            sentAt: new Date(1700000000000).toISOString(),
+            outgoing: false,
+          },
+        ],
+        nextCursor: null,
+      });
+    }
+    if (path === '/api/account/chat/inbox/webhook-status') {
+      return reply(200, { changeToken: '1:0' });
+    }
+    return reply(200, {});
+  });
+
+  await call('Page.navigate', { url: `${BASE_URL}/app/chat` });
+  await evaluate(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 15000;
+    const tick = () => {
+      if (document.body.innerText.includes('Customer 0')) return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('Chat list did not load: ' + document.body.innerText.slice(0, 300)));
+      setTimeout(tick, 50);
+    };
+    tick();
+  })`);
+
+  // 1. Default view must NOT open any conversation and must NOT fetch message history!
+  const hasBackOnDefault = await evaluate(`Boolean(document.querySelector('[data-chat-back]'))`);
+  assert.equal(hasBackOnDefault, false, 'Default Chat entry must show list, not open a conversation');
+  assert.equal(messageHistoryRequests.length, 0, 'Default Chat entry must not fetch conversation history');
+
+  // 2. 1,000 conversations must be virtualized (bounded DOM rows)
+  const domRowCount1000 = await evaluate(`document.querySelectorAll('[data-index]').length`);
+  assert.ok(domRowCount1000 > 0 && domRowCount1000 < 100, 'Expected bounded DOM rows for 1,000 chats, got ' + domRowCount1000);
+
+  // 3. Check layout dimensions (sidebar width & toolbar height)
+  const layoutMetrics = await evaluate(`(() => {
+    const sidebar = document.querySelector('.cx-nav');
+    const toolbar = document.querySelector('.cx-main-toolbar');
+    return {
+      sidebarWidth: sidebar ? Math.round(sidebar.getBoundingClientRect().width) : 0,
+      toolbarHeight: toolbar ? Math.round(toolbar.getBoundingClientRect().height) : 0,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  })()`);
+  assert.ok(layoutMetrics.sidebarWidth >= 240 && layoutMetrics.sidebarWidth <= 420, 'Sidebar width out of bounds: ' + layoutMetrics.sidebarWidth);
+  assert.ok(layoutMetrics.toolbarHeight >= 40 && layoutMetrics.toolbarHeight <= 72, 'Toolbar height out of bounds: ' + layoutMetrics.toolbarHeight);
+  assert.equal(layoutMetrics.overflowX, false, 'Desktop chat list must not overflow horizontally');
+
+  if (screenshotDir) {
+    const shot = await call('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(screenshotDir, 'chat-list-desktop.png'), Buffer.from(shot.data, 'base64'));
+  }
+
+  // 4. Filter by search, click Customer 0 -> verify history loads -> type draft -> Esc returns -> search preserved!
+  await evaluate(`(() => {
+    const search = document.querySelector('input[type="search"]');
+    if (!search) throw new Error('Search input missing');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(search, 'Customer 0');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await wait(80);
+  await evaluate(`(() => {
+    const row = document.querySelector('[data-chat-row-key="acc-ig-1:conv-0"]');
+    if (!row) throw new Error('Customer 0 row missing');
+    row.click();
+  })()`);
+  await evaluate(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 8000;
+    const tick = () => {
+      if (document.body.innerText.includes('Hello from conv-0') && document.querySelector('[data-chat-back]')) return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('Chat thread did not open'));
+      setTimeout(tick, 50);
+    };
+    tick();
+  })`);
+  assert.equal(messageHistoryRequests.length, 1, 'Opening conversation must fetch its history once');
+
+  if (screenshotDir) {
+    const shot = await call('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(screenshotDir, 'chat-detail-desktop.png'), Buffer.from(shot.data, 'base64'));
+  }
+
+  // Type draft, then click Back and verify search preserved + draft preserved on re-open
+  await evaluate(`(() => {
+    const ta = document.querySelector('textarea');
+    if (!ta) throw new Error('Reply textarea missing');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(ta, 'Draft preserved test');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await wait(50);
+  await evaluate(`document.querySelector('[data-chat-back]')?.click()`);
+  await evaluate(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 5000;
+    const tick = () => {
+      if (!document.querySelector('[data-chat-back]') && document.querySelector('[data-chat-row-key="acc-ig-1:conv-0"]')) return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('Did not return to list'));
+      setTimeout(tick, 30);
+    };
+    tick();
+  })`);
+  const preservedSearch = await evaluate(`document.querySelector('input[type="search"]')?.value`);
+  assert.equal(preservedSearch, 'Customer 0', 'Search query must be preserved after returning from detail');
+
+  // Re-open via browser forward or click and verify draft preserved
+  await evaluate(`document.querySelector('[data-chat-row-key="acc-ig-1:conv-0"]')?.click()`);
+  await evaluate(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 5000;
+    const tick = () => {
+      const ta = document.querySelector('textarea');
+      if (ta && ta.value === 'Draft preserved test') return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('Draft was lost across list/detail switch'));
+      setTimeout(tick, 30);
+    };
+    tick();
+  })`);
+
+  // Test browser Back button
+  await evaluate(`window.history.back()`);
+  await evaluate(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 5000;
+    const tick = () => {
+      if (!document.querySelector('[data-chat-back]')) return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('Browser back did not return to list'));
+      setTimeout(tick, 30);
+    };
+    tick();
+  })`);
+
+  // Test mobile viewport (390x844) & dark theme no overflow
+  await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await evaluate(`document.documentElement.classList.add('dark')`);
+  await wait(100);
+  const mobileOverflow = await evaluate(`document.documentElement.scrollWidth > window.innerWidth`);
+  assert.equal(mobileOverflow, false, 'Mobile dark chat list must not overflow horizontally');
+
+  console.log(JSON.stringify({
+    ok: true,
+    domRowCount1000,
+    sidebarWidth: layoutMetrics.sidebarWidth,
+    toolbarHeight: layoutMetrics.toolbarHeight,
+    inboxPageRequests: inboxPageRequests.length,
+    messageHistoryRequests: messageHistoryRequests.length,
+    mobileOverflow,
+  }));
+} finally {
+  ws?.close();
+  chrome.kill('SIGKILL');
+  vite.kill('SIGKILL');
+  await rm(folder, { recursive: true, force: true });
+}
+process.exit(0);

@@ -1,5 +1,5 @@
 .mx {
-  --mx-list-row-height: calc(var(--spacing) * 9);
+  --mx-list-row-height: calc(var(--spacing) * 12);
   color: var(--color-text);
 }
 .mx-nav {
@@ -186,7 +186,7 @@
   grid-template-columns: 15px minmax(75px, 14%) minmax(0, 1fr) auto;
   align-items: center;
   gap: calc(var(--spacing) * 1.5);
-  padding: var(--spacing) calc(var(--spacing) * 2) var(--spacing) 0;
+  padding: calc(var(--spacing) * 2.5) calc(var(--spacing) * 2) calc(var(--spacing) * 2.5) 0;
   min-height: var(--mx-list-row-height);
   border-radius: var(--radius-business-sm);
   font-size: var(--font-size-body);
@@ -195,6 +195,7 @@
   display: grid;
   grid-template-columns: 1.5rem minmax(0, 1fr) auto;
   align-items: center;
+  padding-block: calc(var(--spacing) * 0.5);
   padding-inline-end: var(--spacing);
 }
 .mx-row-entry[data-selected='true'] {
@@ -1078,7 +1079,7 @@
 }
 @container workspace-pane (max-width: 36rem) {
   .mx-message-list {
-    --mx-list-row-height: calc(var(--spacing) * 9.5);
+    --mx-list-row-height: calc(var(--spacing) * 12.5);
   }
   .mx-date-full {
     display: none;

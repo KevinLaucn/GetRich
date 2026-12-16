@@ -11,20 +11,57 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri},
     response::Response,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_core::contracts::{
     ApiErrorResponse, SocialInboxAccount, SocialInboxConfiguration, SocialInboxConfigurationUpdate,
-    SocialInboxList, SocialInboxMessageQuery, SocialInboxMessages, SocialInboxReplyRequest,
-    SocialInboxReplyResponse, SocialInboxWebhookStatus,
+    SocialInboxConversation, SocialInboxList, SocialInboxMessageQuery, SocialInboxMessages,
+    SocialInboxPageQuery, SocialInboxReplyRequest, SocialInboxReplyResponse,
+    SocialInboxWebhookStatus,
 };
 use getrich_db::integration_settings::Provider;
 use getrich_integrations::zernio::{
     ZernioClient, ZernioReadError, ZernioSendError, valid_zernio_id,
 };
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use uuid::Uuid;
 
 const MAX_ACCOUNTS: usize = 8;
+const INBOX_PAGE_LIMIT: usize = 50;
+const MAX_CURSOR_BYTES: usize = 65_536;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CompositeInboxCursor {
+    cursors: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    overflow: Vec<SocialInboxConversation>,
+}
+
+fn stream_key(account_id: &str, archived: bool) -> String {
+    format!("{account_id}:{}", if archived { "1" } else { "0" })
+}
+
+fn encode_cursor(cursor: &CompositeInboxCursor) -> Option<String> {
+    let raw = serde_json::to_vec(cursor).ok()?;
+    let encoded = URL_SAFE_NO_PAD.encode(raw);
+    (encoded.len() <= MAX_CURSOR_BYTES).then_some(encoded)
+}
+
+fn decode_cursor(raw: &str) -> Result<CompositeInboxCursor, Response> {
+    if raw.is_empty() || raw.len() > MAX_CURSOR_BYTES {
+        return Err(invalid());
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
+    let parsed: CompositeInboxCursor = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if parsed.overflow.len() > 500 || parsed.cursors.len() > MAX_ACCOUNTS * 2 {
+        return Err(invalid());
+    }
+    Ok(parsed)
+}
 
 fn upstream_problem(error: ZernioReadError) -> Response {
     let (status, code) = match error {
@@ -191,6 +228,140 @@ pub async fn put_configuration(
     .await
 }
 
+async fn load_social_inbox_page(
+    state: &AppState,
+    admin: &IntegrationAdministration,
+    req: SocialInboxPageQuery,
+) -> Result<SocialInboxList, Response> {
+    let mut inbox = SocialInboxList {
+        accounts: vec![],
+        conversations: vec![],
+        failed_account_ids: vec![],
+        truncated: false,
+        webhook_change_token: None,
+        next_cursor: None,
+    };
+    let incoming_cursor = req.cursor.as_deref().map(decode_cursor).transpose()?;
+    if let Some((revision, saved)) = stored(admin).await? {
+        if let Some(generation) = saved
+            .webhook_generation
+            .filter(|_| saved.webhook_secret.is_some())
+        {
+            let ids: Vec<_> = saved
+                .inbox_accounts
+                .iter()
+                .map(|account| account.id.clone())
+                .collect();
+            let (count, _, _) = admin
+                .store
+                .social_inbox_receipts(generation, &ids)
+                .await
+                .map_err(|_| unavailable())?;
+            inbox.webhook_change_token = Some(format!("{revision}:{count}"));
+        }
+        inbox.accounts = saved.inbox_accounts;
+        if saved.enabled && !inbox.accounts.is_empty() {
+            let client = ZernioClient::with_client(
+                state.http_client.clone(),
+                &saved.api_key,
+                admin.zernio_origin_override.as_deref(),
+            );
+            let target_accounts: Vec<_> = inbox
+                .accounts
+                .iter()
+                .filter(|acc| {
+                    req.account_id
+                        .as_deref()
+                        .is_none_or(|wanted| acc.id == wanted)
+                })
+                .cloned()
+                .collect();
+            let archived_modes: Vec<bool> = match req.archived {
+                Some(v) => vec![v],
+                None => vec![false, true],
+            };
+
+            let mut next_cursors = BTreeMap::new();
+            let mut combined = incoming_cursor
+                .as_ref()
+                .map(|c| c.overflow.clone())
+                .unwrap_or_default();
+
+            let mut tasks = Vec::new();
+            for account in &target_accounts {
+                for &archived in &archived_modes {
+                    let key = stream_key(&account.id, archived);
+                    let upstream_cursor = match incoming_cursor {
+                        Some(ref cur) => match cur.cursors.get(&key) {
+                            Some(Some(c)) => Some(c.clone()),
+                            _ => continue,
+                        },
+                        None => None,
+                    };
+                    tasks.push((account.clone(), archived, key, upstream_cursor));
+                }
+            }
+
+            let client_ref = &client;
+            let results = futures::future::join_all(tasks.into_iter().map(
+                |(account, archived, key, upstream_cursor)| async move {
+                    let res = client_ref
+                        .inbox_conversations(&account, archived, upstream_cursor.as_deref())
+                        .await;
+                    (account.id, key, res)
+                },
+            ))
+            .await;
+
+            let mut failed_set = HashSet::new();
+            for (account_id, key, res) in results {
+                match res {
+                    Ok((items, next_upstream)) => {
+                        combined.extend(items);
+                        if next_upstream.is_some() {
+                            next_cursors.insert(key, next_upstream);
+                        }
+                    }
+                    Err(_) => {
+                        failed_set.insert(account_id);
+                    }
+                }
+            }
+            inbox.failed_account_ids = failed_set.into_iter().collect();
+            revision_matches(admin, revision).await?;
+
+            combined.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.account_id.cmp(&b.account_id))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            let mut seen = HashSet::new();
+            combined.retain(|item| seen.insert((item.account_id.clone(), item.id.clone())));
+
+            let overflow = if combined.len() > INBOX_PAGE_LIMIT {
+                combined.split_off(INBOX_PAGE_LIMIT)
+            } else {
+                Vec::new()
+            };
+            inbox.conversations = combined;
+            if !next_cursors.is_empty() || !overflow.is_empty() {
+                let next = CompositeInboxCursor {
+                    cursors: next_cursors,
+                    overflow,
+                };
+                if let Some(encoded) = encode_cursor(&next) {
+                    inbox.next_cursor = Some(encoded);
+                    inbox.truncated = true;
+                } else {
+                    inbox.truncated = true;
+                }
+            }
+        }
+    }
+    Ok(inbox)
+}
+
 #[utoipa::path(get, path = "/api/account/chat/inbox", operation_id = "socialInboxRead",
     responses((status = 200, description = "Latest conversations for bound accounts", body = SocialInboxList),
               (status = 403, description = "Administrator required", body = ApiErrorResponse)))]
@@ -201,66 +372,37 @@ pub async fn get_inbox(
 ) -> Response {
     social_api(async {
         let (admin, _) = require_admin(&state, &headers, "GET", &uri).await?;
-        let mut inbox = SocialInboxList {
-            accounts: vec![],
-            conversations: vec![],
-            failed_account_ids: vec![],
-            truncated: false,
-            webhook_change_token: None,
-        };
-        if let Some((revision, saved)) = stored(admin).await? {
-            if let Some(generation) = saved
-                .webhook_generation
-                .filter(|_| saved.webhook_secret.is_some())
-            {
-                let ids: Vec<_> = saved
-                    .inbox_accounts
-                    .iter()
-                    .map(|account| account.id.clone())
-                    .collect();
-                let (count, _, _) = admin
-                    .store
-                    .social_inbox_receipts(generation, &ids)
-                    .await
-                    .map_err(|_| unavailable())?;
-                inbox.webhook_change_token = Some(format!("{revision}:{count}"));
-            }
-            inbox.accounts = saved.inbox_accounts;
-            if saved.enabled && !inbox.accounts.is_empty() {
-                let client = ZernioClient::with_client(
-                    state.http_client.clone(),
-                    &saved.api_key,
-                    admin.zernio_origin_override.as_deref(),
-                );
-                // Both folders are independent, so an unavailable account cannot hide the others.
-                let results =
-                    futures::future::join_all(inbox.accounts.iter().map(|account| async {
-                        let (active, archived) = tokio::join!(
-                            client.inbox_conversations(account, false),
-                            client.inbox_conversations(account, true),
-                        );
-                        (account.id.clone(), active, archived)
-                    }))
-                    .await;
-                for (account, active, archived) in results {
-                    if active.is_err() || archived.is_err() {
-                        inbox.failed_account_ids.push(account);
-                    }
-                    for (items, more) in [active, archived].into_iter().flatten() {
-                        inbox.truncated |= more;
-                        inbox.conversations.extend(items);
-                    }
-                }
-                revision_matches(admin, revision).await?;
-                inbox
-                    .conversations
-                    .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                let mut seen = HashSet::new();
-                inbox
-                    .conversations
-                    .retain(|item| seen.insert((item.account_id.clone(), item.id.clone())));
-            }
-        }
+        let inbox = load_social_inbox_page(
+            &state,
+            admin,
+            SocialInboxPageQuery {
+                cursor: None,
+                archived: None,
+                account_id: None,
+            },
+        )
+        .await?;
+        Ok(json_ok(StatusCode::OK, &inbox))
+    })
+    .await
+}
+
+#[utoipa::path(post, path = "/api/account/chat/inbox/page", operation_id = "socialInboxPageRead",
+    request_body = SocialInboxPageQuery,
+    responses((status = 200, description = "Paginated conversations across bound accounts", body = SocialInboxList),
+              (status = 400, description = "Invalid cursor or query", body = ApiErrorResponse),
+              (status = 403, description = "Administrator required", body = ApiErrorResponse)))]
+pub async fn post_inbox_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    social_api(async {
+        let (admin, _) = require_admin(&state, &headers, "POST", &uri).await?;
+        let req: SocialInboxPageQuery =
+            parse_json_body(&headers, &body, MAX_CURSOR_BYTES + 1024).map_err(|_| invalid())?;
+        let inbox = load_social_inbox_page(&state, admin, req).await?;
         Ok(json_ok(StatusCode::OK, &inbox))
     })
     .await

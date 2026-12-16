@@ -591,7 +591,7 @@ pub struct SocialInboxConfigurationUpdate {
     pub account_ids: Vec<String>,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SocialInboxConversation {
     pub id: String,
@@ -612,6 +612,16 @@ pub struct SocialInboxList {
     pub failed_account_ids: Vec<String>,
     pub truncated: bool,
     pub webhook_change_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxPageQuery {
+    pub cursor: Option<String>,
+    pub archived: Option<bool>,
+    pub account_id: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]

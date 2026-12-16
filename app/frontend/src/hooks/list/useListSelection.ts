@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   nextFocusedKeyAfterDelete,
   selectAllKeys,
@@ -7,9 +7,15 @@ import {
   toggleSingleSelection,
 } from '@/lib/list';
 
-export function useListSelection(orderedKeys: readonly string[]) {
+export function useListSelection(orderedKeys: readonly string[], scopeKey?: string) {
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [anchorKey, setAnchorKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (scopeKey === undefined) return;
+    setSelectedKeys(new Set());
+    setAnchorKey(null);
+  }, [scopeKey]);
 
   const select = useCallback(
     (

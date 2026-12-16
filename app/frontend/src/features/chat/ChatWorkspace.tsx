@@ -1,16 +1,38 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import {
   WorkspaceSplit,
   WorkspaceSplitMain,
-  WorkspaceSplitSidebar,
 } from '@/components/common/WorkspaceSplit';
 import { Button } from '@/components/ui/button';
-import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Message, MessageAvatar, MessageContent } from '@/components/ui/message';
-import React, { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { ArrowLeft, Check, Inbox, MessageCircle, RefreshCw, Star } from 'lucide-react';
+import {
+  ListEmpty,
+  ListError,
+  ListLoadingMore,
+  ListSkeleton,
+  VirtualList,
+} from '@/components/list';
+import {
+  useListKeyboard,
+  useListScrollRestoration,
+  useListVirtualizer,
+} from '@/hooks/list';
+import {
+  LIST_DEFAULTS,
+  shouldAutoPrefetch,
+  type VirtualListRow,
+} from '@/lib/list';
+import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { ArrowLeft, Check, RefreshCw, Star } from 'lucide-react';
 import {
   exampleChatHistory,
   exampleChatVisitorSession,
@@ -48,13 +70,32 @@ import type { ChatStateKey } from '@/lib/chat-record';
 import { useMessageListGlide } from '@/hooks/useListGlide';
 import { ListGlide } from '@/components/common/ListGlide';
 import { ChatStatusMenu } from './ChatStatusMenu';
-import { useSocialInboxMessages, type SocialInboxState } from './useSocialInbox';
+import { ChatSidebar, type ChatNavFilter } from './ChatSidebar';
+import {
+  socialReplyFailure,
+  useSocialInboxMessages,
+  type SocialInboxState,
+} from './useSocialInbox';
 import { chatTime } from '@/lib/chat-time';
 import { chatChannelNames, type ChatChannelKey } from '@/config/chat-channels';
 import { workspacePaths } from '@/config/page-paths';
 import { requestAccountOperation } from '@/services/http-client';
-import { socialReplyFailure } from './useSocialInbox';
 import './chat-workspace.css';
+
+function readChatConversationRoute(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get('conversation');
+  return id && id.trim() ? id : null;
+}
+
+function chatLocation(conversationId: string | null): string {
+  if (typeof window === 'undefined') return '/app/chat';
+  const url = new URL(window.location.href);
+  if (conversationId) url.searchParams.set('conversation', conversationId);
+  else url.searchParams.delete('conversation');
+  return `${url.pathname}${url.search}${url.hash}`;
+}
 
 export interface ChatWorkspaceProps {
   channel: string;
@@ -74,25 +115,32 @@ export function ChatWorkspace({
   const [items, setItems] = useState<ChatConversationRecord[]>(() =>
     example ? loadExampleConversations() : [],
   );
-  const liveItems = useMemo(() => (inbox?.data?.conversations ?? []).map((row) => ({
-    row,
-    id: `${row.accountId}:${row.id}`,
-    from: row.name,
-    name: inbox?.data?.accounts.find((account) => account.id === row.accountId)?.label
-      ?? chatChannelNames[row.channel as ChatChannelKey],
-    channel: row.channel,
-    body: row.preview,
-    time: chatTime({ sentAt: row.updatedAt }).time,
-    topic: '',
-    unread: row.unread,
-    status: row.archived ? 'resolved' : 'open',
-  })), [inbox?.data]);
-  const [selection, setSelection] = useState<string | null>(null);
+  const liveItems = useMemo(
+    () =>
+      (inbox?.data?.conversations ?? []).map((row) => ({
+        row,
+        id: `${row.accountId}:${row.id}`,
+        from: row.name,
+        name:
+          inbox?.data?.accounts.find((account) => account.id === row.accountId)?.label ??
+          chatChannelNames[row.channel as ChatChannelKey],
+        channel: row.channel,
+        body: row.preview,
+        time: chatTime({ sentAt: row.updatedAt }).time,
+        topic: '',
+        unread: row.unread,
+        status: (row.archived ? 'resolved' : 'open') as ChatStateKey,
+      })),
+    [inbox?.data],
+  );
+
+  const openedId = useSyncExternalStore(subscribeToPath, readChatConversationRoute);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [q, setQ] = useState('');
-  const [status, setStatus] = useState<ChatStateKey>('open');
+  const [filter, setFilter] = useState<ChatNavFilter>('all');
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   const [notice, setNotice] = useState('');
-  const [mobileThread, setMobileThread] = useState(false);
   const [fileDrafts, setFileDrafts] = useState<Record<string, ChatAttachmentEntry[]>>({});
   const [composeModes, setComposeModes] = useState<Record<string, ChatComposerMode>>({});
   const [fileNotices, setFileNotices] = useState<Record<string, string>>({});
@@ -101,42 +149,138 @@ export function ChatWorkspace({
   const replyAttempts = useRef(new Map<string, Map<string, string>>());
   const itemsRef = useRef<ChatConversationRecord[]>(items);
   const scroll = useRef<HTMLDivElement | null>(null);
-  const { hover, bindings, isHovered } = useMessageListGlide(
-    JSON.stringify([channel, status, q, selection]),
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const sourceList: ChatConversationRecord[] = example ? items : liveItems;
+
+  const visible = useMemo(() => {
+    const statusArg: ChatStateKey | 'all' =
+      filter === 'all' || filter === 'unread'
+        ? 'all'
+        : filter === 'archived'
+          ? 'resolved'
+          : filter;
+    return sourceList.filter((item) => {
+      if (!example && selectedAccountId !== 'all') {
+        const liveAccountId = (item as { row?: { accountId: string } }).row?.accountId;
+        if (liveAccountId !== selectedAccountId) return false;
+      }
+      if (filter === 'unread' && !item.unread) return false;
+      if (statusArg !== 'all') {
+        return matchesChat(item, channel, statusArg, q);
+      }
+      // When filter is 'all' or 'unread', match channel & query across statuses.
+      return (
+        matchesChat(item, channel, 'open', q) ||
+        matchesChat(item, channel, 'pending', q) ||
+        matchesChat(item, channel, 'resolved', q)
+      );
+    });
+  }, [channel, example, filter, q, selectedAccountId, sourceList]);
+
+  const loadedUnreadCount = useMemo(
+    () =>
+      sourceList.filter((item) => {
+        if (!example && selectedAccountId !== 'all') {
+          const liveAccountId = (item as { row?: { accountId: string } }).row?.accountId;
+          if (liveAccountId !== selectedAccountId) return false;
+        }
+        return Boolean(item.unread) && (channel === 'all' || item.channel === channel);
+      }).length,
+    [channel, example, selectedAccountId, sourceList],
   );
-  const visible: ChatConversationRecord[] = (example ? items : liveItems).filter((x) => matchesChat(x, channel, status, q));
-  const current = visible.find((x) => x.id === selection) ?? visible[0];
-  const liveRow = example ? undefined : liveItems.find((item) => item.id === current?.id)?.row;
+
+  const current = useMemo(
+    () => (openedId ? (visible.find((x) => x.id === openedId) ?? null) : null),
+    [openedId, visible],
+  );
+  const liveRow = useMemo(
+    () =>
+      example || !current
+        ? undefined
+        : liveItems.find((item) => item.id === current.id)?.row,
+    [current, example, liveItems],
+  );
+
+  // Only fetch conversation message history when a conversation is explicitly opened!
   const history = useSocialInboxMessages(liveRow?.accountId, liveRow?.id, inbox?.revision ?? 0);
   const loadingConversations = !example && Boolean(inbox?.loading && !inbox.data);
   const loadingHistory = Boolean(liveRow && history.initialLoading);
-  const messages = example ? chatMessages(current, exampleChatHistory(current)) : history.messages.map((message) => ({
-    id: message.id,
-    text: message.text,
-    sentAt: message.sentAt ?? undefined,
-    author: message.outgoing ? 'operator' : 'visitor',
-    status: message.deliveryStatus ?? undefined,
-    ...chatTime({ sentAt: message.sentAt }),
-  }));
+
+  const openConversation = useCallback((id: string) => {
+    setFocusedKey(id);
+    setNotice('');
+    navigateTo(chatLocation(id));
+  }, []);
+
+  const closeConversation = useCallback(() => {
+    setNotice('');
+    navigateTo(chatLocation(null));
+  }, []);
+
+  // Safely return to list if URL references an unavailable/mismatched conversation after load.
+  useEffect(() => {
+    if (!openedId || loadingConversations) return;
+    if (!current) {
+      navigateTo(chatLocation(null), { replace: true });
+    }
+  }, [current, loadingConversations, openedId]);
+
+  // Esc returns from conversation detail to list.
+  useEffect(() => {
+    if (!openedId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      closeConversation();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [closeConversation, openedId]);
+
+  const messages = example
+    ? chatMessages(current, exampleChatHistory(current))
+    : history.messages.map((message) => ({
+        id: message.id,
+        text: message.text,
+        sentAt: message.sentAt ?? undefined,
+        author: message.outgoing ? ('operator' as const) : ('visitor' as const),
+        status: message.deliveryStatus ?? undefined,
+        ...chatTime({ sentAt: message.sentAt }),
+      }));
+
   const displayNumber = formatChatConversationNumber(current?.displayNumber);
-  // 后端接入约定（docs/contracts/chat-conversations.md）：在线状态只用于独立站实时聊天，
-  // 由网站访客会话的心跳/连接状态提供；未提供就不显示，不能把未知当离线。
-  // 社媒消息、已读回执或最后发送时间都不能推断访客在线。
   const presence = example ? exampleChatVisitorSession(current)?.presence : undefined;
+
   useEffect(() => {
     onContactChange?.(current ?? null);
   }, [current, onContactChange]);
-  const currentStatus =
+
+  const currentStatus: ChatStateKey =
     current && Object.hasOwn(chatStates, current.status)
       ? (current.status as ChatStateKey)
       : 'open';
-  const canReply = !!(current && chatStates[currentStatus]?.replyable && (example || globalThis.isSecureContext));
+  const canReply = !!(
+    current &&
+    chatStates[currentStatus]?.replyable &&
+    (example || globalThis.isSecureContext)
+  );
   const currentId = current?.id ?? '';
   const composeMode: ChatComposerMode = canReply ? (composeModes[currentId] ?? 'reply') : 'note';
   const draftKey = currentId + ':' + composeMode;
   const draft = drafts[draftKey] ?? {};
   const attachments = fileDrafts[draftKey] ?? [];
   const fileNotice = fileNotices[currentId] ?? '';
+
   function patch(
     id: string,
     fields:
@@ -156,25 +300,26 @@ export function ChatWorkspace({
     if (persisted || !persistentOnly) commit();
     return persisted;
   }
+
   function choose(x: ChatConversationRecord) {
-    setSelection(x.id);
-    setNotice('');
-    setMobileThread(true);
+    openConversation(x.id);
     if (x.unread) patch(x.id, { unread: false });
   }
+
   function move(next: ChatStateKey) {
     if (!current || next === current.status || !Object.hasOwn(chatStates, next)) return;
     const persisted = patch(current.id, { status: next });
-    setStatus(next);
-    setSelection(current.id);
     setNotice(persisted ? '' : '无法保存会话状态，刷新后不会保留。');
   }
+
   function changeDraft(fields: Partial<ChatDraft>) {
     if (current) setDrafts((prev) => ({ ...prev, [draftKey]: { ...prev[draftKey], ...fields } }));
   }
+
   function setFileNotice(id: string, message: string) {
     setFileNotices((prev) => ({ ...prev, [id]: message }));
   }
+
   function pickFiles(
     files: FileList | File[],
     { pasted = false }: { pasted?: boolean } = {},
@@ -193,6 +338,7 @@ export function ChatWorkspace({
     );
     return entries;
   }
+
   function removeFile(id: string) {
     if (!current || sending.current) return;
     setFileDrafts((prev) => ({
@@ -201,6 +347,7 @@ export function ChatWorkspace({
     }));
     setFileNotice(current.id, '');
   }
+
   async function submit() {
     const value = draft.body?.trim() ?? '';
     if (
@@ -227,7 +374,12 @@ export function ChatWorkspace({
       setFileNotice(id, '');
       try {
         await requestAccountOperation('socialInboxReply', {
-          body: { accountId: liveRow.accountId, conversationId: liveRow.id, text: value, idempotencyKey: key },
+          body: {
+            accountId: liveRow.accountId,
+            conversationId: liveRow.id,
+            text: value,
+            idempotencyKey: key,
+          },
         });
         settle();
         setDrafts((previous) => ({ ...previous, [draftKey]: {} }));
@@ -300,31 +452,105 @@ export function ChatWorkspace({
       setBusy(false);
     }
   }
+
   const repliesLength = Array.isArray(current?.replies) ? current.replies.length : 0;
-  const internalNotesLength = Array.isArray(current?.internalNotes) ? current.internalNotes.length : 0;
+  const internalNotesLength = Array.isArray(current?.internalNotes)
+    ? current.internalNotes.length
+    : 0;
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [current?.id, repliesLength, internalNotesLength, mobileThread]);
+  }, [current?.id, repliesLength, internalNotesLength]);
+
   const firstLiveMessage = history.messages[0]?.id;
   const previousLive = useRef<{ conversation?: string; first?: string }>({});
   useEffect(() => {
-    if (liveRow && firstLiveMessage && scroll.current &&
-        (previousLive.current.conversation !== current?.id || !previousLive.current.first)) {
+    if (
+      liveRow &&
+      firstLiveMessage &&
+      scroll.current &&
+      (previousLive.current.conversation !== current?.id || !previousLive.current.first)
+    ) {
       scroll.current.scrollTop = scroll.current.scrollHeight;
     }
     previousLive.current = { conversation: current?.id, first: firstLiveMessage };
   }, [liveRow, current?.id, firstLiveMessage]);
-  function changeFilter<T>(setter: (value: T) => void, value: T) {
-    setter(value);
-    setSelection(null);
-    setMobileThread(false);
-    setNotice('');
-  }
-  useEffect(() => {
-    setSelection(null);
-    setMobileThread(false);
-    setNotice('');
-  }, [channel]);
+
+  const listScopeKey = `chat:${example ? 'demo' : 'live'}:${channel}:${selectedAccountId}:${filter}:${q.trim()}`;
+  const orderedKeys = useMemo(() => visible.map((x) => x.id), [visible]);
+  const virtualRows = useMemo<VirtualListRow<ChatConversationRecord>[]>(
+    () =>
+      visible.map((item, itemIndex) => ({
+        kind: 'item',
+        key: item.id,
+        item,
+        itemIndex,
+        groupIndex: 0,
+      })),
+    [visible],
+  );
+  const isVirtualized = visible.length >= LIST_DEFAULTS.virtualizeThreshold;
+  const { virtualizer, keyToIndex, scrollToKey } = useListVirtualizer({
+    rows: virtualRows,
+    scrollElementRef: listScrollRef,
+    estimateRowHeight: LIST_DEFAULTS.estimateRowHeight,
+    overscanPx: LIST_DEFAULTS.overscanPx,
+    focusedKey,
+    enabled: isVirtualized && !current,
+  });
+
+  const getAnchorItemTop = useCallback(
+    (anchorKey: string) => {
+      const idx = keyToIndex.get(anchorKey);
+      if (idx === undefined) return null;
+      const offset = virtualizer.getOffsetForIndex(idx, 'start');
+      return offset ? offset[0] : null;
+    },
+    [keyToIndex, virtualizer],
+  );
+
+  const findVisibleAnchor = useCallback(
+    (scrollTop: number) => {
+      if (!isVirtualized) return null;
+      const first = virtualizer
+        .getVirtualItems()
+        .find((v) => v.end > scrollTop && virtualRows[v.index]?.kind === 'item');
+      const row = first ? virtualRows[first.index] : undefined;
+      if (!first || !row || row.kind !== 'item') return null;
+      return { key: row.key, offsetPx: first.start - scrollTop };
+    },
+    [isVirtualized, virtualRows, virtualizer],
+  );
+
+  const { save: saveListScroll } = useListScrollRestoration({
+    scopeKey: listScopeKey,
+    scrollElementRef: listScrollRef,
+    ready: !loadingConversations && !current,
+    getAnchorItemTop,
+    findVisibleAnchor,
+    focusedKey,
+    onRestoreFocus: setFocusedKey,
+  });
+
+  const { onKeyDown: onListKeyDown } = useListKeyboard({
+    orderedKeys,
+    focusedKey,
+    onFocusChange: setFocusedKey,
+    onOpen: openConversation,
+    onScrollToKey: scrollToKey,
+    enabled: !current,
+  });
+
+  const { hover, bindings, isHovered } = useMessageListGlide(listScopeKey);
+
+  const filterTitle =
+    filter === 'all'
+      ? '全部会话'
+      : filter === 'unread'
+        ? '未读会话'
+        : filter === 'archived'
+          ? '已归档'
+          : (chatStates[filter]?.name ?? '会话');
+
   const messagePlaceholder = (loadingConversations || loadingHistory) && (
     <div aria-hidden="true">
       {(['start', 'end', 'start'] as const).map((align, index) => (
@@ -333,123 +559,40 @@ export function ChatWorkspace({
             <Skeleton className="size-6 rounded-full motion-reduce:animate-none" />
           </MessageAvatar>
           <MessageContent className="cx-turn-body">
-            <Skeleton className={`h-10 max-w-full motion-reduce:animate-none ${align === 'start' ? 'w-56' : 'w-40'}`} />
+            <Skeleton
+              className={`h-10 max-w-full motion-reduce:animate-none ${align === 'start' ? 'w-56' : 'w-40'}`}
+            />
           </MessageContent>
         </Message>
       ))}
     </div>
   );
+
   return (
-    <WorkspaceSplit
-      className="cx"
-      sheetEdges="start end"
-      narrow="switch"
-      activePane={mobileThread && current ? 'main' : 'sidebar'}
-    >
-      <WorkspaceSplitSidebar className="cx-list" aria-label="会话列表">
-        <div className="cx-tools">
-          <WorkspaceSearch
-            appearance="surface"
-            className="cx-search"
-            aria-label={example ? '搜索访客会话' : '搜索会话'}
-            placeholder={example ? '搜访客、主题或消息' : '搜已加载的会话'}
-            value={q}
-            onChange={(e: ChangeEvent<HTMLInputElement>) => {
-              setQ(e.target.value);
-              setSelection(null);
-              setMobileThread(false);
-              setNotice('');
-            }}
-          />
-          {inbox && (
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="刷新会话" disabled={inbox.loading} onClick={inbox.refresh}>
-              <RefreshCw aria-hidden="true" />
-            </Button>
-          )}
-        </div>
-        <div className="cx-status-filter">
-          <SegmentedControl
-            label="会话状态"
-            className={example ? 'grid w-full grid-cols-3' : 'grid w-full grid-cols-2'}
-            appearance="pill"
-            density="compact"
-            active={status}
-            select={(next: string) => changeFilter(setStatus, next as ChatStateKey)}
-            items={example ? Object.entries(chatStates).map(([value, { name }]) => ({ value, label: name }))
-              : [{ value: 'open', label: '会话' }, { value: 'resolved', label: '已归档' }]}
-          />
-        </div>
-        <div
-          className="cx-entries workspace-split-scroll workspace-scroll-no-gutter glide-list"
-          aria-busy={loadingConversations}
-          {...bindings}
-        >
-          <ListGlide hover={hover} />
-          {loadingConversations && <span className="sr-only" role="status">正在加载会话</span>}
-          {loadingConversations && Array.from({ length: 6 }, (_, index) => (
-            <div className="cx-entry" aria-hidden="true" key={index}>
-              <Skeleton className="size-8 shrink-0 rounded-full motion-reduce:animate-none" />
-              <div className="cx-entry-main">
-                <div className="cx-entry-head">
-                  <Skeleton className="h-3.5 w-1/3 motion-reduce:animate-none" />
-                  <Skeleton className="ml-auto h-3 w-7 motion-reduce:animate-none" />
-                </div>
-                <Skeleton className="h-3.5 w-1/4 motion-reduce:animate-none" />
-                <Skeleton className="h-3 w-3/4 motion-reduce:animate-none" />
-              </div>
-            </div>
-          ))}
-          {visible.map((x) => {
-            const latest = example ? chatMessages(x, exampleChatHistory(x), undefined, false).at(-1) : undefined;
-            return (
-              <WorkspaceAction
-                type="button"
-                key={x.id}
-                data-glide-row={x.id}
-                data-hovered={isHovered(x.id)}
-                aria-current={current?.id === x.id ? 'true' : undefined}
-                className={'cx-entry workspace-current-row ' + (x.unread ? 'cx-unread' : '')}
-                onClick={() => choose(x)}
-              >
-                <ChatAvatar identity={chatIdentity(x)} channel={x.channel} />
-                <span className="cx-entry-main">
-                  <span className="cx-entry-head">
-                    <strong>{x.from}</strong>
-                    {Boolean(x.starred) && (
-                      <Star fill="currentColor" className="size-3.25 cx-star" aria-label="已星标" />
-                    )}
-                    {showUnreadDot && Boolean(x.unread) && <span className="cx-dot" aria-label="未读" />}
-                    <small>{latest?.time ?? x.time}</small>
-                  </span>
-                  <b>{x.name}</b>
-                <span className="cx-preview">
-                    {latest?.author === 'operator' ? '我：' : ''}
-                    {example ? latest?.text || chatAttachmentSummary(latest?.attachments) : x.body}
-                  </span>
-                </span>
-              </WorkspaceAction>
-            );
-          })}
-          {!loadingConversations && inbox?.error && <p className="cx-empty" role="alert">{inbox.error}</p>}
-          {Boolean(inbox?.data?.failedAccountIds.length) && (
-            <p className="cx-empty" role="status">有账号的会话未能读取，请检查 Zernio 私信权限后刷新。</p>
-          )}
-          {inbox?.data?.truncated && <p className="cx-empty">仅显示每个账号各状态的最新 50 个会话</p>}
-          {!visible.length && !loadingConversations && !inbox?.error && (
-            <p className="cx-empty">
-              <Inbox className="size-5.25" />
-              {inbox?.data?.accounts.length === 0 ? (
-                <Button variant="outline" size="sm" nativeButton={false} render={<a href={workspacePaths.settings + '/chat'} />}>
-                  配置聊天收件账号
-                </Button>
-              ) : '暂无匹配会话'}
-            </p>
-          )}
-        </div>
-      </WorkspaceSplitSidebar>
+    <WorkspaceSplit className="cx" sheetEdges={current ? 'start' : 'start end'}>
+      <ChatSidebar
+        example={example}
+        filter={filter}
+        onFilterChange={(next) => {
+          setFilter(next);
+          if (current) closeConversation();
+        }}
+        query={q}
+        onSearchChange={(next) => {
+          setQ(next);
+          if (current) closeConversation();
+        }}
+        accounts={inbox?.data?.accounts ?? []}
+        selectedAccountId={selectedAccountId}
+        onAccountChange={(accountId) => {
+          setSelectedAccountId(accountId);
+          if (current) closeConversation();
+        }}
+        loadedUnreadCount={loadedUnreadCount}
+      />
       <WorkspaceSplitMain
         className="cx-detail workspace-pane-inset"
-        aria-label="会话详情"
+        aria-label={current ? '会话详情' : filterTitle}
         aria-busy={loadingConversations || loadingHistory}
       >
         {current ? (
@@ -459,13 +602,9 @@ export function ChatWorkspace({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className={undefined}
-                data-workspace-back
+                data-chat-back
                 aria-label="返回会话列表"
-                onClick={() => {
-                  setMobileThread(false);
-                  setNotice('');
-                }}
+                onClick={closeConversation}
               >
                 <ArrowLeft aria-hidden="true" />
               </Button>
@@ -484,20 +623,19 @@ export function ChatWorkspace({
                   {current.name}
                 </small>
               </div>
-              {example && <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="cx-icon"
-                aria-label={current.starred ? '取消星标' : '标记星标'}
-                aria-pressed={!!current.starred}
-                onClick={() => {
-                  setSelection(current.id);
-                  patch(current.id, { starred: !current.starred });
-                }}
-              >
-                <Star aria-hidden="true" fill={current.starred ? 'currentColor' : 'none'} />
-              </Button>}
+              {example && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="cx-icon"
+                  aria-label={current.starred ? '取消星标' : '标记星标'}
+                  aria-pressed={!!current.starred}
+                  onClick={() => patch(current.id, { starred: !current.starred })}
+                >
+                  <Star aria-hidden="true" fill={current.starred ? 'currentColor' : 'none'} />
+                </Button>
+              )}
               {example && <ChatStatusMenu value={currentStatus} onChange={move} />}
             </header>
             <ResizablePanelGroup
@@ -515,16 +653,35 @@ export function ChatWorkspace({
                       <MessageScrollerContent className={undefined}>
                         <div className="cx-thread">
                           {history.more && (
-                            <Button type="button" size="sm" variant="outline" disabled={history.loading} onClick={history.loadMore}>加载更早消息</Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={history.loading}
+                              onClick={history.loadMore}
+                            >
+                              加载更早消息
+                            </Button>
                           )}
-                          {loadingHistory && <>
-                            <span className="sr-only" role="status">正在读取消息</span>
-                            {messagePlaceholder}
-                          </>}
+                          {loadingHistory && (
+                            <>
+                              <span className="sr-only" role="status">
+                                正在读取消息
+                              </span>
+                              {messagePlaceholder}
+                            </>
+                          )}
                           {liveRow && !loadingHistory && history.error && (
-                            <div role="alert"><span>{history.error}</span><Button size="sm" variant="ghost" onClick={history.retry}>重试</Button></div>
+                            <div role="alert">
+                              <span>{history.error}</span>
+                              <Button size="sm" variant="ghost" onClick={history.retry}>
+                                重试
+                              </Button>
+                            </div>
                           )}
-                          {liveRow && !loadingHistory && !history.error && !messages.length && <p>暂无可读取的消息</p>}
+                          {liveRow && !loadingHistory && !history.error && !messages.length && (
+                            <p>暂无可读取的消息</p>
+                          )}
                           <ChatMessageHistory
                             messages={messages}
                             contact={current.from}
@@ -547,66 +704,185 @@ export function ChatWorkspace({
                   </MessageScroller>
                 </MessageScrollerProvider>
               </ResizablePanel>
-              {(example || (liveRow && !liveRow.archived)) && <><ResizableHandle
-                withHandle
-                className="cx-composer-grip"
-                aria-label="调整回复框高度"
-              />
-              <ResizablePanel
-                defaultSize="13rem"
-                minSize="10rem"
-                maxSize="23rem"
-                groupResizeBehavior="preserve-pixel-size"
-                className="cx-bottom-panel"
-              >
-                <div className="cx-bottom">
-                  <ChatComposer
-                    key={current.id}
-                    recipient={current.from}
-                    mode={composeMode}
-                    canReply={canReply}
-                    plainText={!example}
-                    onMode={(mode) => {
-                      if (busy || (mode === 'reply' && !canReply)) return;
-                      setNotice('');
-                      setFileNotice(current.id, '');
-                      setComposeModes((prev) => ({ ...prev, [current.id]: mode }));
-                    }}
-                    draft={draft}
-                    attachments={attachments}
-                    onChange={changeDraft}
-                    onSubmit={submit}
-                    onFiles={pickFiles}
-                    onRemove={removeFile}
-                    busy={busy}
+              {(example || (liveRow && !liveRow.archived)) && (
+                <>
+                  <ResizableHandle
+                    withHandle
+                    className="cx-composer-grip"
+                    aria-label="调整回复框高度"
                   />
-                  {(notice || fileNotice) && (
-                    <p className="cx-status" role="status">
-                      <Check className="size-3.5" />
-                      {notice || fileNotice}
-                    </p>
-                  )}
-                </div>
-              </ResizablePanel></>}
+                  <ResizablePanel
+                    defaultSize="13rem"
+                    minSize="10rem"
+                    maxSize="23rem"
+                    groupResizeBehavior="preserve-pixel-size"
+                    className="cx-bottom-panel"
+                  >
+                    <div className="cx-bottom">
+                      <ChatComposer
+                        key={current.id}
+                        recipient={current.from}
+                        mode={composeMode}
+                        canReply={canReply}
+                        plainText={!example}
+                        onMode={(mode) => {
+                          if (busy || (mode === 'reply' && !canReply)) return;
+                          setNotice('');
+                          setFileNotice(current.id, '');
+                          setComposeModes((prev) => ({ ...prev, [current.id]: mode }));
+                        }}
+                        draft={draft}
+                        attachments={attachments}
+                        onChange={changeDraft}
+                        onSubmit={submit}
+                        onFiles={pickFiles}
+                        onRemove={removeFile}
+                        busy={busy}
+                      />
+                      {(notice || fileNotice) && (
+                        <p className="cx-status" role="status">
+                          <Check className="size-3.5" />
+                          {notice || fileNotice}
+                        </p>
+                      )}
+                    </div>
+                  </ResizablePanel>
+                </>
+              )}
             </ResizablePanelGroup>
           </>
-        ) : loadingConversations ? (
-          <>
-            <header className="cx-detail-head workspace-split-toolbar" aria-hidden="true">
-              <Skeleton className="size-8 shrink-0 rounded-full motion-reduce:animate-none" />
-              <div className="cx-visitor">
-                <Skeleton className="h-3.5 w-28 max-w-full motion-reduce:animate-none" />
-                <Skeleton className="h-3 w-16 max-w-full motion-reduce:animate-none" />
-              </div>
-            </header>
-            <div className="cx-thread">{messagePlaceholder}</div>
-          </>
         ) : (
-          <div className="cx-detail-empty">
-            <MessageCircle className="size-7.25" />
-            <strong>选择一个会话</strong>
-            <small>在左侧查看访客消息和历史回复。</small>
-          </div>
+          <>
+            <header className="cx-main-toolbar workspace-split-toolbar">
+              <h1 className="cx-main-title">{filterTitle}</h1>
+              {inbox ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="刷新会话"
+                  disabled={inbox.loading}
+                  onClick={inbox.refresh}
+                >
+                  <RefreshCw aria-hidden="true" />
+                </Button>
+              ) : null}
+            </header>
+            <div
+              ref={listScrollRef}
+              className="cx-list-scroll workspace-split-scroll workspace-scroll-no-gutter glide-list"
+              tabIndex={0}
+              aria-busy={loadingConversations}
+              onKeyDown={onListKeyDown}
+              {...bindings}
+              onScroll={(event) => {
+                bindings.onScroll?.();
+                saveListScroll();
+                const el = event.currentTarget;
+                if (
+                  inbox &&
+                  shouldAutoPrefetch({
+                    scrollHeight: el.scrollHeight,
+                    scrollTop: el.scrollTop,
+                    clientHeight: el.clientHeight,
+                    thresholdPx: LIST_DEFAULTS.prefetchDistancePx,
+                    hasNextPage: Boolean(inbox.hasNextPage),
+                    isFetchingNextPage: Boolean(inbox.isFetchingNextPage),
+                    hasError: Boolean(inbox.error),
+                  })
+                ) {
+                  void inbox.fetchNextPage();
+                }
+              }}
+            >
+              <ListGlide hover={hover} />
+              {loadingConversations && !visible.length ? (
+                <ListSkeleton rows={8} />
+              ) : !loadingConversations && inbox?.error && !visible.length ? (
+                <ListError message={inbox.error} onRetry={inbox.refresh} />
+              ) : !visible.length ? (
+                <ListEmpty
+                  isSearchResult={Boolean(q.trim())}
+                  title={q.trim() ? '当前已加载会话没有匹配项' : '暂无匹配会话'}
+                  action={
+                    inbox?.data?.accounts.length === 0 ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        nativeButton={false}
+                        render={<a href={workspacePaths.settings + '/chat'} />}
+                      >
+                        配置聊天收件账号
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <>
+                  {Boolean(inbox?.data?.failedAccountIds.length) && (
+                    <p className="px-3 py-2 text-xs text-muted-foreground" role="status">
+                      有账号的会话未能读取，请检查 Zernio 私信权限后刷新。
+                    </p>
+                  )}
+                  <VirtualList
+                    rows={virtualRows}
+                    isVirtualized={isVirtualized}
+                    virtualizer={virtualizer}
+                    renderItem={(x) => {
+                      const latest = example
+                        ? chatMessages(x, exampleChatHistory(x), undefined, false).at(-1)
+                        : undefined;
+                      const previewText = latest
+                        ? `${latest.author === 'operator' ? '我：' : ''}${latest.text || chatAttachmentSummary(latest.attachments)}`
+                        : x.body;
+                      return (
+                        <WorkspaceAction
+                          type="button"
+                          key={x.id}
+                          data-glide-row={x.id}
+                          data-chat-row-key={x.id}
+                          data-hovered={isHovered(x.id)}
+                          aria-current={focusedKey === x.id ? 'true' : undefined}
+                          className={
+                            'cx-row workspace-current-row ' + (x.unread ? 'cx-unread' : '')
+                          }
+                          onClick={() => choose(x)}
+                        >
+                          <ChatAvatar identity={chatIdentity(x)} channel={x.channel} />
+                          <span className="cx-row-sender">
+                            <strong>{x.from}</strong>
+                            {Boolean(x.starred) && (
+                              <Star
+                                fill="currentColor"
+                                className="size-3.25 cx-star shrink-0"
+                                aria-label="已星标"
+                              />
+                            )}
+                            {showUnreadDot && Boolean(x.unread) && (
+                              <span className="cx-dot" aria-label="未读" />
+                            )}
+                          </span>
+                          <span className="cx-row-preview">{previewText}</span>
+                          <span className="cx-row-meta">
+                            <span className="cx-row-account">{x.name}</span>
+                            <small className="cx-row-time">{latest?.time ?? x.time}</small>
+                          </span>
+                        </WorkspaceAction>
+                      );
+                    }}
+                  />
+                  {inbox ? (
+                    <ListLoadingMore
+                      hasNextPage={Boolean(inbox.hasNextPage)}
+                      isFetchingNextPage={Boolean(inbox.isFetchingNextPage)}
+                      isError={Boolean(inbox.error) && visible.length > 0}
+                      onLoadMore={() => void inbox.fetchNextPage()}
+                    />
+                  ) : null}
+                </>
+              )}
+            </div>
+          </>
         )}
       </WorkspaceSplitMain>
     </WorkspaceSplit>

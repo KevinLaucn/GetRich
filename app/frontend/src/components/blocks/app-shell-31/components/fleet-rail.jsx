@@ -104,6 +104,7 @@ export function FleetRail({
           <InfoIcon className="size-4.5" aria-hidden="true" />
         </Button>
         <OperatorMenu
+          triggerClassName={`rounded-md text-(--shell-ink-icon) [&_svg]:opacity-80 ${RAISE}`}
           onNavigate={onActiveChange}
           accountEmail={accountEmail}
           operatorProfile={operatorProfile}

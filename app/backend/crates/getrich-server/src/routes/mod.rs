@@ -104,6 +104,7 @@ pub fn build_openapi_router(
                 social_inbox::put_configuration
             ))
             .routes(routes!(social_inbox::get_inbox))
+            .routes(routes!(social_inbox::post_inbox_page))
             .routes(routes!(social_inbox::post_messages))
             .routes(routes!(social_inbox::post_reply))
             .routes(routes!(social_inbox::get_webhook_status))

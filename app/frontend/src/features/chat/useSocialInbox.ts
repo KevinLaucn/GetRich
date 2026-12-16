@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useInfiniteList } from '@/hooks/list';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import {
   requestAccountOperation,
   type ApiContractError,
+  type SocialInboxConversation,
   type SocialInboxList,
   type SocialInboxMessage,
 } from '@/services/http-client';
@@ -43,7 +44,6 @@ export function socialReplyFailure(error: unknown): { message: string; definitel
 }
 
 export function useSocialInbox(scope: string | null) {
-  const queryClient = useQueryClient();
   const [revision, setRevision] = useState(0);
   const queryKey = queryKeys.social.inbox(scope ?? '');
   const integrationSnapshot = useSyncExternalStore(
@@ -52,23 +52,67 @@ export function useSocialInbox(scope: string | null) {
   );
   const zernioDisabled = integrationSnapshot.zernio?.data?.state === 'disabled';
 
-  const query = useQuery<SocialInboxList>({
+  const getItems = useCallback((page: SocialInboxList) => page.conversations, []);
+  const setItems = useCallback(
+    (page: SocialInboxList, conversations: SocialInboxConversation[]): SocialInboxList => ({
+      ...page,
+      conversations,
+    }),
+    [],
+  );
+  const getItemKey = useCallback(
+    (item: SocialInboxConversation) => `${item.accountId}:${item.id}`,
+    [],
+  );
+  const getNextPageParam = useCallback(
+    (lastPage: SocialInboxList) => lastPage.nextCursor ?? null,
+    [],
+  );
+  const queryFn = useCallback(
+    ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) =>
+      requestAccountOperation('socialInboxPageRead', {
+        body: { cursor: pageParam ?? undefined },
+        signal,
+      }),
+    [],
+  );
+
+  const list = useInfiniteList<SocialInboxList, SocialInboxConversation, string | null>({
     queryKey,
-    enabled: Boolean(scope),
+    queryFn,
+    getNextPageParam,
+    getItems,
+    setItems,
+    getItemKey,
     staleTime: cachePolicies.socialInbox.staleTime,
     gcTime: cachePolicies.socialInbox.gcTime,
-    queryFn: ({ signal }) => requestAccountOperation('socialInboxRead', { signal }),
+    enabled: Boolean(scope),
   });
 
   const refresh = useCallback(() => {
     setRevision((value) => value + 1);
     if (scope) {
-      void queryClient.invalidateQueries({ queryKey });
+      void list.invalidate();
     }
-  }, [queryClient, queryKey, scope]);
+  }, [list, scope]);
 
-  const token = scope ? query.data?.webhookChangeToken : undefined;
-  const busy = query.isFetching;
+  const data = useMemo<SocialInboxList | undefined>(() => {
+    if (!scope || !list.pages.length) return undefined;
+    const first = list.pages[0];
+    const last = list.pages[list.pages.length - 1];
+    const failed = [...new Set(list.pages.flatMap((p) => p.failedAccountIds))];
+    return {
+      accounts: first.accounts,
+      conversations: list.items,
+      failedAccountIds: failed,
+      truncated: Boolean(last.truncated),
+      webhookChangeToken: first.webhookChangeToken,
+      nextCursor: list.hasNextPage ? (last.nextCursor ?? undefined) : undefined,
+    };
+  }, [list.hasNextPage, list.items, list.pages, scope]);
+
+  const token = data?.webhookChangeToken;
+  const busy = list.isFetching;
 
   useEffect(() => {
     if (!scope || !token || busy || zernioDisabled) return;
@@ -113,9 +157,12 @@ export function useSocialInbox(scope: string | null) {
   }, [scope, token, busy, refresh, zernioDisabled]);
 
   return {
-    data: scope ? query.data : undefined,
-    error: scope && query.error ? socialInboxError(query.error) : undefined,
-    loading: Boolean(scope) && (query.isPending || query.isFetching),
+    data,
+    error: scope && list.error ? socialInboxError(list.error) : undefined,
+    loading: Boolean(scope) && (list.isPending || list.isFetching),
+    hasNextPage: list.hasNextPage,
+    isFetchingNextPage: list.isFetchingNextPage,
+    fetchNextPage: list.fetchNextPage,
     revision,
     refresh,
   };

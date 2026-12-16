@@ -82,7 +82,7 @@ for (const file of files) {
     );
   }
 }
-assert.match(tokens, /--font-size-body:\s*14px/);
+assert.match(tokens, /--font-size-body:\s*16px/);
 assert.match(tokens, /--font-family:\s*['"]HarmonyOS Sans SC['"]/);
 assert.match(tokens, /\.dark\s*\{/);
 for (const name of [
@@ -117,6 +117,6 @@ assert.match(
   /\.mx-row\s*\{[^}]*font-size:\s*var\(--font-size-body\)/,
 );
 console.log(
-  'Theme: one entry, official shell colors, HarmonyOS fonts, dark mode, and mail 14px verified.',
+  'Theme: one entry, official shell colors, HarmonyOS fonts, dark mode, and mail 16px verified.',
 );
 console.log(`Theme: checked ${workspaceCount} workspace UI sources for color, spacing, typography and component reuse.`);

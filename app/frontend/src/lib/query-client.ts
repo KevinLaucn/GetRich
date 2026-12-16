@@ -1,4 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
+import { globalListScrollStore } from './list/scroll.ts';
 
 export const cachePolicies = {
   staticConfig: { staleTime: 5 * 60_000, gcTime: 30 * 60_000 },
@@ -101,6 +102,7 @@ function ensureSyncChannel(): BroadcastChannel | null {
       if (event.data?.type === 'clear') {
         void appQueryClient.cancelQueries();
         appQueryClient.clear();
+        globalListScrollStore.clear();
       } else if (event.data?.type === 'invalidate' && isSafeQueryKey(event.data.key)) {
         void appQueryClient.invalidateQueries({ queryKey: event.data.key });
       }
@@ -121,6 +123,7 @@ export function broadcastQueryInvalidation(queryKey: readonly unknown[]): void {
 export function clearSessionQueryCache(broadcast = false): void {
   void appQueryClient.cancelQueries();
   appQueryClient.clear();
+  globalListScrollStore.clear();
   if (broadcast) {
     ensureSyncChannel()?.postMessage({ type: 'clear' });
   }

@@ -39,6 +39,15 @@ export function VirtualList<TItem>({
   }
 
   const virtualItems = virtualizer.getVirtualItems();
+  const activeStickyHeader = (() => {
+    if (!stickyHeaders || !virtualItems.length) return null;
+    for (let idx = virtualItems[0].index; idx >= 0; idx--) {
+      const candidate = rows[idx];
+      if (candidate?.kind === 'header') return candidate;
+    }
+    return null;
+  })();
+
   return (
     <div
       style={{
@@ -47,9 +56,22 @@ export function VirtualList<TItem>({
         position: 'relative',
       }}
     >
+      {activeStickyHeader ? (
+        <div
+          key={`sticky:${activeStickyHeader.key}`}
+          className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs"
+        >
+          {renderGroupHeader
+            ? renderGroupHeader(activeStickyHeader.label, activeStickyHeader.groupIndex)
+            : activeStickyHeader.label}
+        </div>
+      ) : null}
       {virtualItems.map((virtualRow) => {
         const row = rows[virtualRow.index];
         if (!row) return null;
+        if (stickyHeaders && row.kind === 'header' && activeStickyHeader?.key === row.key) {
+          return null;
+        }
         return (
           <div
             key={row.key}

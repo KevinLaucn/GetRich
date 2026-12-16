@@ -87,6 +87,7 @@ audit: try {
   await call('Runtime.enable');
   const mailListInsetsAudit = process.argv.includes('--mail-list-insets');
   const chatLoadingAudit = process.argv.includes('--chat-loading-only');
+  const accountMenuAudit = process.argv.includes('--account-menu-only');
   const rawMimeAudit = process.argv.includes('--mail-raw-mime');
   const blockSenderAudit = process.argv.includes('--mail-block-sender');
   const sendAudit = process.argv.includes('--mail-send-queue');
@@ -96,7 +97,7 @@ audit: try {
     : 'MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nolder raw source\r\n';
   const rawCalls = [];
   let rawFailure = false;
-  await call('Network.setBlockedURLs', { urls: localRefreshAudit ? ['https://*/*'] : ['*://*/api/*', 'https://*/*'] });
+  await call('Network.setBlockedURLs', { urls: localRefreshAudit ? ['https://*/*'] : [new URL('/api/*', origin).href, 'https://*/*'] });
   let inboxReads = 0, detailReads = 0, revision = 0;
   let senderUnavailable = false;
   const fixtureRecipient = { email: 'to-only@example.test', name: '只是收件人' };
@@ -247,7 +248,7 @@ audit: try {
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await call('Page.navigate', { url: new URL(chatLoadingAudit ? '/app/chat' : '/app/mail', origin).href });
+  await call('Page.navigate', { url: new URL(accountMenuAudit ? '/app' : chatLoadingAudit ? '/app/chat' : '/app/mail', origin).href });
   const check = async (expression) => {
     for (let n = 0; n < 75; n++) {
       if (await evaluate(expression).catch(() => false)) return;
@@ -278,6 +279,47 @@ audit: try {
     });
   }
   const openPath = (path) => call('Page.navigate', { url: new URL(path, origin).href });
+  if (accountMenuAudit) {
+    const trigger = "[...document.querySelectorAll('button[aria-label=账户菜单]')].find(el => el.getClientRects().length)";
+    const menu = "document.querySelector('[aria-label=账户菜单][role=menu]')";
+    for (const width of [1440, 520]) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      if (width === 520) {
+        await check("!!document.querySelector('button[aria-label=打开导航]')");
+        await evaluate("document.querySelector('button[aria-label=打开导航]').click()");
+      }
+      await check('!!(' + trigger + ')');
+      assert.ok(await evaluate(trigger + ".querySelector('svg.lucide-settings') !== null"));
+      await evaluate(trigger + ".click()");
+      await check('!!(' + menu + ')');
+      const appearance = await evaluate(`(() => {
+        const popup = ${menu};
+        const header = popup.querySelector('[data-slot=dropdown-menu-label]');
+        const reference = document.createElement('div');
+        reference.style.backgroundColor = 'var(--popover)';
+        popup.append(reference);
+        const backgroundMatches = getComputedStyle(popup).backgroundColor === getComputedStyle(reference).backgroundColor;
+        reference.remove();
+        const { left, right } = popup.getBoundingClientRect();
+        return {
+          avatar: !!header.querySelector('.lucide-user-round'),
+          wash: getComputedStyle(header).backgroundImage.includes('gradient'),
+          backgroundMatches,
+          withinViewport: left >= -1 && right <= innerWidth + 1,
+        };
+      })()`);
+      assert.deepEqual(appearance, { avatar: true, wash: true, backgroundMatches: true, withinViewport: true });
+      await key('Escape', 'Escape', 27);
+      await check('!' + menu);
+    }
+    await check('!!(' + trigger + ')');
+    await evaluate(trigger + ".click()");
+    await check('!!(' + menu + ')');
+    await evaluate(`[...${menu}.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === '设置').click()`);
+    await check("location.pathname.startsWith('/app/settings')");
+    console.log('Account menu: desktop and narrow layouts, theme, icons, Escape and settings navigation passed (' + theme + ').');
+    break audit;
+  }
   const click = async (selector) => {
     await check('!!document.querySelector(' + JSON.stringify(selector) + ')');
     await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');

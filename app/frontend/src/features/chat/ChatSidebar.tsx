@@ -1,0 +1,119 @@
+import { Archive, Inbox, Mail, MessageSquare, Users } from 'lucide-react';
+import { WorkspaceSplitSidebar } from '@/components/common/WorkspaceSplit';
+import { WorkspaceNavigation } from '@/components/common/WorkspaceNavigation';
+import { WorkspaceSearch } from '@/components/common/WorkspaceField';
+import { chatStates } from './chat-state';
+import type { ChatStateKey } from '@/lib/chat-record';
+import type { SocialInboxAccount } from '@/services/http-client';
+
+export type ChatNavFilter = 'all' | 'unread' | 'archived' | ChatStateKey;
+
+export interface ChatSidebarProps {
+  example: boolean;
+  filter: ChatNavFilter;
+  onFilterChange: (next: ChatNavFilter) => void;
+  query: string;
+  onSearchChange: (next: string) => void;
+  accounts: SocialInboxAccount[];
+  selectedAccountId: string;
+  onAccountChange: (accountId: string) => void;
+  loadedUnreadCount: number;
+}
+
+export function ChatSidebar({
+  example,
+  filter,
+  onFilterChange,
+  query,
+  onSearchChange,
+  accounts,
+  selectedAccountId,
+  onAccountChange,
+  loadedUnreadCount,
+}: ChatSidebarProps) {
+  const navRows = example
+    ? [
+        { id: 'all', name: '全部会话', icon: Inbox, compact: true },
+        {
+          id: 'unread',
+          name: '未读会话',
+          icon: Mail,
+          compact: true,
+          trailing:
+            loadedUnreadCount > 0 ? (
+              <span className="cx-nav-badge" title="已加载会话中的未读数">
+                {loadedUnreadCount}
+              </span>
+            ) : null,
+        },
+        ...Object.entries(chatStates).map(([key, meta]) => ({
+          id: key,
+          name: meta.name,
+          icon: key === 'resolved' ? Archive : MessageSquare,
+          compact: true,
+        })),
+      ]
+    : [
+        { id: 'all', name: '全部会话', icon: Inbox, compact: true },
+        {
+          id: 'unread',
+          name: '未读会话',
+          icon: Mail,
+          compact: true,
+          trailing:
+            loadedUnreadCount > 0 ? (
+              <span className="cx-nav-badge" title="已加载会话中的未读数">
+                {loadedUnreadCount}
+              </span>
+            ) : null,
+        },
+        { id: 'archived', name: '已归档', icon: Archive, compact: true },
+      ];
+
+  return (
+    <WorkspaceSplitSidebar className="cx-nav workspace-split-scroll" aria-label="会话导航">
+      <WorkspaceSearch
+        appearance="surface"
+        aria-label={example ? '搜索访客会话' : '搜索会话'}
+        placeholder={example ? '搜访客、主题或消息' : '搜已加载的会话'}
+        value={query}
+        onChange={(event) => onSearchChange(event.target.value)}
+      />
+
+      {!example && accounts.length > 0 ? (
+        <div className="cx-account-section">
+          <div className="cx-nav-heading">账号</div>
+          <WorkspaceNavigation
+            label="社媒账号筛选"
+            current={selectedAccountId}
+            onSelect={onAccountChange}
+            rows={[
+              {
+                id: 'all',
+                name: `全部账号 (${accounts.length})`,
+                icon: Users,
+                compact: true,
+              },
+              ...accounts.map((acc) => ({
+                id: acc.id,
+                name: acc.label,
+                icon: MessageSquare,
+                compact: true,
+              })),
+            ]}
+          />
+        </div>
+      ) : null}
+
+      <div className="cx-nav-section">
+        <div className="cx-nav-heading">会话管理</div>
+        <WorkspaceNavigation
+          label="会话分类"
+          current={filter}
+          onSelect={(next) => onFilterChange(next as ChatNavFilter)}
+          rows={navRows}
+        />
+      </div>
+    </WorkspaceSplitSidebar>
+  );
+}

@@ -27,7 +27,7 @@ import {
   SHELL_TOGGLE,
   SHELL_TOGGLE_ITEM,
 } from './shell-menu';
-import { SettingsIcon, PaletteIcon, LogOutIcon } from 'lucide-react';
+import { Settings, UserRound, PaletteIcon, LogOutIcon } from 'lucide-react';
 
 // The swatches are one control, so the group owns the track and the selection.
 function ThemeSwatches() {
@@ -55,12 +55,15 @@ function ThemeSwatches() {
   );
 }
 
-export function OperatorMenu({ onNavigate, accountEmail, operatorProfile, onSignOut }) {
+export function OperatorMenu({
+  onNavigate,
+  accountEmail,
+  operatorProfile,
+  onSignOut,
+  triggerClassName,
+}) {
   const isMobile = useIsMobile();
   const name = operatorProfile?.fullName || OPERATOR.name;
-  const initials = operatorProfile?.fullName
-    ? Array.from(name).slice(0, 2).join('').toLocaleUpperCase()
-    : OPERATOR.initials;
 
   return (
     <DropdownMenu>
@@ -71,16 +74,11 @@ export function OperatorMenu({ onNavigate, accountEmail, operatorProfile, onSign
             variant="ghost"
             size="icon"
             aria-label="账户菜单"
-            // The portrait fills the target, so the ghost surface stays out of
-            // the way and only the focus ring marks the control.
-            className="rounded-full p-0 hover:bg-transparent"
+            className={triggerClassName}
           />
         }
       >
-        <Avatar className="size-8">
-          {operatorProfile?.avatar && <AvatarImage src={operatorProfile.avatar} alt="" />}
-          <AvatarFallback className="text-(length:--font-size-avatar)">{initials}</AvatarFallback>
-        </Avatar>
+        <Settings className="size-4.5" aria-hidden="true" />
       </DropdownMenuTrigger>
 
       {/* Beside the rail on desktop, where the left edge leaves no room below.
@@ -97,7 +95,9 @@ export function OperatorMenu({ onNavigate, accountEmail, operatorProfile, onSign
           <DropdownMenuLabel className={`flex items-center gap-2.5 py-2 ${SHELL_MENU_LABEL}`}>
             <Avatar className="size-8">
               {operatorProfile?.avatar && <AvatarImage src={operatorProfile.avatar} alt="" />}
-              <AvatarFallback className="text-xs font-semibold">{initials}</AvatarFallback>
+              <AvatarFallback>
+                <UserRound className="size-4" aria-hidden="true" />
+              </AvatarFallback>
             </Avatar>
             <span className="flex min-w-0 flex-col">
               <span className="truncate text-sm font-semibold">{name}</span>
@@ -111,7 +111,7 @@ export function OperatorMenu({ onNavigate, accountEmail, operatorProfile, onSign
 
           <DropdownMenuGroup className={SHELL_MENU_GROUP}>
             <DropdownMenuItem className={SHELL_MENU_ITEM} onClick={() => onNavigate?.('settings')}>
-              <SettingsIcon aria-hidden="true" />
+              <Settings aria-hidden="true" />
               设置
             </DropdownMenuItem>
           </DropdownMenuGroup>

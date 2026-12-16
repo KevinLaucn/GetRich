@@ -13,7 +13,12 @@ import { ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
 import { VirtualList } from '@/components/list';
 import { useListScrollRestoration, useListVirtualizer } from '@/hooks/list';
-import { LIST_DEFAULTS, shouldAutoPrefetch, type VirtualListRow } from '@/lib/list';
+import {
+  LIST_DEFAULTS,
+  shouldAutoFillContainer,
+  shouldAutoPrefetch,
+  type VirtualListRow,
+} from '@/lib/list';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import { ariaShortcut, mailNavigationBindings } from '@/lib/shortcuts/bindings';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
@@ -417,7 +422,6 @@ function LiveThread({
     {
       staleTime: cachePolicies.mailDetail.staleTime,
       gcTime: cachePolicies.mailDetail.gcTime,
-      maxPages: 8,
     },
   );
   const { status: syncStatus } = useMailSyncStatus(account);
@@ -722,8 +726,29 @@ function LiveInbox({
   const page = useLiveMailPage(inboxQueryKey, fetchPage, 'threads', {
     staleTime: cachePolicies.mailList.staleTime,
     gcTime: cachePolicies.mailList.gcTime,
-    maxPages: 10,
   });
+  const autoFilledRef = useRef(0);
+  useEffect(() => {
+    autoFilledRef.current = 0;
+  }, [scrollScope]);
+  useEffect(() => {
+    const el = navigation.list.current;
+    if (!el || page.pending) return;
+    if (
+      shouldAutoFillContainer({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        hasNextPage: Boolean(page.cursor),
+        isFetchingNextPage: page.pending,
+        autoFilledPages: autoFilledRef.current,
+        maxAutoFillPages: LIST_DEFAULTS.autoFillMaxPages,
+        hasError: Boolean(page.error),
+      })
+    ) {
+      autoFilledRef.current += 1;
+      void page.load(page.cursor);
+    }
+  }, [navigation.list, page.cursor, page.entries.length, page.error, page.load, page.pending]);
   useEffect(() => {
     if (!syncMarker) return;
     if (!lastSyncMarker.current) {
@@ -870,18 +895,25 @@ function LiveInbox({
   }
 
   const { hover, bindings, isHovered } = useListGlide(opened?.id ?? account, { trackWidth: true });
-  const group = dateGroup();
+  const group = useMemo(() => dateGroup(), []);
   const term = query.trim().toLocaleLowerCase();
-  const sorted = page.entries
-    .filter(
-      (item) =>
-        !term ||
-        [subject(item), item.snippet, addressList(item.participants)].some((value) =>
-          value.toLocaleLowerCase().includes(term),
-        ),
-    )
-    .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
-  const groups = Map.groupBy(sorted, (item) => group(dateFields(item.timestamp).date));
+  const sorted = useMemo(
+    () =>
+      page.entries
+        .filter(
+          (item) =>
+            !term ||
+            [subject(item), item.snippet, addressList(item.participants)].some((value) =>
+              value.toLocaleLowerCase().includes(term),
+            ),
+        )
+        .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0)),
+    [page.entries, term],
+  );
+  const groups = useMemo(
+    () => Map.groupBy(sorted, (item) => group(dateFields(item.timestamp).date)),
+    [group, sorted],
+  );
   const virtualRows = useMemo<VirtualListRow<LiveThreadItem>[]>(() => {
     const rows: VirtualListRow<LiveThreadItem>[] = [];
     let itemIndex = 0;

@@ -772,6 +772,7 @@ export const zSocialInboxList = z.object({
     accounts: z.array(zSocialInboxAccount),
     conversations: z.array(zSocialInboxConversation),
     failedAccountIds: z.array(z.string()),
+    nextCursor: z.string().nullish(),
     truncated: z.boolean(),
     webhookChangeToken: z.string().nullish()
 });
@@ -793,6 +794,12 @@ export const zSocialInboxMessageQuery = z.object({
 export const zSocialInboxMessages = z.object({
     messages: z.array(zSocialInboxMessage),
     nextCursor: z.string().nullish()
+});
+
+export const zSocialInboxPageQuery = z.object({
+    accountId: z.string().nullish(),
+    archived: z.boolean().nullish(),
+    cursor: z.string().nullish()
 });
 
 export const zSocialInboxReplyRequest = z.object({
@@ -921,6 +928,13 @@ export const zSocialInboxMessagesReadBody = zSocialInboxMessageQuery;
  * Read-only messages for an explicitly bound account
  */
 export const zSocialInboxMessagesReadResponse = zSocialInboxMessages;
+
+export const zSocialInboxPageReadBody = zSocialInboxPageQuery;
+
+/**
+ * Paginated conversations across bound accounts
+ */
+export const zSocialInboxPageReadResponse = zSocialInboxList;
 
 export const zSocialInboxReplyBody = zSocialInboxReplyRequest;
 

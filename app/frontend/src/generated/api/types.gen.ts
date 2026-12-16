@@ -706,6 +706,7 @@ export type SocialInboxList = {
     accounts: Array<SocialInboxAccount>;
     conversations: Array<SocialInboxConversation>;
     failedAccountIds: Array<string>;
+    nextCursor?: string | null;
     truncated: boolean;
     webhookChangeToken?: string | null;
 };
@@ -727,6 +728,12 @@ export type SocialInboxMessageQuery = {
 export type SocialInboxMessages = {
     messages: Array<SocialInboxMessage>;
     nextCursor?: string | null;
+};
+
+export type SocialInboxPageQuery = {
+    accountId?: string | null;
+    archived?: boolean | null;
+    cursor?: string | null;
 };
 
 export type SocialInboxReplyRequest = {
@@ -940,6 +947,35 @@ export type SocialInboxMessagesReadResponses = {
 };
 
 export type SocialInboxMessagesReadResponse = SocialInboxMessagesReadResponses[keyof SocialInboxMessagesReadResponses];
+
+export type SocialInboxPageReadData = {
+    body: SocialInboxPageQuery;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/inbox/page';
+};
+
+export type SocialInboxPageReadErrors = {
+    /**
+     * Invalid cursor or query
+     */
+    400: ApiErrorResponse;
+    /**
+     * Administrator required
+     */
+    403: ApiErrorResponse;
+};
+
+export type SocialInboxPageReadError = SocialInboxPageReadErrors[keyof SocialInboxPageReadErrors];
+
+export type SocialInboxPageReadResponses = {
+    /**
+     * Paginated conversations across bound accounts
+     */
+    200: SocialInboxList;
+};
+
+export type SocialInboxPageReadResponse = SocialInboxPageReadResponses[keyof SocialInboxPageReadResponses];
 
 export type SocialInboxReplyData = {
     body: SocialInboxReplyRequest;

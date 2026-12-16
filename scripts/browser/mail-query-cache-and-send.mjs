@@ -288,18 +288,15 @@ try {
     tick();
   })`);
   const initialCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'inbox').length;
-  assert.equal(initialCount, 1, 'Expected exactly 1 initial inbox request');
+  assert.ok(initialCount >= 1 && initialCount <= 2, 'Expected 1 initial inbox request (plus optional auto-fill page 2), got ' + initialCount);
 
-  // 1. Pagination
-  await evaluate(`(() => {
-    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('加载更多'));
-    if (!btn) throw new Error('Load more button missing');
-    btn.click();
-  })()`);
+  // 1. Pagination (wait for auto-fill or click Load More if still needed)
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 5000;
     const tick = () => {
       if (document.body.innerText.includes('Page 2 Thread')) return resolve(true);
+      const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('加载更多'));
+      if (btn && !btn.disabled) btn.click();
       if (Date.now() > deadline) return reject(new Error('Page 2 did not load'));
       setTimeout(tick, 50);
     };
