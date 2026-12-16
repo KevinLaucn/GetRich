@@ -31,7 +31,10 @@ import { navigateTo } from '@/lib/browser-navigation';
 import { workspaceBindings } from '@/lib/shortcuts/bindings';
 import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
 import { enterOpenMenuOnArrow, enterOpenModalOnTab, hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
-import { DesktopUpdateDialog } from '@/features/desktop/DesktopUpdateDialog';
+import {
+  DesktopUpdateDialog,
+  DesktopUpdateFooterButton,
+} from '@/features/desktop/DesktopUpdateDialog';
 import { WorkspaceShortcuts } from './WorkspaceShortcuts';
 import { readLocalProfile, saveLocalProfile } from '@/services/auth/local-profile';
 import { useAccountMailPreferences } from '@/features/mail/useAccountMailPreferences';
@@ -329,12 +332,15 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
           onSearch={() => setSearch(true)}
           onSettings={() => go('settings')}
           renderFooterAction={(className: string) => (
-            <WorkspaceShortcuts
-              className={className}
-              open={shortcutsOpen}
-              onOpenChange={setShortcutsOpen}
-              readOnlyMail={usesLiveData(profile)}
-            />
+            <>
+              <DesktopUpdateFooterButton className={className} />
+              <WorkspaceShortcuts
+                className={className}
+                open={shortcutsOpen}
+                onOpenChange={setShortcutsOpen}
+                readOnlyMail={usesLiveData(profile)}
+              />
+            </>
           )}
           accountEmail={accountEmail}
           operatorProfile={profile}

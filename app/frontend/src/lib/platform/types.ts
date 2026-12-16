@@ -89,6 +89,7 @@ export interface SyncStatusSnapshot {
 export interface DesktopBootstrapState {
   clientVersion: string;
   installRoot: string;
+  dataRoot: string;
   dataDir: string;
   defaultServer?: string | null;
   activeServer?: string | null;
@@ -120,6 +121,7 @@ export interface CapabilityCheckResult {
 
 export interface StorageStats {
   installRoot: string;
+  dataRoot: string;
   dataDir: string;
   databasePath: string;
   databaseBytes: number;

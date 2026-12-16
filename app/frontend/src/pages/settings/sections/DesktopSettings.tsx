@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { HardDrive, Info, RefreshCw, Settings2, UploadCloud } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/reui/badge';
+import { openDesktopUpdateDialog } from '@/features/desktop/DesktopUpdateDialog';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -104,7 +105,7 @@ export function DesktopSettings({ section }: { section: string }) {
       <SettingsGroup
         id="desktop-storage"
         title="数据与存储"
-        description="所有本地数据库、缓存与配置均跟随软件安装目录存储。"
+        description="程序安装目录与本地数据目录相互独立；本地数据库、附件缓存、配置与日志均保存在数据存储目录。"
         icon={HardDrive}
       >
         <SettingsRow title="安装目录" description={stats?.installRoot ?? '正在读取…'}>
@@ -112,7 +113,7 @@ export function DesktopSettings({ section }: { section: string }) {
             打开安装目录
           </Button>
         </SettingsRow>
-        <SettingsRow title="本地数据库目录" description={stats?.databasePath ?? '正在读取…'}>
+        <SettingsRow title="数据存储目录" description={stats?.dataRoot ?? stats?.dataDir ?? '正在读取…'}>
           <Button variant="outline" size="sm" onClick={() => void desktopPlatform.openDataDir()}>
             打开数据目录
           </Button>
@@ -313,7 +314,7 @@ export function DesktopSettings({ section }: { section: string }) {
                   .then((next) => {
                     setUpdates(next);
                     if (next.state === 'up_to_date') toast.success('当前已是最新版本');
-                    else if (next.available) toast.info(`发现新版本 v${next.available.version}`);
+                    else if (next.available) openDesktopUpdateDialog();
                   })
                   .catch((err) => toast.error(String(err)))
                   .finally(() => setBusy(false));

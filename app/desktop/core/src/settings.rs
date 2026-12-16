@@ -65,7 +65,7 @@ impl Default for WindowState {
     }
 }
 
-/// 所有桌面设置与窗口状态统一存储在 `<install_root>/config/` 下，跟随安装目录。
+/// 所有桌面设置与窗口状态统一存储在 `<data_root>/config/` 下，与程序安装目录分离。
 pub struct DesktopSettingsStore {
     settings_path: PathBuf,
     window_path: PathBuf,

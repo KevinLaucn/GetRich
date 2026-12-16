@@ -17,6 +17,7 @@ export type * from './types.ts';
 
 interface TauriInternals {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  transformCallback?: <T>(callback: (payload: T) => void, once?: boolean) => number;
 }
 
 const ACTIVE_SERVER_STORAGE_KEY = 'getrich.desktop.activeServer';
@@ -210,6 +211,48 @@ export const desktopPlatform = {
     invokeDesktop<UpdateStatusSnapshot>('desktop_download_and_install_update'),
 
   restartApp: (): Promise<void> => invokeDesktop<void>('desktop_restart_app'),
+
+  onUpdateStatus: (listener: (status: UpdateStatusSnapshot) => void): (() => void) => {
+    const internals = getTauriInternals();
+    if (!internals || typeof internals.transformCallback !== 'function') {
+      return () => {};
+    }
+    let disposed = false;
+    let eventId: number | null = null;
+    const handler = internals.transformCallback<{ payload: UpdateStatusSnapshot }>((event) => {
+      if (!disposed && event?.payload) {
+        listener(event.payload);
+      }
+    });
+    void internals
+      .invoke<number>('plugin:event|listen', {
+        event: 'desktop://update-status',
+        target: { kind: 'Any' },
+        handler,
+      })
+      .then((id) => {
+        if (disposed) {
+          void internals.invoke('plugin:event|unlisten', {
+            event: 'desktop://update-status',
+            eventId: id,
+          });
+        } else {
+          eventId = id;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (eventId !== null) {
+        void internals
+          .invoke('plugin:event|unlisten', {
+            event: 'desktop://update-status',
+            eventId,
+          })
+          .catch(() => {});
+      }
+    };
+  },
 
   aboutInfo: (): Promise<DesktopAboutInfo> => invokeDesktop<DesktopAboutInfo>('desktop_about_info'),
 

@@ -16,7 +16,11 @@ pub use network::{
     ServerCapabilities,
 };
 pub use notifications::{DesktopNotificationDecision, DesktopNotificationDeduper};
-pub use paths::{DesktopPaths, StorageStats, account_scope_hash, safe_resolve_under};
+pub use paths::{
+    DesktopPaths, MIN_DATA_DISK_BYTES, MIN_INSTALL_DISK_BYTES, PathError, StorageStats,
+    account_scope_hash, available_disk_space, migrate_legacy_data_if_needed, safe_resolve_under,
+    validate_candidate_path, validate_install_and_data_paths,
+};
 pub use search::{
     LocalSearchHit, LocalSearchItem, search_local, upsert_search_item, upsert_search_items_batch,
 };

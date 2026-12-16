@@ -218,7 +218,11 @@ impl UpdateCoordinator {
     }
 
     pub fn begin_download(&mut self) -> Result<(), UpdateError> {
-        if self.snapshot.state != UpdateState::Available {
+        if !matches!(
+            self.snapshot.state,
+            UpdateState::Available | UpdateState::Failed | UpdateState::ReadyToInstall
+        ) || self.snapshot.available.is_none()
+        {
             return Err(UpdateError::InvalidTransition);
         }
         self.snapshot.state = UpdateState::Downloading;

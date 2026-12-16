@@ -2,20 +2,24 @@
 
 ## 1. 目录与分层
 
-- `app/desktop/core`（`getrich-desktop-core`）：跨平台桌面核心能力，包含安装目录跟随式路径、SQLite（WAL + FTS5 + 事务迁移 + 损坏重建 + 一致性备份）、系统安全凭据库（Windows Credential Manager / Keyring）、受限原生 HTTP 客户端（仅允许 `/api/*`）、同步状态机、桌面设置与通知去重。
+- `app/desktop/core`（`getrich-desktop-core`）：跨平台桌面核心能力，包含双目录路径解析（`InstallRoot` + `DataRoot`）、Windows 注册表定位（`HKCU\Software\GetRich`）、目录权限/重叠/空间校验、旧版数据安全迁移、SQLite（WAL + FTS5 + 事务迁移 + 损坏重建 + 一致性备份）、系统安全凭据库（Windows Credential Manager / Keyring）、受限原生 HTTP 客户端（仅允许 `/api/*`）、同步状态机、桌面设置与通知去重。
 - `app/desktop/updates`（`getrich-desktop-updates`）：跨平台在线更新状态机、可信更新源（HTTPS 白名单）与 SemVer 防降级校验。
-- `app/desktop/windows/src-tauri`（`getrich-desktop-windows`）：Tauri 2 Windows 入口、受限 Capability、系统托盘、单实例、开机自启动、原生通知及 NSIS 钩子（`app/desktop/windows/installer/hooks.nsh`）。
+- `app/desktop/windows/src-tauri`（`getrich-desktop-windows`）：Tauri 2 Windows 入口、受限 Capability、系统托盘、单实例、开机自启动、原生通知、自定义 NSIS 安装模板（`app/desktop/windows/installer/installer.nsi`）及安装钩子（`app/desktop/windows/installer/hooks.nsh`）。
 - `app/frontend/src/lib/platform/`：唯一前端平台适配层，业务页面禁止直接引用 `@tauri-apps/*` 或 `__TAURI_INTERNALS__`。
 
-## 2. 安装目录跟随式存储
+## 2. 双目录存储架构（程序与数据分离）
 
-所有桌面应用管理的数据均保存在可执行文件所在安装目录下：
+Windows 桌面端采用程序目录与数据目录分离的双目录存储模型，均使用 `currentUser` 用户级安装模式：
 
-- `data/accounts/{scope}/cache.db`（WAL + FTS5）及 `attachments/`、`thumbnails/`、`snapshots/`
-- `config/`（`servers.json`、`desktop-settings.json`、`window-state.json`）
-- `logs/`、`updates/`、`temp/`
-
-严格禁止使用 `%LOCALAPPDATA%` 作为业务数据目录，不提供修改数据目录的单独配置，不区分普通模式和便携模式。覆盖升级与卸载默认保留 `data/` 和 `config/`。完整退出应用后可迁移整个安装目录，并用 `app/desktop/windows/installer/repair-install-location.ps1` 修复快捷方式与卸载注册表。
+- `InstallRoot`（默认 `%LOCALAPPDATA%\GetRich`）：仅存放程序可执行文件与安装资源（`GetRich.exe`、`uninstall.exe`、`resources/`），实际运行以可执行文件所在目录为准。
+- `DataRoot`（默认 `%LOCALAPPDATA%\GetRichData`）：存放客户端管理的持久化数据与运行文件：
+  - `data/accounts/{scope}/cache.db`（WAL + FTS5）及 `attachments/`、`thumbnails/`、`snapshots/`
+  - `data/metadata/`
+  - `config/`（`servers.json`、`desktop-settings.json`、`window-state.json`）
+  - `logs/`、`updates/`、`temp/`
+- **唯一持久化定位来源**：安装与客户端启动统一通过 `HKCU\Software\GetRich`（`InstallLocation`、`DataLocation`）读取和持久化双目录位置，禁止将数据目录定位记录保存在数据目录内部。
+- **权限与安全边界校验**：安装时与首次启动均通过真实创建/写入/读取/重命名/删除探针校验读写权限，拒绝系统保护目录、盘符根目录、非法相对路径及两目录相同或互相嵌套。
+- **旧版安全迁移、升级与卸载保护**：从早期“安装目录跟随式存储”升级时，客户端先完整复制并校验文件大小后再更新注册表与标记旧目录为 `*.migrated-backup`；自动更新与覆盖安装保留已配置的数据目录；卸载默认仅删除程序文件与快捷方式，完整保留 `DataRoot` 与 `DataLocation`，仅在交互式卸载中由用户主动勾选确认后才安全清理。迁移目录后可使用 `app/desktop/windows/installer/repair-install-location.ps1` 修复快捷方式与注册表。
 
 ## 3. 安全边界
 
@@ -33,4 +37,4 @@
 ## 5. 版本管理与自动发布
 
 - 根目录 `VERSION` 为全局唯一产品版本来源，使用 `node scripts/release/sync-version.mjs <version>` 同步各端配置，使用 `node scripts/release/check-version-consistency.mjs` 校验一致性。
-- 普通 Push / PR 仅执行检查与验证构建，不发布更新；仅当推送 `vX.Y.Z` 或 `vX.Y.Z-beta.N` Tag 时，`.github/workflows/desktop-windows.yml` 自动构建、签名并发布到 GitHub Releases（需要配置 `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`、`TAURI_UPDATER_PUBLIC_KEY` 及可选隐藏默认生产服务器域名的 `GETRICH_DEFAULT_SERVER_URL` Secret）。
+- 推送 `main` 时，`.github/workflows/desktop-windows.yml` 自动执行校验、编译、签名并按 `VERSION` 自动打 `vX.Y.Z` 标签发布到 GitHub Releases。

@@ -1,19 +1,50 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
+
+pub const WINDOWS_REGISTRY_SUBKEY: &str = "Software\\GetRich";
+pub const REG_INSTALL_LOCATION: &str = "InstallLocation";
+pub const REG_DATA_LOCATION: &str = "DataLocation";
+pub const MIN_INSTALL_DISK_BYTES: u64 = 128 * 1024 * 1024;
+pub const MIN_DATA_DISK_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum PathError {
     #[error("无法解析当前可执行文件路径: {0}")]
     ExecutableNotFound(#[source] std::io::Error),
-    #[error("安装目录不可写 ({path}): {source}")]
+    #[error("目录路径不能为空")]
+    EmptyPath,
+    #[error("目录路径必须为绝对路径: {0}")]
+    RelativePath(PathBuf),
+    #[error("不允许使用系统保护目录、根目录或非法路径: {0}")]
+    ProtectedOrUnsafePath(PathBuf),
+    #[error("安装目录与数据目录不能相同或互相包含: install={install_root}, data={data_root}")]
+    OverlappingPaths {
+        install_root: PathBuf,
+        data_root: PathBuf,
+    },
+    #[error("目录写入权限不足，请选择其他位置 ({path}): {source}")]
     NotWritable {
         path: PathBuf,
         #[source]
         source: std::io::Error,
+    },
+    #[error(
+        "目录可用磁盘空间不足 ({path}): 需要 {required_bytes} 字节，当前可用 {available_bytes} 字节"
+    )]
+    InsufficientDiskSpace {
+        path: PathBuf,
+        required_bytes: u64,
+        available_bytes: u64,
+    },
+    #[error("旧版数据迁移失败 ({from} -> {to}): {reason}")]
+    MigrationFailed {
+        from: PathBuf,
+        to: PathBuf,
+        reason: String,
     },
     #[error("非法路径或越界访问: {0}")]
     PathTraversal(String),
@@ -25,6 +56,7 @@ pub enum PathError {
 #[serde(rename_all = "camelCase")]
 pub struct StorageStats {
     pub install_root: String,
+    pub data_root: String,
     pub data_dir: String,
     pub database_path: String,
     pub database_bytes: u64,
@@ -33,17 +65,18 @@ pub struct StorageStats {
     pub free_disk_bytes: Option<u64>,
 }
 
-/// 安装目录跟随式存储路径解析器：
-/// 软件安装在哪里，所有应用管理的数据（SQLite、附件、配置、日志、更新暂存）就存储在该目录下，
-/// 不使用 %LOCALAPPDATA% 作为业务数据目录，不依赖当前工作目录。
+/// 双目录存储路径解析器：
+/// - `install_root` 仅存放程序可执行文件与安装资源（`GetRich.exe`、`uninstall.exe`、`resources/`）
+/// - `data_root` 存放所有应用管理的数据与运行文件（`data/`、`config/`、`logs/`、`updates/`、`temp/`）
 #[derive(Debug, Clone)]
 pub struct DesktopPaths {
     install_root: PathBuf,
+    data_root: PathBuf,
 }
 
 impl DesktopPaths {
     /// 根据可执行文件真实路径推导安装根目录。
-    pub fn from_executable() -> Result<Self, PathError> {
+    pub fn executable_install_root() -> Result<PathBuf, PathError> {
         let exe = std::env::current_exe().map_err(PathError::ExecutableNotFound)?;
         let root = exe
             .parent()
@@ -54,25 +87,70 @@ impl DesktopPaths {
                 ))
             })?
             .to_path_buf();
-        Ok(Self { install_root: root })
+        Ok(root)
     }
 
-    /// 开发构建下允许通过 GETRICH_DESKTOP_DEV_ROOT 将持久化数据隔离到独立开发目录；
-    /// 正式发布构建（release）严格忽略任何覆盖，始终跟随可执行文件所在安装目录。
+    /// 正式入口：
+    /// - 开发构建下允许通过 `GETRICH_DESKTOP_DEV_ROOT` 隔离到独立开发目录；
+    /// - Windows 正式构建：`install_root` 跟随当前可执行文件，`data_root` 从 `HKCU\Software\GetRich\DataLocation`
+    ///   读取（缺失时默认 `%LOCALAPPDATA%\GetRichData` 并安全迁移旧版安装目录内数据）；
+    /// - 非 Windows 平台默认与 `install_root` 对齐。
     pub fn from_executable_or_dev_override() -> Result<Self, PathError> {
         #[cfg(debug_assertions)]
         if let Ok(dev_root) = std::env::var("GETRICH_DESKTOP_DEV_ROOT") {
             let trimmed = dev_root.trim();
             if !trimmed.is_empty() {
-                return Ok(Self::from_install_root(trimmed));
+                return Ok(Self::from_roots(trimmed, trimmed));
             }
         }
-        Self::from_executable()
+
+        let install_root = Self::executable_install_root()?;
+        #[cfg(windows)]
+        {
+            let data_root = match read_persisted_data_location() {
+                Some(path) => path,
+                None => {
+                    let default_data = default_windows_data_root(&install_root);
+                    migrate_legacy_data_if_needed(&install_root, &default_data)?;
+                    let _ = persist_windows_locations(&install_root, &default_data);
+                    default_data
+                }
+            };
+            // 若用户通过覆盖安装保留了旧数据目录，或安装后首次从旧版目录迁移，也执行一次幂等检查
+            migrate_legacy_data_if_needed(&install_root, &data_root)?;
+            Ok(Self::from_roots(install_root, data_root))
+        }
+
+        #[cfg(not(windows))]
+        {
+            Ok(Self::from_roots(install_root.clone(), install_root))
+        }
     }
 
+    pub fn from_executable() -> Result<Self, PathError> {
+        let install_root = Self::executable_install_root()?;
+        #[cfg(windows)]
+        let data_root = read_persisted_data_location()
+            .unwrap_or_else(|| default_windows_data_root(&install_root));
+        #[cfg(not(windows))]
+        let data_root = install_root.clone();
+        Ok(Self::from_roots(install_root, data_root))
+    }
+
+    /// 便捷构造方法（测试或开发模式单目录隔离使用）。
     pub fn from_install_root(install_root: impl Into<PathBuf>) -> Self {
+        let root = install_root.into();
+        Self {
+            install_root: root.clone(),
+            data_root: root,
+        }
+    }
+
+    /// 显式双目录构造方法（程序目录与数据目录分离）。
+    pub fn from_roots(install_root: impl Into<PathBuf>, data_root: impl Into<PathBuf>) -> Self {
         Self {
             install_root: install_root.into(),
+            data_root: data_root.into(),
         }
     }
 
@@ -80,8 +158,12 @@ impl DesktopPaths {
         &self.install_root
     }
 
+    pub fn data_root(&self) -> &Path {
+        &self.data_root
+    }
+
     pub fn data_dir(&self) -> PathBuf {
-        self.install_root.join("data")
+        self.data_root.join("data")
     }
 
     pub fn accounts_dir(&self) -> PathBuf {
@@ -93,19 +175,19 @@ impl DesktopPaths {
     }
 
     pub fn config_dir(&self) -> PathBuf {
-        self.install_root.join("config")
+        self.data_root.join("config")
     }
 
     pub fn logs_dir(&self) -> PathBuf {
-        self.install_root.join("logs")
+        self.data_root.join("logs")
     }
 
     pub fn updates_dir(&self) -> PathBuf {
-        self.install_root.join("updates")
+        self.data_root.join("updates")
     }
 
     pub fn temp_dir(&self) -> PathBuf {
-        self.install_root.join("temp")
+        self.data_root.join("temp")
     }
 
     pub fn account_dir(&self, scope: &str) -> PathBuf {
@@ -128,23 +210,26 @@ impl DesktopPaths {
         self.account_dir(scope).join("snapshots")
     }
 
-    /// 首次启动初始化安装目录下的全部必要目录，并验证写权限（不要求管理员权限）。
+    /// 首次启动初始化数据目录下的全部必要目录，并验证写、读、重命名及删除权限。
     pub fn ensure_initialized(&self) -> Result<(), PathError> {
         for dir in [
-            self.data_dir(),
-            self.accounts_dir(),
-            self.metadata_dir(),
-            self.config_dir(),
-            self.logs_dir(),
-            self.updates_dir(),
-            self.temp_dir(),
+            self.data_root(),
+            &self.data_dir(),
+            &self.accounts_dir(),
+            &self.metadata_dir(),
+            &self.config_dir(),
+            &self.logs_dir(),
+            &self.updates_dir(),
+            &self.temp_dir(),
         ] {
-            fs::create_dir_all(&dir).map_err(|source| PathError::NotWritable {
-                path: dir.clone(),
+            fs::create_dir_all(dir).map_err(|source| PathError::NotWritable {
+                path: dir.to_path_buf(),
                 source,
             })?;
         }
         self.verify_writable(&self.data_dir())?;
+        self.verify_writable(&self.config_dir())?;
+        self.verify_writable(&self.logs_dir())?;
         Ok(())
     }
 
@@ -161,22 +246,13 @@ impl DesktopPaths {
                 source,
             })?;
         }
+        self.verify_writable(&self.account_dir(scope))?;
         Ok(())
     }
 
+    /// 真实写入、读取、重命名并删除探针文件，验证目录具备完整读写权限。
     pub fn verify_writable(&self, dir: &Path) -> Result<(), PathError> {
-        let probe = dir.join(format!(".write-probe-{}", uuid::Uuid::new_v4()));
-        let mut file = fs::File::create(&probe).map_err(|source| PathError::NotWritable {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        file.write_all(b"ok")
-            .map_err(|source| PathError::NotWritable {
-                path: dir.to_path_buf(),
-                source,
-            })?;
-        let _ = fs::remove_file(&probe);
-        Ok(())
+        verify_directory_rw_rename_delete(dir)
     }
 
     pub fn storage_stats(&self, scope: Option<&str>) -> StorageStats {
@@ -195,12 +271,13 @@ impl DesktopPaths {
         let total_cache_bytes = dir_size_bytes(&self.data_dir());
         StorageStats {
             install_root: self.install_root.display().to_string(),
+            data_root: self.data_root.display().to_string(),
             data_dir: self.data_dir().display().to_string(),
             database_path: db_path.display().to_string(),
             database_bytes,
             attachments_bytes,
             total_cache_bytes,
-            free_disk_bytes: available_disk_space(&self.install_root),
+            free_disk_bytes: available_disk_space(&self.data_root),
         }
     }
 
@@ -218,6 +295,334 @@ impl DesktopPaths {
         }
         Ok(removed)
     }
+}
+
+pub fn default_windows_install_root() -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let trimmed = local_app_data.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("GetRich");
+        }
+    }
+    PathBuf::from("GetRich")
+}
+
+pub fn default_windows_data_root(fallback_anchor: &Path) -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let trimmed = local_app_data.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("GetRichData");
+        }
+    }
+    fallback_anchor
+        .parent()
+        .unwrap_or(fallback_anchor)
+        .join("GetRichData")
+}
+
+#[cfg(windows)]
+pub fn read_persisted_data_location() -> Option<PathBuf> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = hkcu.open_subkey(WINDOWS_REGISTRY_SUBKEY).ok()?;
+    let val: String = key.get_value(REG_DATA_LOCATION).ok()?;
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+#[cfg(windows)]
+pub fn persist_windows_locations(install_root: &Path, data_root: &Path) -> Result<(), PathError> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu.create_subkey(WINDOWS_REGISTRY_SUBKEY)?;
+    key.set_value(REG_INSTALL_LOCATION, &install_root.display().to_string())?;
+    key.set_value(REG_DATA_LOCATION, &data_root.display().to_string())?;
+    Ok(())
+}
+
+/// 校验证明：验证双目录路径合法性、非系统保护路径、非重叠嵌套、真实读写重命名删除与磁盘空间。
+pub fn validate_install_and_data_paths(
+    install_root: &Path,
+    data_root: &Path,
+    min_install_bytes: u64,
+    min_data_bytes: u64,
+) -> Result<(), PathError> {
+    let norm_install = validate_candidate_path(install_root)?;
+    let norm_data = validate_candidate_path(data_root)?;
+
+    if paths_overlap(&norm_install, &norm_data) {
+        return Err(PathError::OverlappingPaths {
+            install_root: install_root.to_path_buf(),
+            data_root: data_root.to_path_buf(),
+        });
+    }
+
+    validate_directory_writable_and_space(install_root, min_install_bytes)?;
+    validate_directory_writable_and_space(data_root, min_data_bytes)?;
+    Ok(())
+}
+
+pub fn validate_candidate_path(path: &Path) -> Result<PathBuf, PathError> {
+    if path.as_os_str().is_empty() {
+        return Err(PathError::EmptyPath);
+    }
+    if !path.is_absolute() {
+        return Err(PathError::RelativePath(path.to_path_buf()));
+    }
+    for component in path.components() {
+        if matches!(component, Component::ParentDir) {
+            return Err(PathError::ProtectedOrUnsafePath(path.to_path_buf()));
+        }
+    }
+
+    let normalized = normalize_for_comparison(path);
+    if is_protected_or_root_path(&normalized) {
+        return Err(PathError::ProtectedOrUnsafePath(path.to_path_buf()));
+    }
+    Ok(normalized)
+}
+
+fn validate_directory_writable_and_space(dir: &Path, min_bytes: u64) -> Result<(), PathError> {
+    if let Some(free) = available_disk_space(dir)
+        && free < min_bytes
+    {
+        return Err(PathError::InsufficientDiskSpace {
+            path: dir.to_path_buf(),
+            required_bytes: min_bytes,
+            available_bytes: free,
+        });
+    }
+
+    if dir.exists() {
+        verify_directory_rw_rename_delete(dir)?;
+        for sub in ["data", "config", "logs", "updates", "temp"] {
+            let sub_path = dir.join(sub);
+            if sub_path.exists() {
+                verify_directory_rw_rename_delete(&sub_path)?;
+            }
+        }
+    } else {
+        fs::create_dir_all(dir).map_err(|source| PathError::NotWritable {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        verify_directory_rw_rename_delete(dir)?;
+    }
+    Ok(())
+}
+
+pub fn verify_directory_rw_rename_delete(dir: &Path) -> Result<(), PathError> {
+    let id = uuid::Uuid::new_v4();
+    let probe_a = dir.join(format!(".getrich-rw-probe-{id}.tmp"));
+    let probe_b = dir.join(format!(".getrich-rw-probe-{id}.renamed"));
+
+    {
+        let mut file = fs::File::create(&probe_a).map_err(|source| PathError::NotWritable {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        file.write_all(b"getrich-probe")
+            .map_err(|source| PathError::NotWritable {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+    }
+
+    let mut content = String::new();
+    fs::File::open(&probe_a)
+        .and_then(|mut f| f.read_to_string(&mut content))
+        .map_err(|source| PathError::NotWritable {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+    if content != "getrich-probe" {
+        let _ = fs::remove_file(&probe_a);
+        return Err(PathError::NotWritable {
+            path: dir.to_path_buf(),
+            source: std::io::Error::other("probe readback mismatch"),
+        });
+    }
+
+    fs::rename(&probe_a, &probe_b).map_err(|source| {
+        let _ = fs::remove_file(&probe_a);
+        PathError::NotWritable {
+            path: dir.to_path_buf(),
+            source,
+        }
+    })?;
+
+    fs::remove_file(&probe_b).map_err(|source| PathError::NotWritable {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    Ok(())
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+fn normalize_for_comparison(path: &Path) -> PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        return strip_windows_verbatim_prefix(canon);
+    }
+    let mut existing = path.to_path_buf();
+    let mut suffix = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name().map(|n| n.to_os_string()) else {
+            break;
+        };
+        suffix.push(name);
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent.to_path_buf();
+    }
+    let mut base = existing
+        .canonicalize()
+        .map(strip_windows_verbatim_prefix)
+        .unwrap_or(existing);
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    base
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix("\\\\?\\") {
+        PathBuf::from(stripped)
+    } else {
+        path
+    }
+}
+
+fn is_protected_or_root_path(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    let lower = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if lower.len() <= 3 && lower.ends_with(":\\") {
+        return true;
+    }
+    let protected_prefixes = [
+        "\\windows",
+        "\\program files",
+        "\\program files (x86)",
+        "\\programdata",
+        "/system",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/etc",
+    ];
+    for prefix in protected_prefixes {
+        if lower == prefix
+            || lower.starts_with(&format!("{prefix}\\"))
+            || lower.starts_with(&format!("{prefix}/"))
+            || (lower.len() > 2
+                && lower.as_bytes()[1] == b':'
+                && (lower[2..] == *prefix || lower[2..].starts_with(&format!("{prefix}\\"))))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 从旧版「安装目录跟随式存储」一次性安全迁移至独立 `data_root`：
+/// 1. 仅当 `install_root != data_root`，旧版存在 `data/` 或 `config/`，且新 `data_root` 尚未存在业务数据时触发；
+/// 2. 先完整复制并校验每个文件大小一致，确认无误后再将旧目录重命名为 `*.migrated-backup`，不在验证前删除原数据。
+pub fn migrate_legacy_data_if_needed(
+    install_root: &Path,
+    data_root: &Path,
+) -> Result<bool, PathError> {
+    if normalize_for_comparison(install_root) == normalize_for_comparison(data_root) {
+        return Ok(false);
+    }
+
+    let legacy_data = install_root.join("data");
+    let legacy_config = install_root.join("config");
+    let legacy_logs = install_root.join("logs");
+
+    let has_legacy = legacy_data.exists() || legacy_config.exists();
+    if !has_legacy {
+        return Ok(false);
+    }
+
+    let target_has_data = data_root.join("data").join("accounts").exists()
+        || data_root.join("config").join("servers.json").exists();
+    if target_has_data {
+        return Ok(false);
+    }
+
+    fs::create_dir_all(data_root)?;
+
+    for (src, name) in [
+        (&legacy_data, "data"),
+        (&legacy_config, "config"),
+        (&legacy_logs, "logs"),
+    ] {
+        if src.exists() {
+            let dst = data_root.join(name);
+            copy_dir_verified(src, &dst).map_err(|reason| PathError::MigrationFailed {
+                from: src.clone(),
+                to: dst,
+                reason,
+            })?;
+        }
+    }
+
+    for (src, name) in [
+        (&legacy_data, "data.migrated-backup"),
+        (&legacy_config, "config.migrated-backup"),
+        (&legacy_logs, "logs.migrated-backup"),
+    ] {
+        if src.exists() {
+            let backup = install_root.join(name);
+            if !backup.exists() {
+                let _ = fs::rename(src, backup);
+            }
+        }
+    }
+
+    Ok(true)
+}
+
+fn copy_dir_verified(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        if meta.is_dir() {
+            copy_dir_verified(&src_path, &dst_path)?;
+        } else if meta.is_file() {
+            fs::copy(&src_path, &dst_path).map_err(|e| e.to_string())?;
+            let dst_len = fs::metadata(&dst_path).map_err(|e| e.to_string())?.len();
+            if dst_len != meta.len() {
+                return Err(format!(
+                    "copied file size mismatch for {}: {} != {}",
+                    dst_path.display(),
+                    dst_len,
+                    meta.len()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 基于「服务器规范化地址 + 用户标识」计算确定性账号目录作用域，彻底隔离不同服务器与账号数据。
@@ -282,14 +687,53 @@ fn dir_size_bytes(dir: &Path) -> u64 {
     total
 }
 
+fn nearest_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut cur = path.to_path_buf();
+    while !cur.exists() {
+        cur = cur.parent()?.to_path_buf();
+    }
+    Some(cur)
+}
+
 #[cfg(unix)]
-fn available_disk_space(_path: &Path) -> Option<u64> {
-    None
+pub fn available_disk_space(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let target = nearest_existing_ancestor(path)?;
+    let c_path = CString::new(target.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if rc == 0 {
+        #[allow(clippy::unnecessary_cast)]
+        Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    } else {
+        None
+    }
 }
 
 #[cfg(windows)]
-fn available_disk_space(_path: &Path) -> Option<u64> {
-    None
+pub fn available_disk_space(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let target = nearest_existing_ancestor(path)?;
+    let mut wide: Vec<u16> = target.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut free_bytes_available: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_bytes_available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Some(free_bytes_available)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -298,19 +742,108 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn install_root_with_spaces_and_chinese_initializes_inside_root() {
+    fn dual_roots_with_spaces_and_chinese_keep_program_and_data_separated() {
         let temp = tempdir().unwrap();
-        let install_dir = temp.path().join("GetRich 安装目录 测试");
-        let paths = DesktopPaths::from_install_root(&install_dir);
+        let install_dir = temp.path().join("GetRich 安装目录");
+        let data_dir = temp.path().join("GetRich 数据目录 测试");
+        fs::create_dir_all(&install_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+
+        validate_install_and_data_paths(&install_dir, &data_dir, 1024, 1024).unwrap();
+
+        let paths = DesktopPaths::from_roots(&install_dir, &data_dir);
         let scope = account_scope_hash("https://app.example.com", "Owner@Example.com");
         paths.ensure_account_initialized(&scope).unwrap();
 
-        assert!(paths.data_dir().starts_with(&install_dir));
-        assert!(paths.account_db_path(&scope).starts_with(&install_dir));
+        assert_eq!(paths.install_root(), install_dir.as_path());
+        assert_eq!(paths.data_root(), data_dir.as_path());
+        assert!(paths.data_dir().starts_with(&data_dir));
+        assert!(paths.account_db_path(&scope).starts_with(&data_dir));
+        assert!(!paths.data_dir().starts_with(&install_dir));
         assert!(paths.config_dir().exists());
         assert!(paths.logs_dir().exists());
         assert!(paths.updates_dir().exists());
         assert!(paths.account_attachments_dir(&scope).exists());
+    }
+
+    #[test]
+    fn rejects_overlapping_or_protected_paths() {
+        let temp = tempdir().unwrap();
+        let base = temp.path().join("GetRich");
+        let nested = base.join("Data");
+        fs::create_dir_all(&base).unwrap();
+
+        assert!(matches!(
+            validate_install_and_data_paths(&base, &base, 1024, 1024),
+            Err(PathError::OverlappingPaths { .. })
+        ));
+        assert!(matches!(
+            validate_install_and_data_paths(&base, &nested, 1024, 1024),
+            Err(PathError::OverlappingPaths { .. })
+        ));
+        assert!(matches!(
+            validate_candidate_path(Path::new("/")),
+            Err(PathError::ProtectedOrUnsafePath(_))
+        ));
+        assert!(matches!(
+            validate_candidate_path(Path::new("relative/dir")),
+            Err(PathError::RelativePath(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_insufficient_disk_space() {
+        let temp = tempdir().unwrap();
+        let install_dir = temp.path().join("App");
+        let data_dir = temp.path().join("Data");
+        fs::create_dir_all(&install_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let result = validate_install_and_data_paths(&install_dir, &data_dir, u64::MAX, 1024);
+        assert!(matches!(
+            result,
+            Err(PathError::InsufficientDiskSpace { .. })
+        ));
+    }
+
+    #[test]
+    fn migrates_legacy_install_dir_data_safely() {
+        let temp = tempdir().unwrap();
+        let install_dir = temp.path().join("OldInstall");
+        let data_dir = temp.path().join("NewDataRoot");
+        let scope = account_scope_hash("https://app.example.com", "owner@example.com");
+
+        let old_paths = DesktopPaths::from_install_root(&install_dir);
+        old_paths.ensure_account_initialized(&scope).unwrap();
+        fs::write(
+            old_paths.config_dir().join("servers.json"),
+            b"{\"ok\":true}",
+        )
+        .unwrap();
+        fs::write(old_paths.account_db_path(&scope), b"sqlite-bytes").unwrap();
+
+        let migrated = migrate_legacy_data_if_needed(&install_dir, &data_dir).unwrap();
+        assert!(migrated);
+        assert_eq!(
+            fs::read(data_dir.join("config").join("servers.json")).unwrap(),
+            b"{\"ok\":true}"
+        );
+        assert_eq!(
+            fs::read(
+                data_dir
+                    .join("data")
+                    .join("accounts")
+                    .join(&scope)
+                    .join("cache.db")
+            )
+            .unwrap(),
+            b"sqlite-bytes"
+        );
+        assert!(install_dir.join("data.migrated-backup").exists());
+        assert!(install_dir.join("config.migrated-backup").exists());
+
+        // Second run is idempotent
+        assert!(!migrate_legacy_data_if_needed(&install_dir, &data_dir).unwrap());
     }
 
     #[test]

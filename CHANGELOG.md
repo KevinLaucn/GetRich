@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-17
+
+### Added
+- Windows 桌面客户端全面接入品牌 LOGO 图标资源（安装包、窗口、任务栏及快捷方式）。
+- 改造 Windows 安装程序为极简品牌化单窗口界面（`installer.nsi` + `hooks.nsh`），支持独立选择 `InstallRoot`（程序目录）与 `DataRoot`（数据存储目录），通过 `HKCU\Software\GetRich`（`InstallLocation` / `DataLocation`）持久化定位，并实现真实读写/重命名/删除权限、目录重叠与磁盘空间校验。
+- 新增桌面客户端左下角条件更新按钮，仅在存在可用更新或更新进行中时显示，联动统一的极简品牌化更新弹窗。
+- 新增数据库迁移 `0041_inbox_visible_total_threads.sql`，将左侧「所有邮件」统计口径对齐为按 `thread_id` 去重后的原生收件箱会话数。
+
+### Changed
+- 重构 `DesktopPaths` 为程序与数据分离的双目录存储架构，支持从旧版安装目录跟随式数据一次性安全迁移（先复制校验再标记备份），默认卸载完整保留数据存储目录。
+- 修复桌面端在线更新 `found.download` 与 `found.install` 交接时序，支持实时下载进度事件推送、后台下载、签名校验后安全停同步与释放 SQLite 句柄，以及无安装向导自动覆盖重启。
+
 ## [0.1.7] - 2026-12-17
 
 ### Added

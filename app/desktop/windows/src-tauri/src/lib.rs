@@ -45,6 +45,7 @@ pub struct DesktopRuntime {
 pub struct DesktopBootstrapState {
     pub client_version: String,
     pub install_root: String,
+    pub data_root: String,
     pub data_dir: String,
     pub default_server: Option<String>,
     pub active_server: Option<String>,
@@ -82,6 +83,7 @@ impl DesktopRuntime {
         paths.ensure_initialized().map_err(|e| e.to_string())?;
         tracing::info!(
             install_root = %paths.install_root().display(),
+            data_root = %paths.data_root().display(),
             data_dir = %paths.data_dir().display(),
             "Initialized GetRich desktop runtime"
         );
@@ -579,6 +581,7 @@ fn desktop_bootstrap_state(state: State<'_, Arc<DesktopRuntime>>) -> DesktopBoot
     DesktopBootstrapState {
         client_version: env!("CARGO_PKG_VERSION").to_string(),
         install_root: state.paths.install_root().display().to_string(),
+        data_root: state.paths.data_root().display().to_string(),
         data_dir: state.paths.data_dir().display().to_string(),
         default_server: resolve_default_server(),
         active_server: state.auth.active_server(),
@@ -993,17 +996,21 @@ async fn desktop_check_updates(
 ) -> Result<UpdateStatusSnapshot, String> {
     {
         let mut updates = state.updates.lock().unwrap();
-        updates.begin_check().map_err(|e| e.to_string())?;
+        if updates.begin_check().is_err() {
+            return Ok(updates.snapshot());
+        }
     }
     let updater = match app.updater() {
         Ok(u) => u,
         Err(err) => {
             let mut updates = state.updates.lock().unwrap();
             updates.mark_failed(err.to_string());
-            return Ok(updates.snapshot());
+            let snap = updates.snapshot();
+            let _ = app.emit("desktop://update-status", snap.clone());
+            return Ok(snap);
         }
     };
-    match updater.check().await {
+    let snap = match updater.check().await {
         Ok(Some(found)) => {
             let channel = state.updates.lock().unwrap().snapshot().channel;
             let info = UpdateInfo {
@@ -1016,19 +1023,21 @@ async fn desktop_check_updates(
             if let Err(err) = updates.mark_available(info) {
                 updates.mark_failed(err.to_string());
             }
-            Ok(updates.snapshot())
+            updates.snapshot()
         }
         Ok(None) => {
             let mut updates = state.updates.lock().unwrap();
             updates.mark_up_to_date();
-            Ok(updates.snapshot())
+            updates.snapshot()
         }
         Err(err) => {
             let mut updates = state.updates.lock().unwrap();
             updates.mark_failed(err.to_string());
-            Ok(updates.snapshot())
+            updates.snapshot()
         }
-    }
+    };
+    let _ = app.emit("desktop://update-status", snap.clone());
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -1046,35 +1055,102 @@ async fn desktop_download_and_install_update(
         {
             let mut updates = state.updates.lock().unwrap();
             updates.begin_download().map_err(|e| e.to_string())?;
+            let _ = app.emit("desktop://update-status", updates.snapshot());
         }
-        let updater = app.updater().map_err(|e| e.to_string())?;
-        let Some(found) = updater.check().await.map_err(|e| e.to_string())? else {
-            let mut updates = state.updates.lock().unwrap();
-            updates.mark_up_to_date();
-            return Ok(updates.snapshot());
-        };
-        let state_clone = Arc::clone(&state);
-        let app_clone = app.clone();
-        let result = found
-            .download_and_install(
-                move |chunk_length, content_length| {
-                    let mut updates = state_clone.updates.lock().unwrap();
-                    let next_downloaded = updates.snapshot().downloaded_bytes + chunk_length as u64;
-                    updates.record_download_progress(next_downloaded, content_length);
-                    let _ = app_clone.emit("desktop://update-status", updates.snapshot());
-                },
-                || {},
-            )
-            .await;
-        match result {
-            Ok(()) => {
+        let updater = match app.updater() {
+            Ok(u) => u,
+            Err(err) => {
                 let mut updates = state.updates.lock().unwrap();
-                updates.mark_ready_to_install();
-                Ok(updates.snapshot())
+                updates.mark_failed(err.to_string());
+                let snap = updates.snapshot();
+                let _ = app.emit("desktop://update-status", snap.clone());
+                return Err(err.to_string());
+            }
+        };
+        let found = match updater.check().await {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                let mut updates = state.updates.lock().unwrap();
+                updates.mark_up_to_date();
+                let snap = updates.snapshot();
+                let _ = app.emit("desktop://update-status", snap.clone());
+                return Ok(snap);
             }
             Err(err) => {
                 let mut updates = state.updates.lock().unwrap();
                 updates.mark_failed(err.to_string());
+                let snap = updates.snapshot();
+                let _ = app.emit("desktop://update-status", snap.clone());
+                return Err(err.to_string());
+            }
+        };
+
+        let chunk_state = Arc::clone(&state);
+        let chunk_app = app.clone();
+        let verify_state = Arc::clone(&state);
+        let verify_app = app.clone();
+
+        let bytes = match found
+            .download(
+                move |chunk_length, content_length| {
+                    let mut updates = chunk_state.updates.lock().unwrap();
+                    let next_downloaded = updates.snapshot().downloaded_bytes + chunk_length as u64;
+                    updates.record_download_progress(next_downloaded, content_length);
+                    let _ = chunk_app.emit("desktop://update-status", updates.snapshot());
+                },
+                move || {
+                    let mut updates = verify_state.updates.lock().unwrap();
+                    updates.mark_verifying();
+                    let _ = verify_app.emit("desktop://update-status", updates.snapshot());
+                },
+            )
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let mut updates = state.updates.lock().unwrap();
+                updates.mark_failed(err.to_string());
+                let snap = updates.snapshot();
+                let _ = app.emit("desktop://update-status", snap.clone());
+                return Err(err.to_string());
+            }
+        };
+
+        {
+            let mut updates = state.updates.lock().unwrap();
+            updates.mark_ready_to_install();
+            let _ = app.emit("desktop://update-status", updates.snapshot());
+        }
+
+        // 安全交接：保存设置、停止后台同步并释放 SQLite 文件句柄后再执行覆盖安装
+        {
+            let settings = state.settings.lock().unwrap().clone();
+            let _ = state.settings_store.save_settings(&settings);
+            state.sync_generation.fetch_add(1, Ordering::SeqCst);
+            *state.active_sync_job.lock().unwrap() = None;
+            *state.db.lock().unwrap() = None;
+        }
+
+        {
+            let mut updates = state.updates.lock().unwrap();
+            updates.mark_installing();
+            let _ = app.emit("desktop://update-status", updates.snapshot());
+        }
+
+        match found.install(bytes) {
+            Ok(()) => {
+                let mut updates = state.updates.lock().unwrap();
+                updates.mark_restarting();
+                let snap = updates.snapshot();
+                let _ = app.emit("desktop://update-status", snap.clone());
+                drop(updates);
+                app.restart();
+            }
+            Err(err) => {
+                let mut updates = state.updates.lock().unwrap();
+                updates.mark_failed(err.to_string());
+                let snap = updates.snapshot();
+                let _ = app.emit("desktop://update-status", snap.clone());
                 Err(err.to_string())
             }
         }
