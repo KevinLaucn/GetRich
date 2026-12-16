@@ -11,6 +11,7 @@ use utoipa::OpenApi;
     components(schemas(
         EmptyObject,
         ApiErrorResponse,
+        SystemCapabilitiesResponse,
         SessionResponse,
         LoginRequest,
         RemoteImagesMode,
@@ -73,6 +74,9 @@ use utoipa::OpenApi;
         BaseThread,
         MailThread,
         MailInboxResponse,
+        DesktopMailSyncItem,
+        DesktopMailSyncResponse,
+        DesktopMailSyncQuery,
         MailAttachmentMeta,
         MailMessageDetail,
         MailThreadResponse,

@@ -5,19 +5,19 @@ use axum::response::Response;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64_STD};
 use chrono::Utc;
 use getrich_core::contracts::{
-    AccountQuery, BaseThread, IntegrationWebhookState, MailAccountsResponse, MailArchivedResponse,
-    MailAttachmentMeta, MailAttachmentQuery, MailConnectionCheckResponse,
-    MailConnectionTestResponse, MailContact, MailContactPictureQuery, MailContactPictureResponse,
-    MailDisconnectRequest, MailDisconnectedResponse, MailHealthState, MailInboxQuery,
-    MailInboxResponse, MailInlineImageQuery, MailInlineImageResponse, MailMessageDetail,
-    MailMessageQuery, MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem,
-    MailSendKind, MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch,
-    MailSenderNameRequest, MailSenderNameResponse, MailSentResponse, MailSignatureRequest,
-    MailSignatureResponse, MailSpammedResponse, MailSyncStatus, MailThread,
-    MailThreadActionRequest, MailThreadQuery, MailThreadResponse, MailThreadRouteQuery,
-    MailThreadRouteResponse, MailTotalCountResponse, MailTrackingState, MailTrashRequest,
-    MailTrashResponse, MailUnreadCountResponse, MailUnreadRequest, MailUnreadResponse, MailView,
-    MailWebhookStatusResponse, Mailbox,
+    AccountQuery, BaseThread, DesktopMailSyncItem, DesktopMailSyncQuery, DesktopMailSyncResponse,
+    IntegrationWebhookState, MailAccountsResponse, MailArchivedResponse, MailAttachmentMeta,
+    MailAttachmentQuery, MailConnectionCheckResponse, MailConnectionTestResponse, MailContact,
+    MailContactPictureQuery, MailContactPictureResponse, MailDisconnectRequest,
+    MailDisconnectedResponse, MailHealthState, MailInboxQuery, MailInboxResponse,
+    MailInlineImageQuery, MailInlineImageResponse, MailMessageDetail, MailMessageQuery,
+    MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem, MailSendKind,
+    MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch, MailSenderNameRequest,
+    MailSenderNameResponse, MailSentResponse, MailSignatureRequest, MailSignatureResponse,
+    MailSpammedResponse, MailSyncStatus, MailThread, MailThreadActionRequest, MailThreadQuery,
+    MailThreadResponse, MailThreadRouteQuery, MailThreadRouteResponse, MailTotalCountResponse,
+    MailTrackingState, MailTrashRequest, MailTrashResponse, MailUnreadCountResponse,
+    MailUnreadRequest, MailUnreadResponse, MailView, MailWebhookStatusResponse, Mailbox,
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
@@ -239,6 +239,54 @@ fn parse_participant_lists(val: Option<&Value>, max: usize) -> Vec<MailContact> 
     }
     out
 }
+
+// Only use a message in the thread's message_ids, never a newer draft. Its
+// timestamp and snippet must be used together with its From and To.
+fn live_thread_representative(thread: &Value) -> Option<(&Value, u64)> {
+    let msg = thread.get("latest_draft_or_message")?;
+    let id = msg.get("id")?.as_str()?;
+    if msg.get("object").and_then(Value::as_str) == Some("draft")
+        || !thread
+            .get("message_ids")?
+            .as_array()?
+            .iter()
+            .any(|value| value.as_str() == Some(id))
+    {
+        return None;
+    }
+    let ts = valid_ts(msg.get("date"))?;
+    Some((msg, ts))
+}
+
+#[cfg(test)]
+mod live_thread_representative_tests {
+    use super::{live_thread_representative, parse_contacts};
+    use serde_json::json;
+
+    #[test]
+    fn uses_real_latest_message_but_never_uses_a_draft() {
+        let mut thread = json!({
+            "message_ids": ["sent-1"],
+            "latest_draft_or_message": {
+                "id": "sent-1", "object": "message", "date": 1760000000,
+                "from": [{"name":"Alice","email":"alice@example.com"}],
+                "to": [{"name":"Buyer","email":"buyer@example.com"}]
+            }
+        });
+        let (message, timestamp) = live_thread_representative(&thread).unwrap();
+        assert_eq!(timestamp, 1760000000);
+        assert_eq!(parse_contacts(message.get("from"), 8)[0].name, "Alice");
+        assert_eq!(parse_contacts(message.get("to"), 8)[0].name, "Buyer");
+
+        thread["latest_draft_or_message"]["object"] = json!("draft");
+        assert!(live_thread_representative(&thread).is_none());
+        thread["latest_draft_or_message"]["object"] = json!("message");
+        thread["latest_draft_or_message"]["id"] = json!("not-in-message-ids");
+        assert!(live_thread_representative(&thread).is_none());
+        assert!(live_thread_representative(&json!({"participants": []})).is_none());
+    }
+}
+
 
 fn parse_sort_at_ms(val: Option<&Value>) -> Option<i64> {
     let v = val?;
@@ -837,7 +885,7 @@ pub async fn get_inbox(
         && let Some(ref archive) = nylas.archive
     {
         let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
-        if let Ok(Some(local_val)) = archive
+        match archive
             .list_threads(
                 &cfg.settings.application_id,
                 cfg.settings.region_str(),
@@ -848,12 +896,12 @@ pub async fn get_inbox(
             )
             .await
         {
-            let items = local_val
-                .as_array()
-                .or_else(|| local_val.get("threads").and_then(|v| v.as_array()))
-                .cloned()
-                .unwrap_or_default();
-            if !items.is_empty() || prev_before.is_some() {
+            Ok(Some(local_val)) => {
+                let items = local_val
+                    .as_array()
+                    .or_else(|| local_val.get("threads").and_then(|v| v.as_array()))
+                    .cloned()
+                    .unwrap_or_default();
                 let next_cursor = if items.len() > 15 {
                     let c_id = NylasRuntime::new_random_id();
                     let sort_at = parse_sort_at_ms(items[14].get("sortAt"));
@@ -896,8 +944,11 @@ pub async fn get_inbox(
                 let threads: Vec<MailThread> = page_items
                     .into_iter()
                     .map(|item| {
-                        let participants = if item.get("participantLists").is_some() {
-                            parse_participant_lists(item.get("participantLists"), 8)
+                        // The archive projects From / To / Cc from the very message
+                        // used for this row's subject, snippet, and date.
+                        let lists = item.get("participantLists");
+                        let participants = if lists.is_some() {
+                            parse_participant_lists(lists, 8)
                         } else {
                             parse_contacts(item.get("participants"), 8)
                         };
@@ -916,6 +967,10 @@ pub async fn get_inbox(
                             starred: item.get("starred").and_then(|v| v.as_bool()) == Some(true),
                             snippet: trunc_text(item.get("snippet"), 512),
                             participants,
+                            representative_from: lists
+                                .map(|lists| parse_contacts(lists.get(0), 8)),
+                            representative_to: lists
+                                .map(|lists| parse_contacts(lists.get(1), 8)),
                             has_attachments: item.get("hasAttachments").and_then(|v| v.as_bool())
                                 == Some(true),
                             timestamp: valid_ts(item.get("date")),
@@ -934,9 +989,15 @@ pub async fn get_inbox(
                     },
                 );
             }
-        }
-        if prev_before.is_some() {
-            return json_error(StatusCode::CONFLICT, "mail_cursor_expired");
+            Ok(None) => {
+                if prev_before.is_some() {
+                    return json_error(StatusCode::CONFLICT, "mail_cursor_expired");
+                }
+            }
+            Err(err) => {
+                tracing::error!(error = %err, view = view_str, "Failed to query mail archive threads");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+            }
         }
     }
 
@@ -1030,17 +1091,29 @@ pub async fn get_inbox(
                 )
                 .await
         };
-        let ts = valid_ts(t.get("latest_message_received_date"))
+        let fallback_ts = valid_ts(t.get("latest_message_received_date"))
             .or_else(|| valid_ts(t.get("latest_message_sent_date")));
+        let representative = live_thread_representative(&t);
+        let (snippet, timestamp, representative_from, representative_to) = match representative {
+            Some((message, ts)) => (
+                trunc_text(message.get("snippet"), 512),
+                Some(ts),
+                Some(parse_contacts(message.get("from"), 8)),
+                Some(parse_contacts(message.get("to"), 8)),
+            ),
+            None => (trunc_text(t.get("snippet"), 512), fallback_ts, None, None),
+        };
         threads.push(MailThread {
             id: local_id,
             subject: trunc_text(t.get("subject"), 2048),
             unread: t.get("unread").and_then(|v| v.as_bool()) == Some(true),
             starred: t.get("starred").and_then(|v| v.as_bool()) == Some(true),
-            snippet: trunc_text(t.get("snippet"), 512),
+            snippet,
             participants: parse_contacts(t.get("participants"), 8),
+            representative_from,
+            representative_to,
             has_attachments: t.get("has_attachments").and_then(|v| v.as_bool()) == Some(true),
-            timestamp: ts,
+            timestamp,
             count: t
                 .get("message_ids")
                 .and_then(|v| v.as_array())
@@ -1145,7 +1218,7 @@ pub async fn get_thread(
         && let Some(ref archive) = nylas.archive
     {
         let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
-        if let Ok(Some(local)) = archive
+        match archive
             .thread_page(
                 &cfg.settings.application_id,
                 cfg.settings.region_str(),
@@ -1156,67 +1229,74 @@ pub async fn get_thread(
             )
             .await
         {
-            let items = local
-                .get("messages")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            if !items.is_empty() || prev_before.is_some() {
-                let next_cursor = if items.len() > 15 {
-                    let c_id = NylasRuntime::new_random_id();
-                    let sort_at = parse_sort_at_ms(items[14].get("sortAt"));
-                    let local_id = items[14]
-                        .get("localId")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string);
-                    nylas
-                        .keep_handle(
-                            c_id.clone(),
-                            HandleEntry::Page {
-                                kind: "detail".to_string(),
-                                scope: scope.clone(),
-                                thread: Some(q.thread.clone()),
-                                folder: None,
-                                page_token: None,
-                                before_sort_at: sort_at,
-                                before_local_id: local_id,
-                                expires_ms: chrono::Utc::now().timestamp_millis() + HANDLE_TTL_MS,
-                            },
-                        )
-                        .await;
-                    Some(c_id)
-                } else {
-                    None
-                };
-                let msg_refs: Vec<String> = items
-                    .iter()
-                    .take(15)
-                    .filter_map(|r| {
-                        r.get("id")
+            Ok(Some(local)) => {
+                let items = local
+                    .get("messages")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if !items.is_empty() || prev_before.is_some() {
+                    let next_cursor = if items.len() > 15 {
+                        let c_id = NylasRuntime::new_random_id();
+                        let sort_at = parse_sort_at_ms(items[14].get("sortAt"));
+                        let local_id = items[14]
+                            .get("localId")
                             .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                    })
-                    .collect();
-                let tracking_map = load_tracking_map(&nylas, &cfg, &acc.id, &msg_refs, false).await;
-                let mut messages = Vec::new();
-                for row in items.iter().take(15) {
-                    let tracking = row
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .and_then(|id| tracking_map.get(id).copied());
-                    messages.push(
-                        project_message(&nylas, &scope, row, &provider_thread, tracking).await,
+                            .map(ToString::to_string);
+                        nylas
+                            .keep_handle(
+                                c_id.clone(),
+                                HandleEntry::Page {
+                                    kind: "detail".to_string(),
+                                    scope: scope.clone(),
+                                    thread: Some(q.thread.clone()),
+                                    folder: None,
+                                    page_token: None,
+                                    before_sort_at: sort_at,
+                                    before_local_id: local_id,
+                                    expires_ms: chrono::Utc::now().timestamp_millis() + HANDLE_TTL_MS,
+                                },
+                            )
+                            .await;
+                        Some(c_id)
+                    } else {
+                        None
+                    };
+                    let msg_refs: Vec<String> = items
+                        .iter()
+                        .take(15)
+                        .filter_map(|r| {
+                            r.get("id")
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                        })
+                        .collect();
+                    let tracking_map = load_tracking_map(&nylas, &cfg, &acc.id, &msg_refs, false).await;
+                    let mut messages = Vec::new();
+                    for row in items.iter().take(15) {
+                        let tracking = row
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|id| tracking_map.get(id).copied());
+                        messages.push(
+                            project_message(&nylas, &scope, row, &provider_thread, tracking).await,
+                        );
+                    }
+                    return json_ok(
+                        StatusCode::OK,
+                        &MailThreadResponse {
+                            messages,
+                            next_cursor,
+                            source: Some("archive".to_string()),
+                            refreshing: None,
+                        },
                     );
                 }
-                return json_ok(
-                    StatusCode::OK,
-                    &MailThreadResponse {
-                        messages,
-                        next_cursor,
-                        source: Some("archive".to_string()),
-                        refreshing: None,
-                    },
-                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to query mail archive thread page");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
             }
         }
         if prev_before.is_some() {
@@ -3395,5 +3475,244 @@ pub async fn post_disconnect(
     json_ok(
         StatusCode::OK,
         &MailDisconnectedResponse { disconnected: true },
+    )
+}
+
+fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<chrono::DateTime<Utc>>, ()> {
+    match raw {
+        None => Ok(None),
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            chrono::DateTime::parse_from_rfc3339(trimmed)
+                .map(|dt| Some(dt.with_timezone(&Utc)))
+                .map_err(|_| ())
+        }
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/desktop-sync",
+    operation_id = "mailDesktopSync",
+    params(DesktopMailSyncQuery),
+    responses((status = 200, description = "mailDesktopSync", body = DesktopMailSyncResponse))
+)]
+pub async fn get_desktop_sync(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<DesktopMailSyncQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let Ok(since_at) = parse_optional_rfc3339(q.since_at.as_deref()) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    let Ok(updated_after) = parse_optional_rfc3339(q.updated_after.as_deref()) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    let Ok(cursor_ts) = parse_optional_rfc3339(q.cursor_ts.as_deref()) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_ok(
+            StatusCode::OK,
+            &DesktopMailSyncResponse {
+                archive_ready: false,
+                server_time: Utc::now().to_rfc3339(),
+                has_more: false,
+                next_cursor_ts: None,
+                next_cursor_id: None,
+                items: Vec::new(),
+            },
+        );
+    };
+
+    let limit = i32::from(q.limit.unwrap_or(25));
+    let val = match archive
+        .desktop_sync_batch(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+            since_at,
+            updated_after,
+            cursor_ts,
+            q.cursor_id.as_deref(),
+            limit,
+        )
+        .await
+    {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return json_ok(
+                StatusCode::OK,
+                &DesktopMailSyncResponse {
+                    archive_ready: false,
+                    server_time: Utc::now().to_rfc3339(),
+                    has_more: false,
+                    next_cursor_ts: None,
+                    next_cursor_id: None,
+                    items: Vec::new(),
+                },
+            );
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to read desktop mail sync batch");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+        }
+    };
+
+    let archive_ready = val.get("archiveReady").and_then(Value::as_bool) == Some(true);
+    let server_time = val
+        .get("serverTime")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let has_more = val.get("hasMore").and_then(Value::as_bool) == Some(true);
+    let next_cursor_ts = val
+        .get("nextCursorTs")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let next_cursor_id = val
+        .get("nextCursorId")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+
+    let raw_items = val
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut items = Vec::with_capacity(raw_items.len());
+    for row in raw_items {
+        let provider_thread = row
+            .get("providerThreadId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let provider_msg = row
+            .get("providerMessageId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let thread_id = row
+            .get("threadId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if provider_thread.is_empty() || provider_msg.is_empty() || thread_id.is_empty() {
+            continue;
+        }
+        let message_id = nylas.opaque_handle(&["message", &scope, provider_thread, provider_msg]);
+        let raw_body = row.get("body").and_then(Value::as_str);
+        let body_missing = raw_body.is_none();
+        let max_body_chars = 64_000;
+        let truncated = raw_body.is_some_and(|b| b.chars().count() > max_body_chars);
+        let body = raw_body.map(|b| {
+            if truncated {
+                b.chars().take(max_body_chars).collect()
+            } else {
+                b.to_string()
+            }
+        });
+
+        let mut inline_ids = Vec::new();
+        let mut attachments = Vec::new();
+        let mut files = Vec::new();
+        if let Some(arr) = row.get("attachments").and_then(Value::as_array) {
+            for att in arr {
+                let att_id = att.get("id").and_then(Value::as_str).unwrap_or("");
+                if att_id.is_empty() || att_id.len() > 1024 {
+                    continue;
+                }
+                let cid = att
+                    .get("contentId")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'))
+                    .unwrap_or("");
+                let is_inline = att.get("isInline").and_then(Value::as_bool) == Some(true)
+                    || !cid.is_empty();
+                if is_inline {
+                    if is_valid_content_id(cid) {
+                        inline_ids.push(cid.to_string());
+                    }
+                    continue;
+                }
+                let filename = trunc_text(att.get("filename"), 255);
+                let display_name = if filename.is_empty() {
+                    "attachment".to_string()
+                } else {
+                    filename
+                };
+                files.push(display_name.clone());
+                attachments.push(MailAttachmentMeta {
+                    id: nylas.opaque_handle(&["attachment", &scope, provider_msg, att_id]),
+                    filename: display_name,
+                    content_type: trunc_text(att.get("contentType"), 128),
+                    byte_size: att.get("byteSize").and_then(Value::as_u64),
+                });
+            }
+        }
+
+        let folders = row
+            .get("folders")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        items.push(DesktopMailSyncItem {
+            message_id,
+            thread_id,
+            thread_subject: trunc_text(row.get("threadSubject"), 2048),
+            thread_last_activity_at: valid_ts(row.get("threadLastActivityAt")),
+            timestamp: valid_ts(row.get("timestamp")),
+            subject: trunc_text(row.get("subject"), 2048),
+            snippet: trunc_text(row.get("snippet"), 512),
+            from: parse_contacts(row.get("from"), 50),
+            to: parse_contacts(row.get("to"), 50),
+            cc: parse_contacts(row.get("cc"), 50),
+            bcc: parse_contacts(row.get("bcc"), 50),
+            reply_to: parse_contacts(row.get("replyTo"), 50),
+            unread: row.get("unread").and_then(Value::as_bool) == Some(true),
+            starred: row.get("starred").and_then(Value::as_bool) == Some(true),
+            deleted_at: row
+                .get("deletedAt")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            body,
+            body_missing,
+            truncated,
+            folders,
+            inline_ids,
+            attachments,
+            files,
+        });
+    }
+
+    json_ok(
+        StatusCode::OK,
+        &DesktopMailSyncResponse {
+            archive_ready,
+            server_time,
+            has_more,
+            next_cursor_ts,
+            next_cursor_id,
+            items,
+        },
     )
 }

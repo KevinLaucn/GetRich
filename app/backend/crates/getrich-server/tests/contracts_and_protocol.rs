@@ -76,7 +76,9 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             assert!(operations.insert(id), "duplicate operation ID {id}");
         }
     }
-    assert_eq!(operations.len(), 69);
+    assert_eq!(operations.len(), 71);
+    assert!(operations.contains("systemCapabilities"));
+    assert!(operations.contains("mailDesktopSync"));
     for (path, method, name) in [
         (
             "/api/account/integrations/lifecycle",
@@ -692,12 +694,21 @@ fn unified_notification_preview_redaction_safe_routing_and_scope() {
     assert_eq!(redacted.subtitle, None);
     assert_eq!(redacted.description, "您有一条新私信。");
     assert_eq!(redacted.path, "/app/chat?conversation=acc_ig_1:conv_99");
-    assert!(!serde_json::to_string(&redacted).unwrap().contains("Secret pricing"));
-    assert!(!serde_json::to_string(&redacted).unwrap().contains("evil.example.test"));
+    assert!(
+        !serde_json::to_string(&redacted)
+            .unwrap()
+            .contains("Secret pricing")
+    );
+    assert!(
+        !serde_json::to_string(&redacted)
+            .unwrap()
+            .contains("evil.example.test")
+    );
 
     // 开启内容预览时保留安全截断展示，且缺少会话 ID 时退回渠道入口不猜线程
     let mut missing_conv = stored_chat.clone();
-    missing_conv.target_payload = serde_json::json!({ "accountId": "acc_ig_1", "channel": "instagram" });
+    missing_conv.target_payload =
+        serde_json::json!({ "accountId": "acc_ig_1", "channel": "instagram" });
     let open = build_event_for_target(&missing_conv, true);
     assert!(!open.preview_redacted);
     assert_eq!(open.title, "Alice");
@@ -709,9 +720,15 @@ fn unified_notification_preview_redaction_safe_routing_and_scope() {
     // 生产与本地预览作用域必须隔离
     let mut cfg = AppConfig::from_env().unwrap();
     cfg.dev_mode = true;
-    assert_eq!(notification_subject(&cfg, "u@example.com"), "local-preview:u@example.com");
+    assert_eq!(
+        notification_subject(&cfg, "u@example.com"),
+        "local-preview:u@example.com"
+    );
     assert_eq!(push_encryption_workspace(&cfg), "local-preview");
     cfg.dev_mode = false;
-    assert_eq!(notification_subject(&cfg, "u@example.com"), "production-admin:u@example.com");
+    assert_eq!(
+        notification_subject(&cfg, "u@example.com"),
+        "production-admin:u@example.com"
+    );
     assert_eq!(push_encryption_workspace(&cfg), "production-admin");
 }

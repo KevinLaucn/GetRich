@@ -23,6 +23,7 @@ import { SecuritySettings } from './sections/SecuritySettings';
 import { NotificationSettings } from './sections/NotificationSettings';
 import { CRMSettings } from './sections/CRMSettings';
 import { DataSourceSettings } from './sections/DataSourceSettings';
+import { DesktopSettings } from './sections/DesktopSettings';
 import { LabelSettings } from './sections/LabelSettings';
 import { MailboxSettings } from './sections/MailboxSettings';
 import {
@@ -85,8 +86,6 @@ function AISettings() {
 }
 
 export interface SettingsPageProps {
-  assistant: boolean;
-  setAssistant: Dispatch<SetStateAction<boolean>>;
   accountEmail: string;
   isSuperAdmin: boolean;
   onSignOut: () => Promise<void> | void;
@@ -97,8 +96,6 @@ export interface SettingsPageProps {
 }
 
 export function SettingsPage({
-  assistant,
-  setAssistant,
   accountEmail,
   isSuperAdmin,
   onSignOut,
@@ -175,8 +172,6 @@ export function SettingsPage({
                 email={accountEmail}
                 profile={profile}
                 updateProfile={updateProfile}
-                assistant={assistant}
-                setAssistant={setAssistant}
               />
             ) : section === 'security' ? (
               <SecuritySettings email={accountEmail} onSignOut={onSignOut} />
@@ -209,6 +204,8 @@ export function SettingsPage({
                 live={normalizeDataSource(profile?.dataSource) === 'live'}
                 isSuperAdmin={isSuperAdmin}
               />
+            ) : section.startsWith('desktop-') ? (
+              <DesktopSettings section={section} />
             ) : showIntegrations ? (
               <ConnectionsSettings
                 section={section}

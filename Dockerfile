@@ -19,6 +19,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY app/backend/crates ./app/backend/crates
 COPY app/backend/migrations ./app/backend/migrations
+COPY app/desktop ./app/desktop
 RUN cargo build --locked --release --bin getrich-app --bin getrich-bootstrap
 
 # Minimal production runtime: only Rust binaries, compiled frontend assets, and CA certs

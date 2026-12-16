@@ -129,7 +129,12 @@ fn configuration(
         revision: revision.map(|rev| rev.to_string()),
         accounts,
         selected_account_ids: saved
-            .map(|cfg| cfg.inbox_accounts.iter().map(|account| account.id.clone()).collect())
+            .map(|cfg| {
+                cfg.inbox_accounts
+                    .iter()
+                    .map(|account| account.id.clone())
+                    .collect()
+            })
             .unwrap_or_default(),
         channel_settings: saved
             .map(SavedZernioSettings::channel_states)
@@ -280,8 +285,7 @@ pub async fn patch_channel_configuration(
         let mut available_accounts = Vec::new();
         if let Some(account_ids) = req.account_ids {
             let selected: HashSet<&str> = account_ids.iter().map(String::as_str).collect();
-            if selected.len() != account_ids.len()
-                || selected.iter().any(|id| !valid_zernio_id(id))
+            if selected.len() != account_ids.len() || selected.iter().any(|id| !valid_zernio_id(id))
             {
                 return Err(invalid());
             }
@@ -361,7 +365,8 @@ async fn load_social_inbox_page(
     let incoming_cursor = req.cursor.as_deref().map(decode_cursor).transpose()?;
     if let Some((revision, saved)) = stored(admin).await? {
         let active_accounts = saved.active_inbox_accounts();
-        let active_ids: HashSet<String> = active_accounts.iter().map(|acc| acc.id.clone()).collect();
+        let active_ids: HashSet<String> =
+            active_accounts.iter().map(|acc| acc.id.clone()).collect();
         if let Some(generation) = saved
             .webhook_generation
             .filter(|_| saved.webhook_secret.is_some())

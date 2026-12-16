@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { formatDateTime, getDateTimePreferences } from '@/lib/datetime';
 import { toast } from 'sonner';
 import { Modal } from '@/components/common/Modal';
 import { cleanMailHtml } from './clean-mail-html';
@@ -128,7 +129,7 @@ function originalQuote(original: LiveMailOriginalMessage): HTMLElement {
       '发件人',
       original.from.map(({ name, email }) => [name, email].filter(Boolean).join(' ')).join(', '),
     ],
-    ['日期', original.timestamp ? new Date(original.timestamp * 1000).toLocaleString() : ''],
+    ['日期', original.timestamp ? formatDateTime(original.timestamp, 'full', getDateTimePreferences()) : ''],
     ['主题', original.subject],
     [
       '收件人',

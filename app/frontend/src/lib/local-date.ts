@@ -1,13 +1,16 @@
-const localDay = new Intl.DateTimeFormat('sv-SE', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-});
+import {
+  dateKeyOffset,
+  getDateTimePreferences,
+  getLocalDateParts,
+  resolveEffectiveTimeZone,
+} from './datetime/index.ts';
 
-export const dayKey = (date: Date | number): string => localDay.format(date);
+export function dayKey(date: Date | number): string {
+  const tz = resolveEffectiveTimeZone(getDateTimePreferences().timeZone);
+  return getLocalDateParts(new Date(date), tz).dateKey;
+}
 
 export function dayAt(now: Date | number | string, ago: number): string {
-  const day = new Date(now);
-  day.setDate(day.getDate() - ago);
-  return dayKey(day);
+  const base = typeof now === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(now) ? now : dayKey(new Date(now));
+  return dateKeyOffset(base, -ago);
 }

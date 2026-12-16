@@ -3,8 +3,6 @@ import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { Modal } from '@/components/common/Modal';
 import { ArrowUpRight } from 'lucide-react';
-import { useListGlide } from '@/hooks/useListGlide';
-import { ListGlide } from '@/components/common/ListGlide';
 
 export interface SearchRecord {
   id?: string;
@@ -33,7 +31,6 @@ export function GlobalSearch({ records, go, close }: GlobalSearchProps) {
         .includes(query),
     )
     .slice(0, 11);
-  const { hover, bindings, isHovered } = useListGlide(qs);
   return (
     <Modal title="全局搜索" close={close}>
       <WorkspaceSearch
@@ -49,13 +46,12 @@ export function GlobalSearch({ records, go, close }: GlobalSearchProps) {
           }
         }}
       />
-      <div className="search-results glide-list" {...bindings}>
-        <ListGlide hover={hover} />
+      <div className="search-results workspace-row-list">
+
         {searchResults.map((x) => (
           <WorkspaceAction
             key={x.id ?? x.page}
-            data-glide-row={x.id ?? x.page}
-            data-hovered={isHovered(x.id ?? x.page)}
+            data-workspace-row={x.id ?? x.page}
             onClick={() => go(x.page, x.id ? x : undefined)}
           >
             <span>{x.name}</span>

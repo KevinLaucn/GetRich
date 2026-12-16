@@ -82,8 +82,16 @@ for (const file of files) {
     );
   }
 }
-assert.match(tokens, /--font-size-body:\s*16px/);
-assert.match(tokens, /--font-family:\s*['"]HarmonyOS Sans SC['"]/);
+assert.match(tokens, /--font-size-aux:\s*0\.75rem/);
+assert.match(tokens, /--font-size-ui:\s*0\.8125rem/);
+assert.match(tokens, /--font-size-body:\s*0\.875rem/);
+assert.match(tokens, /--font-size-section:\s*1rem/);
+assert.match(tokens, /--font-size-title:\s*1\.25rem/);
+assert.match(tokens, /--font-size-metric:\s*1\.5rem/);
+assert.match(tokens, /--text-base:\s*var\(--font-size-section\)/);
+assert.match(tokens, /--font-device-sans:[\s\S]*?system-ui/);
+assert.match(tokens, /--font-family:\s*var\(--font-device-sans\)/);
+assert.doesNotMatch(tokens, /Inter Login/);
 assert.match(tokens, /\.dark\s*\{/);
 for (const name of [
   'destructive-foreground',
@@ -117,6 +125,6 @@ assert.match(
   /\.mx-row\s*\{[^}]*font-size:\s*var\(--font-size-body\)/,
 );
 console.log(
-  'Theme: one entry, official shell colors, HarmonyOS fonts, dark mode, and mail 16px verified.',
+  'Theme: one entry, official shell colors, system-ui default fonts, dark mode, and 14px/20px body scale verified.',
 );
 console.log(`Theme: checked ${workspaceCount} workspace UI sources for color, spacing, typography and component reuse.`);

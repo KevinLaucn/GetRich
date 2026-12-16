@@ -1,7 +1,5 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import React, { type ComponentType, type ReactNode } from 'react';
-import { ListGlide } from '@/components/common/ListGlide';
-import { useListGlide } from '@/hooks/useListGlide';
 import './workspace-navigation.css';
 
 export interface WorkspaceNavigationRow<TId extends string = string> {
@@ -31,14 +29,12 @@ export function WorkspaceNavigation<TId extends string = string>({
   onSelect,
   className = '',
 }: WorkspaceNavigationProps<TId>) {
-  const glide = useListGlide(current, { trackWidth: true });
   return (
     <nav
       aria-label={label}
-      className={'workspace-nav glide-list glide-navigation ' + className}
-      {...glide.bindings}
+      className={'workspace-nav workspace-row-list ' + className}
     >
-      <ListGlide hover={glide.hover} />
+
       {rows.map(
         ({
           id,
@@ -55,9 +51,8 @@ export function WorkspaceNavigation<TId extends string = string>({
             {before}
             <WorkspaceAction
               type="button"
-              data-glide-row={disabled ? undefined : id}
+              data-workspace-row={disabled ? undefined : id}
               data-nav-compact={compact ? '' : undefined}
-              data-hovered={glide.isHovered(id)}
               className={'workspace-nav-row workspace-current-row ' + (rowClass ?? '')}
               aria-current={current === id ? 'page' : undefined}
               disabled={disabled}

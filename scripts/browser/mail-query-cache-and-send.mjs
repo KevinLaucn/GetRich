@@ -116,6 +116,10 @@ regression: try {
   let retryConfirmed = false;
   let archiveShouldFail = true;
   let slowStarredMs = 0;
+  const mailTotalCount = process.argv.includes('--unknown-total')
+    ? null
+    : process.argv.includes('--empty-total') ? 0 : 1240;
+  let mailTotalRequests = 0;
 
   await call('Page.enable');
   await call('Fetch.enable', { patterns: [{ urlPattern: `${BASE_URL}/api/*` }] });
@@ -198,8 +202,17 @@ regression: try {
     if (path === '/api/integrations/nylas/mail/unread-count') {
       return reply(200, { unreadCount: 3 });
     }
-    if (path === '/api/integrations/nylas/mail/total') {
-      return reply(200, { totalCount: 12 });
+    if (path === '/api/integrations/nylas/mail/total-count') {
+      mailTotalRequests++;
+      return reply(200, { totalCount: mailTotalCount });
+    }
+    if (path === '/api/integrations/nylas/mail/sync-status') {
+      return reply(200, url.searchParams.get('account') === ACC_2
+        ? { enabled: false, state: 'disabled', syncedCount: 0, totalCount: null, lastCompletedAt: null }
+        : { enabled: true, state: 'complete', syncedCount: 42, totalCount: 42, lastCompletedAt: null, lastSyncedAt: '2026-12-16T10:00:00Z' });
+    }
+    if (path === '/api/integrations/nylas/mail/contact-picture') {
+      return reply(200, { url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' });
     }
     if (path === '/api/integrations/nylas/mail/inbox') {
       const account = url.searchParams.get('account') || ACC_1;
@@ -237,7 +250,7 @@ regression: try {
       }
       if (view === 'sent') {
         return reply(200, {
-          threads: [{ id: T_SENT, subject: retryConfirmed ? 'Confirmed Thread' : 'Sent Thread', snippet: 'Sent', unread: false, starred: false, hasAttachments: false, timestamp: 1700000300, count: 1, participants: [{ name: 'Out', email: 'out@example.com' }] }],
+          threads: [{ id: T_SENT, subject: retryConfirmed ? 'Confirmed Thread' : 'Sent Thread', snippet: 'Sent', unread: false, starred: false, hasAttachments: false, timestamp: 1700000300, count: 1, participants: [{ name: 'Out', email: 'out@example.com' }], representativeFrom:[{name:'Alice',email:'alice@example.com'}], representativeTo:[{name:'Customer',email:'customer@example.com'}] }],
           nextCursor: null,
         });
       }
@@ -248,7 +261,7 @@ regression: try {
         });
       }
       return reply(200, {
-        threads: [{ id: T_COLD, subject: 'Cold Inbox Thread', snippet: 'First Page', unread: true, starred: false, hasAttachments: false, timestamp: 1700000090, count: 1, participants: [{ name: 'One', email: 'one@example.com' }] }],
+        threads: [{ id: T_COLD, subject: 'Cold Inbox Thread', snippet: 'First Page', unread: true, starred: false, hasAttachments: false, timestamp: process.argv.includes('--row-layout') ? Math.floor(Date.now() / 1000) : 1700000090, count: 1, participants: [{ name: 'Other', email: 'other@example.com' }], representativeFrom:[{name:'Customer With A Very Long Name',email:'customer@example.com'}], representativeTo:[{name:'Alice',email:'alice@example.com'}] }],
         nextCursor: CURSOR_P2,
       });
     }
@@ -283,6 +296,9 @@ regression: try {
     return reply(200, {});
   });
 
+  if (process.argv.includes('--row-layout')) {
+    await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, deviceScaleFactor: 1, mobile: false });
+  }
   await call('Page.navigate', { url: `${BASE_URL}/app/mail` });
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 15000;
@@ -294,6 +310,120 @@ regression: try {
     };
     tick();
   })`);
+  if (process.argv.includes('--row-layout')) {
+    async function waitFor(expression) {
+      for (let n = 0; n < 100; n++) {
+        if (await evaluate(expression)) return;
+        await wait(40);
+      }
+      throw new Error('Fixture assertion timed out: ' + expression);
+    }
+    const fixtureRow = '[data-mail-row-key="' + T_COLD + '"]';
+    const allMailRow = `[...document.querySelectorAll('.workspace-nav-row')].find(
+      (row) => row.querySelector('.workspace-nav-label')?.textContent === '所有邮件'
+    )`;
+    await waitFor(`Boolean(${allMailRow})`);
+    for (let n = 0; n < 100 && !mailTotalRequests; n++) await wait(40);
+    assert.ok(mailTotalRequests, 'The sidebar must request the all-mail count');
+    const expectedTotalLabel = mailTotalCount === null ? null : String(mailTotalCount);
+    await waitFor(`((${allMailRow})?.querySelector('.mx-folder-count')?.textContent ?? null) === ${JSON.stringify(expectedTotalLabel)}`);
+    await waitFor(`document.querySelector(${JSON.stringify(fixtureRow + ' .mx-from')})?.textContent.trim() === 'Customer With A Very Long Name → 我'`);
+    await waitFor(`Boolean(document.querySelector('.mx-account-trigger img')?.naturalWidth)`);
+    await waitFor(`document.body.innerText.includes('上次同步')`);
+    await waitFor(`Boolean(document.querySelector('.mx-group[data-mail-following-group]'))`);
+    const dateGroupSpacing = await evaluate(`[...document.querySelectorAll('.mx-group')].slice(0, 2).map((group) => getComputedStyle(group).paddingBlockStart)`);
+    assert.deepEqual(dateGroupSpacing, ['0px', '12px']);
+    const navigateHighlight = await evaluate(`(() => {
+      const current = document.querySelector('.workspace-nav-row[aria-current="page"]');
+      const another = [...document.querySelectorAll('.workspace-nav-row:not([aria-current]):enabled')][0];
+      const active = getComputedStyle(current).backgroundColor;
+      const hover = another.getBoundingClientRect();
+      const probe = document.createElement('i');
+      probe.style.backgroundColor = 'var(--surface-row-current)';
+      document.body.append(probe);
+      const expected = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return {active, expected, x: hover.left + hover.width / 2, y: hover.top + hover.height / 2};
+    })()`);
+    assert.equal(navigateHighlight.active, navigateHighlight.expected);
+    await call('Input.dispatchMouseEvent', {type:'mouseMoved',x:navigateHighlight.x,y:navigateHighlight.y});
+    const hover = await evaluate(`(() => {
+      const item = document.querySelector('.workspace-nav-row:hover');
+      const probe = document.createElement('i');
+      probe.style.backgroundColor = 'var(--surface-row-hover)';
+      document.body.append(probe);
+      const expected = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return {actual: getComputedStyle(item).backgroundColor, expected, motion: getComputedStyle(item).transitionDuration, movingRows: document.querySelectorAll('.workspace-row-list .list-glide').length};
+    })()`);
+    assert.equal(hover.actual, hover.expected);
+    assert.notEqual(hover.actual, navigateHighlight.active);
+    assert.equal(hover.motion, '0s');
+    assert.equal(hover.movingRows, 0);
+    const measure = `(() => {
+      const row = document.querySelector(${JSON.stringify(fixtureRow)});
+      const [person, content, end] = [...row.querySelectorAll('.mx-from,.mx-msg,.mx-end')].map((node) => node.getBoundingClientRect());
+      const name = row.querySelector('.mx-from-name');
+      const direction = row.querySelector('.mx-from-direction');
+      const columns = row.querySelector('.mx-row-columns');
+      const structure = columns.children.length === 3 && row.querySelector('.mx-row-icon')?.parentElement === row;
+      const gap = Number.parseFloat(getComputedStyle(columns).columnGap);
+      const entry = row.closest('.mx-row-entry');
+      const dot = entry.querySelector('.mx-dot');
+      const icon = row.querySelector('.mx-row-icon').getBoundingClientRect();
+      const self = row.querySelector('.mx-from-self');
+      const matchingColor = getComputedStyle(self).color === getComputedStyle(dot).backgroundColor;
+      const dotToIcon = icon.left - dot.getBoundingClientRect().right;
+      const iconToName = person.left - icon.right;
+      return { structure, gap, rowSpacing: Number.parseFloat(getComputedStyle(entry).borderBlockEndWidth), matchingColor, dotToIcon, iconToName, left: content.left - person.right, right: end.left - content.right, width: person.width, height: row.getBoundingClientRect().height, overflowing: row.scrollWidth > row.clientWidth + 1, truncatesName: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis', keepsDirection: direction.getBoundingClientRect().right <= person.right + 1 };
+    })()`;
+    const wide = await evaluate(measure);
+    await call('Emulation.setDeviceMetricsOverride', { width: 680, height: 820, deviceScaleFactor: 1, mobile: false });
+    await wait(250);
+    const narrow = await evaluate(measure);
+    for (const viewport of [wide, narrow]) {
+      assert.equal(viewport.structure, true);
+      assert.equal(viewport.matchingColor, true);
+      assert.ok(viewport.dotToIcon >= 8, JSON.stringify(viewport));
+      assert.equal(viewport.gap, 32);
+      assert.equal(viewport.rowSpacing, 6);
+      assert.equal(viewport.left, 32, JSON.stringify(viewport));
+      assert.equal(viewport.right, 32, JSON.stringify(viewport));
+      assert.ok(viewport.truncatesName && viewport.keepsDirection, JSON.stringify(viewport));
+      assert.equal(viewport.overflowing, false);
+    }
+    assert.equal(wide.iconToName, 9);
+    assert.equal(narrow.iconToName, 6);
+    assert.equal(wide.width, 104);
+    assert.equal(narrow.width, 88);
+    const didScrollWithoutPinning = await evaluate(`(async () => {
+      const list = document.querySelector('.mx-message-list.workspace-row-list');
+      const heading = list.querySelector('.mx-group h2');
+      const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      list.style.maxBlockSize = '64px';
+      list.scrollTop = 0;
+      await nextFrame();
+      const before = heading.getBoundingClientRect().top;
+      const clearAtTop = getComputedStyle(list).maskImage === 'none';
+      list.scrollTop = 36;
+      await nextFrame();
+      const follows = list.scrollTop > 0 && Math.abs(before - heading.getBoundingClientRect().top - list.scrollTop) < 1;
+      const fades = getComputedStyle(list).maskImage.includes('linear-gradient');
+      list.scrollTop = 0;
+      list.style.removeProperty('max-block-size');
+      await nextFrame();
+      return follows && clearAtTop && fades && getComputedStyle(list).maskImage === 'none';
+    })()`);
+    assert.equal(didScrollWithoutPinning, true);
+    const beforeRefresh = inboxRequests.length;
+    await evaluate(`document.querySelector('button[aria-label="刷新 alice@example.com"]')?.click()`);
+    for (let n = 0; n < 40 && inboxRequests.length === beforeRefresh; n++) await wait(25);
+    assert.ok(inboxRequests.length > beforeRefresh, 'Refresh button must reload the list');
+    await evaluate(`[...document.querySelectorAll('a,button')].find((el) => el.textContent.trim() === '已发送')?.click()`);
+    await waitFor(`document.querySelector('.mx-from')?.textContent.trim() === '我 → Customer'`);
+    console.log(JSON.stringify({ wide, narrow, avatar: true, syncTimestamp: true, refreshControl: true, incoming: true, outgoing: true, allMailCount: true }));
+    break regression;
+  }
   const initialCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'inbox').length;
   assert.ok(initialCount >= 1 && initialCount <= 2, 'Expected 1 initial inbox request (plus optional auto-fill page 2), got ' + initialCount);
 

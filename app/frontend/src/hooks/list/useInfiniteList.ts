@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   useInfiniteQuery,
   useQueryClient,
@@ -8,6 +8,7 @@ import {
   LIST_DEFAULTS,
   batchUpdateItemsInPages,
   flattenPages,
+  mergeHeadPageIntoInfiniteData,
   prependItemInPages,
   removeItemsInPages,
   restoreItemInPages,
@@ -73,8 +74,68 @@ export function useInfiniteList<TPage, TItem, TCursor = string | null>({
     gcTime,
     maxPages,
     enabled,
+    refetchOnMount: false,
     refetchOnWindowFocus,
   });
+
+  const serializedKey = useMemo(() => JSON.stringify(queryKey), [queryKey]);
+  const headRevalidatingKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const state = queryClient.getQueryState<InfiniteData<TPage, TCursor | null>>(queryKey);
+    const existingPages = state?.data?.pages ?? [];
+    if (!existingPages.length) return;
+    const isStale =
+      state?.isInvalidated === true ||
+      Date.now() - (state?.dataUpdatedAt ?? 0) >= staleTime;
+    if (!isStale || query.isFetching) return;
+    if (headRevalidatingKeyRef.current === serializedKey) return;
+
+    const controller = new AbortController();
+    headRevalidatingKeyRef.current = serializedKey;
+    void queryFn({ pageParam: null, signal: controller.signal })
+      .then((freshFirstPage) => {
+        if (controller.signal.aborted) return;
+        queryClient.setQueryData<InfiniteData<TPage, TCursor | null>>(queryKey, (current) =>
+          mergeHeadPageIntoInfiniteData(
+            current,
+            freshFirstPage,
+            getItems,
+            setItems,
+            getItemKey,
+            getNextPageParam,
+          ),
+        );
+      })
+      .catch(() => {
+        // Keep existing cached pages when background head revalidation fails
+      })
+      .finally(() => {
+        if (headRevalidatingKeyRef.current === serializedKey) {
+          headRevalidatingKeyRef.current = null;
+        }
+      });
+
+    return () => {
+      controller.abort();
+      if (headRevalidatingKeyRef.current === serializedKey) {
+        headRevalidatingKeyRef.current = null;
+      }
+    };
+  }, [
+    enabled,
+    getItemKey,
+    getItems,
+    getNextPageParam,
+    query.isFetching,
+    queryClient,
+    queryFn,
+    queryKey,
+    serializedKey,
+    setItems,
+    staleTime,
+  ]);
 
   const pages = query.data?.pages ?? [];
   const items = useMemo(

@@ -11,8 +11,6 @@ export interface WorkspacePageProps {
   socialInbox: SocialInboxState;
   selectTab: (view: string) => void;
   go: (requestedPage: string, record?: WorkspaceRecord | null) => void;
-  assistant: boolean;
-  setAssistant: Dispatch<SetStateAction<boolean>>;
   accountEmail: string;
   isSuperAdmin: boolean;
   onSignOut: () => Promise<void> | void;

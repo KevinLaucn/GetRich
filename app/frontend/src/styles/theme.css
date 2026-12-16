@@ -1,10 +1,11 @@
-/* Keep the first painted font if this large CJK face misses its load window. */
+/* Single authoring entry: fonts, official shadcn/ReUI colors, and business roles. */
+/* Optional HarmonyOS Sans SC faces: only downloaded on-demand when user selects 'harmony'. */
 @font-face {
   font-family: 'HarmonyOS Sans SC';
   src: url('../assets/fonts/HarmonyOS_Sans_SC_Regular.ttf') format('truetype');
   font-style: normal;
   font-weight: 400;
-  font-display: optional;
+  font-display: swap;
 }
 
 @custom-variant dark (&:is(.dark *));
@@ -13,7 +14,7 @@
   src: url('../assets/fonts/HarmonyOS_Sans_SC_Medium.ttf') format('truetype');
   font-style: normal;
   font-weight: 500;
-  font-display: optional;
+  font-display: swap;
 }
 
 @font-face {
@@ -21,15 +22,6 @@
   src: url('../assets/fonts/HarmonyOS_Sans_SC_Bold.ttf') format('truetype');
   font-style: normal;
   font-weight: 700;
-  font-display: optional;
-}
-
-/* Single authoring entry: fonts, official shadcn/ReUI colors, and business roles. */
-@font-face {
-  font-family: 'Inter Login';
-  src: url('../assets/fonts/Inter-Latin.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 100 900;
   font-display: swap;
 }
 
@@ -37,6 +29,7 @@
   --spacing: 0.25rem;
   --font-heading: var(--font-family);
   --font-sans: var(--font-family);
+  --font-mono: var(--font-mono-stack);
   --text-xs: var(--font-size-aux);
   --text-sm: var(--font-size-body);
   --text-base: var(--font-size-section);
@@ -141,29 +134,43 @@
 
   color-scheme: light;
   --font-device-sans:
-    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
+    system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
     sans-serif;
-  --font-family: 'HarmonyOS Sans SC', var(--font-device-sans);
-  --font-workspace-fallback: 'HarmonyOS Sans SC', var(--font-device-sans);
-  --font-size-avatar: 12px;
-  --font-size-compact: 0.9rem;
-  --font-size-aux: 14px;
+  --font-mono-stack:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New',
+    monospace;
+  --font-family: var(--font-device-sans);
+  --font-workspace-fallback: var(--font-device-sans);
+  --font-size-avatar: 0.625rem;
+  --font-size-compact: 0.8125rem;
+  --font-size-aux: 0.75rem;
+  --line-height-aux: 1rem;
   --font-weight-label: var(--font-weight-medium);
-  --font-weight-emphasis: var(--font-weight-medium);
-  --font-weight-page: var(--font-weight-medium);
-  --font-size-ui: 15px;
-  --font-size-body: 16px;
-  --font-size-section: 18px;
-  --font-size-heading: 20px;
-  --font-size-title: 22px;
-  --font-size-page: 25px;
-  --font-size-metric: 26px;
-  --font-size-display: 28px;
-  --font-size-hero: 32px;
-  --font-size-kpi: clamp(var(--font-size-section), 1.58vw, var(--font-size-display));
-  --line-height-body: 1.45;
-  --line-height-message: 1.7;
-  --line-height-page-title: 1.28;
+  --font-weight-emphasis: var(--font-weight-semibold);
+  --font-weight-page: var(--font-weight-semibold);
+  --font-size-ui: 0.8125rem;
+  --line-height-ui: 1.125rem;
+  --font-size-body: 0.875rem;
+  --line-height-body: 1.25rem;
+  --line-height-message: 1.5rem;
+  --font-size-section: 1rem;
+  --line-height-section: 1.375rem;
+  --font-size-heading: 1rem;
+  --line-height-heading: 1.375rem;
+  --font-size-title: 1.25rem;
+  --line-height-title: 1.75rem;
+  --font-size-page: 1.25rem;
+  --font-size-metric: 1.5rem;
+  --line-height-metric: 2rem;
+  --font-size-display: 1.5rem;
+  --font-size-hero: 1.875rem;
+  --font-size-touch-input: max(1rem, 16px);
+  --font-size-kpi: clamp(var(--font-size-section), 1.58vw, var(--font-size-metric));
+  --size-list-row-single: 36px;
+  --space-list-row-block: 8px;
+  --line-height-list-row: 1.25rem;
+  --size-list-group-header: 24px;
+  --line-height-page-title: 1.4;
   --tracking-page-title: 0.01em;
   --radius-tip: 6px;
   --radius-mail-checkbox: 4px;
@@ -252,6 +259,8 @@
   --color-divider: var(--palette-mauve-100);
   --color-fill-soft: color-mix(in srgb, var(--palette-mauve-100) 45%, transparent);
   --color-fill-hover: color-mix(in srgb, var(--palette-mauve-100) 20%, transparent);
+  --surface-row-hover: color-mix(in srgb, var(--palette-neutral-400) 8%, var(--palette-white));
+  --surface-row-current: color-mix(in srgb, var(--palette-neutral-400) 16%, var(--palette-white));
   --color-action: var(--palette-mauve-700);
   --color-on-action: var(--palette-white);
   --color-accent: var(--palette-teal-700);
@@ -365,7 +374,7 @@
   --shell-auth-submit: var(--shell-ink);
   --shell-auth-submit-hover: var(--palette-mauve-800);
   --shell-auth-submit-ink: var(--palette-mauve-100);
-  --font-auth-field: 'Inter Login', var(--font-family);
+  --font-auth-field: var(--font-family);
   --shell-auth-mark: rgb(255 255 255 / 0.4);
   --shell-auth-shadow:
     0 8px 32px rgb(48 32 64 / 0.04),
@@ -446,16 +455,10 @@
     transparent
   );
   --workspace-corner-edge: calc(var(--spacing) * 4);
-  --workspace-corner-gap: calc(var(--spacing) * 3);
   --workspace-corner-right: max(var(--workspace-corner-edge), env(safe-area-inset-right));
   --workspace-corner-bottom: max(var(--workspace-corner-edge), env(safe-area-inset-bottom));
-  --workspace-assistant-launcher-height: calc(var(--spacing) * 14);
-  --workspace-assistant-width: min(var(--container-md, 28rem), calc(100dvw - var(--workspace-corner-edge) - var(--workspace-corner-right)));
-  --workspace-corner-top: max(var(--workspace-corner-edge), env(safe-area-inset-top));
-  --workspace-assistant-popup-top: var(--workspace-corner-top);
-  --workspace-assistant-notice-space: clamp(6rem, 24dvh, 14rem);
-  --workspace-assistant-popup-bottom: calc(var(--workspace-corner-bottom) + var(--workspace-assistant-launcher-height) + var(--workspace-corner-gap));
-  --workspace-toast-bottom: var(--workspace-assistant-popup-bottom);
+  --workspace-toast-right: var(--workspace-corner-right);
+  --workspace-toast-bottom: var(--workspace-corner-bottom);
 
   --assistant-panel-shadow: 0 0 12px 0 rgba(0, 0, 0, 0.04);
   --radius-assistant-message: 14px;
@@ -472,15 +475,9 @@
   --invert-foreground: var(--color-zinc-50);
 }
 
-/* A full-height popup yields space only while notifications are present.
-   Keep the stack clear of the popup through both exit animations. */
-:root:has(#workspace-assistant[data-keyboard-scope='non-modal']):has([data-sonner-toast][data-visible='true']) {
-  --workspace-assistant-popup-top: calc(
-    var(--workspace-corner-top) + var(--workspace-assistant-notice-space)
-  );
-  --workspace-toast-bottom: calc(
-    100dvh - var(--workspace-assistant-popup-top) + var(--workspace-corner-gap)
-  );
+/* Keep bottom-right Sonner notifications clear of the fixed right context toolbar. */
+:root:has([data-slot='right-context-toolbar']) {
+  --workspace-toast-right: calc(var(--workspace-corner-right) + 3.5rem);
 }
 
 .dark {
@@ -520,6 +517,8 @@
   --color-divider: color-mix(in srgb, var(--palette-white) 5%, transparent);
   --color-fill-soft: color-mix(in srgb, var(--palette-neutral-800) 52%, transparent);
   --color-fill-hover: color-mix(in srgb, var(--palette-neutral-800) 30%, transparent);
+  --surface-row-hover: color-mix(in srgb, var(--palette-white) 6%, var(--palette-neutral-900));
+  --surface-row-current: color-mix(in srgb, var(--palette-white) 11%, var(--palette-neutral-900));
   --color-mail-thread-hover: var(--color-fill-hover);
   --color-action: var(--palette-mauve-200);
   --color-on-action: var(--palette-neutral-900);
@@ -623,6 +622,10 @@
 /* User preference, set only while the signed-in workspace is mounted. */
 :root[data-workspace-font='system'] {
   --font-family: var(--font-device-sans);
+}
+
+:root[data-workspace-font='harmony'] {
+  --font-family: 'HarmonyOS Sans SC', var(--font-device-sans);
 }
 
 :root[data-workspace-font='pingfang-sc'] {

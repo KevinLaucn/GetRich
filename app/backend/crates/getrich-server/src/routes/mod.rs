@@ -73,7 +73,8 @@ pub fn build_openapi_router(
     account_enabled: bool,
     nylas_enabled: bool,
 ) -> OpenApiRouter<Arc<AppState>> {
-    let mut router = OpenApiRouter::with_openapi(GetRichApiDoc::openapi());
+    let mut router = OpenApiRouter::with_openapi(GetRichApiDoc::openapi())
+        .routes(routes!(account::get_system_capabilities));
 
     if account_enabled {
         router = router
@@ -134,6 +135,7 @@ pub fn build_openapi_router(
             .routes(routes!(mail::get_accounts))
             .routes(routes!(mail::get_contact_picture))
             .routes(routes!(mail::get_inbox))
+            .routes(routes!(mail::get_desktop_sync))
             .routes(routes!(mail::get_thread))
             .routes(routes!(mail::get_thread_route))
             .routes(routes!(mail::get_message))

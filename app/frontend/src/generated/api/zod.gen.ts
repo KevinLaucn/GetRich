@@ -24,6 +24,15 @@ export const zBlockedSender = z.object({
     name: z.string().nullish()
 });
 
+export const zDesktopMailSyncQuery = z.object({
+    account: z.string(),
+    cursorId: z.string().nullish(),
+    cursorTs: z.string().nullish(),
+    limit: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    sinceAt: z.string().nullish(),
+    updatedAfter: z.string().nullish()
+});
+
 export const zEmptyObject = z.record(z.string(), z.never());
 
 export const zForegroundMailEvent = z.object({
@@ -207,6 +216,40 @@ export const zMailAttachmentQuery = z.object({
 export const zMailContact = z.object({
     email: z.string(),
     name: z.string()
+});
+
+export const zDesktopMailSyncItem = z.object({
+    attachments: z.array(zMailAttachmentMeta),
+    bcc: z.array(zMailContact),
+    body: z.string().nullish(),
+    bodyMissing: z.boolean(),
+    cc: z.array(zMailContact),
+    deletedAt: z.string().nullish(),
+    files: z.array(z.string()),
+    folders: z.array(z.string()),
+    from: z.array(zMailContact),
+    inlineIds: z.array(z.string()),
+    messageId: z.string(),
+    replyTo: z.array(zMailContact),
+    snippet: z.string(),
+    starred: z.boolean(),
+    subject: z.string(),
+    threadId: z.string(),
+    threadLastActivityAt: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    threadSubject: z.string(),
+    timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    to: z.array(zMailContact),
+    truncated: z.boolean(),
+    unread: z.boolean()
+});
+
+export const zDesktopMailSyncResponse = z.object({
+    archiveReady: z.boolean(),
+    hasMore: z.boolean(),
+    items: z.array(zDesktopMailSyncItem),
+    nextCursorId: z.string().nullish(),
+    nextCursorTs: z.string().nullish(),
+    serverTime: z.string()
 });
 
 export const zMailContactPictureQuery = z.object({
@@ -443,6 +486,8 @@ export const zMailThread = z.object({
     hasAttachments: z.boolean(),
     id: z.string(),
     participants: z.array(zMailContact),
+    representativeFrom: z.array(zMailContact).nullish(),
+    representativeTo: z.array(zMailContact).nullish(),
     snippet: z.string(),
     starred: z.boolean(),
     subject: z.string(),
@@ -865,6 +910,16 @@ export const zSocialInboxWebhookStatus = z.object({
     lastTestAt: z.string().nullish()
 });
 
+export const zSystemCapabilitiesResponse = z.object({
+    accountApiEnabled: z.boolean(),
+    apiVersion: z.string(),
+    capabilities: z.array(z.string()),
+    minDesktopVersion: z.string(),
+    nylasEnabled: z.boolean(),
+    recommendedDesktopVersion: z.string(),
+    serverVersion: z.string()
+});
+
 export const zWorkspaceNotificationEvent = z.object({
     channel: zSocialInboxChannel.nullish(),
     createdAt: z.string(),
@@ -1263,6 +1318,20 @@ export const zMailContactPictureQuery2 = z.object({
  */
 export const zMailContactPictureResponse2 = zMailContactPictureResponse;
 
+export const zMailDesktopSyncQuery = z.object({
+    account: z.string(),
+    sinceAt: z.string().nullish(),
+    updatedAfter: z.string().nullish(),
+    cursorTs: z.string().nullish(),
+    cursorId: z.string().nullish(),
+    limit: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
+});
+
+/**
+ * mailDesktopSync
+ */
+export const zMailDesktopSyncResponse = zDesktopMailSyncResponse;
+
 export const zMailDisconnectBody = zMailDisconnectRequest;
 
 export const zMailDisconnectQuery = z.object({
@@ -1514,3 +1583,5 @@ export const zNylasTestBody = zNylasTestRequest;
  * nylasTest
  */
 export const zNylasTestResponse2 = zNylasTestResponse;
+
+export const zSystemCapabilitiesResponse2 = zSystemCapabilitiesResponse;

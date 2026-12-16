@@ -16,6 +16,7 @@ import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from '@/components/u
 import { Button } from '@/components/ui/button';
 import { quotes as sampleQuotes } from '@/services/demo-records';
 import { usesExampleData, usesLiveData } from '@/config/data-source';
+import { getUiViewState, setUiViewState } from '@/lib/query-client';
 
 interface QuoteCategory {
   id: string;
@@ -48,9 +49,24 @@ const categories: readonly QuoteCategory[] = [
 export function QuotesPage({ open, focusId, profile }: QuotesPageProps) {
   const example = usesExampleData(profile);
   const quotes: readonly QuoteRecord[] = example ? (sampleQuotes as QuoteRecord[]) : [];
-  const [category, setCategory] = useState<string>('all');
-  const [channel, setChannel] = useState<string>('all');
-  const [query, setQuery] = useState<string>('');
+  const [category, setCategory] = useState<string>(() =>
+    getUiViewState<string>('quotes:category', 'all'),
+  );
+  const [channel, setChannel] = useState<string>(() =>
+    getUiViewState<string>('quotes:channel', 'all'),
+  );
+  const [query, setQuery] = useState<string>(() =>
+    getUiViewState<string>('quotes:query', ''),
+  );
+  useEffect(() => {
+    setUiViewState('quotes:category', category);
+  }, [category]);
+  useEffect(() => {
+    setUiViewState('quotes:channel', channel);
+  }, [channel]);
+  useEffect(() => {
+    setUiViewState('quotes:query', query);
+  }, [query]);
   useEffect(() => {
     if (focusId) {
       setCategory('all');

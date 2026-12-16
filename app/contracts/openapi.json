@@ -1579,6 +1579,90 @@
         }
       }
     },
+    "/api/integrations/nylas/mail/desktop-sync": {
+      "get": {
+        "operationId": "mailDesktopSync",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sinceAt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "updatedAfter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "cursorTs",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "cursorId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailDesktopSync",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopMailSyncResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/nylas/mail/disconnect": {
       "post": {
         "operationId": "mailDisconnect",
@@ -2469,6 +2553,23 @@
           }
         }
       }
+    },
+    "/api/system/capabilities": {
+      "get": {
+        "operationId": "systemCapabilities",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemCapabilitiesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2549,6 +2650,224 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesktopMailSyncItem": {
+        "type": "object",
+        "required": [
+          "messageId",
+          "threadId",
+          "threadSubject",
+          "subject",
+          "snippet",
+          "from",
+          "to",
+          "cc",
+          "bcc",
+          "replyTo",
+          "unread",
+          "starred",
+          "bodyMissing",
+          "truncated",
+          "folders",
+          "inlineIds",
+          "attachments",
+          "files"
+        ],
+        "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAttachmentMeta"
+            }
+          },
+          "bcc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bodyMissing": {
+            "type": "boolean"
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "deletedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "inlineIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "replyTo": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "starred": {
+            "type": "boolean"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "threadLastActivityAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "threadSubject": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesktopMailSyncQuery": {
+        "type": "object",
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "cursorId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursorTs": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "sinceAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAfter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesktopMailSyncResponse": {
+        "type": "object",
+        "required": [
+          "archiveReady",
+          "serverTime",
+          "hasMore",
+          "items"
+        ],
+        "properties": {
+          "archiveReady": {
+            "type": "boolean"
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DesktopMailSyncItem"
+            }
+          },
+          "nextCursorId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nextCursorTs": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "serverTime": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -4382,6 +4701,24 @@
               "$ref": "#/components/schemas/MailContact"
             }
           },
+          "representativeFrom": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "representativeTo": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
           "snippet": {
             "type": "string"
           },
@@ -5701,6 +6038,45 @@
             ]
           }
         }
+      },
+      "SystemCapabilitiesResponse": {
+        "type": "object",
+        "required": [
+          "serverVersion",
+          "apiVersion",
+          "minDesktopVersion",
+          "recommendedDesktopVersion",
+          "accountApiEnabled",
+          "nylasEnabled",
+          "capabilities"
+        ],
+        "properties": {
+          "accountApiEnabled": {
+            "type": "boolean"
+          },
+          "apiVersion": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minDesktopVersion": {
+            "type": "string"
+          },
+          "nylasEnabled": {
+            "type": "boolean"
+          },
+          "recommendedDesktopVersion": {
+            "type": "string"
+          },
+          "serverVersion": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "WorkspaceNotificationEvent": {
         "type": "object",

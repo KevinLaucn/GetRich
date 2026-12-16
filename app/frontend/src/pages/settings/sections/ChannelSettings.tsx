@@ -3,7 +3,7 @@ import { PlugZap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { chatChannelNames } from '@/config/chat-channels';
-import { socialInboxError } from '@/features/chat/useSocialInbox';
+import { socialInboxError, useSocialInboxConfiguration } from '@/features/chat/useSocialInbox';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { navigateTo } from '@/lib/browser-navigation';
 import { appQueryClient, queryKeys } from '@/lib/query-client';
@@ -72,10 +72,13 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
   const serviceDisabled = zernioState === 'disabled';
   const settingsHref = integrationSettingsPath('zernio');
 
-  const [config, setConfig] = useState<SocialInboxConfiguration | undefined>();
-  const [configLoading, setConfigLoading] = useState(false);
-  const [configError, setConfigError] = useState('');
-  const [attempt, setAttempt] = useState(0);
+  const {
+    config,
+    loading: configLoading,
+    error: configError,
+    setCachedConfig: setConfig,
+    reload: reloadCachedConfig,
+  } = useSocialInboxConfiguration(managed && !needsZernioSetup);
   const [activeChannel, setActiveChannel] = useState<ChannelMeta | null>(null);
   const [toggleBusy, setToggleBusy] = useState<Partial<Record<SocialInboxChannel, boolean>>>({});
   const [toggleError, setToggleError] = useState<Partial<Record<SocialInboxChannel, string>>>({});
@@ -84,41 +87,16 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     if (managed) void integrationStatuses.refresh('zernio');
   }, [managed]);
 
-  useEffect(() => {
-    if (!managed || needsZernioSetup) {
-      setConfig(undefined);
-      setConfigError('');
-      setConfigLoading(false);
-      return;
-    }
-    const controller = new AbortController();
-    setConfigLoading(true);
-    setConfigError('');
-    void requestAccountOperation('socialInboxConfigurationRead', { signal: controller.signal }).then(
-      (next) => {
-        if (controller.signal.aborted) return;
-        setConfig(next);
-        setConfigLoading(false);
-      },
-      (reason: unknown) => {
-        if (controller.signal.aborted) return;
-        setConfigError(socialInboxError(reason));
-        setConfigLoading(false);
-      },
-    );
-    return () => controller.abort();
-  }, [managed, needsZernioSetup, attempt, zernioState]);
-
   const reloadConfig = useCallback(() => {
-    setAttempt((prev) => prev + 1);
-    if (managed) void integrationStatuses.refresh('zernio');
-  }, [managed]);
+    void reloadCachedConfig();
+    if (managed) void integrationStatuses.refresh('zernio', { force: true });
+  }, [managed, reloadCachedConfig]);
 
   const handleUpdated = useCallback((next: SocialInboxConfiguration) => {
     setConfig(next);
-    void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
+    void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.inbox('default') });
     void integrationStatuses.refresh('zernio');
-  }, []);
+  }, [setConfig]);
 
   async function handleToggleChannel(channelId: SocialInboxChannel, nextEnabled: boolean) {
     if (!config?.revision || toggleBusy[channelId]) return;

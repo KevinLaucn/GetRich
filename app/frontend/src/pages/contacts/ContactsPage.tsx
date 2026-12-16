@@ -13,6 +13,7 @@ import {
 } from '@/features/crm/crm-browser-store';
 import { usesExampleData } from '@/config/data-source';
 import { navigateTo } from '@/lib/browser-navigation';
+import { getUiViewState, setUiViewState } from '@/lib/query-client';
 import { CustomerEditor } from '@/features/crm/CustomerEditor';
 
 type ContactCategory = 'contact' | 'company';
@@ -48,12 +49,32 @@ export function ContactsPage({
   const storageKey = crmStorageKey(profile, accountEmail);
   const example = usesExampleData(profile);
   const crm = useCRM(storageKey);
-  const [category, setCategory] = useState<ContactCategory>('contact');
-  const [channel, setChannel] = useState<string>('all');
-  const [query, setQuery] = useState<string>('');
+  const [category, setCategory] = useState<ContactCategory>(() =>
+    getUiViewState<ContactCategory>('contacts:category', 'contact'),
+  );
+  const [channel, setChannel] = useState<string>(() =>
+    getUiViewState<string>('contacts:channel', 'all'),
+  );
+  const [query, setQuery] = useState<string>(() =>
+    getUiViewState<string>('contacts:query', ''),
+  );
   const [creating, setCreating] = useState<ContactCategory | null>(null);
   const [editing, setEditing] = useState<CrmRecord | null>(null);
-  const [detailId, setDetailId] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(() =>
+    getUiViewState<string | null>('contacts:detailId', null),
+  );
+  useEffect(() => {
+    setUiViewState('contacts:category', category);
+  }, [category]);
+  useEffect(() => {
+    setUiViewState('contacts:channel', channel);
+  }, [channel]);
+  useEffect(() => {
+    setUiViewState('contacts:query', query);
+  }, [query]);
+  useEffect(() => {
+    setUiViewState('contacts:detailId', detailId);
+  }, [detailId]);
   useEffect(() => {
     if (focusId) {
       const type: ContactCategory | null = crm.companies.some(({ id }) => id === focusId)

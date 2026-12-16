@@ -1,0 +1,1300 @@
+#[cfg(all(debug_assertions, target_os = "macos"))]
+use getrich_desktop_core::InMemoryCredentialStore as PlatformCredentialStore;
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+use getrich_desktop_core::KeyringCredentialStore as PlatformCredentialStore;
+use getrich_desktop_core::{
+    AccountHistoryEntry, CapabilityCheckResult, DesktopAuthManager, DesktopHttpClient,
+    DesktopHttpRequest, DesktopHttpResponse, DesktopMailSyncItemPayload,
+    DesktopNotificationDecision, DesktopNotificationDeduper, DesktopPaths, DesktopSettings,
+    DesktopSettingsStore, LocalDatabase, LocalSearchHit, LocalSearchItem, MailSyncCheckpoint,
+    ServerHistoryEntry, StorageStats, SyncController, SyncHistoryRange, SyncMode,
+    SyncStatusSnapshot, WindowState, account_scope_hash, normalize_server_url,
+    rebuild_database_if_corrupt, search_local, upsert_search_item, upsert_search_items_batch,
+};
+use getrich_desktop_updates::{UpdateChannel, UpdateCoordinator, UpdateInfo, UpdateStatusSnapshot};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
+use tracing_subscriber::EnvFilter;
+use url::Url;
+
+pub struct DesktopRuntime {
+    paths: DesktopPaths,
+    settings_store: DesktopSettingsStore,
+    auth: DesktopAuthManager<PlatformCredentialStore>,
+    http: DesktopHttpClient,
+    db: Mutex<Option<(String, LocalDatabase)>>,
+    sync: Mutex<SyncController>,
+    sync_generation: AtomicU64,
+    active_sync_job: Mutex<Option<String>>,
+    updates: Mutex<UpdateCoordinator>,
+    deduper: Mutex<DesktopNotificationDeduper>,
+    settings: Mutex<DesktopSettings>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopBootstrapState {
+    pub client_version: String,
+    pub install_root: String,
+    pub data_dir: String,
+    pub default_server: Option<String>,
+    pub active_server: Option<String>,
+    pub active_account: Option<(String, String)>,
+    pub servers: Vec<ServerHistoryEntry>,
+    pub accounts: Vec<AccountHistoryEntry>,
+    pub settings: DesktopSettings,
+    pub update_status: UpdateStatusSnapshot,
+    pub sync_status: SyncStatusSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopAboutInfo {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub schema_version: i64,
+    pub api_version: String,
+    pub repository_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeNotificationPayload {
+    pub event_id: String,
+    pub title: String,
+    pub body: String,
+    pub path: Option<String>,
+}
+
+impl DesktopRuntime {
+    fn init() -> Result<Self, String> {
+        let paths = DesktopPaths::from_executable_or_dev_override().map_err(|e| e.to_string())?;
+        paths.ensure_initialized().map_err(|e| e.to_string())?;
+        tracing::info!(
+            install_root = %paths.install_root().display(),
+            data_dir = %paths.data_dir().display(),
+            "Initialized GetRich desktop runtime"
+        );
+        let settings_store = DesktopSettingsStore::new(&paths);
+        let settings = settings_store.load_settings();
+        let auth = DesktopAuthManager::new(&paths, PlatformCredentialStore::default());
+        let http = DesktopHttpClient::new().map_err(|e| e.to_string())?;
+        let sync = SyncController::new(settings.sync_mode, settings.sync_history_range);
+        let updates = UpdateCoordinator::new(
+            env!("CARGO_PKG_VERSION"),
+            UpdateChannel::from_str_lossy(&settings.update_channel),
+        );
+
+        Ok(Self {
+            paths,
+            settings_store,
+            auth,
+            http,
+            db: Mutex::new(None),
+            sync: Mutex::new(sync),
+            sync_generation: AtomicU64::new(1),
+            active_sync_job: Mutex::new(None),
+            updates: Mutex::new(updates),
+            deduper: Mutex::new(DesktopNotificationDeduper::new(512)),
+            settings: Mutex::new(settings),
+        })
+    }
+
+    fn ensure_account_db(&self, server_origin: &str, email: &str) -> Result<String, String> {
+        let scope = account_scope_hash(server_origin, email);
+        let mut guard = self.db.lock().unwrap();
+        if let Some((current_scope, _)) = guard.as_ref()
+            && current_scope == &scope
+        {
+            return Ok(scope);
+        }
+        self.paths
+            .ensure_account_initialized(&scope)
+            .map_err(|e| e.to_string())?;
+        let db_path = self.paths.account_db_path(&scope);
+        let (db, _rebuilt) = rebuild_database_if_corrupt(&db_path).map_err(|e| e.to_string())?;
+        if let Ok(stats) = db.read_mail_sync_stats(None) {
+            let mut sync = self.sync.lock().unwrap();
+            sync.apply_persisted_stats(
+                stats.synced_threads,
+                stats.synced_bodies,
+                stats.coverage_from,
+                stats.coverage_to,
+                stats.last_synced_at,
+            );
+        }
+        *guard = Some((scope.clone(), db));
+        Ok(scope)
+    }
+
+    fn active_scope(&self) -> Option<String> {
+        self.db.lock().unwrap().as_ref().map(|(s, _)| s.clone())
+    }
+
+    async fn with_scoped_db<T, F>(&self, op: F) -> Result<Option<T>, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut LocalDatabase) -> Result<T, String> + Send + 'static,
+    {
+        let Some(scope) = self.active_scope() else {
+            return Ok(None);
+        };
+        let db_path = self.paths.account_db_path(&scope);
+        tokio::task::spawn_blocking(move || {
+            let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
+            op(&mut db).map(Some)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopSyncApiResponse {
+    archive_ready: bool,
+    server_time: String,
+    has_more: bool,
+    next_cursor_ts: Option<String>,
+    next_cursor_id: Option<String>,
+    items: Vec<DesktopMailSyncItemPayload>,
+}
+
+fn spawn_background_mail_sync(
+    runtime: Arc<DesktopRuntime>,
+    mail_account_id: Option<String>,
+    force: bool,
+) {
+    let settings = runtime.settings.lock().unwrap().clone();
+    let Some(scope) = runtime.active_scope() else {
+        return;
+    };
+    let Some(server_origin) = runtime.auth.active_server() else {
+        return;
+    };
+
+    if settings.sync_mode == SyncMode::OnDemand {
+        runtime.sync_generation.fetch_add(1, Ordering::SeqCst);
+        *runtime.active_sync_job.lock().unwrap() = None;
+        let db_path = runtime.paths.account_db_path(&scope);
+        if let Ok(db) = LocalDatabase::open(&db_path)
+            && let Ok(stats) = db.read_mail_sync_stats(mail_account_id.as_deref())
+        {
+            let mut sync = runtime.sync.lock().unwrap();
+            *sync = SyncController::new(settings.sync_mode, settings.sync_history_range);
+            sync.set_active_account_id(mail_account_id);
+            sync.apply_persisted_stats(
+                stats.synced_threads,
+                stats.synced_bodies,
+                stats.coverage_from,
+                stats.coverage_to,
+                stats.last_synced_at,
+            );
+        }
+        return;
+    }
+
+    let job_key = format!(
+        "{}:{}:{:?}:{:?}",
+        scope,
+        mail_account_id.as_deref().unwrap_or("*"),
+        settings.sync_mode,
+        settings.sync_history_range
+    );
+
+    if !force {
+        let active = runtime.active_sync_job.lock().unwrap();
+        if active.as_deref() == Some(job_key.as_str()) {
+            return;
+        }
+    }
+
+    let generation = runtime.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    *runtime.active_sync_job.lock().unwrap() = Some(job_key.clone());
+
+    {
+        let mut sync = runtime.sync.lock().unwrap();
+        sync.set_active_account_id(mail_account_id.clone());
+        sync.begin_bootstrap();
+    }
+
+    tauri::async_runtime::spawn(async move {
+        let is_still_current = || -> bool {
+            runtime.sync_generation.load(Ordering::SeqCst) == generation
+                && runtime.active_scope().as_deref() == Some(scope.as_str())
+        };
+
+        let result = run_mail_sync_loop(
+            Arc::clone(&runtime),
+            &server_origin,
+            &scope,
+            mail_account_id.as_deref(),
+            settings.sync_history_range,
+            &is_still_current,
+        )
+        .await;
+
+        if is_still_current() {
+            let mut sync = runtime.sync.lock().unwrap();
+            match result {
+                Ok(true) => sync.complete(),
+                Ok(false) => {
+                    // Cancelled before finishing
+                }
+                Err(reason) => sync.fail(reason),
+            }
+            let mut active = runtime.active_sync_job.lock().unwrap();
+            if active.as_deref() == Some(job_key.as_str()) {
+                *active = None;
+            }
+        }
+    });
+}
+
+async fn run_mail_sync_loop(
+    runtime: Arc<DesktopRuntime>,
+    server_origin: &str,
+    scope: &str,
+    explicit_account: Option<&str>,
+    history_range: SyncHistoryRange,
+    is_still_current: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<bool, String> {
+    if !is_still_current() {
+        return Ok(false);
+    }
+
+    let account_ids: Vec<String> = if let Some(acc) = explicit_account {
+        vec![acc.to_string()]
+    } else {
+        let resp = runtime
+            .http
+            .execute_api(
+                server_origin,
+                DesktopHttpRequest {
+                    method: "GET".to_string(),
+                    path: "/api/integrations/nylas/mail/accounts".to_string(),
+                    headers: HashMap::new(),
+                    body: None,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        if resp.status == 401 || resp.status == 403 {
+            return Err("会话或邮箱授权已失效，请重新登录".to_string());
+        }
+        if resp.status < 200 || resp.status >= 300 {
+            return Err(format!("读取邮箱账号失败 ({})", resp.status));
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
+        parsed
+            .get("accounts")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        item.get("id")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    if account_ids.is_empty() {
+        return Ok(true);
+    }
+
+    let db_path = runtime.paths.account_db_path(scope);
+    let since_at = history_range.since_rfc3339();
+    let range_key = history_range.as_key();
+
+    {
+        let mut sync = runtime.sync.lock().unwrap();
+        sync.begin_background(None);
+    }
+
+    for mail_account_id in account_ids {
+        if !is_still_current() {
+            return Ok(false);
+        }
+        let cursor_key = format!("{mail_account_id}:{range_key}");
+        let mut checkpoint = {
+            let path = db_path.clone();
+            let ck = cursor_key.clone();
+            tokio::task::spawn_blocking(move || -> Result<MailSyncCheckpoint, String> {
+                let db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
+                let existing = db
+                    .get_sync_cursor("mail_sync", &ck)
+                    .map_err(|e| e.to_string())?;
+                Ok(existing
+                    .and_then(|c| serde_json::from_str::<MailSyncCheckpoint>(&c.cursor).ok())
+                    .unwrap_or_default())
+            })
+            .await
+            .map_err(|e| e.to_string())??
+        };
+
+        // Phase 1: Historical backfill for selected range
+        if !checkpoint.backfill_done {
+            loop {
+                if !is_still_current() {
+                    return Ok(false);
+                }
+                let mut url = url::Url::parse(&format!(
+                    "{server_origin}/api/integrations/nylas/mail/desktop-sync"
+                ))
+                .map_err(|e| e.to_string())?;
+                {
+                    let mut pairs = url.query_pairs_mut();
+                    pairs.append_pair("account", &mail_account_id);
+                    pairs.append_pair("limit", "25");
+                    if let Some(ref sa) = since_at {
+                        pairs.append_pair("sinceAt", sa);
+                    }
+                    if let (Some(cts), Some(cid)) =
+                        (&checkpoint.cursor_ts, &checkpoint.cursor_id)
+                    {
+                        pairs.append_pair("cursorTs", cts);
+                        pairs.append_pair("cursorId", cid);
+                    }
+                }
+                let api_path = format!(
+                    "{}{}",
+                    url.path(),
+                    url.query().map(|q| format!("?{q}")).unwrap_or_default()
+                );
+
+                let resp = runtime
+                    .http
+                    .execute_api(
+                        server_origin,
+                        DesktopHttpRequest {
+                            method: "GET".to_string(),
+                            path: api_path,
+                            headers: HashMap::new(),
+                            body: None,
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                if resp.status == 401 || resp.status == 403 {
+                    return Err("账号授权已撤销或会话过期".to_string());
+                }
+                if resp.status < 200 || resp.status >= 300 {
+                    return Err(format!("同步历史邮件失败 ({})", resp.status));
+                }
+
+                let batch: DesktopSyncApiResponse =
+                    serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
+
+                if !is_still_current() {
+                    return Ok(false);
+                }
+
+                let mut next_cp = checkpoint.clone();
+                if batch.has_more {
+                    next_cp.cursor_ts = batch.next_cursor_ts.clone();
+                    next_cp.cursor_id = batch.next_cursor_id.clone();
+                } else if batch.archive_ready || !batch.items.is_empty() {
+                    next_cp.backfill_done = true;
+                    next_cp.cursor_ts = None;
+                    next_cp.cursor_id = None;
+                    next_cp.incremental_watermark = Some(batch.server_time.clone());
+                    next_cp.last_synced_at = Some(batch.server_time.clone());
+                }
+
+                let path = db_path.clone();
+                let acc_id = mail_account_id.clone();
+                let ck = cursor_key.clone();
+                let items = batch.items;
+                let cp_to_save = next_cp.clone();
+                let stats = tokio::task::spawn_blocking(move || {
+                    let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
+                    db.apply_mail_sync_batch(&acc_id, &items, &ck, Some(&cp_to_save))
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+
+                checkpoint = next_cp;
+                if is_still_current() {
+                    let mut sync = runtime.sync.lock().unwrap();
+                    sync.apply_persisted_stats(
+                        stats.synced_threads,
+                        stats.synced_bodies,
+                        stats.coverage_from,
+                        stats.coverage_to,
+                        stats.last_synced_at,
+                    );
+                }
+
+                if !batch.has_more {
+                    break;
+                }
+            }
+        }
+
+        // Phase 2: Incremental sync for changes (new mail, read/star/move, delete)
+        if let Some(watermark) = checkpoint.incremental_watermark.clone() {
+            let mut inc_ts = checkpoint.inc_cursor_ts.clone();
+            let mut inc_id = checkpoint.inc_cursor_id.clone();
+
+            loop {
+                if !is_still_current() {
+                    return Ok(false);
+                }
+                let mut url = url::Url::parse(&format!(
+                    "{server_origin}/api/integrations/nylas/mail/desktop-sync"
+                ))
+                .map_err(|e| e.to_string())?;
+                {
+                    let mut pairs = url.query_pairs_mut();
+                    pairs.append_pair("account", &mail_account_id);
+                    pairs.append_pair("limit", "25");
+                    pairs.append_pair("updatedAfter", &watermark);
+                    if let Some(ref sa) = since_at {
+                        pairs.append_pair("sinceAt", sa);
+                    }
+                    if let (Some(cts), Some(cid)) = (&inc_ts, &inc_id) {
+                        pairs.append_pair("cursorTs", cts);
+                        pairs.append_pair("cursorId", cid);
+                    }
+                }
+                let api_path = format!(
+                    "{}{}",
+                    url.path(),
+                    url.query().map(|q| format!("?{q}")).unwrap_or_default()
+                );
+
+                let resp = runtime
+                    .http
+                    .execute_api(
+                        server_origin,
+                        DesktopHttpRequest {
+                            method: "GET".to_string(),
+                            path: api_path,
+                            headers: HashMap::new(),
+                            body: None,
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                if resp.status == 401 || resp.status == 403 {
+                    return Err("账号授权已撤销或会话过期".to_string());
+                }
+                if resp.status < 200 || resp.status >= 300 {
+                    return Err(format!("增量同步失败 ({})", resp.status));
+                }
+
+                let batch: DesktopSyncApiResponse =
+                    serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
+                if !is_still_current() {
+                    return Ok(false);
+                }
+                let latest_server_time = batch.server_time.clone();
+
+                let mut next_cp = checkpoint.clone();
+                if batch.has_more {
+                    inc_ts = batch.next_cursor_ts.clone();
+                    inc_id = batch.next_cursor_id.clone();
+                    next_cp.inc_cursor_ts = inc_ts.clone();
+                    next_cp.inc_cursor_id = inc_id.clone();
+                } else {
+                    next_cp.inc_cursor_ts = None;
+                    next_cp.inc_cursor_id = None;
+                    next_cp.incremental_watermark = Some(latest_server_time.clone());
+                    next_cp.last_synced_at = Some(latest_server_time.clone());
+                }
+
+                let path = db_path.clone();
+                let acc_id = mail_account_id.clone();
+                let ck = cursor_key.clone();
+                let items = batch.items;
+                let cp_to_save = next_cp.clone();
+                let stats = tokio::task::spawn_blocking(move || {
+                    let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
+                    db.apply_mail_sync_batch(&acc_id, &items, &ck, Some(&cp_to_save))
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+
+                checkpoint = next_cp;
+                if is_still_current() {
+                    let mut sync = runtime.sync.lock().unwrap();
+                    sync.apply_persisted_stats(
+                        stats.synced_threads,
+                        stats.synced_bodies,
+                        stats.coverage_from,
+                        stats.coverage_to,
+                        stats.last_synced_at,
+                    );
+                }
+
+                if !batch.has_more {
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(true)
+}
+
+fn resolve_default_server() -> Option<String> {
+    if let Some(configured) = option_env!("GETRICH_DEFAULT_SERVER_URL") {
+        let trimmed = configured.trim();
+        if !trimmed.is_empty()
+            && let Ok(normalized) = normalize_server_url(trimmed)
+        {
+            return Some(normalized);
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        Some("http://127.0.0.1:4178".to_string())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+#[tauri::command]
+fn desktop_bootstrap_state(state: State<'_, Arc<DesktopRuntime>>) -> DesktopBootstrapState {
+    let (servers, accounts) = state.auth.history();
+    DesktopBootstrapState {
+        client_version: env!("CARGO_PKG_VERSION").to_string(),
+        install_root: state.paths.install_root().display().to_string(),
+        data_dir: state.paths.data_dir().display().to_string(),
+        default_server: resolve_default_server(),
+        active_server: state.auth.active_server(),
+        active_account: state.auth.active_account(),
+        servers,
+        accounts,
+        settings: state.settings.lock().unwrap().clone(),
+        update_status: state.updates.lock().unwrap().snapshot(),
+        sync_status: state.sync.lock().unwrap().snapshot(),
+    }
+}
+
+#[tauri::command]
+async fn desktop_connect_server(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+) -> Result<CapabilityCheckResult, String> {
+    let result = state
+        .http
+        .check_capabilities(&server_url, env!("CARGO_PKG_VERSION"))
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .auth
+        .record_server(
+            &result.server_origin,
+            Some(&result.capabilities.server_version),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+#[tauri::command]
+fn desktop_sign_in_complete(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+    email: String,
+    auto_login: bool,
+) -> Result<String, String> {
+    let origin = normalize_server_url(&server_url).map_err(|e| e.to_string())?;
+    let scope = state.ensure_account_db(&origin, &email)?;
+    state
+        .auth
+        .record_account(&origin, &email, &scope, auto_login)
+        .map_err(|e| e.to_string())?;
+    if let Some(cookie) = state.http.current_session_cookie(&origin) {
+        state
+            .auth
+            .save_session_cookie(&origin, &email, &cookie)
+            .map_err(|e| e.to_string())?;
+    }
+    spawn_background_mail_sync(Arc::clone(state.inner()), None, false);
+    Ok(scope)
+}
+
+#[tauri::command]
+fn desktop_restore_session(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+    email: String,
+) -> Result<bool, String> {
+    let origin = normalize_server_url(&server_url).map_err(|e| e.to_string())?;
+    if let Some(cookie) = state
+        .auth
+        .load_session_cookie(&origin, &email)
+        .map_err(|e| e.to_string())?
+    {
+        state.http.restore_session_cookie(&origin, &cookie);
+        let _ = state.ensure_account_db(&origin, &email)?;
+        spawn_background_mail_sync(Arc::clone(state.inner()), None, false);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+fn desktop_sign_out(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: Option<String>,
+    email: Option<String>,
+) -> Result<(), String> {
+    state.sync_generation.fetch_add(1, Ordering::SeqCst);
+    *state.active_sync_job.lock().unwrap() = None;
+    if let (Some(srv), Some(mail)) = (server_url, email)
+        && let Ok(origin) = normalize_server_url(&srv)
+    {
+        let _ = state.auth.clear_session_cookie(&origin, &mail);
+    }
+    state.http.clear_session_cookies();
+    let _ = state.auth.clear_active_account();
+    *state.db.lock().unwrap() = None;
+    let settings = state.settings.lock().unwrap().clone();
+    *state.sync.lock().unwrap() = SyncController::new(settings.sync_mode, settings.sync_history_range);
+    Ok(())
+}
+
+#[tauri::command]
+async fn desktop_http_request(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+    request: DesktopHttpRequest,
+) -> Result<DesktopHttpResponse, String> {
+    state
+        .http
+        .execute_api(&server_url, request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn desktop_cache_put(
+    state: State<'_, Arc<DesktopRuntime>>,
+    namespace: String,
+    cache_key: String,
+    payload_json: String,
+) -> Result<(), String> {
+    let _ = state
+        .with_scoped_db(move |db| {
+            db.put_kv(&namespace, &cache_key, &payload_json)
+                .map_err(|e| e.to_string())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn desktop_cache_get(
+    state: State<'_, Arc<DesktopRuntime>>,
+    cache_key: String,
+) -> Result<Option<String>, String> {
+    let res = state
+        .with_scoped_db(move |db| db.get_kv(&cache_key).map_err(|e| e.to_string()))
+        .await?;
+    Ok(res.flatten())
+}
+
+#[tauri::command]
+async fn desktop_search_index_upsert(
+    state: State<'_, Arc<DesktopRuntime>>,
+    item: LocalSearchItem,
+) -> Result<(), String> {
+    let _ = state
+        .with_scoped_db(move |db| upsert_search_item(db, &item).map_err(|e| e.to_string()))
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn desktop_search_index_upsert_batch(
+    state: State<'_, Arc<DesktopRuntime>>,
+    items: Vec<LocalSearchItem>,
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let _ = state
+        .with_scoped_db(move |db| upsert_search_items_batch(db, &items).map_err(|e| e.to_string()))
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn desktop_mail_inbox_local(
+    state: State<'_, Arc<DesktopRuntime>>,
+    account_id: String,
+    folder: String,
+    cursor: Option<String>,
+    limit: Option<usize>,
+) -> Result<Option<serde_json::Value>, String> {
+    let (before_ts, before_tid) = if let Some(ref cur) = cursor
+        && let Some(rest) = cur.strip_prefix("sqlite:")
+        && let Some((ts_str, tid)) = rest.split_once(':')
+    {
+        (ts_str.parse::<i64>().ok(), Some(tid.to_string()))
+    } else {
+        (None, None)
+    };
+    let res = state
+        .with_scoped_db(move |db| {
+            db.read_mail_inbox_local(
+                &account_id,
+                &folder,
+                before_ts,
+                before_tid.as_deref(),
+                limit.unwrap_or(15),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await?;
+    Ok(res.flatten())
+}
+
+#[tauri::command]
+async fn desktop_mail_thread_local(
+    state: State<'_, Arc<DesktopRuntime>>,
+    account_id: String,
+    thread_id: String,
+) -> Result<Option<serde_json::Value>, String> {
+    let res = state
+        .with_scoped_db(move |db| {
+            db.read_mail_thread_local(&account_id, &thread_id)
+                .map_err(|e| e.to_string())
+        })
+        .await?;
+    Ok(res.flatten())
+}
+
+#[tauri::command]
+async fn desktop_mail_message_local(
+    state: State<'_, Arc<DesktopRuntime>>,
+    account_id: String,
+    thread_id: String,
+    message_id: String,
+) -> Result<Option<serde_json::Value>, String> {
+    let res = state
+        .with_scoped_db(move |db| {
+            db.read_mail_message_local(&account_id, &thread_id, &message_id)
+                .map_err(|e| e.to_string())
+        })
+        .await?;
+    Ok(res.flatten())
+}
+
+#[tauri::command]
+fn desktop_trigger_mail_sync(
+    state: State<'_, Arc<DesktopRuntime>>,
+    mail_account_id: Option<String>,
+    force: Option<bool>,
+) -> SyncStatusSnapshot {
+    spawn_background_mail_sync(Arc::clone(state.inner()), mail_account_id, force.unwrap_or(false));
+    state.sync.lock().unwrap().snapshot()
+}
+
+#[tauri::command]
+async fn desktop_local_search(
+    state: State<'_, Arc<DesktopRuntime>>,
+    query: String,
+    kind: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<LocalSearchHit>, String> {
+    let res = state
+        .with_scoped_db(move |db| {
+            search_local(db, &query, kind.as_deref(), limit.unwrap_or(30)).map_err(|e| e.to_string())
+        })
+        .await?;
+    Ok(res.unwrap_or_default())
+}
+
+#[tauri::command]
+fn desktop_storage_stats(state: State<'_, Arc<DesktopRuntime>>) -> StorageStats {
+    let scope = state.active_scope();
+    state.paths.storage_stats(scope.as_deref())
+}
+
+#[tauri::command]
+fn desktop_clear_attachments(state: State<'_, Arc<DesktopRuntime>>) -> Result<u64, String> {
+    let Some(scope) = state.active_scope() else {
+        return Ok(0);
+    };
+    state
+        .paths
+        .clear_attachments_cache(&scope)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn desktop_clear_rebuildable_cache(state: State<'_, Arc<DesktopRuntime>>) -> Result<(), String> {
+    let mut guard = state.db.lock().unwrap();
+    if let Some((_, ref mut db)) = *guard {
+        db.clear_rebuildable_cache().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn desktop_backup_database(
+    state: State<'_, Arc<DesktopRuntime>>,
+    destination: Option<String>,
+) -> Result<String, String> {
+    let scope = state
+        .active_scope()
+        .ok_or_else(|| "当前没有已初始化的本地账号数据库".to_string())?;
+    let target = destination
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            state
+                .paths
+                .account_snapshots_dir(&scope)
+                .join(format!("backup-{}.db", uuid::Uuid::new_v4()))
+        });
+    let guard = state.db.lock().unwrap();
+    if let Some((_, ref db)) = *guard {
+        db.backup_to(&target).map_err(|e| e.to_string())?;
+    }
+    Ok(target.display().to_string())
+}
+
+#[tauri::command]
+fn desktop_open_install_dir(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntime>>,
+) -> Result<(), String> {
+    app.opener()
+        .open_path(
+            state.paths.install_root().display().to_string(),
+            None::<&str>,
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn desktop_open_data_dir(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntime>>,
+) -> Result<(), String> {
+    app.opener()
+        .open_path(state.paths.data_dir().display().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn desktop_open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let parsed = Url::parse(url.trim()).map_err(|e| e.to_string())?;
+    let allowed = match parsed.scheme() {
+        "https" => true,
+        "http" => parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1"),
+        _ => false,
+    };
+    if !allowed {
+        return Err("只允许打开 HTTPS 或本机调试链接".to_string());
+    }
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn desktop_get_settings(state: State<'_, Arc<DesktopRuntime>>) -> DesktopSettings {
+    state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn desktop_save_settings(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntime>>,
+    settings: DesktopSettings,
+) -> Result<DesktopSettings, String> {
+    let autostart = app.autolaunch();
+    if settings.launch_at_startup {
+        let _ = autostart.enable();
+    } else {
+        let _ = autostart.disable();
+    }
+    state
+        .updates
+        .lock()
+        .unwrap()
+        .set_channel(UpdateChannel::from_str_lossy(&settings.update_channel));
+    state
+        .settings_store
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    *state.settings.lock().unwrap() = settings.clone();
+    Ok(settings)
+}
+
+#[tauri::command]
+fn desktop_sync_status(state: State<'_, Arc<DesktopRuntime>>) -> SyncStatusSnapshot {
+    state.sync.lock().unwrap().snapshot()
+}
+
+#[tauri::command]
+fn desktop_set_sync_mode(
+    state: State<'_, Arc<DesktopRuntime>>,
+    mode: SyncMode,
+    history_range: SyncHistoryRange,
+) -> Result<SyncStatusSnapshot, String> {
+    let mut settings = state.settings.lock().unwrap().clone();
+    settings.sync_mode = mode;
+    settings.sync_history_range = history_range;
+    state
+        .settings_store
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    *state.settings.lock().unwrap() = settings;
+
+    {
+        let mut sync = state.sync.lock().unwrap();
+        *sync = SyncController::new(mode, history_range);
+    }
+    spawn_background_mail_sync(Arc::clone(state.inner()), None, true);
+    Ok(state.sync.lock().unwrap().snapshot())
+}
+
+#[tauri::command]
+fn desktop_update_status(state: State<'_, Arc<DesktopRuntime>>) -> UpdateStatusSnapshot {
+    state.updates.lock().unwrap().snapshot()
+}
+
+#[tauri::command]
+async fn desktop_check_updates(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntime>>,
+) -> Result<UpdateStatusSnapshot, String> {
+    {
+        let mut updates = state.updates.lock().unwrap();
+        updates.begin_check().map_err(|e| e.to_string())?;
+    }
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(err) => {
+            let mut updates = state.updates.lock().unwrap();
+            updates.mark_failed(err.to_string());
+            return Ok(updates.snapshot());
+        }
+    };
+    match updater.check().await {
+        Ok(Some(found)) => {
+            let channel = state.updates.lock().unwrap().snapshot().channel;
+            let info = UpdateInfo {
+                version: found.version.clone(),
+                release_notes: found.body.clone().unwrap_or_default(),
+                published_at: found.date.map(|d| d.to_string()),
+                channel,
+            };
+            let mut updates = state.updates.lock().unwrap();
+            if let Err(err) = updates.mark_available(info) {
+                updates.mark_failed(err.to_string());
+            }
+            Ok(updates.snapshot())
+        }
+        Ok(None) => {
+            let mut updates = state.updates.lock().unwrap();
+            updates.mark_up_to_date();
+            Ok(updates.snapshot())
+        }
+        Err(err) => {
+            let mut updates = state.updates.lock().unwrap();
+            updates.mark_failed(err.to_string());
+            Ok(updates.snapshot())
+        }
+    }
+}
+
+#[tauri::command]
+async fn desktop_download_and_install_update(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntime>>,
+) -> Result<UpdateStatusSnapshot, String> {
+    #[cfg(debug_assertions)]
+    {
+        let _ = (app, state);
+        Err("开发预览模式禁止触发真实客户端安装更新，请使用正式发布包验证安装。".to_string())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        {
+            let mut updates = state.updates.lock().unwrap();
+            updates.begin_download().map_err(|e| e.to_string())?;
+        }
+        let updater = app.updater().map_err(|e| e.to_string())?;
+        let Some(found) = updater.check().await.map_err(|e| e.to_string())? else {
+            let mut updates = state.updates.lock().unwrap();
+            updates.mark_up_to_date();
+            return Ok(updates.snapshot());
+        };
+        let state_clone = Arc::clone(&state);
+        let app_clone = app.clone();
+        let result = found
+            .download_and_install(
+                move |chunk_length, content_length| {
+                    let mut updates = state_clone.updates.lock().unwrap();
+                    let next_downloaded = updates.snapshot().downloaded_bytes + chunk_length as u64;
+                    updates.record_download_progress(next_downloaded, content_length);
+                    let _ = app_clone.emit("desktop://update-status", updates.snapshot());
+                },
+                || {},
+            )
+            .await;
+        match result {
+            Ok(()) => {
+                let mut updates = state.updates.lock().unwrap();
+                updates.mark_ready_to_install();
+                Ok(updates.snapshot())
+            }
+            Err(err) => {
+                let mut updates = state.updates.lock().unwrap();
+                updates.mark_failed(err.to_string());
+                Err(err.to_string())
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn desktop_restart_app(app: AppHandle) {
+    app.restart();
+}
+
+#[tauri::command]
+fn desktop_about_info(state: State<'_, Arc<DesktopRuntime>>) -> DesktopAboutInfo {
+    let schema_version = state
+        .db
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|(_, db)| db.schema_version().ok())
+        .unwrap_or(1);
+    DesktopAboutInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        schema_version,
+        api_version: "1".to_string(),
+        repository_url: "https://github.com/KevinLaucn/GetRich".to_string(),
+    }
+}
+
+#[tauri::command]
+fn desktop_notify_native(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopRuntime>>,
+    payload: NativeNotificationPayload,
+) -> Result<bool, String> {
+    let focused = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    let decision = state
+        .deduper
+        .lock()
+        .unwrap()
+        .evaluate(&payload.event_id, focused);
+    if decision != DesktopNotificationDecision::ShowNative {
+        return Ok(false);
+    }
+    app.notification()
+        .builder()
+        .title(&payload.title)
+        .body(&payload.body)
+        .show()
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .try_init();
+
+    let runtime =
+        Arc::new(DesktopRuntime::init().expect("Failed to initialize GetRich desktop runtime"));
+    let runtime_for_setup = Arc::clone(&runtime);
+    let runtime_for_window = Arc::clone(&runtime);
+
+    tauri::Builder::default()
+        .manage(runtime)
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(move |app| {
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(debug_assertions)]
+                if std::env::var("GETRICH_DESKTOP_DEVTOOLS").as_deref() == Ok("1") {
+                    window.open_devtools();
+                }
+                let settings = runtime_for_setup.settings.lock().unwrap().clone();
+                if settings.restore_window_on_startup {
+                    let ws = runtime_for_setup.settings_store.load_window_state();
+                    let _ = window.set_size(PhysicalSize::new(ws.width, ws.height));
+                    if let (Some(x), Some(y)) = (ws.x, ws.y) {
+                        let _ = window.set_position(PhysicalPosition::new(x, y));
+                    }
+                    if ws.maximized {
+                        let _ = window.maximize();
+                    }
+                }
+            }
+
+            let open_item = MenuItem::with_id(app, "open", "打开 GetRich", true, None::<&str>)?;
+            let check_update_item =
+                MenuItem::with_id(app, "check_update", "检查更新", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "settings", "打开设置", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出应用", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(
+                app,
+                &[&open_item, &check_update_item, &settings_item, &quit_item],
+            )?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("GetRich · 搞钱办")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "check_update" => {
+                        let _ = app.emit("desktop://tray-action", "check_update");
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "settings" => {
+                        let _ = app.emit("desktop://tray-action", "open_settings");
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                        && let Some(win) = tray.app_handle().get_webview_window("main")
+                    {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            tray_builder.build(app)?;
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let size = window.outer_size().ok();
+                let pos = window.outer_position().ok();
+                let maximized = window.is_maximized().unwrap_or(false);
+                if let Some(sz) = size {
+                    let _ = runtime_for_window
+                        .settings_store
+                        .save_window_state(&WindowState {
+                            width: sz.width,
+                            height: sz.height,
+                            x: pos.map(|p| p.x),
+                            y: pos.map(|p| p.y),
+                            maximized,
+                        });
+                }
+                let minimize_to_tray = runtime_for_window
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .minimize_to_tray_on_close;
+                if minimize_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            desktop_bootstrap_state,
+            desktop_connect_server,
+            desktop_sign_in_complete,
+            desktop_restore_session,
+            desktop_sign_out,
+            desktop_http_request,
+            desktop_cache_put,
+            desktop_cache_get,
+            desktop_search_index_upsert,
+            desktop_search_index_upsert_batch,
+            desktop_mail_inbox_local,
+            desktop_mail_thread_local,
+            desktop_mail_message_local,
+            desktop_trigger_mail_sync,
+            desktop_local_search,
+            desktop_storage_stats,
+            desktop_clear_attachments,
+            desktop_clear_rebuildable_cache,
+            desktop_backup_database,
+            desktop_open_install_dir,
+            desktop_open_data_dir,
+            desktop_open_external_url,
+            desktop_get_settings,
+            desktop_save_settings,
+            desktop_sync_status,
+            desktop_set_sync_mode,
+            desktop_update_status,
+            desktop_check_updates,
+            desktop_download_and_install_update,
+            desktop_restart_app,
+            desktop_about_info,
+            desktop_notify_native,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running GetRich desktop application");
+}

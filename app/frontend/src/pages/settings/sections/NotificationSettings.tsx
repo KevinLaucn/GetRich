@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { BellOff, Mail, Monitor } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,7 @@ import {
   readNylasMailAccounts,
   readNylasNotificationPreview,
 } from '@/services/integrations/nylas';
+import { useCachedNylasMailAccounts } from '@/features/mail/useAccountMailPreferences';
 import { AccountChoice } from '../components/AccountChoice';
 import {
   BrowserNotificationSettings,
@@ -68,25 +69,9 @@ export function NotificationSettings({
   const [feedback, setFeedback] = useState<string>('');
   const [previewPending, setPreviewPending] = useState<boolean>(false);
   const [previewState, setPreviewState] = useState<keyof typeof mailPreviewMessages>();
-  const [liveAccounts, setLiveAccounts] = useState<NotificationMailAccount[]>([]);
   const live = usesLiveData(profile) && canUseNylasEndpoint();
   const example = usesExampleData(profile);
-
-  useEffect(() => {
-    if (!live) {
-      setLiveAccounts([]);
-      return undefined;
-    }
-    const controller = new AbortController();
-    readNylasMailAccounts(controller.signal)
-      .then((result: { accounts?: NotificationMailAccount[] } | null) => {
-        if (!controller.signal.aborted && Array.isArray(result?.accounts)) {
-          setLiveAccounts(result.accounts);
-        }
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [live]);
+  const { accounts: liveAccounts } = useCachedNylasMailAccounts<NotificationMailAccount>(live);
 
   const mailAccounts: readonly NotificationMailAccount[] = live
     ? liveAccounts

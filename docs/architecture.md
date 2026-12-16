@@ -39,6 +39,8 @@
 - `pages` 是页面入口，组合功能组件；页面专用的小组件放在该页面的 `components/`。
 - `features` 保存业务交互、业务 Hook 和局部样式；功能之间共享的内容提升到 `components/common`、`hooks` 或 `lib`。
 - `components/ui` 不放业务请求或业务数据。保留官方组件 API；骨架只做必要的中文配置、事件和内容插槽接入。
+- 全局右侧固定工具栏与上下文面板基础设施位于 `app/frontend/src/components/common/context-panel/`（`RightContextToolbar`、`ContextPanel`、`ContextPanelProvider`），由业务模块按需注册工具。
+- 全局日期时间基础设施位于 `app/frontend/src/lib/datetime/`（带 `Intl` 缓存与单一全局时钟），统一公共组件位于 `app/frontend/src/components/common/datetime/`（`DateTimeText`、`DateGroupHeader`），禁止各业务模块自行拼接或重复实例化格式化器。
 - `config/navigation.tsx` 是导航和页面 TAB 的唯一配置，侧栏和应用共同使用。
 - 页面和功能通过 `services` 获取业务数据，不直接绑定 mock 文件路径。邮件种子数据暂存于邮件功能内部。
 - 网站消息的样例、旧会话状态兼容和浏览器持久化由 `services/chat-example-store.ts` 负责，真实模式不读取样例消息或访客状态。
@@ -94,9 +96,9 @@ flowchart LR
 
 ## 通知边界
 
-**当前**：邮件和集成异常已复用 `WorkspaceNotification`；邮件可按设备使用浏览器系统通知，关页后的后台 Web Push 受[本机开发投递边界](mail-web-push.md)限制。Chat 的 Webhook 回执只驱动列表刷新，不等于用户通知。Windows 原生客户端与投递尚未实现。
+**当前**：邮件和集成异常已复用 `WorkspaceNotification`。Chat 的入站消息可通过 Webhook 创建通知事件并在同一事务入队；列表刷新回执、事件入队与实际送达是三件事。统一投递目前只枚举已登记的 Web Push 设备，普通生产环境和未登记设备不应承诺站内 Chat 通知；后台 Web Push 仍受[本机开发投递边界](mail-web-push.md)限制。Windows 已有本地通知调用入口，尚未接通业务事件，也没有退出后的投递。
 
-**后续接入规范**：业务提交有稳定 ID、接收人作用域和类型化站内目标的事件；Rust/OpenAPI 定义契约，后端按权限与偏好选择投递和裁剪内容。关闭预览时不发送敏感摘要。可靠执行复用现有 PostgreSQL 队列，只通过引用关联业务数据。前台卡片与同设备系统通知共享事件 ID；前台真正展示后确认，不把推送服务受理当作已经弹窗。保留设备与会话撤销边界。Windows 仅预留独立展示适配，不承诺退出后的投递。界面复用见 [UI 通知规范](ui.md#通知与操作反馈)。
+**后续接入规范**：业务提交有稳定 ID、接收人作用域和类型化站内目标的事件；Rust/OpenAPI 定义契约，后端按权限与偏好选择投递和裁剪内容。关闭预览时不发送敏感摘要。可靠执行复用现有 PostgreSQL 队列，只通过引用关联业务数据。前台卡片与同设备系统通知共享事件 ID；前台真正展示后确认，不把推送服务受理当作已经弹窗。保留设备与会话撤销边界。Windows 通过独立展示适配接入，不承诺退出后的投递。界面复用见 [UI 通知规范](ui.md#通知与操作反馈)。
 
 ## Rust Workspace 与契约生成链路
 
@@ -158,4 +160,18 @@ flowchart LR
 ## 统一业务通知底座规范
 
 - **事件与反馈分离**：保存成功、同步完成、操作失败等界面反馈使用本地 Toast，不入库、不发系统通知；新邮件、新私信、未来任务提醒等业务事件统一写入 `facai.notification_events` 并在同一 PostgreSQL 事务内入队至 `facai.background_jobs`（`queue = 'notifications'`），业务模块只负责产生事件，禁止自建通知卡片、直接调用系统通知或另建队列。
-- **契约、安全裁剪与去重**：统一通知契约由 `getrich-core` 定义（`WorkspaceNotificationEvent`、`NotificationTarget`、`NotificationDeliveryAdapter`），经 OpenAPI 生成前端 TypeScript/Zod/SDK；客户端按类型化目标映射站内路由，绝不信任外部跳转 URL。后台按接收主体、来源开关、免打扰（跨午夜按设备时区）与预览偏好裁剪载荷后投递；关闭预览时，发往前台 SSE 或 Web Push 的载荷均不得包含发件人、标题或正文摘要。同一浏览器设备通过前台 SSE + 2s ACK + Service Worker IndexedDB 账本实现前后台去重，应用聚焦时仅展示站内卡片不再发系统通知；Windows 原生客户端暂只预留 `NotificationDeliveryAdapter` 边界，不引入 Tauri 插件或假开关。
+- **契约、安全裁剪与去重**：统一通知契约由 `getrich-core` 定义（`WorkspaceNotificationEvent`、`NotificationTarget`、`NotificationDeliveryAdapter`），经 OpenAPI 生成前端 TypeScript/Zod/SDK；客户端按类型化目标映射站内路由，绝不信任外部跳转 URL。后台按接收主体、来源开关、免打扰（跨午夜按设备时区）与预览偏好裁剪载荷后投递；关闭预览时，发往前台 SSE 或 Web Push 的载荷均不得包含发件人、标题或正文摘要。同一浏览器设备通过前台 SSE + 2s ACK + Service Worker IndexedDB 账本实现前后台去重，应用聚焦时仅展示站内卡片不再发系统通知；Windows 已引入 Tauri 通知插件，但尚未接入 `NotificationDeliveryAdapter` 的业务事件投递。
+
+## 页面状态与持久化缓存规范
+
+- **权威源与加载原则**：服务器是所有远程业务数据与权限的唯一权威源。回到页面或切换左侧/设置侧边栏时，有有效缓存先立即显示真实内容，不闪骨架屏也不只渲染空壳；仅当无任何可用缓存时才展示骨架屏；超期后在后台静默向服务端校准，服务端与本地不一致时以服务端为准。
+- **三类时钟分离**：每个持久化查询必须明确区分 `staleTimeMs`（新鲜期）、`gcTimeMs`（内存保留期）与 `diskTtlMs`（磁盘保留期）。绝不把 `gcTime` 当作磁盘有效期，也不使用 `initialDataUpdatedAt: 0` 掩盖实际落盘时间。
+- **作用域隔离与迟到写回拦截**：所有持久化缓存键必须显式包含 `serverOrigin::accountEmail::dataSource`（按服务端、登录身份与数据模式隔离）。有效会话恢复时保留当前账号的既有缓存；退出登录、401 失权或切换账号时递增 `sessionGeneration` 并丢弃在途迟到响应，严禁将上一账号数据写回缓存或提前渲染。
+- **默认禁止落盘与正式记录隔离**：默认所有新查询禁止落盘，确需持久化的查询必须登记在 `app/frontend/src/lib/query-client.ts` 的 `PERSISTENT_CACHE_POLICIES` 中并经 `Zod` / 结构校验恢复（旧版本或损坏快照自动安全丢弃）。密钥、令牌、密码及隐私正文严禁落盘。CRM（`fcj-crm:*`）、本地草稿（`fcj-mail-drafts:*`）及账号偏好（`fcj-account-profile:*`）属于本地正式记录，与可丢弃缓存严格分离，不随 `clearSessionQueryCache()` 误删。
+
+| 策略 ID | 所有者 | 存储与作用域 | 允许落盘字段 | 新鲜期 / 内存保留 / 磁盘 TTL | 失效与清理条件 |
+| --- | --- | --- | --- | --- | --- |
+| `integrationStatuses` | 集成连接与生命周期 | `localStorage`（`server::email::mode`） | `lifecycle`、`zernio`、`nylas`、`frankfurter` 非敏感状态摘要 | `5m` / `15m` / `30m` | 登出、401、切换账号、集成配置保存/启停 |
+| `socialInboxConfig` | 社媒渠道设置 | `localStorage`（`server::email::mode`） | `configured`、`serviceEnabled`、`revision`、`accounts`、`selectedAccountIds`、`channelSettings` | `1m` / `15m` / `30m` | 登出、401、切换账号、渠道开关/账号保存 |
+| `nylasConnection` | 邮箱连接设置 | `localStorage`（`server::email::mode`） | `callbackUrl`、`configured`、`managed`、`trackingAvailable` | `1m` / `15m` / `30m` | 登出、401、切换账号、Nylas 配置变更 |
+| `nylasAccounts` | 邮件工作区 / 邮箱设置 / 通知设置 | `localStorage`（`server::email::mode`） | `id`、`email`、`provider`、`canWrite`、`canTrack`、`aliases`、`senderName`、`signature` | `1m` / `15m` / `30m` | 登出、401、切换账号、授权回调/断连 |

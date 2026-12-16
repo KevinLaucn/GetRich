@@ -1,14 +1,78 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useInfiniteList } from '@/hooks/list';
-import { cachePolicies, queryKeys } from '@/lib/query-client';
 import {
+  cachePolicies,
+  getActiveCacheScopeKey,
+  getCacheSessionGeneration,
+  queryKeys,
+  readPersistentCache,
+  writePersistentCache,
+} from '@/lib/query-client';
+import {
+  isValidSocialInboxConfiguration,
   requestAccountOperation,
   type ApiContractError,
+  type SocialInboxConfiguration,
   type SocialInboxConversation,
   type SocialInboxList,
   type SocialInboxMessage,
 } from '@/services/http-client';
 import { integrationStatuses } from '@/services/integrations/connection-state';
+
+function isValidSocialInboxConfig(payload: unknown): payload is SocialInboxConfiguration {
+  return isValidSocialInboxConfiguration(payload);
+}
+
+export function useSocialInboxConfiguration(enabled = true) {
+  const queryClient = useQueryClient();
+  const scopeKey = getActiveCacheScopeKey() || 'default';
+  const queryKey = useMemo(() => queryKeys.social.config(scopeKey), [scopeKey]);
+  const cachedEntry = useMemo(
+    () =>
+      enabled
+        ? readPersistentCache<SocialInboxConfiguration>(
+            'socialInboxConfig',
+            scopeKey,
+            isValidSocialInboxConfig,
+          )
+        : undefined,
+    [enabled, scopeKey],
+  );
+  const query = useQuery<SocialInboxConfiguration>({
+    queryKey,
+    enabled,
+    staleTime: cachePolicies.integrationLifecycle.staleTime,
+    gcTime: cachePolicies.integrationLifecycle.gcTime,
+    refetchOnWindowFocus: false,
+    initialData: cachedEntry?.data,
+    initialDataUpdatedAt: cachedEntry?.updatedAt,
+    queryFn: async ({ signal }) => {
+      const generation = getCacheSessionGeneration();
+      const fresh = await requestAccountOperation('socialInboxConfigurationRead', { signal });
+      writePersistentCache('socialInboxConfig', scopeKey, fresh, generation);
+      return fresh;
+    },
+  });
+
+  const setCachedConfig = useCallback(
+    (next: SocialInboxConfiguration) => {
+      writePersistentCache('socialInboxConfig', scopeKey, next, getCacheSessionGeneration());
+      queryClient.setQueryData(queryKey, next);
+    },
+    [queryClient, queryKey, scopeKey],
+  );
+
+  const reload = useCallback(() => query.refetch(), [query]);
+
+  return {
+    config: enabled ? query.data : undefined,
+    loading: enabled && query.isPending && !query.data,
+    error: enabled && query.error && !query.data ? socialInboxError(query.error) : '',
+    setCachedConfig,
+    reload,
+  };
+}
 
 export function socialInboxError(error: unknown): string {
   const { code } = (error ?? {}) as Partial<ApiContractError>;
@@ -161,7 +225,7 @@ export function useSocialInbox(scope: string | null) {
   return {
     data,
     error: scope && list.error ? socialInboxError(list.error) : undefined,
-    loading: Boolean(scope) && (list.isPending || list.isFetching),
+    loading: Boolean(scope) && (list.isPending || list.isFetchingNextPage),
     hasNextPage: list.hasNextPage,
     isFetchingNextPage: list.isFetchingNextPage,
     fetchNextPage: list.fetchNextPage,

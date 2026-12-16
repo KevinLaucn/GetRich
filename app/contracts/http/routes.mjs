@@ -94,6 +94,8 @@ const tracking = z.enum(['opened', 'pending']);
 const thread = baseThread.extend({
   snippet: s,
   participants: z.array(contact).max(8),
+  representativeFrom: z.array(contact).max(8).optional(),
+  representativeTo: z.array(contact).max(8).optional(),
   hasAttachments: b,
   timestamp: count,
   count,
@@ -217,6 +219,18 @@ const frankfurterSettings = z.strictObject({
 });
 
 export const routes = Object.freeze({
+  systemCapabilities: make('GET', '/api/system/capabilities', {
+    query: empty,
+    response: z.strictObject({
+      serverVersion: s,
+      apiVersion: s,
+      minDesktopVersion: s,
+      recommendedDesktopVersion: s,
+      accountApiEnabled: b,
+      nylasEnabled: b,
+      capabilities: z.array(s),
+    }),
+  }),
   accountSession: a('GET', '/session', response(session)),
   accountLogin: a('POST', '/login', {
     body: z.strictObject({

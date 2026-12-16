@@ -180,7 +180,9 @@ fn safe_picture_url(raw: Option<String>) -> Option<String> {
     let trimmed = raw?.trim().to_owned();
     if trimmed.is_empty()
         || trimmed.len() > 2048
-        || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
     {
         return None;
     }

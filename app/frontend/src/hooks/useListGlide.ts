@@ -15,8 +15,6 @@ export interface GlideHoverState extends GlideRowGeometry {
 
 export interface UseListGlideOptions {
   trackWidth?: boolean;
-  isRowEligible?: (row: HTMLElement) => boolean;
-  rowSelector?: string;
 }
 
 export interface ListGlideBindings {
@@ -29,7 +27,6 @@ export interface ListGlideBindings {
 export interface UseListGlideResult {
   hover: GlideHoverState | null;
   clearHover: () => void;
-  isHovered: (id: string | number) => boolean;
   bindings: ListGlideBindings;
 }
 
@@ -49,16 +46,10 @@ export function measureGlideRow(
   };
 }
 
-// Mail, website conversations and records share exact row geometry, including
-// inset/scroll offsets, instead of maintaining page-specific hover widths.
-export function useMessageListGlide(resetKey?: unknown): UseListGlideResult {
-  return useListGlide(resetKey, { trackWidth: true });
-}
-
-// One moving surface per list; first entry fades in, subsequent rows glide.
+// Tab rails retain their moving hover indicator. High-frequency rows use CSS directly.
 export function useListGlide(
   resetKey?: unknown,
-  { trackWidth = false, isRowEligible, rowSelector = '[data-glide-row]' }: UseListGlideOptions = {},
+  { trackWidth = false }: UseListGlideOptions = {},
 ): UseListGlideResult {
   const [hover, setHover] = useState<GlideHoverState | null>(null);
   useEffect(() => setHover(null), [resetKey]);
@@ -66,12 +57,9 @@ export function useListGlide(
   const glide = (event: ReactPointerEvent<HTMLElement>): void => {
     if (event.pointerType === 'touch') return;
     if (!(event.target instanceof Element)) return;
-    const row = event.target.closest(rowSelector);
+    const row = event.target.closest('[data-glide-row]');
     if (!(row instanceof HTMLElement) || row.closest('.glide-list') !== event.currentTarget) return;
-    if (
-      row.matches(':disabled,[data-disabled],[aria-disabled="true"]') ||
-      isRowEligible?.(row) === false
-    ) {
+    if (row.matches(':disabled,[data-disabled],[aria-disabled="true"]')) {
       setHover((prev) => (prev?.visible ? { ...prev, visible: false } : prev));
       return;
     }
@@ -91,7 +79,6 @@ export function useListGlide(
   return {
     hover,
     clearHover,
-    isHovered: (id: string | number): boolean => !!hover?.visible && hover.id === String(id),
     bindings: {
       onPointerOver: glide,
       onPointerMove: glide,

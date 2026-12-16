@@ -9,7 +9,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu';
-import { MenuGlide } from '@/components/common/MenuGlide';
+import { WorkspaceMenuRows } from '@/components/common/WorkspaceMenuRows';
 import { cn } from 'cn';
 import './workspace-menu.css';
 
@@ -61,7 +61,7 @@ export interface WorkspaceMenuContentProps extends ComponentPropsWithoutRef<'div
   align?: 'start' | 'center' | 'end';
   side?: 'top' | 'right' | 'bottom' | 'left';
   sideOffset?: number;
-  glide?: boolean;
+  styledRows?: boolean;
   children?: ReactNode;
 }
 
@@ -69,7 +69,7 @@ export function WorkspaceMenuContent({
   kind = 'dropdown',
   align,
   className,
-  glide = true,
+  styledRows = true,
   children,
   ...props
 }: WorkspaceMenuContentProps) {
@@ -86,7 +86,7 @@ export function WorkspaceMenuContent({
       )}
       {...props}
     >
-      {glide ? <MenuGlide>{children}</MenuGlide> : children}
+      {styledRows ? <WorkspaceMenuRows>{children}</WorkspaceMenuRows> : children}
     </Surface>
   );
 }

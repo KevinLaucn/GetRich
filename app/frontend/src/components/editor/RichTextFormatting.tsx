@@ -549,7 +549,7 @@ export function RichTextFormatting({ id, docked }: RichTextFormattingProps) {
                   <WorkspaceMenuContent
                     data-editor-selection-menu=""
                     className="min-w-0 w-max p-1"
-                    glide={false}
+                    styledRows={false}
                     aria-label="更多文本格式"
                   >
                     <div className="mx-compose-selection-toolbar">

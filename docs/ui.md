@@ -11,7 +11,7 @@
 1. **先查项目现有实现。** 查看已安装的 ReUI、shadcn/Base UI、官方骨架和公共封装，确认可复用的组件、变体、插槽、主题变量及微交互；不要复制一份相同组件或动画。
 2. **再问 ReUI MCP 推荐。** 用自然语言描述业务目标、布局和交互，通过 `search` 查候选；整页任务再用 `compose_page` 查页面组合。动画也要查询对应控件的官方交互与示例，不能直接手写动画。带上现有骨架、组件体系和必须保留的功能等约束，不把搜索排名当作自动替换现有实现的理由。
 3. **读官方用法，再决定方案。** 用 `get_component` 查真实 API、`get_examples` / `get_example` 查组合示例，页面块用 `get_block` 查适用范围与限制。需要比较外观时查看官方预览。优先现有组件及官方支持的配置、变体、插槽和组合，不凭名称猜属性或仿制截图。
-4. **按官方方案接入。** 需要安装时用 `get_install_command` 获取命令，按项目 registry 和 shadcn 流程检查差异后安装。沿用官方样式及交互，接入中文业务、鸿蒙字体和主题变量；已有公共封装能满足需求时直接复用，不另起一套。
+4. **按官方方案接入。** 需要安装时用 `get_install_command` 获取命令，按项目 registry 和 shadcn 流程检查差异后安装。沿用官方样式及交互，接入中文业务与主题变量（默认 `system-ui` 跟随设备）；已有公共封装能满足需求时直接复用，不另起一套。
 5. **校验后完成。** 适用时调用 `validate_usage` 和 `get_audit_checklist`，再执行本规范第 4 节的项目检查与浏览器验收。交付说明实际复用了哪些组件或官方示例。
 
 MCP 不可用时，明确说明不可用，继续核查项目已有组件与已采用组件库的官方文档；不得把未查询说成已推荐，也不能因 MCP 不可用而自行手搓替代方案。官方能力仍有缺口时，按下方确认规则处理。
@@ -32,14 +32,14 @@ MCP 不可用时，明确说明不可用，继续核查项目已有组件与已�
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 左侧导航、顶部页签、渐变、助手槽位 | [官方 app-shell-31](../app/frontend/src/components/blocks/app-shell-31)，导航及页签见 [navigation.tsx](../app/frontend/src/config/navigation.tsx)                                                                                                                                                                                                                                                                                                                   |
 | 卡片框架、页签轨道、栏位微渐变     | 统一复用 [theme.css](../app/frontend/src/styles/theme.css) 的 `--surface-frame-wash`：`Frame` 组件通过 `[data-slot='frame']` 自动生效，胶囊/助手页签已在 `workspace-tabs.css` 接入，其他标题栏或页脚栏直接挂 [business.css](../app/frontend/src/styles/business.css) 的 `.surface-wash` 类。                                                                                                                                                                       |
-| 水平页签与分段切换                 | [WorkspaceTabs](../app/frontend/src/components/common/WorkspaceTabs.tsx) 复用 Base UI 页签指示器与邮件侧栏高亮；选中胶囊沿用 Robot Fleet `PillTabs` 的横移与宽度过渡，选中层在悬浮层之上；最顶层文件夹页签保留官方骨架，不套小页签的动效。[SegmentedControl](../app/frontend/src/components/common/SegmentedControl.tsx) 用于单选筛选。集成分类、聊天状态、回复方式复用同一胶囊轨道，聊天用紧凑字号，集成分类用宽松内边距。悬浮不切换，保留键盘和减少动态效果支持。 |
+| 水平页签与分段切换                 | [WorkspaceTabs](../app/frontend/src/components/common/WorkspaceTabs.tsx) 复用 Base UI 页签指示器；选中胶囊沿用 Robot Fleet `PillTabs` 的横移与宽度过渡，选中层在悬浮层之上；最顶层文件夹页签保留官方骨架，不套小页签的动效。[SegmentedControl](../app/frontend/src/components/common/SegmentedControl.tsx) 用于单选筛选。集成分类、聊天状态、回复方式复用同一胶囊轨道，聊天用紧凑字号，集成分类用宽松内边距。悬浮不切换，保留键盘和减少动态效果支持。 |
 | 应用内双栏（导航/列表 + 主区域）   | [WorkspaceSplit](../app/frontend/src/components/common/WorkspaceSplit.tsx)；统一侧栏宽度、分隔线和独立滚动。窄屏可上下堆叠，或在列表与详情间切换。业务状态留在各自模块。                                                                                                                                                                                                                                                                                     |
 | 表单、搜索、文本域                 | [WorkspaceField](../app/frontend/src/components/common/WorkspaceField.tsx)；基础控件在 [components/ui](../app/frontend/src/components/ui)                                                                                                                                                                                                                                                                                                                           |
 | 邮件、聊天编写及附件选择           | [RichTextEditor](../app/frontend/src/components/editor/RichTextEditor.tsx) 共用 Lexical、粘贴、链接与格式栏；[ComposerTools](../app/frontend/src/components/common/ComposerTools.tsx) 共用附件和格式按钮。邮件签名、CID 打包与延迟发送留在邮件模块。                                                                                                                                                                                                                |
 | 既有列表行、模板内动作             | 普通控件用 [Button](../app/frontend/src/components/ui/button.jsx)；已拥有列表行、悬浮指示或原版模板几何的动作，用 [WorkspaceAction](../app/frontend/src/components/common/WorkspaceAction.tsx) 复用 Base UI 按钮语义，不另造行为或视觉变体。                                                                                                                                                                                                                        |
 | 行尾下拉、右键菜单和子菜单         | [DropdownMenu](../app/frontend/src/components/ui/dropdown-menu.jsx)、[ContextMenu](../app/frontend/src/components/ui/context-menu.jsx)，通过 [WorkspaceMenu](../app/frontend/src/components/common/WorkspaceMenu.tsx) 共用菜单外观、菜单项、快捷键提示和高亮，邮件右键仍保留 ContextMenu 原生入口                                                                                                                                                                          |
-| 头像与联系信息悬浮卡               | [MailContactIdentityMenu](../app/frontend/src/features/mail/MailContactIdentityMenu.tsx) 组合已有头像、下拉菜单和滑动高亮；业务模块传入数据和可用动作                                                                                                                                                                                                                                                                                                            |
-| 列表、导航、菜单的滑动高亮         | [ListGlide](../app/frontend/src/components/common/ListGlide.tsx)、[useListGlide](../app/frontend/src/hooks/useListGlide.ts)、[MenuGlide](../app/frontend/src/components/common/MenuGlide.tsx)，动效样式在 [records.css](../app/frontend/src/styles/records.css)                                                                                                                                                                                                                   |
+| 头像与联系信息悬浮卡               | [MailContactIdentityMenu](../app/frontend/src/features/mail/MailContactIdentityMenu.tsx) 组合已有头像和下拉菜单；业务模块传入数据和可用动作                                                                                                                                                                                                                                                                                                            |
+| 高频列表、导航、菜单的即时反馈 | 列表和导航由 [records.css](../app/frontend/src/styles/records.css) 直接高亮当前项；只在 Tab 保留 [ListGlide](../app/frontend/src/components/common/ListGlide.tsx) 的滑动反馈。 |
 | 可折叠信息面板                     | [Collapsible](../app/frontend/src/components/ui/collapsible.jsx)，与已有 ReUI Frame 组合，业务字段留在所属模块。                                                                                                                                                                                                                                                                                                                   |
 | 图标与简短说明                     | 优先使用已安装的 Lucide；Tooltip 用现有 Base UI 实现，参考 [邮件详情操作](../app/frontend/src/features/mail/MailDetailActions.tsx)                                                                                                                                                                                                                                                                                                                           |
 
@@ -65,17 +65,15 @@ WorkspaceSplit 可容纳由业务提供的可选导航栏。聊天当前使用�
 
 ### 列表默认复用规则
 
-- 新增需要分页、滚动恢复或虚拟化的业务列表，默认复用[共享列表基础设施](architecture.md#全局共享列表基础设施phase-28)；短静态列表可沿用现有 `RecordList` 组合，表格复用 ReUI Data Grid。滑动逻辑调用 `useMessageListGlide`（`hooks/useListGlide.ts`），悬浮层使用 `ListGlide`；禁止在页面另写滑动状态、鼠标测量、过渡或独立悬浮背景。
-- 悬浮层按实际行的横纵坐标、宽高和滚动偏移定位，不在业务 CSS 手动补宽度、左右留白或移动距离。背景、圆角及动画统一引用 `styles/records.css` 和主题变量。
-- 悬浮或键盘聚焦时隐藏该行上下相邻分隔线，离开后恢复；选中的邮件、会话和记录保留选中状态，并使用公共规则隐藏相邻分隔线。分隔线颜色、淡出时长和延迟不得各自定义。
-- 数据表保留官方 ReUI Data Grid 的表格、排序和多选语义，默认使用 `WorkspaceDataGridSurface` 统一接入 `ListGlide` 与 `workspace-data-grid.css`；不复制官方渲染器，也不在业务表格重建悬浮动画。表头复用 TAB 轨道颜色和公共滑动层。联系人目录由 `features/crm/CrmDirectoryGrid.tsx` 组合现有的 Frame、Filters、多选工具栏和详情 Sheet，业务字段、创建与批量保存由业务层传入。Registry 编号只记在来源说明。
-- 筛选、搜索、分页、切换记录和滚动后清理过期悬浮位置；触屏不依赖悬浮，减少动态效果使用公共降级规则。验收至少覆盖桌面/窄屏、深浅主题、键盘、选中状态和相邻分隔线，不以“同样用了某个类名”代替实测。
+- 业务列表复用共享分页、虚拟化与滚动恢复。短静态列表使用 RecordList，表格复用 ReUI Data Grid。
+- 邮件、Chat、CRM、搜索、工作台导航和菜单的悬浮／选中直接用主题浅灰 Token 即时呈现。不测量指针坐标、不移动高亮层、不做颜色淡入或位移；Tab 切换仍用既有动效。
+- 高亮行的相邻分隔线即时隐藏，触屏不依赖悬浮、键盘保留焦点提示。验收覆盖宽窄屏、深浅主题及选中状态。
 
-- **骨架：** 保留官方文件夹页签的曲线、激活接缝和玻璃层。邮件和网站消息的宽屏右栏留给联系人；招财 AI 由右下角入口打开非模态对话窗，通知在入口或对话窗上方排列。改一个区域，不连带重铺整个界面。
-- **列表与菜单：** 悬浮层滑过去，不给每一行再叠独立背景动画。选中、悬浮、键盘焦点要能区分；触屏不能依赖悬浮，尊重系统「减少动态效果」。菜单沿用列表主题文字，删除用危险色。 业务下拉统一通过 `WorkspaceMenuContent` 复用开合动效，普通行用 `WorkspaceMenuItem`；官方账户玻璃面板和横排富文本按钮只复用开合，不替换内部布局。Combobox、时间选择器、信息 Popover、Dialog 不套菜单动效。
+- **骨架：** 保留官方文件夹页签的曲线、激活接缝和玻璃层。招财 AI 作为全局工具挂载在最右侧固定工具条最上方，与各模块的联系人等工具共用非模态 `ContextPanel`；站内通知在右下角避让最右侧工具条正常堆叠。改一个区域，不连带重铺整个界面。
+- **列表与菜单：** 悬浮与选中由当前行即时着色，不滑动、不淡入。选中、悬浮、键盘焦点要能区分；触屏不能依赖悬浮，尊重系统「减少动态效果」。菜单沿用列表主题文字，删除用危险色。 业务下拉统一通过 `WorkspaceMenuContent` 复用开合动效，普通行用 `WorkspaceMenuItem`；官方账户玻璃面板和横排富文本按钮只复用开合，不替换内部布局。Combobox、时间选择器、信息 Popover、Dialog 不套菜单动效。
 - **鼠标光标：** 按钮、页签、菜单项和列表操作沿用组件及浏览器默认光标，以悬浮、选中和焦点样式提示可操作。不要给可点击元素统一加小手，也不要全局强制箭头；正文链接、输入和可选文字保留原生光标。
 - **操作提示：** 简短说明放 Tooltip，不用浏览器 `title` 的默认延迟。邮件详情现有提示朝上、即时显示。邮件详情和写信窗的小操作图标统一为透明背景，不加底影；悬浮沿用加深和轻微放大，选中或展开只加深图标颜色，保留键盘焦点轮廓。右键菜单用于行操作，行尾 `⋯` 给触屏和键盘同样的入口。
-- **键盘与输入：** 操作可用键盘进入和退出，保留清楚的焦点样式；快捷键按实际 Windows 组合显示，不抢文本编辑、输入法或浏览器快捷键。密码用原生输入与遮罩，不以负字距或伪字符挤光标。全局保持 HarmonyOS Sans，登录输入值的 Inter 是已有例外，见 [主题说明](theme.md)。
+- **键盘与输入：** 操作可用键盘进入和退出，保留清楚的焦点样式；快捷键按实际 Windows 组合显示，不抢文本编辑、输入法或浏览器快捷键。密码用原生输入与遮罩，不以负字距或伪字符挤光标。全局与登录表单统一跟随设备系统字体（显式保存的 `harmony` 偏好按需保留），见 [主题说明](theme.md)。
 - **焦点：** 弹窗开关、页面切换、悬浮预览和异步加载不主动移动或恢复焦点；搜索、新建表单同样不自动聚焦。用户明确点击或用 Tab、方向键导航时，保留正常焦点和可见轮廓。
 - **业务范围：** 真实邮箱和部分社媒渠道已接入。演示数据只在演示模式使用；未实现能力不因加了入口就变成可用，也不把未连接显示为已连接。
 
@@ -111,3 +109,13 @@ Nylas、Zernio 和 Frankfurter 的配置复用现有居中弹窗、ReUI Frame �
 - 业务通知（新邮件、新私信、未来任务提醒）统一通过 `WorkspaceNotification`（`showWorkspaceNotification`）渲染，按「发件人/联系人 → 邮件主题/会话标题 → 最多两行摘要」展示，可传 `channel` 显示渠道角标；整卡可点击进入对应站内路由，`×` 仅关闭不跳转，支持键盘操作。
 - 业务模块禁止自建通知卡片组件或直接调用 `new Notification()`；普通操作反馈（保存成功、同步完成、操作失败）继续使用本地 Toast，不入库、不发系统通知。
 - 「设置 → 通知」统一按「通知来源（邮件 / Chat）→ 免打扰与内容预览（共用）→ 系统通知（按设备配置权限与 Web Push）」分组，不按渠道重复堆砌免打扰与预览开关，不展示尚未实现的桌面端占位选项。
+
+## 全局右侧固定工具栏与上下文面板
+
+- `RightContextToolbar`、`ContextPanel`、`ContextPanelProvider`（位于 `app/frontend/src/components/common/context-panel/`）为 GetRich 全局公共布局基础设施。全局「招财 AI」（Lucide `Sparkles` 图标）通过应用组装层的 `globalTools` 注册并排在顶部折叠面板按钮下方、业务工具首位；业务模块通过 `useRegisterContextTools` 注册真实可用工具图标与面板内容，与全局槽位隔离且互不覆盖，禁止在业务页面各自维护右侧浮动/折叠容器。
+- 右侧工具栏固定宽度 `46px` 贴合最右侧并对齐中央工作区高度；面板默认收起、展开默认 `320px`（拖拽范围 `280px–480px`），持久化的展开状态与宽度不得因切换邮件或列表刷新而强制改变。
+
+## 全局日期时间显示规范
+
+- 所有时间显示统一复用 `DateTimeText`（支持 `compact` / `detail` / `time` / `date` / `relative` / `full`）与 `DateGroupHeader`，默认通过白色 `ActionTooltip` 展示完整本地时间与 `(UTC±HH:MM)` 偏移，禁止使用浏览器原生 `title` 属性或手写 `toLocaleString()`。
+- 单行列表时间使用 `compact`（今天 `18:56`、昨天 `昨天`、当年 `12月14日`、跨年 `2025/12/16`）；详情页使用 `detail`；纯日期字段保持日期语义，不补充虚假时分秒。用户可在「设置 → 账号」实时切换时区、24/12 小时制和语言。

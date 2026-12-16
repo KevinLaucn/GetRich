@@ -1,8 +1,6 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { useState, type ChangeEvent } from 'react';
-import { useMessageListGlide } from '@/hooks/useListGlide';
-import { ListGlide } from '@/components/common/ListGlide';
 import { Boxes, UsersRound, FileText, PackageCheck, ChevronRight } from 'lucide-react';
 import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
@@ -43,9 +41,6 @@ export function RecordList({
 }: RecordListProps) {
   const [filter, setFilter] = useState('全部'),
     [query, setQuery] = useState('');
-  const { hover, bindings, isHovered } = useMessageListGlide(
-    JSON.stringify([filter, query, rows.map((row) => row.id)]),
-  );
   const queue = type === 'queue';
   const filters = ['全部', ...new Set(rows.map((x) => x.status))].map((value) => ({
     value,
@@ -76,16 +71,14 @@ export function RecordList({
         </div>
       )}
       <div
-        className={'records glide-records glide-list' + (flush ? ' records-flush' : '')}
-        {...bindings}
+        className={'records workspace-record-list workspace-row-list' + (flush ? ' records-flush' : '')}
       >
-        <ListGlide hover={hover} />
+
         {list.map((x) => (
           <WorkspaceAction
             key={x.id}
             data-record-id={x.id}
-            data-glide-row={x.id}
-            data-hovered={isHovered(x.id)}
+            data-workspace-row={x.id}
             className={
               'record ' +
               (['contacts', 'quotes'].includes(type) ? 'record-contact ' : '') +

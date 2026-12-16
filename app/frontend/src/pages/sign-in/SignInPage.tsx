@@ -1,5 +1,5 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { EyeIcon, EyeOffIcon } from 'lucide-react';
 import { PageWash } from '@/components/blocks/app-shell-31/components/page-wash';
 import { ReuiGlyph } from '@/components/blocks/app-shell-31/components/reui-mark';
@@ -7,6 +7,12 @@ import { GLASS_LEAN, SHELL_TOKENS } from '@/components/blocks/app-shell-31/compo
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
+import {
+  desktopPlatform,
+  getActiveDesktopServer,
+  isDesktopRuntime,
+  type CapabilityCheckResult,
+} from '@/lib/platform';
 import { AppleLogo, GoogleLogo } from './components/ProviderLogos';
 
 export interface SignInPageProps {
@@ -22,14 +28,74 @@ const PROVIDERS = [
 const controlSkeleton = 'h-9 rounded-full motion-reduce:animate-none';
 
 export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
+  const desktopMode = isDesktopRuntime();
   const submitting = useRef<boolean>(false);
   const [shown, setShown] = useState<boolean>(false);
   const [pending, setPending] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
+  const [targetServer, setTargetServer] = useState<string>(() => getActiveDesktopServer() ?? '');
+  const [serverStatus, setServerStatus] = useState<CapabilityCheckResult | null>(null);
+  const [defaultEmail, setDefaultEmail] = useState<string>('');
+
+  useEffect(() => {
+    if (!desktopMode) return;
+    let active = true;
+    void desktopPlatform.bootstrapState().then((boot) => {
+      if (!active) return;
+      const initialServer = boot.defaultServer ?? boot.activeServer ?? boot.servers[0]?.origin ?? '';
+      if (initialServer) {
+        setTargetServer(initialServer);
+        void checkServerConnection(initialServer);
+      }
+      if (boot.accounts[0]?.email) {
+        setDefaultEmail(boot.accounts[0].email);
+      }
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [desktopMode]);
+
+  async function checkServerConnection(target: string): Promise<CapabilityCheckResult | null> {
+    if (!target.trim()) {
+      setError('未配置默认服务端地址。');
+      return null;
+    }
+    setError('');
+    try {
+      const result = await desktopPlatform.connectServer(target);
+      setServerStatus(result);
+      setTargetServer(result.serverOrigin);
+      if (!result.compatible) {
+        setError(`客户端版本过低，服务器要求至少 v${result.capabilities.minDesktopVersion}，请先更新客户端。`);
+      }
+      return result;
+    } catch (cause) {
+      setServerStatus(null);
+      const reason =
+        typeof cause === 'string'
+          ? cause
+          : cause instanceof Error
+            ? cause.message
+            : '无法连接到服务器，请检查地址与网络。';
+      setError(
+        reason.includes('HTTP 404')
+          ? '已连上服务器，但服务端尚未部署包含桌面能力接口（/api/system/capabilities）的新版镜像。'
+          : reason,
+      );
+      return null;
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (submitting.current) return;
+    if (desktopMode) {
+      const check = serverStatus?.compatible
+        ? serverStatus
+        : await checkServerConnection(targetServer);
+      if (!check || !check.compatible) return;
+    }
     const form = event.currentTarget;
     const fields = new FormData(form);
     const email = String(fields.get('email') ?? '');
@@ -139,11 +205,12 @@ export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
                 <WorkspaceInput
                   name="email"
                   type="email"
+                  defaultValue={defaultEmail}
                   maxLength={254}
                   autoComplete="username"
                   required
                   disabled={pending}
-                  className="bg-(--shell-auth-field) font-(family-name:--font-auth-field) font-normal"
+                  className="bg-(--shell-auth-field) text-sm font-normal"
                 />
               </label>
               <label className="grid gap-1.5 text-xs font-medium" htmlFor="sign-in-password">
@@ -158,7 +225,7 @@ export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
                   autoComplete="current-password"
                   required
                   disabled={pending}
-                  className="bg-(--shell-auth-field) pr-10 font-(family-name:--font-auth-field) font-normal"
+                  className="bg-(--shell-auth-field) pr-10 text-sm font-normal"
                 />
                 <Button
                   type="button"
@@ -180,7 +247,7 @@ export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
               <Button
                 type="submit"
                 disabled={pending}
-                className="h-9 rounded-full bg-(--shell-auth-submit) text-xs text-(--shell-auth-submit-ink) hover:bg-(--shell-auth-submit-hover)"
+                className="h-9 rounded-full bg-(--shell-auth-submit) text-sm text-(--shell-auth-submit-ink) hover:bg-(--shell-auth-submit-hover)"
               >
                 {pending ? '正在验证…' : '登录'}
               </Button>

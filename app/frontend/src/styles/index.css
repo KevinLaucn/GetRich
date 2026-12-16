@@ -15,8 +15,27 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: var(--font-weight-normal);
+  }
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono-stack);
+    font-size: var(--font-size-ui);
+    line-height: var(--line-height-ui);
   }
   html {
     @apply font-sans;
+  }
+}
+
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: var(--font-size-touch-input);
   }
 }

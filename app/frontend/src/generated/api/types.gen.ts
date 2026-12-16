@@ -26,6 +26,49 @@ export type BlockedSender = {
     name?: string | null;
 };
 
+export type DesktopMailSyncItem = {
+    attachments: Array<MailAttachmentMeta>;
+    bcc: Array<MailContact>;
+    body?: string | null;
+    bodyMissing: boolean;
+    cc: Array<MailContact>;
+    deletedAt?: string | null;
+    files: Array<string>;
+    folders: Array<string>;
+    from: Array<MailContact>;
+    inlineIds: Array<string>;
+    messageId: string;
+    replyTo: Array<MailContact>;
+    snippet: string;
+    starred: boolean;
+    subject: string;
+    threadId: string;
+    threadLastActivityAt?: number | null;
+    threadSubject: string;
+    timestamp?: number | null;
+    to: Array<MailContact>;
+    truncated: boolean;
+    unread: boolean;
+};
+
+export type DesktopMailSyncQuery = {
+    account: string;
+    cursorId?: string | null;
+    cursorTs?: string | null;
+    limit?: number | null;
+    sinceAt?: string | null;
+    updatedAfter?: string | null;
+};
+
+export type DesktopMailSyncResponse = {
+    archiveReady: boolean;
+    hasMore: boolean;
+    items: Array<DesktopMailSyncItem>;
+    nextCursorId?: string | null;
+    nextCursorTs?: string | null;
+    serverTime: string;
+};
+
 export type EmptyObject = {
     [key: string]: never;
 };
@@ -457,6 +500,8 @@ export type MailThread = {
     hasAttachments: boolean;
     id: string;
     participants: Array<MailContact>;
+    representativeFrom?: Array<MailContact> | null;
+    representativeTo?: Array<MailContact> | null;
     snippet: string;
     starred: boolean;
     subject: string;
@@ -789,6 +834,16 @@ export type SocialInboxWebhookStatus = {
     configured: boolean;
     lastEventAt?: string | null;
     lastTestAt?: string | null;
+};
+
+export type SystemCapabilitiesResponse = {
+    accountApiEnabled: boolean;
+    apiVersion: string;
+    capabilities: Array<string>;
+    minDesktopVersion: string;
+    nylasEnabled: boolean;
+    recommendedDesktopVersion: string;
+    serverVersion: string;
 };
 
 export type WorkspaceNotificationEvent = {
@@ -1902,6 +1957,29 @@ export type MailContactPictureResponses = {
 
 export type MailContactPictureResponse2 = MailContactPictureResponses[keyof MailContactPictureResponses];
 
+export type MailDesktopSyncData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        sinceAt?: string | null;
+        updatedAfter?: string | null;
+        cursorTs?: string | null;
+        cursorId?: string | null;
+        limit?: number | null;
+    };
+    url: '/api/integrations/nylas/mail/desktop-sync';
+};
+
+export type MailDesktopSyncResponses = {
+    /**
+     * mailDesktopSync
+     */
+    200: DesktopMailSyncResponse;
+};
+
+export type MailDesktopSyncResponse = MailDesktopSyncResponses[keyof MailDesktopSyncResponses];
+
 export type MailDisconnectData = {
     body: MailDisconnectRequest;
     path?: never;
@@ -2378,3 +2456,16 @@ export type NylasTestResponses = {
 };
 
 export type NylasTestResponse2 = NylasTestResponses[keyof NylasTestResponses];
+
+export type SystemCapabilitiesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/system/capabilities';
+};
+
+export type SystemCapabilitiesResponses = {
+    200: SystemCapabilitiesResponse;
+};
+
+export type SystemCapabilitiesResponse2 = SystemCapabilitiesResponses[keyof SystemCapabilitiesResponses];

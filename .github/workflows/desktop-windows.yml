@@ -1,0 +1,101 @@
+name: Desktop Windows Build and Release
+
+on:
+  pull_request:
+    paths:
+      - 'app/desktop/**'
+      - 'app/frontend/**'
+      - 'app/contracts/**'
+      - 'scripts/release/**'
+      - 'VERSION'
+      - 'CHANGELOG.md'
+      - '.github/workflows/desktop-windows.yml'
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: npm install --global npm@11.12.1
+      - run: npm ci
+      - name: Check version consistency
+        run: node scripts/release/check-version-consistency.mjs ${{ startsWith(github.ref, 'refs/tags/v') && format('--tag {0}', github.ref_name) || '' }}
+      - run: ./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --locked -p getrich-desktop-core -p getrich-desktop-updates
+      - run: cargo clippy --locked -p getrich-desktop-core -p getrich-desktop-updates -p getrich-desktop-windows --all-targets -- -D warnings
+
+  release-windows:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm install --global npm@11.12.1
+      - run: npm ci
+      - run: npm run build
+      - name: Inject Tauri updater public key
+        if: vars.TAURI_UPDATER_PUBLIC_KEY != ''
+        shell: pwsh
+        env:
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          $path = "app/desktop/windows/src-tauri/tauri.conf.json"
+          $conf = Get-Content $path -Raw | ConvertFrom-Json
+          $conf.plugins.updater.pubkey = $env:PUBKEY
+          $conf | ConvertTo-Json -Depth 10 | Set-Content $path -Encoding UTF8
+      - name: Build Windows NSIS installer & updater artifacts
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GETRICH_DEFAULT_SERVER_URL: ${{ secrets.GETRICH_DEFAULT_SERVER_URL }}
+        with:
+          projectPath: app/desktop/windows/src-tauri
+          tagName: ${{ github.ref_name }}
+          releaseName: "GetRich ${{ github.ref_name }}"
+          releaseDraft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+      - name: Generate SHA256SUMS and verify artifacts
+        shell: bash
+        run: node scripts/release/prepare-desktop-release.mjs target/release/bundle/nsis target/release/bundle/nsis
+      - name: Upload SHA256SUMS and RELEASE_NOTES.md
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/release/bundle/nsis/SHA256SUMS
+            target/release/bundle/nsis/RELEASE_NOTES.md
+          prerelease: ${{ contains(github.ref_name, '-') }}

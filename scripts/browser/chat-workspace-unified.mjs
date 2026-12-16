@@ -217,6 +217,19 @@ try {
   const hasBackOnDefault = await evaluate(`Boolean(document.querySelector('[data-chat-back]'))`);
   assert.equal(hasBackOnDefault, false, 'Default Chat entry must show list, not open a conversation');
   assert.equal(messageHistoryRequests.length, 0, 'Default Chat entry must not fetch conversation history');
+  assert.ok(await evaluate(`(async () => {
+    const list = document.querySelector('.cx-list-scroll');
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (getComputedStyle(list).maskImage !== 'none') return false;
+    list.scrollTop = 40;
+    await nextFrame();
+    const mask = getComputedStyle(list).maskImage;
+    if (list.scrollTop <= 0 || !mask.includes('linear-gradient') || !mask.includes('rgba(0, 0, 0, 0)')) return false;
+    list.scrollTop = 0;
+    await nextFrame();
+    return getComputedStyle(list).maskImage === 'none';
+  })()`), 'Chat should share the top content fade only after scrolling');
+
 
   // 2. 1,000 conversations must be virtualized (bounded DOM rows)
   const domRowCount1000 = await evaluate(`document.querySelectorAll('[data-index]').length`);

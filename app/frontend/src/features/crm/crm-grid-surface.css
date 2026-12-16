@@ -1,7 +1,4 @@
-/* Official Data Grid slots share the tab rail palette and ListGlide motion. */
-.workspace-data-grid > .workspace-tab-hover {
-  z-index: 1;
-}
+/* Keep official Data Grid semantics and paint row feedback without moving it. */
 .workspace-data-grid-head th:first-child {
   border-start-start-radius: var(--radius-lg);
   border-end-start-radius: var(--radius-lg);
@@ -23,8 +20,7 @@
   height: calc(var(--spacing) * 2.5);
   color: var(--color-text-muted);
 }
-/* Mail list separators fade beside the hovered row, leaving the moving
-   ListGlide surface unbroken. Keep the same divider color and timing. */
+/* Separators disappear immediately beside a highlighted row. */
 .workspace-data-grid tbody td {
   position: relative;
 }
@@ -36,7 +32,6 @@
   pointer-events: none;
   background: var(--color-divider);
   opacity: 1;
-  transition: opacity var(--motion-divider-fade-duration) ease var(--motion-divider-fade-delay);
 }
 .workspace-data-grid tbody tr > td:first-child::after {
   left: calc(var(--spacing) * 3);
@@ -51,10 +46,14 @@
 .workspace-data-grid tbody tr[data-state='selected'] > td::after,
 .workspace-data-grid tbody tr:has(+ tr[data-state='selected']) > td::after {
   opacity: 0;
-  transition-delay: 0ms;
 }
-@media (prefers-reduced-motion: reduce) {
-  .workspace-data-grid tbody td::after {
-    transition: none;
+
+@media (hover: hover) {
+  .workspace-data-grid tbody tr[data-row-id]:hover:not([data-state='selected']),
+  .workspace-data-grid thead th[data-col-id]:hover {
+    background-color: var(--surface-row-hover);
   }
+}
+.workspace-data-grid tbody tr[data-state='selected'] {
+  background-color: var(--surface-row-current);
 }

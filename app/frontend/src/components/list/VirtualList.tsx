@@ -59,6 +59,7 @@ export function VirtualList<TItem>({
       {activeStickyHeader ? (
         <div
           key={`sticky:${activeStickyHeader.key}`}
+          data-virtual-list-sticky-header=""
           className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs"
         >
           {renderGroupHeader

@@ -4,6 +4,7 @@ import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { MailDate, MailOpenTrackingIndicator } from './MailMessageMeta';
 import { MailRowMenu } from './MailRowMenu';
 import type { ResolvedBlockSender } from './mail-block-sender';
+import type { MailListDirection } from './mail-list-correspondent';
 import type { ReadMailSourceFn } from './use-mail-source';
 
 export interface MailListRowMessage {
@@ -22,11 +23,11 @@ export interface MailListRowMessage {
 export interface MailListRowProps {
   message: MailListRowMessage;
   fromTitle?: string;
+  direction?: MailListDirection;
   unread: boolean;
   showUnreadDot?: boolean;
   count: number;
   hasAttachments?: boolean;
-  hovered?: boolean;
   picked?: boolean;
   selecting?: boolean;
   onToggle?: () => void;
@@ -51,11 +52,11 @@ export interface MailListRowProps {
 export function MailListRow({
   message,
   fromTitle,
+  direction,
   unread,
   showUnreadDot = true,
   count,
   hasAttachments,
-  hovered,
   picked,
   selecting,
   onToggle,
@@ -77,8 +78,7 @@ export function MailListRow({
   return (
     <div
       className="mx-row-entry"
-      data-glide-row={message.id}
-      data-hovered={hovered}
+      data-workspace-row={message.id}
       data-selected={Boolean(selecting && picked)}
     >
       {readOnly ? (
@@ -125,24 +125,37 @@ export function MailListRow({
               (count > 1 ? ` · ${count} 封` : '')
             }
           >
-            <Icon className="size-3.5" aria-hidden="true" />
-            <span className="mx-from" title={fromTitle ?? message.from}>
-              {message.from}
-            </span>
-            <span className="mx-msg">
-              <strong>{message.name}</strong>
-              {count > 1 && (
-                <span className="mx-thread-count" aria-hidden="true">
-                  {count}
-                </span>
-              )}
-              <span>{message.body}</span>
-            </span>
-            <span className="mx-end">
-              {message.star && <Star className="size-3.25 mx-star" aria-label="已收藏" />}
-              {hasAttachments && <Paperclip className="size-3.25" aria-label="有附件" />}
-              {showTracking && <MailOpenTrackingIndicator tracking={message.tracking} />}
-              <MailDate message={message} list />
+            <Icon className="mx-row-icon size-3.5" aria-hidden="true" />
+            <span className="mx-row-columns">
+              <span
+                className="mx-from"
+                data-mail-direction={direction?.kind}
+                title={fromTitle ?? message.from}
+              >
+                {direction ? (
+                  <>
+                    {direction.kind === 'outgoing' && <span className="mx-from-direction"><span className="mx-from-self">我</span> →</span>}{' '}
+                    <span className="mx-from-name">{direction.counterpart}</span>{' '}
+                    {direction.kind === 'incoming' && <span className="mx-from-direction">→ <span className="mx-from-self">我</span></span>}
+                    {direction.extra && <span className="mx-from-direction">{direction.extra}</span>}
+                  </>
+                ) : message.from}
+              </span>
+              <span className="mx-msg">
+                <strong>{message.name}</strong>
+                {count > 1 && (
+                  <span className="mx-thread-count" aria-hidden="true">
+                    {count}
+                  </span>
+                )}
+                <span>{message.body}</span>
+              </span>
+              <span className="mx-end">
+                {message.star && <Star className="size-3.25 mx-star" aria-label="已收藏" />}
+                {hasAttachments && <Paperclip className="size-3.25" aria-label="有附件" />}
+                {showTracking && <MailOpenTrackingIndicator tracking={message.tracking} />}
+                <MailDate message={message} list />
+              </span>
             </span>
           </WorkspaceAction> as ReactElement
         }

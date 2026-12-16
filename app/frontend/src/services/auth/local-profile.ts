@@ -11,6 +11,8 @@ export interface LocalProfile extends NotificationQuietPreferences, Notification
   fullName: string;
   avatar: string;
   timeZone: string;
+  timeFormat?: '24h' | '12h';
+  locale?: 'zh-CN' | 'en-US';
   font: string;
   landing: string;
   browserNotificationsEnabled: boolean;
@@ -30,6 +32,8 @@ const defaults: LocalProfile = {
   fullName: '',
   avatar: '',
   timeZone: 'device',
+  timeFormat: '24h',
+  locale: 'zh-CN',
   font: defaultWorkspaceFont,
   landing: 'home',
   browserNotificationsEnabled: false,

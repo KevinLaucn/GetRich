@@ -138,3 +138,43 @@ export function restoreItemInPages<TPage, TItem, TPageParam = unknown>(
   }
   return { ...data, pages };
 }
+
+/**
+ * 过期多页列表的首屏优先重验合并：
+ * - 仅替换第一页，不串行重新拉取旧的后续页；
+ * - 若第一页下一页游标未变，保留后续页并剔除与新首屏重复的条目；
+ * - 若第一页下一页游标已变化，截断失效尾页，后续滚动按新游标继续分页以防漏项或重复。
+ */
+export function mergeHeadPageIntoInfiniteData<TPage, TItem, TPageParam = unknown>(
+  data: InfinitePagesShape<TPage, TPageParam> | undefined,
+  freshFirstPage: TPage,
+  getItems: (page: TPage) => readonly TItem[],
+  setItems: (page: TPage, items: TItem[]) => TPage,
+  getItemKey: (item: TItem) => string,
+  getNextPageParam: (page: TPage) => TPageParam | null | undefined,
+): InfinitePagesShape<TPage, TPageParam> {
+  if (!data || data.pages.length <= 1) {
+    return {
+      pages: [freshFirstPage],
+      pageParams: [data?.pageParams[0] ?? (null as TPageParam)],
+    };
+  }
+  const oldFirstCursor = getNextPageParam(data.pages[0]) ?? null;
+  const freshFirstCursor = getNextPageParam(freshFirstPage) ?? null;
+  if (String(oldFirstCursor ?? '') !== String(freshFirstCursor ?? '')) {
+    return {
+      pages: [freshFirstPage],
+      pageParams: [data.pageParams[0] ?? (null as TPageParam)],
+    };
+  }
+  const headKeys = new Set(getItems(freshFirstPage).map(getItemKey));
+  const tailPages = data.pages.slice(1).map((page) => {
+    const items = getItems(page);
+    const filtered = items.filter((item) => !headKeys.has(getItemKey(item)));
+    return filtered.length === items.length ? page : setItems(page, filtered);
+  });
+  return {
+    pages: [freshFirstPage, ...tailPages],
+    pageParams: data.pageParams.slice(0, 1 + tailPages.length),
+  };
+}

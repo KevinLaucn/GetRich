@@ -27,9 +27,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
-import { ListGlide } from '@/components/common/ListGlide';
 import { MailContactIdentityMenu, type MailContactIdentityAction } from './MailContactIdentityMenu';
-import { useListGlide } from '@/hooks/useListGlide';
 import {
   MailDate,
   MailFiles,
@@ -257,7 +255,7 @@ function MailThreadCard({
       onKeyDown={onMessageKey}
     >
       <div ref={contentRef} className="flow-root">
-        <div className="mx-thread-header workspace-card-surface" data-glide-row={message.id} onClick={onHeaderClick}>
+        <div className="mx-thread-header workspace-card-surface" data-workspace-row={message.id} onClick={onHeaderClick}>
           <div className="mx-thread-heading">
             <CollapsibleTrigger
               ref={disclosureRef}
@@ -442,9 +440,6 @@ export function MailThreadReader({
   showTracking,
   onViewSource,
 }: MailThreadReaderProps) {
-  const glide = useListGlide(focusId, {
-    isRowEligible: (row) => !row.closest('.mx-thread-card[data-open]'),
-  });
   const [openedIds] = useState(() => new Set(messages.map(({ id }) => id)));
   const { first, middle, last } = splitThreadCards(messages, openedIds);
   const historicalFocus = focusId !== messages.at(-1)?.id ? focusId : null;
@@ -460,19 +455,15 @@ export function MailThreadReader({
       showTracking={showTracking}
       onViewSource={onViewSource}
       onAction={onAction}
-      onOpened={(opened) => {
-        glide.clearHover();
-        onOpened?.(opened);
-      }}
+      onOpened={(opened) => onOpened?.(opened)}
     />
   );
   return (
     <section
-      className="mx-thread-reader glide-list glide-navigation"
+      className="mx-thread-reader workspace-row-list"
       aria-label={`邮件线程，共 ${messages.length} 封`}
-      {...glide.bindings}
     >
-      <ListGlide hover={glide.hover} />
+
       {first.map(renderCard)}
       {middle.length > 0 && (
         <Collapsible

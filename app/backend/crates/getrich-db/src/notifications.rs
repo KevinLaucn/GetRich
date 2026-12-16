@@ -2,10 +2,9 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::jobs::BackgroundJobQueue;
+use crate::jobs::{BackgroundJobQueue, INSERT_BACKGROUND_JOB_SQL, SYSTEM_WORKSPACE_ID};
 use crate::pool::DbError;
 
-const DEFAULT_WORKSPACE_ID: Uuid = Uuid::from_u128(1);
 pub const NOTIFICATION_QUEUE: &str = "notifications";
 pub const NOTIFICATION_JOB_TYPE: &str = "deliver_notification";
 
@@ -65,7 +64,7 @@ impl UnifiedNotificationStore {
     }
 
     pub fn job_queue(&self) -> BackgroundJobQueue {
-        BackgroundJobQueue::new(self.pool.clone(), DEFAULT_WORKSPACE_ID, NOTIFICATION_QUEUE)
+        BackgroundJobQueue::new(self.pool.clone(), SYSTEM_WORKSPACE_ID, NOTIFICATION_QUEUE)
             .expect("valid notification queue")
     }
 
@@ -107,28 +106,27 @@ impl UnifiedNotificationStore {
         let job_payload = json!({ "eventId": event_id });
         let subject_ref = event_id.to_string();
 
-        sqlx::query(
-            "INSERT INTO facai.background_jobs (
-                workspace_id, queue, job_type, subject_ref, dedupe_key, payload,
-                status, attempts, max_attempts, next_run_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, 'pending', 0, 5, now())
-             ON CONFLICT (workspace_id, queue, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING",
-        )
-        .bind(DEFAULT_WORKSPACE_ID)
-        .bind(NOTIFICATION_QUEUE)
-        .bind(NOTIFICATION_JOB_TYPE)
-        .bind(&subject_ref)
-        .bind(&event.event_key)
-        .bind(&job_payload)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+            .bind(SYSTEM_WORKSPACE_ID)
+            .bind(NOTIFICATION_QUEUE)
+            .bind(NOTIFICATION_JOB_TYPE)
+            .bind(&subject_ref)
+            .bind(&event.event_key)
+            .bind(chrono::Utc::now())
+            .bind(5_i16)
+            .bind(&job_payload)
+            .fetch_one(&mut *tx)
+            .await?;
 
         tx.commit().await?;
         let _ = self.job_queue().notify_due().await;
         Ok(Some(event_id))
     }
 
-    pub async fn read_event(&self, event_id: Uuid) -> Result<Option<StoredNotificationEvent>, DbError> {
+    pub async fn read_event(
+        &self,
+        event_id: Uuid,
+    ) -> Result<Option<StoredNotificationEvent>, DbError> {
         let row = sqlx::query(
             "SELECT id, event_key, kind, workspace_scope, recipient_subject, source_account_id,
                     channel, target_type, target_payload, sender_label, title_label, preview_snippet,
@@ -160,14 +158,24 @@ impl UnifiedNotificationStore {
         .transpose()
     }
 
-    pub async fn list_targets(
+    pub async fn list_pending_targets(
         &self,
+        event_id: Uuid,
         recipient_subject: &str,
     ) -> Result<Vec<NotificationTargetDevice>, DbError> {
-        let rows = sqlx::query("SELECT * FROM facai.list_notification_targets($1)")
-            .bind(recipient_subject)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT target.*
+             FROM facai.list_notification_targets($1) AS target
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM facai.notification_deliveries AS delivery
+                 WHERE delivery.event_id = $2 AND delivery.device_id = target.device_id
+                   AND delivery.status IN ('foreground_sent', 'push_sent', 'suppressed', 'gone')
+             )",
+        )
+        .bind(recipient_subject)
+        .bind(event_id)
+        .fetch_all(&self.pool)
+        .await?;
 
         rows.into_iter()
             .map(|r| {
@@ -222,9 +230,11 @@ impl UnifiedNotificationStore {
     }
 
     pub async fn prune(&self) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM facai.notification_events WHERE created_at < now() - interval '14 days'")
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "DELETE FROM facai.notification_events WHERE created_at < now() - interval '14 days'",
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }

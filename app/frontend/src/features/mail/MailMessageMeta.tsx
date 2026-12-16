@@ -16,7 +16,8 @@ import {
 import { isPreviewableRasterImage } from '@/lib/image-preview';
 import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import { downloadLocalAttachment, type LocalMailAttachmentEntry } from './mail-local-attachments';
-import { mailDetailedTimestamp, mailListTimestamp, mailTimestamp, type MailTimestampInput } from './mail-time';
+import { DateTimeText } from '@/components/common/datetime';
+import { mailListTimestamp, mailTimestamp, type MailTimestampInput } from './mail-time';
 
 export interface ProviderAttachmentEntry {
   id?: string;
@@ -168,8 +169,8 @@ export function MailDate({
   detailed = false,
 }: MailDateProps) {
   if (list || detailed) {
-    const { text, dateTime } = list ? mailListTimestamp(message) : mailDetailedTimestamp(message);
-    return text ? <time dateTime={dateTime}>{text}</time> : null;
+    const { dateTime } = mailListTimestamp(message);
+    return dateTime ? <DateTimeText value={dateTime} mode={list ? 'compact' : 'detail'} /> : null;
   }
   const { full, compact, dateTime } = mailTimestamp(message);
   if (!full) return null;

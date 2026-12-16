@@ -2,7 +2,9 @@
 //! acknowledged foreground notification doesn't also produce a browser push.
 
 use crate::routes::mail::find_folder_id;
-use crate::state::{AppState, MailForegroundHub, NylasRuntime, PushRuntime, push_encryption_workspace};
+use crate::state::{
+    AppState, MailForegroundHub, NylasRuntime, PushRuntime, push_encryption_workspace,
+};
 use getrich_core::contracts::{ForegroundMailEvent, PushSubscription};
 use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use getrich_core::navigation::mail_thread_path;
@@ -143,19 +145,15 @@ where
             .await;
         match deliveries {
             Ok(rows) => {
-                if finish_batch(
-                    &push.store,
-                    &push.foreground,
+                let batch_ctx = FinishBatchContext {
+                    store: &push.store,
+                    foreground: &push.foreground,
                     crypto,
                     workspace_scope,
-                    &local_id,
+                    local_id: &local_id,
                     lease,
-                    rows,
-                    send,
-                )
-                .await
-                .is_err()
-                {
+                };
+                if finish_batch(&batch_ctx, rows, send).await.is_err() {
                     scan.warn();
                 }
             }
@@ -165,13 +163,17 @@ where
     Ok(())
 }
 
-async fn finish_batch<F, SendFuture>(
-    store: &MailPushStore,
-    foreground: &MailForegroundHub,
-    crypto: &CredentialCrypto,
-    workspace_scope: &str,
-    local_id: &str,
+struct FinishBatchContext<'a> {
+    store: &'a MailPushStore,
+    foreground: &'a MailForegroundHub,
+    crypto: &'a CredentialCrypto,
+    workspace_scope: &'a str,
+    local_id: &'a str,
     lease: Uuid,
+}
+
+async fn finish_batch<F, SendFuture>(
+    ctx: &FinishBatchContext<'_>,
     rows: Vec<ClaimedPushDelivery>,
     send: F,
 ) -> Result<(), DbError>
@@ -184,9 +186,17 @@ where
     // deadlines safely inside the existing PostgreSQL lease.
     for batch in rows.chunks(CONCURRENCY) {
         let results = futures::future::join_all(batch.iter().map(|row| async {
-            let result = dispatch(foreground, crypto, workspace_scope, local_id, row, &send).await;
-            store
-                .finish_delivery(row.device, row.ws, row.message_id, lease, result)
+            let result = dispatch(
+                ctx.foreground,
+                ctx.crypto,
+                ctx.workspace_scope,
+                ctx.local_id,
+                row,
+                &send,
+            )
+            .await;
+            ctx.store
+                .finish_delivery(row.device, row.ws, row.message_id, ctx.lease, result)
                 .await
         }))
         .await;

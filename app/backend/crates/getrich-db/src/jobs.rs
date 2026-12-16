@@ -17,6 +17,12 @@ static REF_RE: LazyLock<Regex> =
 
 pub const SYSTEM_WORKSPACE_ID: Uuid = Uuid::from_u128(1);
 
+// Shared with transactional producers that persist a domain event before enqueuing.
+pub(crate) const INSERT_BACKGROUND_JOB_SQL: &str = "INSERT INTO facai.background_jobs (workspace_id, queue, job_type, subject_ref, dedupe_key, next_run_at, max_attempts, payload)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (workspace_id, queue, job_type, dedupe_key) DO NOTHING
+             RETURNING id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until, payload";
+
 #[derive(Debug, Clone)]
 pub struct BackgroundJob {
     pub id: Uuid,
@@ -94,22 +100,17 @@ impl BackgroundJobQueue {
             return Err(DbError::InvalidInput("max_attempts".to_string()));
         }
 
-        let created = sqlx::query(
-            "INSERT INTO facai.background_jobs (workspace_id, queue, job_type, subject_ref, dedupe_key, next_run_at, max_attempts, payload)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (workspace_id, queue, job_type, dedupe_key) DO NOTHING
-             RETURNING id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until, payload",
-        )
-        .bind(self.workspace_id)
-        .bind(&self.queue)
-        .bind(kind)
-        .bind(subject_ref)
-        .bind(dedupe_key)
-        .bind(run_at)
-        .bind(max_attempts)
-        .bind(payload)
-        .fetch_optional(&self.pool)
-        .await?;
+        let created = sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+            .bind(self.workspace_id)
+            .bind(&self.queue)
+            .bind(kind)
+            .bind(subject_ref)
+            .bind(dedupe_key)
+            .bind(run_at)
+            .bind(max_attempts)
+            .bind(payload)
+            .fetch_optional(&self.pool)
+            .await?;
 
         if let Some(row) = created {
             return Ok(EnqueueResult {

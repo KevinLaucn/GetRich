@@ -1,15 +1,259 @@
 import { QueryClient } from '@tanstack/react-query';
 import { globalListScrollStore } from './list/scroll.ts';
+import { isDesktopRuntime } from './platform/index.ts';
+
+export interface CacheScopeInput {
+  serverOrigin?: string;
+  accountEmail?: string | null;
+  dataSource?: string;
+}
+
+export interface PersistentCachePolicy {
+  readonly owner: string;
+  readonly storage: 'localStorage';
+  readonly schemaVersion: number;
+  readonly staleTimeMs: number;
+  readonly gcTimeMs: number;
+  readonly diskTtlMs: number;
+  readonly allowedFields: readonly string[];
+  readonly invalidationTriggers: readonly string[];
+}
+
+export const PERSISTENT_CACHE_POLICIES = {
+  integrationStatuses: {
+    owner: 'connections',
+    storage: 'localStorage',
+    schemaVersion: 1,
+    staleTimeMs: 5 * 60_000,
+    gcTimeMs: 15 * 60_000,
+    diskTtlMs: 30 * 60_000,
+    allowedFields: ['lifecycle', 'zernio', 'nylas', 'frankfurter'],
+    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'integrationMutation'],
+  },
+  socialInboxConfig: {
+    owner: 'chat-settings',
+    storage: 'localStorage',
+    schemaVersion: 1,
+    staleTimeMs: 60_000,
+    gcTimeMs: 15 * 60_000,
+    diskTtlMs: 30 * 60_000,
+    allowedFields: [
+      'configured',
+      'serviceEnabled',
+      'accountsUnavailable',
+      'revision',
+      'accounts',
+      'selectedAccountIds',
+      'channelSettings',
+    ],
+    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'channelUpdate', 'inboxAccountUpdate'],
+  },
+  nylasConnection: {
+    owner: 'mail-settings',
+    storage: 'localStorage',
+    schemaVersion: 1,
+    staleTimeMs: 60_000,
+    gcTimeMs: 15 * 60_000,
+    diskTtlMs: 30 * 60_000,
+    allowedFields: ['callbackUrl', 'configured', 'managed', 'trackingAvailable'],
+    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'nylasConfigUpdate'],
+  },
+  nylasAccounts: {
+    owner: 'mail',
+    storage: 'localStorage',
+    schemaVersion: 1,
+    staleTimeMs: 60_000,
+    gcTimeMs: 15 * 60_000,
+    diskTtlMs: 30 * 60_000,
+    allowedFields: ['id', 'email', 'provider', 'canWrite', 'canTrack', 'aliases', 'senderName', 'signature'],
+    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'mailDisconnect', 'mailAuthCallback'],
+  },
+} as const satisfies Record<string, PersistentCachePolicy>;
+
+export type PersistentCachePolicyId = keyof typeof PERSISTENT_CACHE_POLICIES;
+
+const CACHE_KEY_PREFIX = 'fcj-cache:';
+const LEGACY_CACHE_KEYS = [
+  'fcj-social-inbox-config:v1',
+  'fcj-integration-statuses:v1',
+  'fcj-nylas-accounts:v1',
+  'fcj-nylas-connection:v1',
+] as const;
+
+let activeScope: { serverOrigin: string; accountEmail: string; dataSource: string } | null = null;
+let cacheSessionGeneration = 1;
+
+function normalizeScope(input: CacheScopeInput): { serverOrigin: string; accountEmail: string; dataSource: string } | null {
+  const email = input.accountEmail?.trim().toLowerCase();
+  if (!email) return null;
+  const origin = (input.serverOrigin || (typeof window !== 'undefined' ? window.location.origin : 'local'))
+    .trim()
+    .toLowerCase();
+  const dataSource = (input.dataSource || 'live').trim().toLowerCase();
+  return { serverOrigin: origin, accountEmail: email, dataSource };
+}
+
+export function formatCacheScopeKey(input: CacheScopeInput): string {
+  const normalized = normalizeScope(input);
+  if (!normalized) return '';
+  return `${normalized.serverOrigin}::${normalized.accountEmail}::${normalized.dataSource}`;
+}
+
+export function getActiveCacheScopeKey(): string {
+  return activeScope ? formatCacheScopeKey(activeScope) : '';
+}
+
+export function getCacheSessionGeneration(): number {
+  return cacheSessionGeneration;
+}
+
+export function setActiveCacheScope(input: CacheScopeInput): void {
+  const next = normalizeScope(input);
+  const prevKey = activeScope ? formatCacheScopeKey(activeScope) : '';
+  const nextKey = next ? formatCacheScopeKey(next) : '';
+  const identityChanged =
+    Boolean(activeScope && next) &&
+    (activeScope!.accountEmail !== next!.accountEmail ||
+      activeScope!.serverOrigin !== next!.serverOrigin);
+  activeScope = next;
+  if (identityChanged || (prevKey && !nextKey)) {
+    cacheSessionGeneration += 1;
+    void appQueryClient.cancelQueries();
+    appQueryClient.clear();
+    globalListScrollStore.clear();
+    uiViewStateStore.clear();
+  }
+}
+
+export function persistentCacheStorageKey(policyId: PersistentCachePolicyId, scopeKey: string): string {
+  return `${CACHE_KEY_PREFIX}${policyId}:${scopeKey}`;
+}
+
+export function readPersistentCache<T>(
+  policyId: PersistentCachePolicyId,
+  scopeKey: string,
+  validator?: (payload: unknown) => payload is T,
+  now: number = Date.now(),
+): { data: T; updatedAt: number } | undefined {
+  if (!scopeKey) return undefined;
+  const policy = PERSISTENT_CACHE_POLICIES[policyId];
+  const key = persistentCacheStorageKey(policyId, scopeKey);
+  try {
+    const raw = globalThis.localStorage?.getItem(key);
+    if (!raw) return undefined;
+    const envelope = JSON.parse(raw) as {
+      v?: unknown;
+      scope?: unknown;
+      savedAt?: unknown;
+      payload?: unknown;
+    } | null;
+    if (
+      !envelope ||
+      envelope.v !== policy.schemaVersion ||
+      envelope.scope !== scopeKey ||
+      typeof envelope.savedAt !== 'number' ||
+      !Number.isFinite(envelope.savedAt) ||
+      now - envelope.savedAt > policy.diskTtlMs ||
+      now - envelope.savedAt < -60_000
+    ) {
+      globalThis.localStorage?.removeItem(key);
+      return undefined;
+    }
+    if (validator && !validator(envelope.payload)) {
+      globalThis.localStorage?.removeItem(key);
+      return undefined;
+    }
+    return {
+      data: envelope.payload as T,
+      updatedAt: envelope.savedAt,
+    };
+  } catch {
+    try {
+      globalThis.localStorage?.removeItem(key);
+    } catch {
+      // ignore
+    }
+    return undefined;
+  }
+}
+
+export function writePersistentCache<T>(
+  policyId: PersistentCachePolicyId,
+  scopeKey: string,
+  payload: T,
+  expectedGeneration: number = cacheSessionGeneration,
+  now: number = Date.now(),
+): boolean {
+  if (!scopeKey) return false;
+  if (expectedGeneration !== cacheSessionGeneration) return false;
+  if (activeScope && scopeKey !== getActiveCacheScopeKey()) return false;
+  const policy = PERSISTENT_CACHE_POLICIES[policyId];
+  const key = persistentCacheStorageKey(policyId, scopeKey);
+  try {
+    globalThis.localStorage?.setItem(
+      key,
+      JSON.stringify({
+        v: policy.schemaVersion,
+        scope: scopeKey,
+        savedAt: now,
+        payload,
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removePersistentCacheEntries(scopeKey?: string): void {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    for (const legacyKey of LEGACY_CACHE_KEYS) {
+      storage.removeItem(legacyKey);
+    }
+    const toRemove: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (!k || !k.startsWith(CACHE_KEY_PREFIX)) continue;
+      if (!scopeKey || k.endsWith(`:${scopeKey}`)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) storage.removeItem(k);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+const uiViewStateStore = new Map<string, unknown>();
+
+export function getUiViewState<T>(key: string, fallback: T): T {
+  const scope = getActiveCacheScopeKey() || 'default';
+  const fullKey = `${scope}::${key}`;
+  return uiViewStateStore.has(fullKey) ? (uiViewStateStore.get(fullKey) as T) : fallback;
+}
+
+export function setUiViewState<T>(key: string, value: T): void {
+  const scope = getActiveCacheScopeKey() || 'default';
+  uiViewStateStore.set(`${scope}::${key}`, value);
+}
+
+export function resetPersistentCacheScopeForTests(): void {
+  activeScope = null;
+  cacheSessionGeneration = 1;
+  uiViewStateStore.clear();
+}
 
 export const cachePolicies = {
   staticConfig: { staleTime: 5 * 60_000, gcTime: 30 * 60_000 },
   integrationLifecycle: { staleTime: 60_000, gcTime: 15 * 60_000 },
   userPreferences: { staleTime: 2 * 60_000, gcTime: 20 * 60_000 },
-  mailList: { staleTime: 20_000, gcTime: 10 * 60_000 },
+  mailList: { staleTime: 3 * 60_000, gcTime: 10 * 60_000 },
   mailDetail: { staleTime: 60_000, gcTime: 15 * 60_000 },
   unreadCount: { staleTime: 15_000, gcTime: 5 * 60_000 },
   contactPicture: { staleTime: 10 * 60_000, gcTime: 30 * 60_000 },
-  socialInbox: { staleTime: 15_000, gcTime: 10 * 60_000 },
+  socialInbox: { staleTime: 2 * 60_000, gcTime: 10 * 60_000 },
   jobStatus: { staleTime: 2_000, gcTime: 5 * 60_000 },
 } as const;
 
@@ -70,6 +314,7 @@ export const appQueryClient = new QueryClient({
     queries: {
       staleTime: cachePolicies.mailList.staleTime,
       gcTime: cachePolicies.mailList.gcTime,
+      networkMode: isDesktopRuntime() ? 'offlineFirst' : 'online',
       retry: 1,
       refetchOnWindowFocus: false,
       refetchOnReconnect: true,
@@ -134,10 +379,15 @@ export function broadcastQueryInvalidation(queryKey: readonly unknown[]): void {
   ensureSyncChannel()?.postMessage({ type: 'invalidate', key: queryKey });
 }
 
-export function clearSessionQueryCache(broadcast = false): void {
+export function clearSessionQueryCache(broadcast = false, clearPersisted = true): void {
+  cacheSessionGeneration += 1;
   void appQueryClient.cancelQueries();
   appQueryClient.clear();
   globalListScrollStore.clear();
+  uiViewStateStore.clear();
+  if (clearPersisted) {
+    removePersistentCacheEntries();
+  }
   if (broadcast) {
     ensureSyncChannel()?.postMessage({ type: 'clear' });
   }

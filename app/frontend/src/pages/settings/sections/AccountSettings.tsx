@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { WorkspaceFileInput, WorkspaceInput } from '@/components/common/WorkspaceField';
 import { nav } from '@/config/navigation';
 import { defaultWorkspaceFont, workspaceFontOptions } from '@/config/workspace-fonts';
+import { useContextPanel } from '@/components/common/context-panel';
 import { avatarMimeTypes, prepareAvatar, profileNameLimit } from '@/services/auth/local-profile';
 import harmonyLicense from '@/assets/fonts/HarmonyOS-Sans-LICENSE.txt?url';
 import { AccountChoice } from '../components/AccountChoice';
@@ -56,17 +57,15 @@ export interface AccountSettingsProps {
   email: string;
   profile: LocalProfile;
   updateProfile: (patch: Partial<LocalProfile>) => boolean;
-  assistant: boolean;
-  setAssistant: Dispatch<SetStateAction<boolean>>;
 }
 
 export function AccountSettings({
   email,
   profile,
   updateProfile,
-  assistant,
-  setAssistant,
 }: AccountSettingsProps) {
+  const { open: contextOpen, activeToolId, selectTool } = useContextPanel();
+  const assistant = contextOpen && activeToolId === 'assistant';
   const { theme, setTheme } = useTheme();
   const fontLicense = profile.font === defaultWorkspaceFont ? harmonyLicense : undefined;
   const [fullName, setFullName] = useState<string>(profile.fullName);
@@ -208,6 +207,19 @@ export function AccountSettings({
             onChange={(timeZone) => persist({ timeZone })}
           />
         </SettingsRow>
+        <SettingsRow title="时间格式">
+          <AccountChoice
+            label="时间格式"
+            options={[
+              { value: '24h', label: '24 小时制' },
+              { value: '12h', label: '12 小时制' },
+            ]}
+            value={profile.timeFormat === '12h' ? '12h' : '24h'}
+            onChange={(timeFormat) =>
+              persist({ timeFormat: timeFormat === '12h' ? '12h' : '24h' })
+            }
+          />
+        </SettingsRow>
       </SettingsGroup>
       {feedback && (
         <small className="block text-end" role="status">
@@ -216,7 +228,15 @@ export function AccountSettings({
       )}
       <SettingsGroup id="account-preferences-heading" title="个人资料偏好">
         <SettingsRow title="语言">
-          <span className="text-muted-foreground">简体中文</span>
+          <AccountChoice
+            label="语言"
+            options={[
+              { value: 'zh-CN', label: '简体中文' },
+              { value: 'en-US', label: 'English' },
+            ]}
+            value={profile.locale === 'en-US' ? 'en-US' : 'zh-CN'}
+            onChange={(locale) => persist({ locale: locale === 'en-US' ? 'en-US' : 'zh-CN' })}
+          />
         </SettingsRow>
         <SettingsRow
           title="字体"
@@ -254,8 +274,8 @@ export function AccountSettings({
             type="button"
             size="sm"
             variant="outline"
-            aria-label={assistant ? '收起招财 AI' : '打开招财 AI 弹窗'}
-            onClick={() => setAssistant(!assistant)}
+            aria-label={assistant ? '收起招财 AI' : '打开招财 AI 面板'}
+            onClick={() => selectTool('assistant')}
           >
             {assistant ? '收起' : '打开'}
           </Button>

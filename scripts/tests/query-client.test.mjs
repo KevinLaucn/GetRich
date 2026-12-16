@@ -2,13 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { QueryObserver } from '@tanstack/react-query';
 import {
+  PERSISTENT_CACHE_POLICIES,
   appQueryClient,
   broadcastQueryInvalidation,
   cachePolicies,
   clearSessionQueryCache,
   disposeQuerySyncChannel,
+  formatCacheScopeKey,
+  getCacheSessionGeneration,
   invalidateMailAfterSend,
+  persistentCacheStorageKey,
   queryKeys,
+  readPersistentCache,
+  resetPersistentCacheScopeForTests,
+  setActiveCacheScope,
+  writePersistentCache,
 } from '../../app/frontend/src/lib/query-client.ts';
 
 test('queryKeys isolate scopes and normalize contact picture emails', () => {
@@ -117,4 +125,61 @@ test('clearSessionQueryCache clears cached data and broadcasts only non-sensitiv
     disposeQuerySyncChannel();
     globalThis.BroadcastChannel = originalBroadcast;
   }
+});
+
+test('persistent cache isolates scopes, expires diskTtl, blocks late writes, and preserves CRM data', (t) => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    get length() {
+      return store.size;
+    },
+    key: (i) => Array.from(store.keys())[i] ?? null,
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+    clear: () => store.clear(),
+  };
+  t.after(() => {
+    resetPersistentCacheScopeForTests();
+    globalThis.localStorage = prevStorage;
+  });
+
+  // Seed formal CRM data that must NEVER be deleted by clearSessionQueryCache
+  globalThis.localStorage.setItem('fcj-crm:alice@example.com', JSON.stringify({ contacts: [{ id: 'c1' }] }));
+
+  setActiveCacheScope({ serverOrigin: 'https://a.example', accountEmail: 'alice@example.com', dataSource: 'live' });
+  const scopeA = formatCacheScopeKey({ serverOrigin: 'https://a.example', accountEmail: 'alice@example.com', dataSource: 'live' });
+  const genA = getCacheSessionGeneration();
+  const baseTime = 1_700_000_000_000;
+  assert.equal(writePersistentCache('nylasAccounts', scopeA, [{ id: 'mb-1' }], genA, baseTime), true);
+
+  // Valid read within diskTtlMs
+  const hit = readPersistentCache('nylasAccounts', scopeA, Array.isArray, baseTime + 5_000);
+  assert.deepEqual(hit?.data, [{ id: 'mb-1' }]);
+
+  // Expired diskTtlMs is safely discarded
+  const expired = readPersistentCache(
+    'nylasAccounts',
+    scopeA,
+    Array.isArray,
+    baseTime + PERSISTENT_CACHE_POLICIES.nylasAccounts.diskTtlMs + 1,
+  );
+  assert.equal(expired, undefined);
+
+  // Old schemaVersion or corrupted JSON is discarded without crashing
+  const rawKey = persistentCacheStorageKey('nylasAccounts', scopeA);
+  globalThis.localStorage.setItem(rawKey, JSON.stringify({ v: 999, scope: scopeA, savedAt: baseTime, payload: [] }));
+  assert.equal(readPersistentCache('nylasAccounts', scopeA, Array.isArray, baseTime), undefined);
+  globalThis.localStorage.setItem(rawKey, '{broken-json');
+  assert.equal(readPersistentCache('nylasAccounts', scopeA, Array.isArray, baseTime), undefined);
+
+  // Switch to account B -> late write from account A generation must be rejected
+  setActiveCacheScope({ serverOrigin: 'https://a.example', accountEmail: 'bob@example.com', dataSource: 'live' });
+  assert.equal(writePersistentCache('nylasAccounts', scopeA, [{ id: 'leaked' }], genA, baseTime), false);
+  assert.equal(readPersistentCache('nylasAccounts', scopeA, Array.isArray, baseTime), undefined);
+
+  // clearSessionQueryCache wipes throwaway caches but preserves CRM local records
+  clearSessionQueryCache(false, true);
+  assert.ok(globalThis.localStorage.getItem('fcj-crm:alice@example.com'));
 });

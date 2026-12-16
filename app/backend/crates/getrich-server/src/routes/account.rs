@@ -8,6 +8,7 @@ use getrich_core::contracts::{
     FrankfurterTestRequest, FrankfurterUpdateRequest, LoginRequest, MailPreferences,
     MailPreferencesPatch, PREFERENCES_PATCH_BODY_LIMIT, PushAckRequest, PushAckResponse,
     PushStatusResponse, PushSubscribeRequest, PushTestRequest, PushTestResponse, SessionResponse,
+    SystemCapabilitiesResponse,
 };
 use getrich_core::crypto::EncryptionContext;
 use getrich_core::validation::is_uuid;
@@ -82,6 +83,42 @@ pub(crate) fn parse_json_body<T: serde::de::DeserializeOwned>(
         return Err(());
     }
     serde_json::from_slice::<T>(body).map_err(|_| ())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/system/capabilities",
+    operation_id = "systemCapabilities",
+    responses((status = 200, body = SystemCapabilitiesResponse))
+)]
+pub async fn get_system_capabilities(State(state): State<Arc<AppState>>) -> Response {
+    let account_api_enabled = state.sessions.as_ref().is_some_and(|s| s.is_configured());
+    let nylas_enabled = state.config.is_nylas_enabled() || state.nylas.is_some();
+    let mut capabilities = vec![
+        "desktop-sync-v1".to_string(),
+        "notifications-v1".to_string(),
+    ];
+    if account_api_enabled {
+        capabilities.push("account-auth".to_string());
+    }
+    if nylas_enabled {
+        capabilities.push("mail-nylas".to_string());
+    }
+    if state.notifications.is_some() {
+        capabilities.push("unified-notifications".to_string());
+    }
+    json_ok(
+        StatusCode::OK,
+        &SystemCapabilitiesResponse {
+            server_version: env!("CARGO_PKG_VERSION").to_string(),
+            api_version: "1".to_string(),
+            min_desktop_version: "0.1.0".to_string(),
+            recommended_desktop_version: env!("CARGO_PKG_VERSION").to_string(),
+            account_api_enabled,
+            nylas_enabled,
+            capabilities,
+        },
+    )
 }
 
 #[utoipa::path(

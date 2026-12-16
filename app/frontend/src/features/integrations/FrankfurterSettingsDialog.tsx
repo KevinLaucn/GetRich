@@ -1,4 +1,5 @@
 import { cn } from 'cn';
+import { DateTimeText } from '@/components/common/datetime';
 import { Fragment, useEffect, useState, type KeyboardEvent } from 'react';
 import { ChevronDown, CircleAlert, CircleCheck, PlugZap, X } from 'lucide-react';
 import { dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
@@ -417,7 +418,7 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
               ) : savedMatches && saved?.lastCheckedAt ? (
                 <div className="flex items-center justify-between gap-2 text-sm">
                   <span className="text-muted-foreground">上次验证</span>
-                  <span>{new Date(saved.lastCheckedAt).toLocaleString('zh-CN')}</span>
+                  <DateTimeText value={saved.lastCheckedAt} mode="relative" />
                 </div>
               ) : null}
             </FramePanel>

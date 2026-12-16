@@ -216,14 +216,7 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
                 {error}
               </p>
             )}
-            <CrmGridSurface
-              resetKey={JSON.stringify([
-                filtered.map((row) => row.id),
-                sorting,
-                pagination,
-                columnVisibility,
-              ])}
-            >
+            <CrmGridSurface>
               <DataGridTable />
             </CrmGridSurface>
             <Separator />

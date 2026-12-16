@@ -1,3 +1,4 @@
+import { useScrollTopFade } from '@/hooks/useScrollTopFade';
 import {
   useCallback,
   useEffect,
@@ -15,11 +16,20 @@ import { VirtualList } from '@/components/list';
 import { useListScrollRestoration, useListVirtualizer } from '@/hooks/list';
 import {
   LIST_DEFAULTS,
+  mergeHeadPageIntoInfiniteData,
   shouldAutoFillContainer,
   shouldAutoPrefetch,
   type VirtualListRow,
 } from '@/lib/list';
-import { cachePolicies, invalidateMailAfterSend, queryKeys } from '@/lib/query-client';
+import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
+import {
+  appQueryClient,
+  cachePolicies,
+  getUiViewState,
+  invalidateMailAfterSend,
+  queryKeys,
+  setUiViewState,
+} from '@/lib/query-client';
 import { ariaShortcut, mailNavigationBindings } from '@/lib/shortcuts/bindings';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
 import { useLiveMailTotal, useLiveUnreadCount } from './useLiveMailCount';
@@ -36,8 +46,6 @@ import {
   WorkspaceSplitMain,
   WorkspaceSplitSidebar,
 } from '@/components/common/WorkspaceSplit';
-import { ListGlide } from '@/components/common/ListGlide';
-import { useListGlide } from '@/hooks/useListGlide';
 import { Button } from '@/components/ui/button';
 import {
   Empty,
@@ -93,6 +101,7 @@ import {
   type LiveMailOriginalMessage,
 } from './LiveMailComposer';
 import { MailListRow } from './MailListRow';
+import { mailListCorrespondent } from './mail-list-correspondent';
 import { dateGroup, dayKey, mailClock } from './mail-time';
 import {
   useLiveMailPage,
@@ -103,6 +112,11 @@ import { useLiveContactPictures } from './useLiveContactPictures';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
 import type { BaseThread, BlockedSender, MailAttachmentMeta, MailMessageDetail, MailSendRequest, MailThread, Mailbox } from '@/services/http-client';
 import { localMailDraftStore, type StoredMailDraft } from './local-mail-drafts';
+import {
+  useCachedNylasMailAccounts,
+  type MailPreferences,
+  type MailPreferencesPatch,
+} from './useAccountMailPreferences';
 import type { MailComposeDraft } from './MailComposeForm';
 import './mail-workspace.css';
 
@@ -117,6 +131,7 @@ export interface MailContactSelection {
   email: string;
   name: string;
   live: boolean;
+  externalContacts?: Array<{ name: string; email: string }>;
 }
 
 export interface LiveMailSendPreferences {
@@ -322,6 +337,14 @@ function LiveProviderBody({
       />
     );
   }
+  if (detail?.loaded?.bodyMissing) {
+    return (
+      <MailState
+        title="此邮件正文暂不可用"
+        description="该邮件的正文尚未缓存到本地，请联网后重试。"
+      />
+    );
+  }
   const activeMode =
     remoteImages === 'always' || remoteImages === true ? true : false;
   return (
@@ -487,14 +510,28 @@ function LiveThread({
 
   useEffect(() => {
     const isSelf = latest?.from.some(({ email }) => email.toLowerCase() === address.toLowerCase());
-    const person = (isSelf ? latest?.to : latest?.from)?.[0];
+    const candidates = [
+      ...(isSelf ? latest?.to ?? [] : latest?.from ?? []),
+      ...(latest?.to ?? []),
+      ...(latest?.cc ?? []),
+    ];
+    const seen = new Set<string>();
+    const externalContacts: Array<{ name: string; email: string }> = [];
+    for (const c of candidates) {
+      const normalized = c.email?.trim().toLowerCase();
+      if (!normalized || normalized === address.toLowerCase() || seen.has(normalized)) continue;
+      seen.add(normalized);
+      externalContacts.push({ name: display(c), email: c.email });
+    }
+    const person = externalContacts[0] ?? (isSelf ? latest?.to : latest?.from)?.[0];
     if (!person) return;
     onContactChange?.({
       id: thread.id,
-      from: display(person),
+      from: 'from' in person ? person.name : display(person),
       email: person.email,
       name: subject(thread),
       live: true,
+      externalContacts,
     });
     return () => onContactChange?.(null);
   }, [address, latest, onContactChange, thread]);
@@ -701,6 +738,9 @@ function LiveInbox({
     : '';
   const lastSyncMarker = useRef('');
   const navigation = useMailNavigationKeys(opened?.id, closeThread);
+  const readerScroll = useRef<HTMLDivElement>(null);
+  useScrollTopFade(navigation.list, opened?.id);
+  useScrollTopFade(readerScroll, opened?.id);
   const view = liveViews.get(folder) ?? 'inbox';
   const scrollScope = `mail:${account}:${view}:${query.trim()}`;
   const inboxQueryKey = useMemo(() => queryKeys.mail.inbox(account, view), [account, view]);
@@ -711,10 +751,28 @@ function LiveInbox({
         cursor,
         signal,
         view as Parameters<typeof readNylasInbox>[3],
+        !cursor
+          ? (fresh) => {
+              if (signal.aborted) return;
+              const typed = fresh as LiveMailPageResponse<LiveThreadItem, 'threads'> & {
+                threads: LiveThreadItem[];
+              };
+              appQueryClient.setQueryData(inboxQueryKey, (current: unknown) =>
+                mergeHeadPageIntoInfiniteData(
+                  current as Parameters<typeof mergeHeadPageIntoInfiniteData>[0],
+                  typed,
+                  (p) => (p as typeof typed).threads ?? [],
+                  (p, items) => ({ ...(p as typeof typed), threads: items as LiveThreadItem[] }),
+                  (item) => (item as LiveThreadItem).id,
+                  (p) => (p as typeof typed).nextCursor ?? null,
+                ),
+              );
+            }
+          : undefined,
       )) as unknown as LiveMailPageResponse<LiveThreadItem, 'threads'> & {
         threads: LiveThreadItem[];
       },
-    [account, view],
+    [account, inboxQueryKey, view],
   );
   const page = useLiveMailPage(inboxQueryKey, fetchPage, 'threads', {
     staleTime: cachePolicies.mailList.staleTime,
@@ -884,7 +942,6 @@ function LiveInbox({
     }
   }
 
-  const { hover, bindings, isHovered } = useListGlide(opened?.id ?? account, { trackWidth: true });
   const group = useMemo(() => dateGroup(), []);
   const term = query.trim().toLocaleLowerCase();
   const sorted = useMemo(
@@ -934,7 +991,7 @@ function LiveInbox({
     rows: virtualRows,
     scrollElementRef: navigation.list,
     estimateRowHeight: LIST_DEFAULTS.mailEstimateRowHeight,
-    estimateHeaderHeight: 28,
+    estimateHeaderHeight: 36,
     overscanPx: LIST_DEFAULTS.overscanPx,
     focusedKey: opened?.id ?? null,
     enabled: isVirtualized,
@@ -994,6 +1051,7 @@ function LiveInbox({
               account={{ id: account, email: address }}
               align="start"
               busy={page.pending}
+              showStatus={false}
               onRefresh={() => {
                 void (page.entries.length ? page.refresh({ manual: true }) : page.load());
                 refreshUnread();
@@ -1013,7 +1071,7 @@ function LiveInbox({
         </p>
       )}
       {opened ? (
-        <div className="mx-scroll workspace-split-scroll">
+        <div ref={readerScroll} className="mx-scroll workspace-split-scroll">
           <LiveThread
             key={opened.id}
             account={account}
@@ -1046,8 +1104,7 @@ function LiveInbox({
         </div>
       ) : (
         <div
-          className="mx-scroll workspace-split-scroll glide-list mx-message-list workspace-pane-inset workspace-scroll-no-gutter"
-          {...bindings}
+          className="mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset workspace-scroll-no-gutter"
           onScroll={(event) => {
             saveScroll();
             const el = event.currentTarget;
@@ -1067,7 +1124,7 @@ function LiveInbox({
           }}
           ref={navigation.list}
         >
-          <ListGlide hover={hover} />
+
           {page.error != null && (
             <MailReadError error={page.error} retry={() => void page.load(page.cursor)} />
           )}
@@ -1079,15 +1136,14 @@ function LiveInbox({
             rows={virtualRows}
             isVirtualized={isVirtualized}
             virtualizer={virtualizer}
-            stickyHeaders
-            renderGroupHeader={(label) => (
-              <div className="mx-group" aria-label={label}>
+            renderGroupHeader={(label, groupIndex) => (
+              <div className="mx-group" aria-label={label} data-mail-following-group={groupIndex > 0 || undefined}>
                 <h2>{label}</h2>
               </div>
             )}
             renderItem={(item) => {
               const date = dateFields(item.timestamp);
-              const people = item.participants.map(display).join('、') || '—';
+              const correspondent = mailListCorrespondent(item, address, aliases);
               return (
                 <MailListRow
                   key={item.id}
@@ -1099,17 +1155,17 @@ function LiveInbox({
                     ...item,
                     ...date,
                     name: subject(item),
-                    from: people,
+                    from: correspondent.label,
                     body: item.snippet,
                     star: item.starred,
                     folder,
                   }}
-                  fromTitle={`对话参与者：${people}`}
+                  fromTitle={correspondent.title}
+                  direction={correspondent.direction}
                   unread={item.unread}
                   showUnreadDot={showUnreadDot}
                   count={item.count ?? 1}
                   hasAttachments={item.hasAttachments}
-                  hovered={isHovered(item.id)}
                   blockedSenders={blockedSenders.map((b) => b.email)}
                   loadBlockSender={
                     canBlockSender
@@ -1192,12 +1248,6 @@ function LiveInbox({
   );
 }
 
-const fetchAccounts: FetchLiveMailPage<LiveMailbox, 'accounts'> = async (_cursor, signal) =>
-  (await readNylasMailAccounts(signal)) as unknown as LiveMailPageResponse<
-    LiveMailbox,
-    'accounts'
-  > & { accounts: LiveMailbox[] };
-
 function LocalInbox({
   accountEmail,
   onContactChange,
@@ -1212,20 +1262,28 @@ function LocalInbox({
   blockedSenders = [],
   onUpdateBlockedSenders,
 }: LiveMailWorkspaceProps) {
-  const page = useLiveMailPage(
-    queryKeys.integrations.nylasAccounts('live'),
-    fetchAccounts,
-    'accounts',
-    {
-      staleTime: cachePolicies.integrationLifecycle.staleTime,
-      gcTime: cachePolicies.integrationLifecycle.gcTime,
-      maxPages: 5,
-    },
+  const accountsQuery = useCachedNylasMailAccounts<LiveMailbox>(true);
+  useWatchMailSyncAccounts(
+    accountsQuery.isPending || accountsQuery.error ? null : accountsQuery.accounts,
   );
-  useWatchMailSyncAccounts(page.pending || page.error ? null : page.entries);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [folder, setFolder] = useState(() => readMailFolderFromUrl({ onlyLive: true }));
-  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    getUiViewState<string | null>('mail:selectedAccountId', null),
+  );
+  const [folder, setFolder] = useState(() => {
+    const fromUrl = readMailFolderFromUrl({ onlyLive: true });
+    if (window.location.search.includes('folder=')) return fromUrl;
+    return getUiViewState<string>('mail:folder', fromUrl);
+  });
+  const [query, setQuery] = useState(() => getUiViewState<string>('mail:query', ''));
+  useEffect(() => {
+    setUiViewState('mail:selectedAccountId', selectedId);
+  }, [selectedId]);
+  useEffect(() => {
+    setUiViewState('mail:folder', folder);
+  }, [folder]);
+  useEffect(() => {
+    setUiViewState('mail:query', query);
+  }, [query]);
   const routeId = useSyncExternalStore(subscribeToPath, readMailThreadRoute);
   const [openRecord, setOpened] = useState<OpenedThread | null>(null);
   const [routeFailure, setRouteFailure] = useState<{ id: string; error: unknown } | null>(null);
@@ -1270,8 +1328,8 @@ function LocalInbox({
     return () => controller.abort();
   }, [routeId, opened?.id, routeAttempt]);
 
-  const mailboxPictures = useLiveMailboxPictures(page.entries);
-  const accounts = page.entries.map(
+  const mailboxPictures = useLiveMailboxPictures(accountsQuery.accounts);
+  const accounts = accountsQuery.accounts.map(
     (
       {
         id,
@@ -1310,6 +1368,28 @@ function LocalInbox({
     accounts[0];
 
   const mailboxId = account?.id;
+  useEffect(() => {
+    if (!mailboxId || !isDesktopRuntime()) return;
+    void desktopPlatform.triggerMailSync(mailboxId).catch(() => {});
+  }, [mailboxId]);
+  useEffect(() => {
+    if (!mailboxId) return;
+    const commonViews = ['inbox', 'unread', 'sent'] as const;
+    const currentView = liveViews.get(folder) ?? 'inbox';
+    for (const candidate of commonViews) {
+      if (candidate === currentView) continue;
+      const key = queryKeys.mail.inbox(mailboxId, candidate);
+      if (appQueryClient.getQueryData(key)) continue;
+      void appQueryClient.prefetchInfiniteQuery({
+        queryKey: key,
+        initialPageParam: null as string | null,
+        getNextPageParam: (lastPage: unknown) =>
+          (lastPage as { nextCursor?: string | null } | null)?.nextCursor ?? null,
+        staleTime: cachePolicies.mailList.staleTime,
+        queryFn: ({ signal }) => readNylasInbox(mailboxId, null, signal, candidate),
+      });
+    }
+  }, [mailboxId, folder]);
   const [draftList, setDraftList] = useState<{
     mailbox: string; rows?: StoredMailDraft[]; error?: boolean;
   } | null>(null);
@@ -1531,7 +1611,7 @@ function LocalInbox({
   }
 
   if (!account) {
-    if (page.pending) {
+    if (accountsQuery.isPending) {
       return (
         <WorkspaceSplit className="mx" sheetEdges={routeId ? 'start' : 'start end'}>
           <WorkspaceSplitSidebar
@@ -1558,10 +1638,10 @@ function LocalInbox({
         </WorkspaceSplit>
       );
     }
-    if (page.error != null && getErrorInfo(page.error).code !== 'mail_not_connected') {
+    if (accountsQuery.error != null && getErrorInfo(accountsQuery.error).code !== 'mail_not_connected') {
       return (
         <div className="workspace-pane-inset">
-          <MailReadError error={page.error} retry={() => void page.load()} />
+          <MailReadError error={accountsQuery.error} retry={() => void accountsQuery.refetch()} />
         </div>
       );
     }

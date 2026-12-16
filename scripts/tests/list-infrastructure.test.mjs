@@ -212,7 +212,7 @@ test('selection helpers support single, multi, range, selectAll, and next-focus 
 
 test('scale benchmark: 100 / 1,000 / 10,000 / 100,000 items flatten and overscan calculation', () => {
   const overscanMail = Math.max(1, Math.ceil(LIST_DEFAULTS.overscanPx / LIST_DEFAULTS.mailEstimateRowHeight));
-  assert.equal(overscanMail, 10);
+  assert.equal(overscanMail, 12);
 
   for (const total of [100, 1_000, 10_000, 100_000]) {
     const start = performance.now();

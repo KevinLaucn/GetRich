@@ -4,41 +4,11 @@
     background: var(--shell-page-background);
   }
 
-  .workspace-rail-item:hover {
-    --surface-frame-tint: var(--surface-hover-tint);
-    background-image: var(--surface-frame-wash);
-  }
-  .workspace-rail-item[aria-current='page'] {
-    --surface-frame-tint: var(--nav-wash-active);
-    background-image: var(--surface-frame-wash);
-  }
-
   [data-slot='sign-in-glass'] {
     background: var(--shell-auth-glass);
     -webkit-backdrop-filter: var(--shell-auth-filter);
     backdrop-filter: var(--shell-auth-filter);
     border: var(--shell-auth-border);
-  }
-
-  /* Only the legacy dark wash needs a supplement behind the desktop side column. */
-  @media (min-width: 1200px) {
-    .dark .workspace-shell:has(aside#workspace-assistant)::before {
-      content: '';
-      position: absolute;
-      inset-block: 0;
-      inset-inline-end: 0;
-      width: 23rem;
-      pointer-events: none;
-      background:
-        radial-gradient(ellipse at 97% 15%, var(--wash-right-cool), transparent 85%),
-        radial-gradient(ellipse at 100% 87%, var(--wash-right-warm), transparent 80%);
-      mask-image: linear-gradient(to right, transparent, currentColor 46%);
-    }
-  }
-  @media (min-width: 1280px) {
-    .dark .workspace-shell:has(aside#workspace-assistant)::before {
-      width: 27rem;
-    }
   }
 
   /* Shared responsive measure: reduce spare margin before compressing the content. */

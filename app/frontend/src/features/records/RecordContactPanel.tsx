@@ -1,61 +1,54 @@
-import { ContactRound } from 'lucide-react';
-import { cn } from 'cn';
-import { AssistantPanel } from '@/components/blocks/app-shell-31/components/assistant-panel';
-import { SHELL_TOKENS } from '@/components/blocks/app-shell-31/components/shell-tokens';
-import { panelGradientHeader, panelHeaderTitle } from '@/components/common/workspace-panel-chrome';
-import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
-import { ContactProfile, type ContactSource } from './ContactProfile';
-
-const title = '联系人信息';
-const heading = cn(
-  panelGradientHeader,
-  'flex min-h-9 shrink-0 items-center rounded-(--radius-assistant-header) px-3',
-);
-const body = 'flex min-h-0 flex-1 flex-col p-3 text-(--shell-ink)';
+import { useMemo } from 'react';
+import { ContactRound, History, StickyNote } from 'lucide-react';
+import {
+  useRegisterContextTools,
+  type ContextToolDefinition,
+} from '@/components/common/context-panel';
+import {
+  ContactHistoryView,
+  ContactNotesView,
+  ContactProfile,
+  type ContactSource,
+} from './ContactProfile';
 
 export interface RecordContactPanelProps {
-  compact: boolean;
   route: string;
   source?: ContactSource | null;
 }
 
-export function RecordContactPanel({ compact, route, source }: RecordContactPanelProps) {
-  if (compact) {
-    return (
-      <Sheet>
-        <SheetTrigger
-          render={
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="absolute right-18 top-6 z-10 lg:hidden"
-              aria-label={title}
-            />
-          }
-        >
-          <ContactRound aria-hidden="true" />
-        </SheetTrigger>
-        <SheetContent className={cn(SHELL_TOKENS, 'gap-0')}>
-          <header className={heading}>
-            <SheetTitle className={panelHeaderTitle}>{title}</SheetTitle>
-          </header>
-          <div className={body}>
-            <ContactProfile source={source} route={route} />
-          </div>
-        </SheetContent>
-      </Sheet>
-    );
-  }
-  return (
-    <AssistantPanel docked id="workspace-contact" label={title} className="hidden lg:flex">
-      <header className={heading}>
-        <h2 className={panelHeaderTitle}>{title}</h2>
-      </header>
-      <div className={body}>
-        <ContactProfile source={source} route={route} />
-      </div>
-    </AssistantPanel>
-  );
+/**
+ * 业务模块上下文工具注册器：
+ * 通过全局 ContextPanelProvider 声明当前模块右侧工具栏与面板，不自建右侧面板或悬浮胶囊按钮。
+ */
+export function RecordContactPanel({ route, source }: RecordContactPanelProps) {
+  const tools = useMemo<readonly ContextToolDefinition[]>(() => {
+    const base: ContextToolDefinition[] = [
+      {
+        id: 'contact',
+        label: '联系人信息',
+        icon: ContactRound,
+        render: () => <ContactProfile source={source} route={route} />,
+      },
+    ];
+    if (route === 'mail' || route === 'chat') {
+      base.push(
+        {
+          id: 'history',
+          label: '历史沟通记录',
+          icon: History,
+          render: () => <ContactHistoryView source={source} />,
+        },
+        {
+          id: 'notes',
+          label: '联系人备注',
+          icon: StickyNote,
+          render: () => <ContactNotesView source={source} />,
+        },
+      );
+    }
+    return base;
+  }, [route, source]);
+
+  useRegisterContextTools(route, tools);
+  return null;
 }

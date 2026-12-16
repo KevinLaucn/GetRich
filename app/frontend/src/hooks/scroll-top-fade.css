@@ -1,0 +1,9 @@
+[data-scroll-top-fade] {
+  --scroll-top-distance: 0px;
+  /* Fully clear the clipped edge so it blends into the toolbar surface. */
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--foreground) min(calc(var(--spacing) * 8), var(--scroll-top-distance))
+  );
+}

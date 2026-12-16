@@ -1,9 +1,18 @@
-import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { AppShell } from '@/components/blocks/app-shell-31/components/app-shell';
 import { Toaster } from '@/components/ui/sonner';
+import { Tooltip } from '@base-ui/react/tooltip';
+import { setDateTimePreferences } from '@/lib/datetime';
 import { RecordContactPanel } from '@/features/records/RecordContactPanel';
-import { WorkbenchAssistant } from '@/features/assistant/WorkbenchAssistant';
+import {
+  ContextPanel,
+  ContextPanelProvider,
+  RightContextToolbar,
+  type ContextToolDefinition,
+} from '@/components/common/context-panel';
+import { WorkbenchAssistantContent } from '@/features/assistant/WorkbenchAssistant';
 import { useWorkbenchAssistant } from '@/features/assistant/useWorkbenchAssistant';
 import { WorkspacePage } from '@/pages/WorkspacePage';
 import { GlobalSearch } from '@/features/search/GlobalSearch';
@@ -16,10 +25,13 @@ import { useSocialInbox } from '@/features/chat/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
+import { setActiveCacheScope } from '@/lib/query-client';
+import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
 import { navigateTo } from '@/lib/browser-navigation';
 import { workspaceBindings } from '@/lib/shortcuts/bindings';
 import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
 import { enterOpenMenuOnArrow, enterOpenModalOnTab, hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
+import { DesktopUpdateDialog } from '@/features/desktop/DesktopUpdateDialog';
 import { WorkspaceShortcuts } from './WorkspaceShortcuts';
 import { readLocalProfile, saveLocalProfile } from '@/services/auth/local-profile';
 import { useAccountMailPreferences } from '@/features/mail/useAccountMailPreferences';
@@ -175,12 +187,25 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   );
   useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesLocalAccountApi, isSuperAdmin, accountEmail });
   useLayoutEffect(() => {
+    setActiveCacheScope({
+      serverOrigin: isDesktopRuntime() ? getActiveDesktopServer() || 'desktop' : window.location.origin,
+      accountEmail,
+      dataSource: normalizeDataSource(profile.dataSource),
+    });
+  }, [accountEmail, profile.dataSource]);
+  useLayoutEffect(() => {
+    setDateTimePreferences({
+      timeZone: profile.timeZone || 'device',
+      timeFormat: profile.timeFormat === '12h' ? '12h' : '24h',
+      locale: profile.locale === 'en-US' ? 'en-US' : 'zh-CN',
+    });
+  }, [profile.locale, profile.timeFormat, profile.timeZone]);
+  useLayoutEffect(() => {
     if (profile.font !== defaultWorkspaceFont) document.documentElement.dataset.workspaceFont = profile.font;
     return () => {
       delete document.documentElement.dataset.workspaceFont;
     };
   }, [profile.font]);
-  const [assistant, setAssistant] = useState<boolean>(false);
   const [search, setSearch] = useState<boolean>(false);
   const [detail, setDetail] = useState<WorkspaceRecord | null>(null);
   const assistantModel = useWorkbenchAssistant(route, example);
@@ -265,39 +290,69 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       alert.page,
       d.find((x) => x.id === alert.id),
     );
-  return (
-    <div className="reui-app">
-      <AppShell
-        active={route}
-        onActiveChange={go}
-        tabs={visibleTabs.map((label) => ({ id: label, label }))}
-        balancedTabCount={route === 'mail' ? views.mail.length : undefined}
-        value={tab}
-        onValueChange={selectTab}
-        onSearch={() => setSearch(true)}
-        onSettings={() => go('settings')}
-        renderFooterAction={(className: string) => (
-          <WorkspaceShortcuts
-            className={className}
-            open={shortcutsOpen}
-            onOpenChange={setShortcutsOpen}
-            readOnlyMail={usesLiveData(profile)}
+  const openAlertRef = useRef(openAlert);
+  openAlertRef.current = openAlert;
+  const globalContextTools = useMemo<readonly ContextToolDefinition[]>(
+    () => [
+      {
+        id: 'assistant',
+        label: '招财 AI',
+        icon: Sparkles,
+        placement: 'top',
+        render: () => (
+          <WorkbenchAssistantContent
+            model={assistantModel}
+            available={example}
+            openAlert={(target) => {
+              if ('id' in target && target.id) {
+                openAlertRef.current({ id: target.id, page: target.page });
+              }
+            }}
           />
-        )}
-        accountEmail={accountEmail}
-        operatorProfile={profile}
-        onSignOut={onSignOut}
-        toolbar={hasContactPanel ? <RecordContactPanel key={route} route={route} source={activeContact} compact /> : null}
-        assistant={hasContactPanel ? <RecordContactPanel route={route} source={activeContact} compact={false} /> : null}
-      >
+        ),
+      },
+    ],
+    [assistantModel, example],
+  );
+  return (
+    <Tooltip.Provider delay={150}>
+      <ContextPanelProvider moduleId={route} globalTools={globalContextTools}>
+      {hasContactPanel && <RecordContactPanel route={route} source={activeContact} />}
+      <div className="reui-app">
+        <AppShell
+          active={route}
+          onActiveChange={go}
+          tabs={visibleTabs.map((label) => ({ id: label, label }))}
+          balancedTabCount={route === 'mail' ? views.mail.length : undefined}
+          value={tab}
+          onValueChange={selectTab}
+          onSearch={() => setSearch(true)}
+          onSettings={() => go('settings')}
+          renderFooterAction={(className: string) => (
+            <WorkspaceShortcuts
+              className={className}
+              open={shortcutsOpen}
+              onOpenChange={setShortcutsOpen}
+              readOnlyMail={usesLiveData(profile)}
+            />
+          )}
+          accountEmail={accountEmail}
+          operatorProfile={profile}
+          onSignOut={onSignOut}
+          toolbar={null}
+          assistant={
+            <div className="-ml-2 flex min-h-0 shrink-0 items-stretch">
+              <ContextPanel />
+              <RightContextToolbar />
+            </div>
+          }
+        >
         <WorkspacePage
           {...{
             route,
             tab,
             selectTab,
             go,
-            assistant,
-            setAssistant,
             accountEmail,
             isSuperAdmin,
             onSignOut,
@@ -317,27 +372,17 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
           }}
         />
       </AppShell>
-      <WorkbenchAssistant
-        open={assistant}
-        setOpen={setAssistant}
-        model={assistantModel}
-        available={example}
-        openAlert={(target) => {
-          if ('id' in target && target.id) openAlert({ id: target.id, page: target.page });
-          setAssistant(false);
-        }}
-      />
       <Toaster
         position="bottom-right"
         closeButton
         containerAriaLabel="工作台通知"
         offset={{
-          right: 'var(--workspace-corner-right)',
+          right: 'var(--workspace-toast-right)',
           bottom: 'var(--workspace-toast-bottom)',
         }}
         mobileOffset={{
           left: 'var(--workspace-corner-edge)',
-          right: 'var(--workspace-corner-right)',
+          right: 'var(--workspace-toast-right)',
           bottom: 'var(--workspace-toast-bottom)',
         }}
       />
@@ -349,6 +394,9 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         />
       )}
       {detail && <RecordDetails detail={{ ...detail, status: detail.status ?? '' }} close={() => setDetail(null)} />}
+      <DesktopUpdateDialog />
     </div>
+      </ContextPanelProvider>
+    </Tooltip.Provider>
   );
 }

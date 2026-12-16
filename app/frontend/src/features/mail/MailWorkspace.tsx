@@ -1,3 +1,4 @@
+import { useScrollTopFade } from '@/hooks/useScrollTopFade';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { MailSidebar } from './MailSidebar';
@@ -8,8 +9,6 @@ import { WorkspaceSplit, WorkspaceSplitMain } from '@/components/common/Workspac
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useMessageListGlide } from '@/hooks/useListGlide';
-import { ListGlide } from '@/components/common/ListGlide';
 import { ArrowLeft, ArrowRight, Check, FileText, Clock } from 'lucide-react';
 import { demoMailSignature, mailSeed } from './data/mail-fixtures.ts';
 import type { MailSeedMessage } from './data/mail-fixtures.ts';
@@ -242,11 +241,9 @@ export function MailWorkspace({
   const attachments = view === '附件';
   const workflowView = isMailWorkflowView(view);
   const listTitle = attachments ? '附件' : workflowView ? view : folder;
+  const bodyScroll = useRef<HTMLDivElement>(null);
   const [connect, setConnect] = useState<boolean>(false);
   const [accountEmail, setAccountEmail] = useState<string>('');
-  const { hover, bindings, isHovered } = useMessageListGlide(
-    JSON.stringify([view, folder, q, active]),
-  );
   useEffect(() => {
     if (view !== previousView.current) {
       previousView.current = view;
@@ -324,6 +321,7 @@ export function MailWorkspace({
       )[0];
   }, [threadRouteId, activeMessage, items, folder]);
   const navigation = useMailNavigationKeys(threadRouteId ?? active, closeDetail);
+  useScrollTopFade(bodyScroll, read?.id ?? listTitle);
   const threads = indexMailThreads(items);
   const thread = read ? (readMailThread(threads, read) as DemoMailItem[]) : [];
   useEffect(() => {
@@ -796,12 +794,14 @@ export function MailWorkspace({
           </div>
         )}
         <div
-          className={`mx-scroll workspace-split-scroll glide-list${!read && !attachments ? ' mx-message-list workspace-pane-inset workspace-scroll-no-gutter' : ''}${selecting ? ' mx-selecting' : ''}`}
-          {...bindings}
+          className={`mx-scroll workspace-split-scroll workspace-row-list${!read && !attachments ? ' mx-message-list workspace-pane-inset workspace-scroll-no-gutter' : ''}${selecting ? ' mx-selecting' : ''}`}
           key={read?.id ?? listTitle}
-          ref={!read && !attachments ? navigation.list : undefined}
+          ref={(element) => {
+            bodyScroll.current = element;
+            if (!read && !attachments) navigation.list.current = element;
+          }}
         >
-          <ListGlide hover={hover} />
+
           {read ? (
             <article className="mx-letter mx-thread-letter workspace-content-width" data-content-width="reading">
               <MailDetailActions
@@ -879,8 +879,7 @@ export function MailWorkspace({
               {files.map(({ x, name }) => (
                 <WorkspaceAction
                   key={x.id + name}
-                  data-glide-row={x.id + name}
-                  data-hovered={isHovered(x.id + name)}
+                  data-workspace-row={x.id + name}
                   className="mx-attach"
                   onClick={() => open(x)}
                 >
@@ -914,7 +913,6 @@ export function MailWorkspace({
                       showUnreadDot={showUnreadCount}
                       count={threadCount}
                       hasAttachments={(x.files?.length ?? 0) > 0}
-                      hovered={isHovered(x.id)}
                       picked={picked.has(x.id)}
                       selecting={selecting}
                       blockedSenders={blockedSenders}

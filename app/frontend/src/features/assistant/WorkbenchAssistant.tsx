@@ -1,13 +1,6 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import {
-  panelGradientHeader,
-  panelHeaderAction,
-  panelHeaderTitle,
-} from '@/components/common/workspace-panel-chrome';
-import { cn } from 'cn';
 import { useEffect } from 'react';
-import { ArrowRight, ChevronRight, RotateCcw, X } from 'lucide-react';
-import logo from '@/assets/brand/getrich-logo-round.png';
+import { ArrowRight, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   MessageScrollerProvider,
@@ -17,16 +10,7 @@ import {
   MessageScrollerItem,
   MessageScrollerButton,
 } from '@/components/ui/message-scroller';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
-import { SHELL_TOKENS } from '@/components/blocks/app-shell-31/components/shell-tokens';
 import { AssistantComposer } from './components/AssistantComposer';
 import { type AssistantOpenTarget } from './components/AssistantResult';
 import { AssistantStart } from './components/AssistantStart';
@@ -44,7 +28,7 @@ function AssistantContent({ model, openAlert }: AssistantContentProps) {
   return (
     <div
       data-slot="assistant-tab-content"
-      className="flex min-h-0 flex-1 flex-col gap-4 p-3 text-(--shell-ink)"
+      className="flex min-h-0 flex-1 flex-col gap-3 text-(--shell-ink)"
     >
       {!model.thread.length ? (
         <AssistantStart context={model.context} onAsk={model.reply} />
@@ -120,88 +104,29 @@ function AssistantContent({ model, openAlert }: AssistantContentProps) {
   );
 }
 
-export interface WorkbenchAssistantProps {
-  open: boolean;
-  setOpen: (open: boolean) => void;
+export interface WorkbenchAssistantContentProps {
   model: WorkbenchAssistantModel;
   openAlert: (target: AssistantOpenTarget) => void;
   available: boolean;
 }
 
-export function WorkbenchAssistant({
-  open,
-  setOpen,
+export function WorkbenchAssistantContent({
   model,
   openAlert,
   available,
-}: WorkbenchAssistantProps) {
-  useEffect(() => {
-    if (!open) model.stopDictation();
-  }, [open]);
+}: WorkbenchAssistantContentProps) {
+  useEffect(() => () => model.stopDictation(), [model]);
 
-  return (
-    <Dialog modal={false} disablePointerDismissal open={open} onOpenChange={setOpen}>
-      <DialogTrigger
-        render={
-          <Button
-            type="button"
-            variant="outline"
-            aria-label={open ? '收起招财 AI 弹窗' : '打开招财 AI'}
-            className="fixed z-30 bottom-(--workspace-corner-bottom) right-(--workspace-corner-right) h-(--workspace-assistant-launcher-height) w-(--workspace-assistant-width) justify-start gap-3 rounded-(--radius-assistant-composer) py-1 pl-2 pr-3 text-left shadow-md"
-          />
-        }
-      >
-        <img src={logo} alt="" className="size-11 shrink-0 rounded-full object-cover" />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate">招财 AI</span>
-          <span className="truncate text-xs font-normal text-muted-foreground">
-            {available ? '想了解什么？问问招财 AI' : '尚未接入真实数据'}
-          </span>
-        </span>
-        <ChevronRight
-          aria-hidden="true"
-          className={cn('shrink-0 text-muted-foreground', open && '-rotate-90')}
-        />
-      </DialogTrigger>
-      <DialogContent
-        id="workspace-assistant"
-        data-keyboard-scope="non-modal"
-        overlayProps={undefined}
-        showOverlay={false}
-        showCloseButton={false}
-        className={cn(
-          SHELL_TOKENS,
-          'top-(--workspace-assistant-popup-top) bottom-(--workspace-assistant-popup-bottom) right-(--workspace-corner-right) left-auto z-40 flex w-(--workspace-assistant-width) max-w-none translate-x-0 translate-y-0 origin-bottom-right flex-col gap-0 overflow-hidden bg-(--shell-panel) p-1 sm:max-w-none motion-reduce:animate-none',
-        )}
-      >
-        <header
-          className={cn(
-            panelGradientHeader,
-            'flex min-h-9 shrink-0 items-center justify-between gap-2 rounded-(--radius-assistant-header) px-3',
-          )}
-        >
-          <DialogTitle className={panelHeaderTitle}>招财 AI</DialogTitle>
-          <DialogClose
-            aria-label="收起招财 AI"
-            render={
-              <Button type="button" variant="ghost" size="icon-sm" className={panelHeaderAction} />
-            }
-          >
-            <X aria-hidden="true" />
-          </DialogClose>
-        </header>
-        <DialogDescription className="sr-only">工作台助手对话</DialogDescription>
-        {available ? (
-          <AssistantContent model={model} openAlert={openAlert} />
-        ) : (
-          <Empty className={undefined}>
-            <EmptyHeader className={undefined}>
-              <EmptyTitle className={undefined}>招财 AI 尚未接入真实数据</EmptyTitle>
-              <EmptyDescription className={undefined}>此模式不使用示例记录生成回答。</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        )}
-      </DialogContent>
-    </Dialog>
-  );
+  if (!available) {
+    return (
+      <Empty className={undefined}>
+        <EmptyHeader className={undefined}>
+          <EmptyTitle className={undefined}>招财 AI 尚未接入真实数据</EmptyTitle>
+          <EmptyDescription className={undefined}>此模式不使用示例记录生成回答。</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  }
+
+  return <AssistantContent model={model} openAlert={openAlert} />;
 }

@@ -1,3 +1,5 @@
+import { useScrollTopFade } from '@/hooks/useScrollTopFade';
+import { getUiViewState, setUiViewState } from '@/lib/query-client';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import {
   WorkspaceSplit,
@@ -67,8 +69,6 @@ import {
   type ChatReplyEntry,
 } from './chat-state';
 import type { ChatStateKey } from '@/lib/chat-record';
-import { useMessageListGlide } from '@/hooks/useListGlide';
-import { ListGlide } from '@/components/common/ListGlide';
 import { ChatStatusMenu } from './ChatStatusMenu';
 import { ChatSidebar, type ChatNavFilter } from './ChatSidebar';
 import {
@@ -165,10 +165,28 @@ export function ChatWorkspace({
   );
 
   const openedId = useSyncExternalStore(subscribeToPath, readChatConversationRoute);
-  const [focusedKey, setFocusedKey] = useState<string | null>(null);
-  const [q, setQ] = useState('');
-  const [filter, setFilter] = useState<ChatNavFilter>('all');
-  const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
+  const [focusedKey, setFocusedKey] = useState<string | null>(() =>
+    getUiViewState<string | null>('chat:focusedKey', null),
+  );
+  const [q, setQ] = useState(() => getUiViewState<string>('chat:query', ''));
+  const [filter, setFilter] = useState<ChatNavFilter>(() =>
+    getUiViewState<ChatNavFilter>('chat:filter', 'all'),
+  );
+  const [selectedAccountId, setSelectedAccountId] = useState<string>(() =>
+    getUiViewState<string>('chat:accountId', 'all'),
+  );
+  useEffect(() => {
+    setUiViewState('chat:focusedKey', focusedKey);
+  }, [focusedKey]);
+  useEffect(() => {
+    setUiViewState('chat:query', q);
+  }, [q]);
+  useEffect(() => {
+    setUiViewState('chat:filter', filter);
+  }, [filter]);
+  useEffect(() => {
+    setUiViewState('chat:accountId', selectedAccountId);
+  }, [selectedAccountId]);
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   const [notice, setNotice] = useState('');
   const [fileDrafts, setFileDrafts] = useState<Record<string, ChatAttachmentEntry[]>>({});
@@ -505,6 +523,8 @@ export function ChatWorkspace({
     previousLive.current = { conversation: current?.id, first: firstLiveMessage };
   }, [liveRow, current?.id, firstLiveMessage]);
 
+  useScrollTopFade(listScrollRef, current?.id);
+  useScrollTopFade(scroll, current?.id);
   const listScopeKey = `chat:${example ? 'demo' : 'live'}:${channel}:${selectedAccountId}:${filter}:${q.trim()}`;
   const orderedKeys = useMemo(() => visible.map((x) => x.id), [visible]);
   const virtualRows = useMemo<VirtualListRow<ChatConversationRecord>[]>(
@@ -570,7 +590,6 @@ export function ChatWorkspace({
     enabled: !current,
   });
 
-  const { hover, bindings, isHovered } = useMessageListGlide(listScopeKey);
 
   const filterTitle =
     filter === 'all'
@@ -806,13 +825,11 @@ export function ChatWorkspace({
             </header>
             <div
               ref={listScrollRef}
-              className="cx-list-scroll workspace-split-scroll workspace-scroll-no-gutter glide-list"
+              className="cx-list-scroll workspace-split-scroll workspace-scroll-no-gutter workspace-row-list"
               tabIndex={0}
               aria-busy={loadingConversations}
               onKeyDown={onListKeyDown}
-              {...bindings}
               onScroll={(event) => {
-                bindings.onScroll?.();
                 saveListScroll();
                 const el = event.currentTarget;
                 if (
@@ -831,7 +848,7 @@ export function ChatWorkspace({
                 }
               }}
             >
-              <ListGlide hover={hover} />
+
               {loadingConversations && !visible.length ? (
                 <ListSkeleton rows={8} />
               ) : !loadingConversations && inbox?.error && !visible.length ? (
@@ -882,9 +899,8 @@ export function ChatWorkspace({
                         <WorkspaceAction
                           type="button"
                           key={x.id}
-                          data-glide-row={x.id}
+                          data-workspace-row={x.id}
                           data-chat-row-key={x.id}
-                          data-hovered={isHovered(x.id)}
                           aria-current={focusedKey === x.id ? 'true' : undefined}
                           className={
                             'cx-row workspace-current-row ' + (x.unread ? 'cx-unread' : '')

@@ -275,8 +275,11 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
     {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
-    if let (Some(notifications), Some(event)) = (state.notifications.as_ref(), inbound_notification) {
-        let _ = notifications.store.enqueue_event_tx(&event).await;
+    if let (Some(notifications), Some(event)) = (state.notifications.as_ref(), inbound_notification)
+        && notifications.store.enqueue_event_tx(&event).await.is_err()
+    {
+        // The receipt is idempotent, so the provider can retry after storage recovers.
+        return StatusCode::SERVICE_UNAVAILABLE;
     }
     StatusCode::NO_CONTENT
 }

@@ -1136,7 +1136,7 @@ impl NylasClient {
         params.push(("limit", "15"));
         params.push((
             "select",
-            "id,subject,snippet,unread,starred,has_attachments,latest_message_received_date,latest_message_sent_date,participants,message_ids",
+            "id,subject,snippet,unread,starred,has_attachments,latest_message_received_date,latest_message_sent_date,participants,message_ids,latest_draft_or_message",
         ));
         if let Some(pt) = page_token {
             params.push(("page_token", pt));

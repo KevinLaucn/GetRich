@@ -8,6 +8,7 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace @getrich/frontend",
+    "dev:desktop": "node scripts/desktop-dev.mjs",
     "build": "npm run build --workspace @getrich/frontend",
     "preview": "npm run preview --workspace @getrich/frontend",
     "check": "node scripts/check-architecture.mjs && node scripts/check-tokens.mjs && node scripts/check-api-contracts.mjs",
@@ -19,6 +20,7 @@
   },
   "devDependencies": {
     "@babel/parser": "7.29.19",
+    "@tauri-apps/cli": "^2.13.1",
     "prettier": "^3.10.2"
   },
   "dependencies": {

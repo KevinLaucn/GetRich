@@ -84,7 +84,7 @@ export function OperatorMenu({
       {/* Beside the rail on desktop, where the left edge leaves no room below.
           On mobile the rail is thin and the menu drops the default way. */}
       <WorkspaceMenuContent
-        glide={false}
+        styledRows={false}
         aria-label="账户菜单"
         side={isMobile ? 'bottom' : 'right'}
         align={isMobile ? 'start' : 'end'}

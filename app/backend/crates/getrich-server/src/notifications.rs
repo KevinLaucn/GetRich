@@ -127,8 +127,8 @@ fn resolve_target_and_path(stored: &StoredNotificationEvent) -> (NotificationTar
                 .filter(|id| valid_zernio_id(id))
                 .unwrap_or_default()
                 .to_owned();
-            let channel = parse_channel(stored.channel.as_deref())
-                .unwrap_or(SocialInboxChannel::Whatsapp);
+            let channel =
+                parse_channel(stored.channel.as_deref()).unwrap_or(SocialInboxChannel::Whatsapp);
             if conversation_id.is_empty() {
                 (
                     NotificationTarget::ChatInbox {
@@ -228,7 +228,10 @@ pub fn build_event_for_target(
     }
 }
 
-fn target_allows_event(target: &NotificationTargetDevice, stored: &StoredNotificationEvent) -> bool {
+fn target_allows_event(
+    target: &NotificationTargetDevice,
+    stored: &StoredNotificationEvent,
+) -> bool {
     if target.quiet_now {
         return false;
     }
@@ -252,9 +255,13 @@ pub async fn deliver_stored_event(
     stored: &StoredNotificationEvent,
     attempt: i16,
 ) -> Result<bool, getrich_db::pool::DbError> {
-    let targets = store.list_targets(&stored.recipient_subject).await?;
+    let targets = store
+        .list_pending_targets(stored.id, &stored.recipient_subject)
+        .await?;
     let mut needs_retry = false;
-    let adapter = push.map(|p| WebPushDeliveryAdapter { push: Arc::clone(p) });
+    let adapter = push.map(|p| WebPushDeliveryAdapter {
+        push: Arc::clone(p),
+    });
 
     for target in targets {
         let device_str = target.device_id.to_string();
@@ -267,7 +274,13 @@ pub async fn deliver_stored_event(
         let payload = build_event_for_target(stored, target.mail_notification_preview);
         if foreground.offer_unified(&device_str, payload.clone()).await {
             store
-                .record_delivery(stored.id, target.device_id, "foreground_sent", attempt, None)
+                .record_delivery(
+                    stored.id,
+                    target.device_id,
+                    "foreground_sent",
+                    attempt,
+                    None,
+                )
                 .await?;
             continue;
         }
@@ -372,7 +385,10 @@ pub async fn deliver_stored_event(
 
 pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<JoinHandle<()>> {
     let runtime = Arc::clone(state.notifications.as_ref()?);
-    let pool = state.nylas.as_ref().and_then(|n| n.persisted.as_ref().map(|p| p.pool.clone()));
+    let pool = state
+        .nylas
+        .as_ref()
+        .and_then(|n| n.persisted.as_ref().map(|p| p.pool.clone()));
     let config = state.config.clone();
     let crypto = state.crypto.clone();
     let push = state.push.clone();
@@ -397,7 +413,10 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
 
         loop {
             loop {
-                let claimed = match queue.claim(&[NOTIFICATION_JOB_TYPE], LEASE_DURATION_MS).await {
+                let claimed = match queue
+                    .claim(&[NOTIFICATION_JOB_TYPE], LEASE_DURATION_MS)
+                    .await
+                {
                     Ok(Some(job)) => job,
                     Ok(None) => break,
                     Err(err) => {
@@ -409,49 +428,52 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
                     Some(token) => token,
                     None => break,
                 };
-                let (status, error_code, retry_at): (&str, Option<&str>, Option<chrono::DateTime<chrono::Utc>>) =
-                    match Uuid::parse_str(&claimed.subject_ref) {
-                        Ok(event_id) => match runtime.store.read_event(event_id).await {
-                            Ok(Some(stored)) => {
-                                let attempt = i16::try_from(claimed.attempts).unwrap_or(i16::MAX);
-                                match deliver_stored_event(
-                                    &runtime.store,
-                                    &runtime.foreground,
-                                    &config,
-                                    crypto.as_ref(),
-                                    push.as_ref(),
-                                    &stored,
-                                    attempt,
-                                )
-                                .await
-                                {
-                                    Ok(true) => (
-                                        "failed",
-                                        Some("notification_retry"),
-                                        Some(
-                                            chrono::Utc::now()
-                                                + chrono::Duration::seconds(
-                                                    30 * i64::from(claimed.attempts.max(1)),
-                                                ),
-                                        ),
+                let (status, error_code, retry_at): (
+                    &str,
+                    Option<&str>,
+                    Option<chrono::DateTime<chrono::Utc>>,
+                ) = match Uuid::parse_str(&claimed.subject_ref) {
+                    Ok(event_id) => match runtime.store.read_event(event_id).await {
+                        Ok(Some(stored)) => {
+                            let attempt = i16::try_from(claimed.attempts).unwrap_or(i16::MAX);
+                            match deliver_stored_event(
+                                &runtime.store,
+                                &runtime.foreground,
+                                &config,
+                                crypto.as_ref(),
+                                push.as_ref(),
+                                &stored,
+                                attempt,
+                            )
+                            .await
+                            {
+                                Ok(true) => (
+                                    "failed",
+                                    Some("notification_retry"),
+                                    Some(
+                                        chrono::Utc::now()
+                                            + chrono::Duration::seconds(
+                                                30 * i64::from(claimed.attempts.max(1)),
+                                            ),
                                     ),
-                                    Ok(false) => ("succeeded", None, None),
-                                    Err(_) => (
-                                        "failed",
-                                        Some("notification_db_error"),
-                                        Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
-                                    ),
-                                }
+                                ),
+                                Ok(false) => ("succeeded", None, None),
+                                Err(_) => (
+                                    "failed",
+                                    Some("notification_db_error"),
+                                    Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
+                                ),
                             }
-                            Ok(None) => ("succeeded", None, None),
-                            Err(_) => (
-                                "failed",
-                                Some("notification_read_error"),
-                                Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
-                            ),
-                        },
-                        Err(_) => ("failed", Some("invalid_notification_ref"), None),
-                    };
+                        }
+                        Ok(None) => ("succeeded", None, None),
+                        Err(_) => (
+                            "failed",
+                            Some("notification_read_error"),
+                            Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
+                        ),
+                    },
+                    Err(_) => ("failed", Some("invalid_notification_ref"), None),
+                };
                 let _ = queue
                     .finish(claimed.id, lease_token, status, error_code, retry_at)
                     .await;

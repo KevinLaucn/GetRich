@@ -5,6 +5,9 @@ members = [
   "app/backend/crates/getrich-db",
   "app/backend/crates/getrich-integrations",
   "app/backend/crates/getrich-server",
+  "app/desktop/core",
+  "app/desktop/updates",
+  "app/desktop/windows/src-tauri",
 ]
 
 [workspace.package]

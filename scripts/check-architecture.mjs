@@ -127,6 +127,7 @@ assert.match(readFileSync(join(root, '.gitignore'), 'utf8'), /^\.env\.local$/m);
 
 const runtimeEntries = new Set([
   'preview.mjs',
+  'scripts/desktop-dev.mjs',
 ]);
 const toolingScripts = new Set([
   'scripts/admin-password-verifier.mjs',
@@ -340,7 +341,51 @@ for (const file of walk(frontendSrc).filter((item) => /\.(?:ts|tsx|js|jsx)$/.tes
   if (rel !== 'app/frontend/src/lib/query-client.ts') {
     assert(!/\bnew\s+QueryClient\s*\(/.test(text), `${rel}: only app/frontend/src/lib/query-client.ts may instantiate QueryClient`);
   }
+  if (!rel.startsWith('app/frontend/src/lib/platform/')) {
+    assert(
+      !/@tauri-apps\/|__TAURI_INTERNALS__/.test(text),
+      `${rel}: desktop Tauri APIs must be isolated inside app/frontend/src/lib/platform/`,
+    );
+  }
+  if (rel !== 'app/frontend/src/lib/query-client.ts') {
+    assert(
+      !/['"`]fcj-cache:|['"`]fcj-social-inbox-config|['"`]fcj-integration-statuses|['"`]fcj-nylas-accounts|['"`]fcj-nylas-connection/.test(
+        text,
+      ),
+      `${rel}: persistent cache keys must only be managed via PERSISTENT_CACHE_POLICIES in app/frontend/src/lib/query-client.ts`,
+    );
+  }
 }
+
+// 5b. Validate persistent cache policy registry (explicit scope, clocks, and zero sensitive fields)
+const queryClientText = readFileSync(join(root, 'app/frontend/src/lib/query-client.ts'), 'utf8');
+assert(queryClientText.includes('export const PERSISTENT_CACHE_POLICIES'), 'Missing PERSISTENT_CACHE_POLICIES registry');
+const policiesBlockMatch = queryClientText.match(/export const PERSISTENT_CACHE_POLICIES\s*=\s*\{([\s\S]*?)\}\s*as const/);
+assert(policiesBlockMatch, 'Could not parse PERSISTENT_CACHE_POLICIES block');
+for (const forbiddenField of ['apiKey', 'webhookSecret', 'password', 'secret', 'authorization', 'cookie', 'accessToken', 'refreshToken']) {
+  assert(
+    !new RegExp(`['"]${forbiddenField}['"]`, 'i').test(policiesBlockMatch[1]),
+    `PERSISTENT_CACHE_POLICIES must never allow sensitive field "${forbiddenField}"`,
+  );
+}
+
+// 6. Desktop client architecture boundaries & unified VERSION check
+assert(!existsSync(join(root, 'app/updates')), 'Desktop updater belongs under app/desktop/updates, not app/updates');
+for (const dir of ['app/desktop/core', 'app/desktop/updates', 'app/desktop/windows/src-tauri', 'app/frontend/src/lib/platform']) {
+  assert(existsSync(join(root, dir)), `Missing desktop layer: ${dir}`);
+}
+const desktopCoreCargo = readFileSync(join(root, 'app/desktop/core/Cargo.toml'), 'utf8');
+for (const forbidden of ['sqlx', 'getrich-db', 'getrich-server', 'electron']) {
+  assert(!new RegExp(`^${forbidden}\\s*=`, 'm').test(desktopCoreCargo), `getrich-desktop-core must not depend on ${forbidden}`);
+}
+const rootVersion = readFileSync(join(root, 'VERSION'), 'utf8').trim();
+assert.equal(json('package.json').version, rootVersion, 'package.json version must match VERSION');
+assert.equal(json('app/frontend/package.json').version, rootVersion, 'app/frontend/package.json version must match VERSION');
+assert.equal(
+  json('app/desktop/windows/src-tauri/tauri.conf.json').version,
+  rootVersion,
+  'tauri.conf.json version must match VERSION',
+);
 
 console.log(
   `Architecture: workspace, app/frontend/backend/contracts/runtime boundaries, registry and ${count} local imports verified.`,

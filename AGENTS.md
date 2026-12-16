@@ -13,7 +13,9 @@
 - `app` 组装应用；`pages` 负责页面入口；`features` 负责业务；公共组件放 `components`。组件不反向引用 `pages`、`features` 或 `app`。
 - shadcn/ReUI 命令在 `app/frontend` 下运行。优先查看 CLI 差异，保留中文配置和业务插槽，不手抄另一套骨架。
 - 前端通过 `services` 访问业务数据。不要把 mock 描述成真实后端或外部连接。
+- 页面切换状态与浏览器/桌面持久化缓存遵循 [页面状态与缓存规范](docs/architecture.md#页面状态与持久化缓存规范)：默认禁止落盘，新增持久化查询必须登记在 `PERSISTENT_CACHE_POLICIES` 并按服务端、账号与模式隔离，严禁落盘密钥或误删本地 CRM/草稿正式记录。
 - 新增、修改或验收 API 先读 [API 契约技能](.agents/skills/facai-api-contracts/SKILL.md)。站内 JSON API 由 [Rust/Axum + OpenAPI](docs/contracts/README.md) 定义，前端经共享 HTTP 层调用生成的 SDK；旧 Zod 仅保留为迁移兼容检查，不新增第二套契约。非 JSON 操作按实际传输登记，不另开旁路。
 - 凭据只保存在被忽略的环境文件或运行环境。ReUI key 不使用 `VITE_` 前缀，不进入源码、文档或日志。
 - `dist/` 是现有后台预览的构建入口。保留根目录 `preview.mjs` 兼容路径（实际启动 Rust），不擅自改 LaunchAgent、端口或网络开放范围。
+- 桌面客户端位于 `app/desktop/`（`core`、`updates`、`windows`），遵循 [桌面客户端架构说明](docs/desktop.md)：前端禁止在 `app/frontend/src/lib/platform/` 之外直接调用 Tauri API；桌面业务数据严格跟随安装目录（`data/`、`config/`、`logs/`），禁止将业务数据库默认放到 `%LOCALAPPDATA%` 或直连 PostgreSQL；版本以根目录 `VERSION` 为单一来源，通过 `scripts/release/sync-version.mjs` 同步。
 - 修改文件优先使用 `apply_patch`；大规模移动、格式化和机械迁移可以使用脚本并说明原因。

@@ -1,4 +1,12 @@
 import {
+  getActiveCacheScopeKey,
+  getCacheSessionGeneration,
+  readPersistentCache,
+  removePersistentCacheEntries,
+  writePersistentCache,
+  type PersistentCachePolicyId,
+} from '../../lib/query-client.ts';
+import {
   requestAccountOperation,
   requestApi,
   type IntegrationLifecycleListResponse,
@@ -96,25 +104,96 @@ interface PendingIntegrationRequest<TData> {
   promise?: Promise<IntegrationStatusEntry<TData> | undefined>;
 }
 
+interface PersistedStatusEntry {
+  data: unknown;
+  status: string;
+}
+
+function isPersistedStatusRecord(payload: unknown): payload is Record<string, PersistedStatusEntry> {
+  return Boolean(payload) && typeof payload === 'object' && !Array.isArray(payload);
+}
+
 // All consumers observe the same immutable snapshots; a session reset invalidates in-flight reads.
 export function createIntegrationStatusStore<TMap extends Record<string, unknown>>(
   readers: { [K in keyof TMap]: IntegrationReader<TMap[K]> },
   now: () => number = Date.now,
+  persistPolicyId?: PersistentCachePolicyId,
 ): IntegrationStatusStore<TMap> {
+  let hydratedScopeKey = '';
   let snapshot: IntegrationStatusSnapshot<TMap> = {};
   let generation = 0;
   const listeners = new Set<() => void>();
   const requests = new Map<keyof TMap, PendingIntegrationRequest<TMap[keyof TMap]>>();
+
+  function ensureScopeHydrated(): void {
+    if (!persistPolicyId) return;
+    const scopeKey = getActiveCacheScopeKey();
+    if (!scopeKey) {
+      if (hydratedScopeKey) {
+        hydratedScopeKey = '';
+        snapshot = {};
+      }
+      return;
+    }
+    if (hydratedScopeKey === scopeKey) return;
+    hydratedScopeKey = scopeKey;
+    const restored = readPersistentCache<Record<string, PersistedStatusEntry>>(
+      persistPolicyId,
+      scopeKey,
+      isPersistedStatusRecord,
+    );
+    if (!restored) {
+      snapshot = {};
+      return;
+    }
+    const hydrated: IntegrationStatusSnapshot<TMap> = {};
+    for (const key of Object.keys(readers) as Array<keyof TMap>) {
+      const saved = restored.data[String(key)];
+      if (!saved) continue;
+      const data = saved.data as TMap[keyof TMap];
+      hydrated[key] = {
+        data,
+        status: readers[key].map(data),
+        pending: false,
+        checkedAt: restored.updatedAt,
+        error: null,
+      };
+    }
+    snapshot = hydrated;
+  }
+
+  function persistSnapshot(
+    expectedScopeKey: string,
+    expectedCacheGen: number,
+  ): void {
+    if (!persistPolicyId || !expectedScopeKey) return;
+    const payload: Record<string, PersistedStatusEntry> = {};
+    for (const [id, entry] of Object.entries(snapshot)) {
+      if (entry && !entry.error) {
+        payload[id] = { data: entry.data, status: entry.status };
+      }
+    }
+    writePersistentCache(persistPolicyId, expectedScopeKey, payload, expectedCacheGen);
+  }
+
   function publish<K extends keyof TMap>(
     id: K,
     entry: IntegrationStatusEntry<TMap[K]>,
+    expectedScopeKey: string = persistPolicyId ? getActiveCacheScopeKey() : '',
+    expectedCacheGen: number = getCacheSessionGeneration(),
   ): IntegrationStatusEntry<TMap[K]> {
     snapshot = { ...snapshot, [id]: entry };
+    if (persistPolicyId && !entry.error) {
+      persistSnapshot(expectedScopeKey, expectedCacheGen);
+    }
     for (const listener of listeners) listener();
     return entry;
   }
   const store: IntegrationStatusStore<TMap> = {
-    getSnapshot: () => snapshot,
+    getSnapshot: () => {
+      ensureScopeHydrated();
+      return snapshot;
+    },
     getGeneration: () => generation,
     subscribe(listener) {
       listeners.add(listener);
@@ -135,6 +214,7 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
       });
     },
     refresh<K extends keyof TMap>(id: K, { force = false }: { force?: boolean } = {}) {
+      ensureScopeHydrated();
       const existing = requests.get(id) as PendingIntegrationRequest<TMap[K]> | undefined;
       if (existing?.promise) return existing.promise;
       const previous = snapshot[id];
@@ -149,6 +229,8 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
       }
       const controller = new AbortController();
       const currentGeneration = generation;
+      const expectedScopeKey = persistPolicyId ? getActiveCacheScopeKey() : '';
+      const expectedCacheGen = getCacheSessionGeneration();
       const current: PendingIntegrationRequest<TMap[K]> = { controller };
       // Defer the read so requests is populated even for synchronous adapters.
       current.promise = Promise.resolve()
@@ -164,7 +246,12 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
         .then((entry) => {
           if (currentGeneration !== generation || requests.get(id) !== current) return;
           requests.delete(id);
-          return publish(id, { ...entry, pending: false, checkedAt: now() });
+          return publish(
+            id,
+            { ...entry, pending: false, checkedAt: now() },
+            expectedScopeKey,
+            expectedCacheGen,
+          );
         });
       requests.set(id, current as PendingIntegrationRequest<TMap[keyof TMap]>);
       publish(id, {
@@ -178,7 +265,11 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
       generation++;
       for (const { controller } of requests.values()) controller.abort();
       requests.clear();
+      hydratedScopeKey = '';
       snapshot = {};
+      if (persistPolicyId) {
+        removePersistentCacheEntries(getActiveCacheScopeKey() || undefined);
+      }
       for (const listener of listeners) listener();
     },
   };
@@ -203,7 +294,7 @@ export const integrationStatuses = createIntegrationStatusStore<BuiltinIntegrati
     read: (signal) => requestAccountOperation('integrationLifecycleList', { signal }),
     map: () => 'healthy',
   },
-});
+}, Date.now, 'integrationStatuses');
 
 export function getLifecycleSummary(
   snapshot: { lifecycle?: IntegrationStatusEntry<IntegrationLifecycleListResponse> },

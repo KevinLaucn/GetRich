@@ -9,6 +9,7 @@ import {
   signInToAccountApi,
   usesLocalAccountApi,
 } from '@/services/auth/account-session';
+import { normalizeDataSource } from '@/config/data-source';
 import { readLocalProfile } from '@/services/auth/local-profile';
 import { isWorkspaceRoute, routeFromPath } from '@/config/navigation';
 import {
@@ -24,7 +25,17 @@ import { navigateTo, readPath, subscribeToPath } from '@/lib/browser-navigation'
 import { invalidateMailAccountDirectory } from '@/services/integrations/nylas';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { subscribeAccountSessionRejected } from '@/services/http-client';
-import { appQueryClient, clearSessionQueryCache } from '@/lib/query-client';
+import {
+  appQueryClient,
+  clearSessionQueryCache,
+  setActiveCacheScope,
+} from '@/lib/query-client';
+import {
+  desktopPlatform,
+  getActiveDesktopServer,
+  isDesktopRuntime,
+  setActiveDesktopServer,
+} from '@/lib/platform';
 
 const App = lazy(() => import('./App').then(({ App }) => ({ default: App })));
 
@@ -59,25 +70,41 @@ const landingPath = (email: string): string => {
 const replaceRoute = (path: string): void => navigateTo(path, { replace: true });
 
 export function AppEntry() {
+  const desktopMode = isDesktopRuntime();
+  const useRemoteAccount = usesLocalAccountApi || desktopMode;
   const [session, setSession] = useState<AccountSession | null>(() =>
-    usesLocalAccountApi ? null : (readDemoSession() as AccountSession | null),
+    useRemoteAccount ? null : (readDemoSession() as AccountSession | null),
   );
-  const [sessionPending, setSessionPending] = useState<boolean>(usesLocalAccountApi);
+  const [sessionPending, setSessionPending] = useState<boolean>(useRemoteAccount);
   const path = useSyncExternalStore(subscribeToPath, readPath);
   const resume = useRef<string | null>(null);
   const sessionCheck = useRef<AbortController | null>(null);
+  const previousIdentity = useRef<string | null>(null);
   useLayoutEffect(() => {
-    function clearSessionData() {
+    const serverOrigin = desktopMode
+      ? getActiveDesktopServer() || 'desktop'
+      : window.location.origin;
+    const nextEmail = session?.email ?? null;
+    const nextDataSource = nextEmail
+      ? normalizeDataSource(readLocalProfile(nextEmail).dataSource)
+      : 'live';
+    setActiveCacheScope({
+      serverOrigin,
+      accountEmail: nextEmail,
+      dataSource: nextDataSource,
+    });
+    const nextIdentity = nextEmail ? `${serverOrigin}::${nextEmail.toLowerCase()}` : null;
+    if (previousIdentity.current && previousIdentity.current !== nextIdentity) {
       integrationStatuses.reset();
       invalidateMailAccountDirectory();
-      clearSessionQueryCache();
+      clearSessionQueryCache(false, false);
     }
-    clearSessionData();
-    return clearSessionData;
-  }, [session?.email, session?.isSuperAdmin]);
+    previousIdentity.current = nextIdentity;
+  }, [desktopMode, session?.email, session?.isSuperAdmin]);
 
   useEffect(() => {
-    if (!usesLocalAccountApi) return;
+    if (!useRemoteAccount) return;
+    let cancelled = false;
     function verifySession() {
       if (sessionCheck.current) return;
       const controller = new AbortController();
@@ -89,6 +116,9 @@ export function AppEntry() {
         (error: unknown) => {
           if (!controller.signal.aborted && getErrorStatus(error) === 401) {
             signOut();
+            integrationStatuses.reset();
+            invalidateMailAccountDirectory();
+            clearSessionQueryCache(true, true);
             setSession(null);
           }
         },
@@ -101,16 +131,43 @@ export function AppEntry() {
     const onVisible = () => {
       if (document.visibilityState === 'visible') verifySession();
     };
-    verifySession();
+    async function bootstrapAndVerify() {
+      if (desktopMode) {
+        try {
+          const boot = await desktopPlatform.bootstrapState();
+          if (cancelled) return;
+          if (boot.activeServer) {
+            setActiveDesktopServer(boot.activeServer);
+          }
+          if (boot.activeAccount) {
+            const [srv, mail] = boot.activeAccount;
+            const restored = await desktopPlatform.restoreSession(srv, mail);
+            if (!restored) {
+              setSessionPending(false);
+              return;
+            }
+          } else {
+            setSessionPending(false);
+            return;
+          }
+        } catch {
+          if (!cancelled) setSessionPending(false);
+          return;
+        }
+      }
+      verifySession();
+    }
+    void bootstrapAndVerify();
     const unsubscribe = subscribeAccountSessionRejected(verifySession);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      cancelled = true;
       unsubscribe();
       document.removeEventListener('visibilitychange', onVisible);
       sessionCheck.current?.abort();
       sessionCheck.current = null;
     };
-  }, []);
+  }, [desktopMode, useRemoteAccount]);
 
   useLayoutEffect(() => {
     if (sessionPending && !session) return;
@@ -145,10 +202,16 @@ export function AppEntry() {
       <SignInPage
         loading={sessionPending}
         authenticate={async (email: string, password: string): Promise<boolean> => {
-          const next = (usesLocalAccountApi
+          const next = (useRemoteAccount
             ? await signInToAccountApi(email, password)
             : await signIn(email, password)) as AccountSession | null;
           if (!next) return false;
+          if (desktopMode) {
+            const serverUrl = getActiveDesktopServer();
+            if (serverUrl) {
+              await desktopPlatform.completeSignIn(serverUrl, next.email, true);
+            }
+          }
           sessionCheck.current?.abort();
           sessionCheck.current = null;
           setSessionPending(false);
@@ -168,16 +231,21 @@ export function AppEntry() {
           key={session.email}
           route={routeFromPath(path)}
           accountEmail={session.email}
-          isSuperAdmin={usesLocalAccountApi && session.isSuperAdmin === true}
+          isSuperAdmin={useRemoteAccount && session.isSuperAdmin === true}
           onSignOut={async (): Promise<void> => {
-            if (usesLocalAccountApi) {
+            if (useRemoteAccount) {
               try { await revokeAccountSession(); } catch (error: unknown) { if (getErrorStatus(error) !== 401) return; }
+            }
+            if (desktopMode) {
+              await desktopPlatform.signOut(getActiveDesktopServer(), session.email).catch(() => {});
             }
             sessionCheck.current?.abort();
             sessionCheck.current = null;
             signOut();
             resume.current = null;
-            clearSessionQueryCache(true);
+            integrationStatuses.reset();
+            invalidateMailAccountDirectory();
+            clearSessionQueryCache(true, true);
             setSession(null);
             replaceRoute(signInPath);
           }}

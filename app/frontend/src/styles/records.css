@@ -1,79 +1,13 @@
 @layer components {
-  /* The divider lives in the gap so the tinted row reads as one unbroken shape. */
+  /* Only tab rails measure and animate a moving highlight. */
   .glide-list {
     position: relative;
     isolation: isolate;
-    --record-inset: 0px;
-  }
-  .glide-records {
-    display: grid;
-    row-gap: calc(var(--spacing) * 2);
-    --record-inset: 11px;
-  }
-  .glide-list [data-glide-row] {
-    position: relative;
-    border-radius: var(--radius-row);
-  }
-  .glide-records .record {
-    position: relative;
-    border-top: 0;
-    border-radius: var(--radius-row);
-    padding-inline: calc(var(--spacing) * 3);
-  }
-  .records.records-flush {
-    padding-inline: 0;
-    --record-inset: 0px;
-  }
-  .record.record-contact {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-  }
-  .glide-list [data-glide-row] + [data-glide-row]::before {
-    content: '';
-    position: absolute;
-    inset: -4px 12px auto;
-    height: 1px;
-    pointer-events: none;
-    background: var(--color-divider);
-    opacity: 1;
-    transition: opacity var(--motion-divider-fade-duration) ease var(--motion-divider-fade-delay);
-  }
-  .glide-list [data-glide-row][data-hovered='true']::before,
-  .glide-list [data-glide-row][data-hovered='true'] + [data-glide-row]::before,
-  .glide-records .record.highlight::before,
-  .glide-records .record.highlight + .record::before,
-  .glide-list [data-glide-row][aria-current='true']::before,
-  .glide-list [data-glide-row][aria-current='true'] + [data-glide-row]::before,
-  .glide-list [data-glide-row][data-selected='true']::before,
-  .glide-list [data-glide-row][data-selected='true'] + [data-glide-row]::before,
-  .glide-list [data-glide-row]:focus-visible::before,
-  .glide-list [data-glide-row]:focus-visible + [data-glide-row]::before {
-    opacity: 0;
-    transition-delay: 0ms;
-  }
-  .glide-records .record:hover:enabled {
-    background: transparent;
-    filter: none;
-  }
-  .search-results.glide-list {
-    display: grid;
-    gap: calc(var(--spacing) * 2);
-  }
-  .search-results.glide-list > button {
-    border-bottom: 0;
-    padding-inline: calc(var(--spacing) * 3);
-  }
-  .search-results.glide-list > button:hover {
-    background: transparent;
-  }
-  .glide-records .record.highlight,
-  .glide-records .record.highlight:hover {
-    background-color: var(--color-fill-hover);
-    background-image: var(--surface-frame-wash);
   }
   .list-glide {
     position: absolute;
     z-index: -1;
-    inset: 0 var(--record-inset) auto;
+    inset: 0 0 auto;
     opacity: 0;
     pointer-events: none;
     border-radius: var(--radius-row);
@@ -91,63 +25,107 @@
       width var(--motion-glide-duration) var(--motion-glide-ease),
       opacity var(--motion-glide-fade-duration) var(--motion-glide-ease);
   }
-  .glide-navigation [data-glide-row]::before {
-    display: none;
-  }
-  .glide-navigation [data-glide-row]:hover {
-    background: transparent;
-  }
-  .glide-navigation [data-glide-row][aria-current='page'],
-  .glide-navigation [data-glide-row][aria-pressed='true'] {
-    background-color: var(--color-fill-soft);
-    background-image: var(--surface-frame-wash);
-  }
-  .workspace-nav [data-glide-row][aria-current='page'],
-  .workspace-nav [data-glide-row][aria-pressed='true'] {
-    color: var(--workspace-nav-active-ink);
-  }
-  .glide-navigation [data-glide-row]:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: -2px;
-  }
-  .glide-menu > .list-glide {
-    border-radius: var(--radius-md);
-  }
-  @media (max-width: 650px) {
-    .glide-records {
-      --record-inset: 6px;
-    }
-    .glide-records .record {
-      padding-inline: calc(var(--spacing) * 2);
-    }
-  }
+
   @media (prefers-reduced-motion: reduce) {
     .list-glide[data-gliding='true'] {
       transition: opacity var(--motion-glide-fade-duration) var(--motion-glide-ease);
     }
-    .glide-list [data-glide-row] + [data-glide-row]::before {
-      transition: none;
+  }
+
+  .workspace-record-list,
+  .search-results.workspace-row-list {
+    display: grid;
+    gap: calc(var(--spacing) * 2);
+  }
+  .workspace-record-list .record,
+  .search-results.workspace-row-list > button {
+    border-top: 0;
+    padding-inline: calc(var(--spacing) * 3);
+  }
+  .search-results.workspace-row-list > button {
+    border-bottom: 0;
+  }
+  .records.records-flush {
+    padding-inline: 0;
+  }
+  .record.record-contact {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+  @media (max-width: 650px) {
+    .workspace-record-list .record {
+      padding-inline: calc(var(--spacing) * 2);
     }
   }
 }
 
-/* Base UI owns activation and focus. The menu shares the list's visual hover layer. */
-.glide-menu [data-glide-row] {
+.workspace-row-list [data-workspace-row] {
+  position: relative;
+  border-radius: var(--radius-row);
+}
+.workspace-nav .workspace-nav-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.workspace-row-list:not(.workspace-nav, .mx-thread-reader) [data-workspace-row] + [data-workspace-row]::before {
+  content: '';
+  position: absolute;
+  inset: calc(var(--spacing) * -1) calc(var(--spacing) * 3) auto;
+  height: 1px;
+  pointer-events: none;
+  background: var(--color-divider);
+}
+.workspace-row-list :is(
+  [data-workspace-row]:hover,
+  [data-workspace-row]:focus-visible,
+  [data-workspace-row][aria-current='true'],
+  [data-workspace-row][data-selected='true'],
+  [data-workspace-row].highlight
+)::before,
+.workspace-row-list :is(
+  [data-workspace-row]:hover,
+  [data-workspace-row]:focus-visible,
+  [data-workspace-row][aria-current='true'],
+  [data-workspace-row][data-selected='true'],
+  [data-workspace-row].highlight
+) + [data-workspace-row]::before {
+  opacity: 0;
+}
+
+/* These controls are used repeatedly: paint the state on the item, not on a moving overlay. */
+:is(.workspace-row-list [data-workspace-row], .workspace-rail-item, .workspace-menu-rows .workspace-menu-item) {
+  transition: none;
+}
+@media (hover: hover) {
+  .workspace-row-list [data-workspace-row]:hover:not(:disabled, [data-disabled], [aria-disabled='true'], .mx-thread-card[data-open] > .mx-thread-header),
+  .workspace-rail-item:hover:not(:disabled, [aria-disabled='true']) {
+    background-color: var(--surface-row-hover);
+    background-image: none;
+    translate: none;
+  }
+}
+.workspace-row-list [data-workspace-row]:is([aria-current='true'], [aria-current='page'], [data-selected='true'], [aria-pressed='true'], .highlight),
+.workspace-rail-item[aria-current='page'] {
+  background-color: var(--surface-row-current);
+  background-image: none;
+  color: var(--workspace-nav-active-ink);
+}
+.workspace-rail-item:active {
+  translate: none;
+}
+
+/* Base UI manages menu highlighting and focus, including keyboard navigation. */
+.workspace-menu-rows .workspace-menu-item {
   color: var(--color-text);
   border-radius: var(--radius-md);
-  background: transparent;
 }
-.glide-menu [data-glide-row] svg,
-.glide-menu [data-slot='dropdown-menu-shortcut'] {
+.workspace-menu-rows .workspace-menu-item svg,
+.workspace-menu-rows [data-slot='dropdown-menu-shortcut'] {
   color: var(--color-text-muted);
 }
-.glide-menu [data-glide-row][data-variant='destructive'],
-.glide-menu [data-glide-row][data-variant='destructive'] svg {
+.workspace-menu-rows .workspace-menu-item[data-variant='destructive'],
+.workspace-menu-rows .workspace-menu-item[data-variant='destructive'] svg {
   color: var(--destructive);
 }
-.glide-menu:not(:has(> .list-glide[data-visible='true'])) [data-glide-row]:focus-visible {
-  background: var(--color-fill-hover);
-}
-.glide-menu [data-glide-row][aria-expanded='true']:not(:hover) {
-  background: var(--color-fill-hover);
+.workspace-menu-rows .workspace-menu-item:is([data-highlighted], :focus-visible, [aria-expanded='true']):not([data-disabled]) {
+  background: var(--surface-row-hover);
 }

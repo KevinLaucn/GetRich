@@ -1,24 +1,19 @@
+import { DateTimeText } from '@/components/common/datetime';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
+import { RefreshCw } from 'lucide-react';
 import { useMailSyncStatus } from './MailSyncProvider';
 import { lastSyncTimestamp, syncFailureHint, syncProgress, syncProgressLabel } from './mail-sync-status';
-
-const syncTimeFormat = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
 
 export interface MailSyncStatusProps {
   account: { id: string; email?: string | null };
   align?: 'start' | 'end';
   busy?: boolean;
   showProgress?: boolean;
+  showStatus?: boolean;
   onRefresh?: () => void;
 }
 
@@ -27,21 +22,22 @@ export function MailSyncStatus({
   align = 'end',
   busy = false,
   showProgress = false,
+  showStatus = true,
   onRefresh,
 }: MailSyncStatusProps) {
   const { status, unavailable, pending, retry, retryError } = useMailSyncStatus(account.id);
-  if (status?.enabled === false) return null;
-  if (!status && !busy) {
+  if (!onRefresh && status?.enabled === false) return null;
+  if (!onRefresh && !status) {
     return unavailable ? <p className="text-xs text-muted-foreground">{unavailable}</p> : null;
   }
   const activeStatus = status?.enabled ? status : null;
-  const running = busy || activeStatus?.state === 'running';
+  const running = activeStatus?.state === 'running';
   const syncing = showProgress && activeStatus?.state === 'running';
   const progress = syncing ? syncProgress(activeStatus) : null;
   const progressLabel = syncing ? syncProgressLabel(activeStatus) : '';
   const lastSyncedAt = activeStatus ? lastSyncTimestamp(activeStatus) : null;
   const startAligned = align === 'start';
-  const statusContent = (
+  const statusContent = showStatus && activeStatus && (
     <span
       role="status"
       className={cn(
@@ -60,7 +56,7 @@ export function MailSyncStatus({
       ) : lastSyncedAt ? (
         <span className="whitespace-nowrap tabular-nums">
           上次同步：
-          <time dateTime={lastSyncedAt}>{syncTimeFormat.format(new Date(lastSyncedAt))}</time>
+          <DateTimeText value={lastSyncedAt} mode="relative" />
         </span>
       ) : activeStatus?.state === 'retrying' ? (
         '同步暂缓'
@@ -72,27 +68,31 @@ export function MailSyncStatus({
   return (
     <div
       className={cn(
-        'grid min-w-0 gap-1',
+        'min-w-0 gap-1',
+        showProgress ? 'grid' : 'flex flex-wrap items-center',
         activeStatus?.state !== 'failed' && !startAligned && 'justify-items-end text-right',
         startAligned && 'justify-items-start text-left',
       )}
       data-mail-sync-state={running ? 'running' : activeStatus?.state}
     >
-      {onRefresh && activeStatus?.state !== 'failed' ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          className="h-auto cursor-pointer p-0 text-xs font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
-          disabled={running}
-          onClick={onRefresh}
-          aria-label={`刷新 ${account.email ?? '收件箱'}`}
-        >
-          {statusContent}
-        </Button>
-      ) : (
-        statusContent
+      {onRefresh && (
+        <ActionTooltip
+          label="刷新邮件列表"
+          trigger={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={busy}
+              onClick={onRefresh}
+              aria-label={`刷新 ${account.email ?? '收件箱'}`}
+            >
+              {busy ? <Spinner aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+            </Button>
+          }
+        />
       )}
+      {statusContent}
       {syncing && (
         <Progress
           aria-label="邮件同步进度"

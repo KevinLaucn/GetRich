@@ -1,5 +1,5 @@
 .mx {
-  --mx-list-row-height: calc(var(--spacing) * 12);
+  --mx-list-row-height: var(--size-list-row-single);
   color: var(--color-text);
 }
 .mx-nav {
@@ -26,7 +26,8 @@
   width: 100%;
 }
 .mx-write {
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
 }
 .mx-account {
   min-width: 0;
@@ -72,6 +73,8 @@
   border-top: 1px solid var(--color-line);
   margin-top: var(--spacing);
   padding-top: calc(var(--spacing) * 2.5);
+  font-size: var(--font-size-ui);
+  line-height: var(--line-height-ui);
 }
 .mx-nav-section {
   padding: calc(var(--spacing) * 6) calc(var(--spacing) * 1.75) calc(var(--spacing) * 1.5);
@@ -169,34 +172,51 @@
   block-size: calc(var(--spacing) * 3);
 }
 .mx-group + .mx-group {
-  margin-top: calc(var(--spacing) * 3);
+  margin-top: calc(var(--spacing) * 4);
   padding-block-start: var(--space-workspace-list-inset);
 }
+.mx-group[data-mail-following-group]:not([data-virtual-list-sticky-header] > .mx-group) {
+  padding-block-start: calc(var(--spacing) * 3);
+}
 .mx-group h2 {
+  display: flex;
+  align-items: center;
+  height: var(--size-list-group-header);
   font-size: var(--font-size-aux);
   color: var(--color-text-muted);
   font-weight: var(--font-weight-medium);
-  padding: calc(var(--spacing) * 0.5) calc(var(--spacing) * 2) calc(var(--spacing) * 1.25);
+  padding: 0 calc(var(--spacing) * 2);
 }
 .mx-row {
   width: 100%;
   min-width: 0;
   text-align: left;
-  display: grid;
-  grid-template-columns: 15px minmax(75px, 14%) minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
-  gap: calc(var(--spacing) * 1.5);
-  padding: calc(var(--spacing) * 2.5) calc(var(--spacing) * 2) calc(var(--spacing) * 2.5) 0;
+  gap: calc(var(--spacing) * 2.25);
+  padding: var(--space-list-row-block) calc(var(--spacing) * 2) var(--space-list-row-block) 0;
   min-height: var(--mx-list-row-height);
+  line-height: var(--line-height-list-row);
   border-radius: var(--radius-business-sm);
   font-size: var(--font-size-body);
 }
+.mx-row-columns {
+  display: grid;
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: center;
+  grid-template-columns: calc(var(--spacing) * 26) minmax(0, 1fr) auto;
+  column-gap: calc(var(--spacing) * 8);
+}
 .mx-row-entry {
   display: grid;
-  grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+  grid-template-columns: calc(var(--spacing) * 7) minmax(0, 1fr) auto;
   align-items: center;
-  padding-block: calc(var(--spacing) * 0.5);
+  padding-block: 0;
   padding-inline-end: var(--spacing);
+  /* Count the space in the measured row without extending its hover fill. */
+  border-block-end: calc(var(--spacing) * 1.5) solid transparent;
+  background-clip: padding-box;
 }
 .mx-row-entry[data-selected='true'] {
   background: var(--color-mail-selection);
@@ -205,7 +225,7 @@
   display: grid;
   place-items: center;
   grid-template-areas: 'control';
-  min-height: 32px;
+  min-height: var(--line-height-list-row);
 }
 .mx-select-slot > * {
   grid-area: control;
@@ -320,7 +340,8 @@
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
-.mx-row > svg {
+.mx-row-icon {
+  flex: none;
   color: var(--color-text-muted);
 }
 .mx-dot {
@@ -332,13 +353,26 @@
   pointer-events: none;
 }
 .mx-from,
+.mx-from-name,
 .mx-msg {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mx-msg {
-  margin-inline: calc(var(--spacing) * 2);
+.mx-from[data-mail-direction] {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing);
+}
+.mx-from-name {
+  min-width: 0;
+}
+.mx-from-direction {
+  flex: none;
+  color: var(--color-text-muted);
+}
+.mx-from-self {
+  color: var(--unread-dot-base);
 }
 .mx-from,
 .mx-msg strong,
@@ -350,7 +384,7 @@
 }
 .mx-row.unread .mx-from,
 .mx-row.unread .mx-msg strong {
-  font-weight: var(--font-weight-bold);
+  font-weight: var(--font-weight-semibold);
 }
 .mx-msg > span {
   margin-left: calc(var(--spacing) * 1.75);
@@ -482,9 +516,6 @@
   display: grid;
   gap: var(--mx-thread-row-gap);
   margin-block-start: calc(var(--spacing) * 3);
-}
-.mx-thread-reader > .list-glide {
-  background: var(--color-mail-thread-hover);
 }
 .mx-thread-middle-toggle {
   display: grid;
@@ -1033,11 +1064,6 @@
   color: var(--color-text-muted);
   font-size: var(--font-size-aux);
 }
-@container workspace-pane (max-width: 52rem) {
-  .mx-row {
-    grid-template-columns: 14px minmax(52px, 16%) minmax(0, 1fr) auto;
-  }
-}
 @container workspace-split (max-width: 40rem) {
   .mx-nav {
     display: grid;
@@ -1091,9 +1117,11 @@
     padding-inline: calc(var(--spacing) * 1.25);
   }
   .mx-row {
-    grid-template-columns: 13px 60px minmax(0, 1fr) auto;
-    gap: var(--spacing);
+    gap: calc(var(--spacing) * 1.5);
     padding-inline-end: calc(var(--spacing) * 0.75);
+  }
+  .mx-row-columns {
+    grid-template-columns: calc(var(--spacing) * 22) minmax(0, 1fr) auto;
   }
   .mx-msg > span {
     display: none;

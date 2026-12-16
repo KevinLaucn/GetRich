@@ -26,6 +26,10 @@ import { integrationSettingsPath } from '../settings-sections';
 import { navigateTo } from '@/lib/browser-navigation';
 import { AccountChoice } from '../components/AccountChoice';
 import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
+import {
+  useCachedNylasConnection,
+  useCachedNylasMailAccounts,
+} from '@/features/mail/useAccountMailPreferences';
 import { MailSyncStatus } from '@/features/mail/MailSyncStatus';
 import { nextSampleMailbox, sampleMailboxSettingsAccounts } from '@/features/mail/data/mailbox-settings-fixtures';
 import { MailboxConnectionDetails, type MailboxAccount } from './MailboxConnectionDetails';
@@ -183,7 +187,12 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
       };
   const [local] = useState<boolean>(() => live && canUseNylasEndpoint());
   const [outcome] = useState<string | false>(() => live && (readNylasAuthOutcome(window.location.search) as string | false));
-  const [state, setState] = useState<MailboxSettingsState>(() =>
+  const connectionQuery = useCachedNylasConnection<{
+    configured: MailboxConfigured | null;
+    trackingAvailable?: boolean;
+  }>(local);
+  const accountsQuery = useCachedNylasMailAccounts<MailboxAccount>(local);
+  const [sampleState, setSampleState] = useState<MailboxSettingsState>(() =>
     sample
       ? {
           loading: false,
@@ -191,9 +200,32 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
           mailAccounts: sampleMailboxSettingsAccounts as MailboxAccount[],
           error: '',
         }
-      : { loading: local, configured: null, error: '' },
+      : { loading: false, configured: null, error: '' },
   );
-  const [loadAttempt, setLoadAttempt] = useState<number>(0);
+  const state: MailboxSettingsState = local
+    ? {
+        loading: connectionQuery.isPending,
+        configured: connectionQuery.data?.configured ?? null,
+        trackingAvailable: connectionQuery.data?.trackingAvailable,
+        mailAccounts: accountsQuery.accounts,
+        error: '',
+        loadFailed: !connectionQuery.data && Boolean(connectionQuery.error),
+      }
+    : sampleState;
+  const setState = (
+    updater:
+      | MailboxSettingsState
+      | ((current: MailboxSettingsState) => MailboxSettingsState),
+  ): void => {
+    if (!local) {
+      setSampleState(updater);
+      return;
+    }
+    const next = typeof updater === 'function' ? updater(state) : updater;
+    if (next.mailAccounts) {
+      accountsQuery.setAccounts(() => next.mailAccounts ?? []);
+    }
+  };
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [error, setError] = useState<string>('');
   const [connectionState, setConnectionState] = useState<Record<string, string>>({});
@@ -207,32 +239,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         '',
         clearNylasAuthOutcome(new URL(window.location.href)),
       );
-    if (!local) return;
-    const controller = new AbortController();
-    Promise.all([
-      readNylasConnection(controller.signal) as Promise<{
-        configured: MailboxConfigured | null;
-        trackingAvailable?: boolean;
-      }>,
-      readNylasMailAccounts(controller.signal).catch(() => null) as Promise<{
-        accounts?: MailboxAccount[];
-      } | null>,
-    ]).then(
-      ([{ configured, trackingAvailable }, result]) => {
-        if (!controller.signal.aborted) setState({ loading: false, configured,
-          mailAccounts: result?.accounts, trackingAvailable, error: '' });
-      },
-      () => {
-        if (!controller.signal.aborted)
-          setState({
-            loading: false,
-            configured: null,
-            loadFailed: true,
-          });
-      },
-    );
-    return () => controller.abort();
-  }, [local, outcome, loadAttempt]);
+  }, [outcome]);
 
   async function connect(provider: string, reauthorizeEmail?: string): Promise<void> {
     if (!state.configured || busyProvider) return;
@@ -388,8 +395,12 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
           <Empty>
             <EmptyHeader><EmptyTitle>邮箱暂不可用</EmptyTitle></EmptyHeader>
             <Button size="sm" variant="outline" onClick={() => {
-              setState({ loading: true, configured: null });
-              setLoadAttempt((attempt) => attempt + 1);
+              if (local) {
+                void connectionQuery.refetch();
+                void accountsQuery.refetch();
+              } else {
+                setSampleState({ loading: false, configured: null });
+              }
             }}>重试</Button>
           </Empty>
         ) : (

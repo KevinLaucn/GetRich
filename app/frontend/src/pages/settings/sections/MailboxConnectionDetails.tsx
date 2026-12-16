@@ -21,6 +21,7 @@ import {
 import { Modal } from '@/components/common/Modal';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
+import { formatDateTime, getDateTimePreferences } from '@/lib/datetime';
 import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
@@ -175,9 +176,11 @@ const toneStyles: Record<StateBadgeVariant, readonly [LucideIcon, string]> = {
   secondary: [CircleMinus, 'text-muted-foreground'],
 };
 
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
-const dateLabel = (value: string | null | undefined): string | null =>
-  value && Number.isFinite(Date.parse(value)) ? dateFormat.format(new Date(value)) : null;
+const dateLabel = (value: string | null | undefined): string | null => {
+  if (!value) return null;
+  const formatted = formatDateTime(value, 'detail', getDateTimePreferences());
+  return formatted || null;
+};
 
 function InfoRow({
   label,

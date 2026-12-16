@@ -3,31 +3,27 @@ import { Inbox } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { chatChannelNames } from '@/config/chat-channels';
-import { requestAccountOperation, type SocialInboxConfiguration } from '@/services/http-client';
-import { socialInboxError } from '@/features/chat/useSocialInbox';
+import { requestAccountOperation } from '@/services/http-client';
+import { socialInboxError, useSocialInboxConfiguration } from '@/features/chat/useSocialInbox';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 
 export function SocialInboxSettings() {
-  const [config, setConfig] = useState<SocialInboxConfiguration>();
-  const [selection, setSelection] = useState<string[]>([]);
-  const [attempt, setAttempt] = useState(0);
+  const {
+    config,
+    error: queryError,
+    setCachedConfig,
+    reload: reloadConfig,
+  } = useSocialInboxConfiguration(true);
+  const [selection, setSelection] = useState<string[]>(() => config?.selectedAccountIds ?? []);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [saved, setSaved] = useState(false);
+  const error = actionError || queryError;
+
   useEffect(() => {
-    const controller = new AbortController();
-    void requestAccountOperation('socialInboxConfigurationRead', { signal: controller.signal }).then(
-      (value) => {
-        if (controller.signal.aborted) return;
-        setConfig(value);
-        setSelection(value.selectedAccountIds);
-      },
-      (reason: unknown) => {
-        if (!controller.signal.aborted) setError(socialInboxError(reason));
-      },
-    );
-    return () => controller.abort();
-  }, [attempt]);
+    if (config) setSelection(config.selectedAccountIds);
+  }, [config]);
+
   const dirty = config && (selection.length !== config.selectedAccountIds.length ||
     selection.some((id) => !config.selectedAccountIds.includes(id)));
   const accounts = config?.accounts ?? [];
@@ -35,26 +31,25 @@ export function SocialInboxSettings() {
   const unavailable = config?.accountsUnavailable;
 
   const reload = () => {
-    setConfig(undefined);
-    setError('');
+    setActionError('');
     setSaved(false);
-    setAttempt((value) => value + 1);
+    void reloadConfig();
   };
   async function save() {
     if (!config?.revision || !dirty || busy) return;
     setBusy(true);
     setSaved(false);
-    setError('');
+    setActionError('');
     try {
       const next = await requestAccountOperation('socialInboxConfigurationUpdate', {
         body: { revision: config.revision, accountIds: selection },
       });
-      setConfig(next);
+      setCachedConfig(next);
       setSelection(next.selectedAccountIds);
       setSaved(true);
       if (!next.accounts.length) reload();
     } catch (reason: unknown) {
-      setError(socialInboxError(reason));
+      setActionError(socialInboxError(reason));
     } finally {
       setBusy(false);
     }

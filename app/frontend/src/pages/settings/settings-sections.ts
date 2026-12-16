@@ -3,17 +3,23 @@ import {
   Bell,
   Bug,
   Database,
+  HardDrive,
+  Info,
   Mail,
   MessagesSquare,
   Plug,
+  RefreshCw,
+  Settings2,
   Shield,
   Sparkles,
   Tags,
+  UploadCloud,
   UserRound,
   UsersRound,
   Webhook,
   type LucideIcon,
 } from 'lucide-react';
+import { isDesktopRuntime } from '../../lib/platform/index.ts';
 import { workspaceSettingsPath } from '../../config/page-paths.ts';
 
 export interface SettingsSectionItem {
@@ -103,6 +109,16 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
     ],
   },
   {
+    title: '桌面客户端',
+    sections: [
+      { id: 'desktop-general', name: '常规', icon: Settings2, keywords: '自启动 托盘 窗口 启动' },
+      { id: 'desktop-storage', name: '数据与存储', icon: HardDrive, keywords: '安装目录 数据库 SQLite 缓存 备份 清理' },
+      { id: 'desktop-sync', name: '本地同步', icon: UploadCloud, keywords: '同步 离线 历史 缓存' },
+      { id: 'desktop-updates', name: '软件更新', icon: RefreshCw, keywords: '更新 渠道 Stable Beta 检查更新' },
+      { id: 'desktop-about', name: '关于', icon: Info, keywords: '版本 关于 架构 Schema' },
+    ],
+  },
+  {
     title: '开发者',
     sections: [
       {
@@ -133,7 +149,9 @@ export function settingsSectionFromPath(path: string): string | null {
 
 export function filterSettingsGroups(query: string): SettingsGroupItem[] {
   const words = query.normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const desktop = isDesktopRuntime();
   return settingsGroups
+    .filter(({ title }) => desktop || title !== '桌面客户端')
     .map(({ title, sections }) => ({
       title,
       sections: sections.filter(({ name, keywords }) => {

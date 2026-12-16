@@ -6,6 +6,11 @@ import {
 } from '../../../contracts/http/routes.mjs';
 import * as sdk from '../generated/api/sdk.gen.ts';
 import * as zodSchemas from '../generated/api/zod.gen.ts';
+import {
+  desktopPlatform,
+  getActiveDesktopServer,
+  isDesktopRuntime,
+} from '../lib/platform/index.ts';
 import type {
   ForegroundMailEvent,
   WorkspaceNotificationEvent,
@@ -32,6 +37,44 @@ export interface RequestApiResult<T = unknown> {
 
 const invalid = (status: number, code = 'invalid_response'): ApiContractError =>
   Object.assign(new Error('API contract violation'), { code, status });
+
+function resolveBaseUrl(): string {
+  if (isDesktopRuntime()) {
+    const active = getActiveDesktopServer();
+    if (active) return active;
+  }
+  return globalThis.location?.origin ?? 'http://localhost';
+}
+
+async function desktopAwareFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (!isDesktopRuntime()) {
+    return fetch(input, init);
+  }
+  const serverUrl = getActiveDesktopServer();
+  if (!serverUrl) {
+    return fetch(input, init);
+  }
+  const req = input instanceof Request ? input : new Request(input, init);
+  const parsedUrl = new URL(req.url, serverUrl);
+  const path = parsedUrl.pathname + parsedUrl.search;
+  const headers: Record<string, string> = {};
+  req.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  const body =
+    req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text().catch(() => undefined);
+  const res = await desktopPlatform.httpRequest(serverUrl, {
+    method: req.method,
+    path,
+    headers,
+    body,
+  });
+  const bodyInit = res.status === 204 || res.status === 304 ? null : res.body;
+  return new Response(bodyInit, {
+    status: res.status,
+    headers: res.headers,
+  });
+}
 
 export function binaryApiHref(id: ApiRouteId, query: Record<string, string>): string {
   const route = routes[id];
@@ -97,18 +140,20 @@ export async function requestApi<T = unknown>(
         parseAs: 'stream';
         responseStyle: 'fields';
         throwOnError: false;
+        fetch?: typeof fetch;
       },
     ) => Promise<{ response?: Response; error?: unknown }>;
     if (typeof operation !== 'function') throw invalid(400, 'invalid_request');
     const result = await operation({
       ...transport,
-      baseUrl: globalThis.location?.origin ?? 'http://localhost',
+      baseUrl: resolveBaseUrl(),
       path: hasPathParams ? query : undefined,
       query: Object.fromEntries(entries),
       body: input?.data,
       parseAs: 'stream',
       responseStyle: 'fields',
       throwOnError: false,
+      fetch: desktopAwareFetch,
     });
     if (!result.response) throw result.error ?? invalid(502);
     response = result.response;
@@ -116,7 +161,7 @@ export async function requestApi<T = unknown>(
   } else {
     // Binary responses must remain unread for downstream download callers.
     const url = route.path + (entries.size ? '?' + entries.toString() : '');
-    response = await fetch(url, { ...transport, method: route.method });
+    response = await desktopAwareFetch(url, { ...transport, method: route.method });
   }
   if (
     response.status === 401 &&
@@ -204,15 +249,17 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
     redirect: 'error';
     responseStyle: 'fields';
     throwOnError: false;
+    fetch?: typeof fetch;
   }) => Promise<{ response?: Response; data?: unknown; error?: unknown }>;
   const { response, data, error } = await request({
     ...options,
-    baseUrl: globalThis.location?.origin ?? 'http://localhost',
+    baseUrl: resolveBaseUrl(),
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',
     responseStyle: 'fields',
     throwOnError: false,
+    fetch: desktopAwareFetch,
   });
   if (response?.status === 401 && !options.signal?.aborted) {
     accountSessionRejected.dispatchEvent(new Event('rejected'));
@@ -265,4 +312,12 @@ export function watchMailStream(
   onMail: (event: ForegroundMailPayload) => void | Promise<void>,
 ): () => void {
   return watchNotificationStream(onMail);
+}
+
+export function isValidSocialInboxConfiguration(payload: unknown): boolean {
+  return zodSchemas.zSocialInboxConfiguration.safeParse(payload).success;
+}
+
+export function isValidNylasStatusResponse(payload: unknown): boolean {
+  return zodSchemas.zNylasStatusResponse.safeParse(payload).success;
 }

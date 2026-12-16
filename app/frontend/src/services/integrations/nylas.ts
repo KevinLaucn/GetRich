@@ -1,3 +1,4 @@
+import { desktopPlatform, isDesktopRuntime, withDesktopCache } from '../../lib/platform/index.ts';
 import { requestApi, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailDisconnectedResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailTotalCountResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
 import { usesLocalAccountApi } from '../auth/account-session.ts';
 import { binaryApiHref } from '../http-client.ts';
@@ -51,9 +52,14 @@ const errorText: Record<string, string> = {
   mail_reply_unavailable: '邮箱服务未返回原邮件的回复标识，无法在线程中回复。',
   mail_send_expired: '发送确认已过期。请先查看已发送，避免重复发送。',
   mail_tracking_unavailable: '邮件跟踪暂不可用，邮件未发送。',
+  integration_disabled: '邮件服务当前已停用，请在「设置 → 集成 → 服务连接」重新启用 Nylas。',
+  provider_unavailable: '邮箱服务商暂时不可达，请稍后重试。',
+  request_not_allowed: '当前请求来源未被服务端允许，请检查服务端配置。',
+  database_unavailable: '服务端数据库暂不可用，请稍后重试。',
 };
 
 export function canUseNylasEndpoint(): boolean {
+  if (isDesktopRuntime()) return true;
   if (!window.isSecureContext) return false;
   if (['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) return true;
   return usesLocalAccountApi && window.location.protocol === 'https:';
@@ -86,7 +92,8 @@ async function requestOnce<T>(
   if (!response.ok || !data) {
     const errCode = data?.error;
     const error = new Error(
-      (errCode ? errorText[errCode] : undefined) ?? '连接暂未完成，请稍后重试。',
+      (errCode ? errorText[errCode] : undefined) ??
+        (errCode ? `连接暂未完成（${errCode}），请稍后重试。` : '连接暂未完成，请稍后重试。'),
     ) as NylasRequestError;
     error.code = errCode || 'invalid_response';
     error.retryAfter =
@@ -310,26 +317,84 @@ export const readNylasInbox = (
   cursor?: string | null,
   signal?: AbortSignal,
   view: MailView = 'inbox',
+  onBackgroundRefresh?: (fresh: unknown) => void,
 ): Promise<unknown> =>
-  request<unknown>(
-    'mailInbox',
-    { account, view, ...(cursor ? { cursor } : {}) },
-    null,
+  withDesktopCache({
+    namespace: 'mail-inbox',
+    cacheKey: `mail:inbox:${account}:${view}:${cursor ?? 'first'}`,
     signal,
-  );
+    localFirst: !cursor,
+    localReader: () => desktopPlatform.readMailInboxLocal(account, view, cursor),
+    onBackgroundRefresh,
+    fetcher: () =>
+      request<unknown>(
+        'mailInbox',
+        { account, view, ...(cursor ? { cursor } : {}) },
+        null,
+        signal,
+      ),
+    onFetched: (data) => {
+      const threads =
+        data &&
+        typeof data === 'object' &&
+        'threads' in data &&
+        Array.isArray((data as { threads?: unknown }).threads)
+          ? (
+              data as {
+                threads: Array<{
+                  id?: string;
+                  subject?: string;
+                  snippet?: string;
+                  participants?: Array<{ name?: string; email?: string }>;
+                }>;
+              }
+            ).threads
+          : [];
+      const batch = threads
+        .slice(0, 50)
+        .filter((item): item is typeof item & { id: string } => Boolean(item.id))
+        .map((item) => ({
+          itemId: item.id,
+          kind: 'mail',
+          accountId: account,
+          title: item.subject ?? '',
+          body: item.snippet ?? '',
+          participants: (item.participants ?? [])
+            .map((p) => p.name || p.email || '')
+            .filter(Boolean)
+            .join(', '),
+        }));
+      if (batch.length > 0) {
+        void desktopPlatform.upsertSearchItemsBatch(batch).catch(() => {});
+      }
+    },
+  });
 
 export const readNylasThread = (
   account: string,
   thread: string,
   cursor?: string | null,
   signal?: AbortSignal,
+  onBackgroundRefresh?: (fresh: MailThreadResponse) => void,
 ): Promise<MailThreadResponse> =>
-  request<MailThreadResponse>(
-    'mailThread',
-    { account, thread, ...(cursor ? { cursor } : {}) },
-    null,
+  withDesktopCache({
+    namespace: 'mail-thread',
+    cacheKey: `mail:thread:${account}:${thread}:${cursor ?? 'first'}`,
     signal,
-  );
+    localFirst: !cursor,
+    localReader: () =>
+      cursor
+        ? Promise.resolve(null)
+        : (desktopPlatform.readMailThreadLocal(account, thread) as Promise<MailThreadResponse | null>),
+    onBackgroundRefresh,
+    fetcher: () =>
+      request<MailThreadResponse>(
+        'mailThread',
+        { account, thread, ...(cursor ? { cursor } : {}) },
+        null,
+        signal,
+      ),
+  });
 
 export const readNylasMessage = (
   account: string,
@@ -337,7 +402,14 @@ export const readNylasMessage = (
   message: string,
   signal?: AbortSignal,
 ): Promise<unknown> =>
-  request<unknown>('mailMessage', { account, thread, message }, null, signal);
+  withDesktopCache({
+    namespace: 'mail-message',
+    cacheKey: `mail:message:${account}:${thread}:${message}`,
+    signal,
+    localFirst: true,
+    localReader: () => desktopPlatform.readMailMessageLocal(account, thread, message),
+    fetcher: () => request<unknown>('mailMessage', { account, thread, message }, null, signal),
+  });
 
 export const readNylasInlineImage = (
   account: string,

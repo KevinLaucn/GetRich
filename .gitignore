@@ -18,3 +18,4 @@ target/
 
 # 私有部署配置；只跟踪样例。
 /config/*.env
+/.desktop-dev-data/

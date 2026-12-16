@@ -1175,6 +1175,24 @@ impl NylasAuthorizeRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SystemCapabilitiesResponse {
+    #[serde(rename = "serverVersion")]
+    pub server_version: String,
+    #[serde(rename = "apiVersion")]
+    pub api_version: String,
+    #[serde(rename = "minDesktopVersion")]
+    pub min_desktop_version: String,
+    #[serde(rename = "recommendedDesktopVersion")]
+    pub recommended_desktop_version: String,
+    #[serde(rename = "accountApiEnabled")]
+    pub account_api_enabled: bool,
+    #[serde(rename = "nylasEnabled")]
+    pub nylas_enabled: bool,
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NylasAuthorizeResponse {
     pub url: String,
 }
@@ -1258,6 +1276,10 @@ pub struct MailThread {
     pub starred: bool,
     pub snippet: String,
     pub participants: Vec<MailContact>,
+    #[serde(rename = "representativeFrom", skip_serializing_if = "Option::is_none")]
+    pub representative_from: Option<Vec<MailContact>>,
+    #[serde(rename = "representativeTo", skip_serializing_if = "Option::is_none")]
+    pub representative_to: Option<Vec<MailContact>>,
     #[serde(rename = "hasAttachments")]
     pub has_attachments: bool,
     pub timestamp: Option<u64>,
@@ -1334,6 +1356,57 @@ pub struct MailThreadRouteResponse {
 #[serde(deny_unknown_fields)]
 pub struct MailMessageResponse {
     pub message: MailMessageDetail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopMailSyncItem {
+    #[serde(rename = "messageId")]
+    pub message_id: String,
+    #[serde(rename = "threadId")]
+    pub thread_id: String,
+    #[serde(rename = "threadSubject")]
+    pub thread_subject: String,
+    #[serde(rename = "threadLastActivityAt")]
+    pub thread_last_activity_at: Option<u64>,
+    pub timestamp: Option<u64>,
+    pub subject: String,
+    pub snippet: String,
+    pub from: Vec<MailContact>,
+    pub to: Vec<MailContact>,
+    pub cc: Vec<MailContact>,
+    pub bcc: Vec<MailContact>,
+    #[serde(rename = "replyTo")]
+    pub reply_to: Vec<MailContact>,
+    pub unread: bool,
+    pub starred: bool,
+    #[serde(rename = "deletedAt")]
+    pub deleted_at: Option<String>,
+    pub body: Option<String>,
+    #[serde(rename = "bodyMissing")]
+    pub body_missing: bool,
+    pub truncated: bool,
+    pub folders: Vec<String>,
+    #[serde(rename = "inlineIds")]
+    pub inline_ids: Vec<String>,
+    pub attachments: Vec<MailAttachmentMeta>,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopMailSyncResponse {
+    #[serde(rename = "archiveReady")]
+    pub archive_ready: bool,
+    #[serde(rename = "serverTime")]
+    pub server_time: String,
+    #[serde(rename = "hasMore")]
+    pub has_more: bool,
+    #[serde(rename = "nextCursorTs")]
+    pub next_cursor_ts: Option<String>,
+    #[serde(rename = "nextCursorId")]
+    pub next_cursor_id: Option<String>,
+    pub items: Vec<DesktopMailSyncItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1827,6 +1900,43 @@ pub struct MailThreadQuery {
     pub account: String,
     pub thread: String,
     pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopMailSyncQuery {
+    pub account: String,
+    #[serde(rename = "sinceAt")]
+    pub since_at: Option<String>,
+    #[serde(rename = "updatedAfter")]
+    pub updated_after: Option<String>,
+    #[serde(rename = "cursorTs")]
+    pub cursor_ts: Option<String>,
+    #[serde(rename = "cursorId")]
+    pub cursor_id: Option<String>,
+    pub limit: Option<u8>,
+}
+
+impl DesktopMailSyncQuery {
+    pub fn is_valid(&self) -> bool {
+        if !is_opaque_id(&self.account) {
+            return false;
+        }
+        if let Some(lim) = self.limit
+            && (lim == 0 || lim > 50)
+        {
+            return false;
+        }
+        if self.cursor_id.is_some() != self.cursor_ts.is_some() {
+            return false;
+        }
+        if let Some(ref cid) = self.cursor_id
+            && !is_thread_id(cid)
+        {
+            return false;
+        }
+        true
+    }
 }
 
 impl MailThreadQuery {

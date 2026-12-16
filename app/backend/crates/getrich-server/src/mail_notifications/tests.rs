@@ -1,6 +1,6 @@
 use super::*;
 use crate::integration_settings::SavedNylasSettings;
-use crate::state::{MailForegroundHub, PersistedNylasRuntime};
+use crate::state::{ForegroundNotificationItem, MailForegroundHub, PersistedNylasRuntime};
 use axum::{Json, Router, routing::get};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_core::contracts::NylasRegion;
@@ -41,7 +41,9 @@ async fn replacing_stream_does_not_unregister_new_connection() {
         path: "/app/mail".into(),
     };
     let ack = async {
-        let event = new_rx.recv().await.unwrap();
+        let ForegroundNotificationItem::Mail(event) = new_rx.recv().await.unwrap() else {
+            panic!("expected mail foreground notification");
+        };
         assert!(hub.acknowledge("device", "new", &event.receipt).await);
     };
     let (delivered, ()) = tokio::join!(hub.offer("device", mail), ack);
@@ -74,9 +76,16 @@ async fn foreground_without_ack_falls_back_with_same_notification_identity() {
         *seen.lock().unwrap() = Some(topic);
         std::future::ready("sent")
     };
-    let receive = async { rx.recv().await.unwrap() };
-    let (status, event) =
-        tokio::join!(dispatch(&hub, &crypto, "local-preview", "test-account", &row, send), receive);
+    let receive = async {
+        let ForegroundNotificationItem::Mail(event) = rx.recv().await.unwrap() else {
+            panic!("expected mail foreground notification");
+        };
+        event
+    };
+    let (status, event) = tokio::join!(
+        dispatch(&hub, &crypto, "local-preview", "test-account", &row, send),
+        receive
+    );
     assert_eq!(status, "sent");
     assert_eq!(event.id, seen.into_inner().unwrap().unwrap());
 }
@@ -251,10 +260,14 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         std::future::ready("sent")
     };
     let acknowledge = async {
-        let event = tokio::time::timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .expect("mock Nylas and archive should emit an event")
-            .unwrap();
+        let ForegroundNotificationItem::Mail(event) =
+            tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .expect("mock Nylas and archive should emit an event")
+                .unwrap()
+        else {
+            panic!("expected mail foreground notification");
+        };
         assert_eq!(event.account, local_id);
         assert_eq!(event.title, "Sample sender");
         assert_eq!(event.subtitle, "Sample subject");
@@ -268,14 +281,28 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         event
     };
     let (result, event) = tokio::join!(
-        scan_accounts(&push, &nylas, &crypto, "local-preview", &mut scan_state, &send),
+        scan_accounts(
+            &push,
+            &nylas,
+            &crypto,
+            "local-preview",
+            &mut scan_state,
+            &send
+        ),
         acknowledge,
     );
     result.unwrap();
     assert_eq!(*seen.lock().unwrap(), vec![(event.path, event.id)]);
-    scan_accounts(&push, &nylas, &crypto, "local-preview", &mut scan_state, &send)
-        .await
-        .unwrap();
+    scan_accounts(
+        &push,
+        &nylas,
+        &crypto,
+        "local-preview",
+        &mut scan_state,
+        &send,
+    )
+    .await
+    .unwrap();
     assert!(rx.try_recv().is_err());
     assert_eq!(seen.lock().unwrap().len(), 1);
     let completed: i64 =
@@ -287,5 +314,68 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         completed, 3,
         "only the one inbound post-subscription mail per device"
     );
+    let subject = "local-preview:rust-push-fg@example.test";
+    let store = getrich_db::notifications::UnifiedNotificationStore::new(pool.clone());
+    let second_device = Uuid::new_v4();
+    assert!(
+        push.store
+            .put_device(
+                subject,
+                second_device,
+                &second_device.to_string(),
+                "fixture",
+                "UTC"
+            )
+            .await
+            .unwrap()
+    );
+    let event = getrich_db::notifications::NewNotificationEvent {
+        event_key: "test-partial-notification-retry".into(),
+        kind: "mail_new".into(),
+        workspace_scope: "local-preview".into(),
+        recipient_subject: subject.into(),
+        source_account_id: local_id,
+        channel: None,
+        target_type: "mail_thread".into(),
+        target_payload: json!({}),
+        sender_label: None,
+        title_label: None,
+        preview_snippet: None,
+    };
+    let event_id = store.enqueue_event_tx(&event).await.unwrap().unwrap();
+    assert_eq!(store.enqueue_event_tx(&event).await.unwrap(), None);
+    let jobs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.background_jobs
+         WHERE queue = 'notifications' AND subject_ref = $1 AND payload ->> 'eventId' = $1",
+    )
+    .bind(event_id.to_string())
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(jobs, 1);
+    assert_eq!(
+        store
+            .list_pending_targets(event_id, subject)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    for status in ["foreground_sent", "push_sent", "suppressed", "gone"] {
+        store
+            .record_delivery(event_id, FOREGROUND_DEVICE, status, 1, None)
+            .await
+            .unwrap();
+        store
+            .record_delivery(event_id, second_device, "failed", 1, None)
+            .await
+            .unwrap();
+        let targets = store.list_pending_targets(event_id, subject).await.unwrap();
+        assert_eq!(targets.len(), 1, "{status} is not retried");
+        assert_eq!(
+            targets[0].device_id, second_device,
+            "failed device is retried"
+        );
+    }
     server.abort();
 }

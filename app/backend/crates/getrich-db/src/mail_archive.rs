@@ -138,6 +138,38 @@ impl MailArchiveStore {
         self.compatible(q).await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn desktop_sync_batch(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        since_at: Option<DateTime<Utc>>,
+        updated_after: Option<DateTime<Utc>>,
+        cursor_ts: Option<DateTime<Utc>>,
+        cursor_id: Option<&str>,
+        batch_limit: i32,
+    ) -> Result<Option<Value>, DbError> {
+        let parsed_cursor_id = cursor_id
+            .map(|raw| {
+                Uuid::parse_str(raw)
+                    .map_err(|_| DbError::InvalidInput("Invalid cursor identity".to_string()))
+            })
+            .transpose()?;
+        let q = sqlx::query(
+            "SELECT facai.list_desktop_mail_sync_batch($1,$2,$3,$4,$5,$6,$7,$8) AS value",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(since_at)
+        .bind(updated_after)
+        .bind(cursor_ts)
+        .bind(parsed_cursor_id)
+        .bind(batch_limit);
+        self.compatible(q).await
+    }
+
     pub async fn save_folder_roles(
         &self,
         app_id: &str,

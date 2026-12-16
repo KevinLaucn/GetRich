@@ -4,7 +4,7 @@ export const LIST_DEFAULTS = {
   prefetchDistancePx: 600,
   overscanPx: 500,
   estimateRowHeight: 64,
-  mailEstimateRowHeight: 52,
+  mailEstimateRowHeight: 42,
   staleTimeMs: 60_000,
   gcTimeMs: 30 * 60_000,
   autoFillMaxPages: 3,
