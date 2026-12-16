@@ -143,6 +143,37 @@ test('cache helpers support prepend, upsert, update, batch update, remove, and r
   assert.deepEqual(restored.pages[0].items.map(getKey), ['z', 'a', 'b']);
 });
 
+test('rollback restores the flattened position across overlapping pages without moving other rows', () => {
+  const row = (id) => ({ id, timestamp: 100 });
+  const initial = {
+    pages: [
+      { items: ['a', 'b'].map(row), nextCursor: 'p2' },
+      { items: ['b', 'c', 'd', 'e'].map(row), nextCursor: 'p3' },
+      { items: ['f', 'g'].map(row), nextCursor: null },
+    ],
+    pageParams: [null, 'p2', 'p3'],
+  };
+  const entries = flattenPages(initial.pages, getItems, getKey);
+  for (const id of ['c', 'd', 'e', 'f', 'g']) {
+    const index = entries.findIndex((entry) => entry.id === id);
+    const removed = removeItemsInPages(initial, new Set([id]), getItems, setItems, getKey);
+    const restored = restoreItemInPages(removed, entries[index], index, getItems, setItems, getKey);
+    assert.deepEqual(flattenPages(restored.pages, getItems, getKey), entries, id);
+    assert.equal(restored.pageParams, initial.pageParams);
+    assert.equal(restored.pages[0], removed.pages[0]);
+    assert.equal(flattenPages(removed.pages, getItems, getKey).length, entries.length - 1);
+    assert.equal(restoreItemInPages(restored, row(id), 0, getItems, setItems, getKey), restored);
+  }
+});
+
+test('rollback handles empty pages, out-of-range positions and a fresher copy on a later page', () => {
+  const data = { pages: [{ items: [] }, { items: [{ id: 'a' }] }, { items: [] }], pageParams: [null, 'p2', 'p3'] };
+  const restore = (id, index) => restoreItemInPages(data, { id }, index, getItems, setItems, getKey);
+  assert.deepEqual(flattenPages(restore('z', 99).pages, getItems, getKey).map(getKey), ['a', 'z']);
+  assert.deepEqual(flattenPages(restore('z', -1).pages, getItems, getKey).map(getKey), ['z', 'a']);
+  assert.equal(restore('a', 0), data);
+});
+
 test('BoundedScrollStore enforces LRU capacity and anchor restoration handles inserts/deletes', () => {
   const store = new BoundedScrollStore(2);
   store.set('s1', { scrollOffset: 100, anchorKey: 'k1', anchorOffsetPx: 10, focusedKey: 'k1' });
