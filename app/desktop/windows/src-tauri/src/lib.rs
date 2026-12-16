@@ -363,9 +363,7 @@ async fn run_mail_sync_loop(
                     if let Some(ref sa) = since_at {
                         pairs.append_pair("sinceAt", sa);
                     }
-                    if let (Some(cts), Some(cid)) =
-                        (&checkpoint.cursor_ts, &checkpoint.cursor_id)
-                    {
+                    if let (Some(cts), Some(cid)) = (&checkpoint.cursor_ts, &checkpoint.cursor_id) {
                         pairs.append_pair("cursorTs", cts);
                         pairs.append_pair("cursorId", cid);
                     }
@@ -672,7 +670,8 @@ fn desktop_sign_out(
     let _ = state.auth.clear_active_account();
     *state.db.lock().unwrap() = None;
     let settings = state.settings.lock().unwrap().clone();
-    *state.sync.lock().unwrap() = SyncController::new(settings.sync_mode, settings.sync_history_range);
+    *state.sync.lock().unwrap() =
+        SyncController::new(settings.sync_mode, settings.sync_history_range);
     Ok(())
 }
 
@@ -809,7 +808,11 @@ fn desktop_trigger_mail_sync(
     mail_account_id: Option<String>,
     force: Option<bool>,
 ) -> SyncStatusSnapshot {
-    spawn_background_mail_sync(Arc::clone(state.inner()), mail_account_id, force.unwrap_or(false));
+    spawn_background_mail_sync(
+        Arc::clone(state.inner()),
+        mail_account_id,
+        force.unwrap_or(false),
+    );
     state.sync.lock().unwrap().snapshot()
 }
 
@@ -822,7 +825,8 @@ async fn desktop_local_search(
 ) -> Result<Vec<LocalSearchHit>, String> {
     let res = state
         .with_scoped_db(move |db| {
-            search_local(db, &query, kind.as_deref(), limit.unwrap_or(30)).map_err(|e| e.to_string())
+            search_local(db, &query, kind.as_deref(), limit.unwrap_or(30))
+                .map_err(|e| e.to_string())
         })
         .await?;
     Ok(res.unwrap_or_default())

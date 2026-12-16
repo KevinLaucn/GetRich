@@ -29,7 +29,7 @@ let workspaceCount = 0;
 
 for (const file of files) {
   const text = read(file);
-  const name = relative(src, file);
+  const name = relative(src, file).replaceAll('\\', '/');
   if (file !== theme) {
     assert(
       !/--(?:font-(?:family|size-[\w-]+|weight-[\w-]+)|text-[\w-]+|palette-[\w-]+|color-[\w-]+|shell-[\w-]+|assistant-[\w-]+|menu-[\w-]+|wash-[\w-]+|motion-[\w-]+|radius(?:-[\w-]+)?|background|foreground|primary|secondary|popover|muted|accent|destructive(?:-foreground)?|success(?:-foreground)?|info(?:-foreground)?|warning(?:-foreground)?|invert(?:-foreground)?)\s*:/.test(

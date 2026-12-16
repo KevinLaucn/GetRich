@@ -287,7 +287,6 @@ mod live_thread_representative_tests {
     }
 }
 
-
 fn parse_sort_at_ms(val: Option<&Value>) -> Option<i64> {
     let v = val?;
     if let Some(ms) = v.as_i64() {
@@ -967,10 +966,8 @@ pub async fn get_inbox(
                             starred: item.get("starred").and_then(|v| v.as_bool()) == Some(true),
                             snippet: trunc_text(item.get("snippet"), 512),
                             participants,
-                            representative_from: lists
-                                .map(|lists| parse_contacts(lists.get(0), 8)),
-                            representative_to: lists
-                                .map(|lists| parse_contacts(lists.get(1), 8)),
+                            representative_from: lists.map(|lists| parse_contacts(lists.get(0), 8)),
+                            representative_to: lists.map(|lists| parse_contacts(lists.get(1), 8)),
                             has_attachments: item.get("hasAttachments").and_then(|v| v.as_bool())
                                 == Some(true),
                             timestamp: valid_ts(item.get("date")),
@@ -1254,7 +1251,8 @@ pub async fn get_thread(
                                     page_token: None,
                                     before_sort_at: sort_at,
                                     before_local_id: local_id,
-                                    expires_ms: chrono::Utc::now().timestamp_millis() + HANDLE_TTL_MS,
+                                    expires_ms: chrono::Utc::now().timestamp_millis()
+                                        + HANDLE_TTL_MS,
                                 },
                             )
                             .await;
@@ -1271,7 +1269,8 @@ pub async fn get_thread(
                                 .map(ToString::to_string)
                         })
                         .collect();
-                    let tracking_map = load_tracking_map(&nylas, &cfg, &acc.id, &msg_refs, false).await;
+                    let tracking_map =
+                        load_tracking_map(&nylas, &cfg, &acc.id, &msg_refs, false).await;
                     let mut messages = Vec::new();
                     for row in items.iter().take(15) {
                         let tracking = row
@@ -3641,8 +3640,8 @@ pub async fn get_desktop_sync(
                     .and_then(Value::as_str)
                     .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'))
                     .unwrap_or("");
-                let is_inline = att.get("isInline").and_then(Value::as_bool) == Some(true)
-                    || !cid.is_empty();
+                let is_inline =
+                    att.get("isInline").and_then(Value::as_bool) == Some(true) || !cid.is_empty();
                 if is_inline {
                     if is_valid_content_id(cid) {
                         inline_ids.push(cid.to_string());

@@ -666,7 +666,13 @@ impl LocalDatabase {
             tx.execute(
                 "INSERT INTO fts_items (item_id, kind, account_id, title, body, participants)
                  VALUES (?1, 'mail', ?2, ?3, ?4, ?5)",
-                params![thread_id, mail_account_id, subject, search_body, sender_label],
+                params![
+                    thread_id,
+                    mail_account_id,
+                    subject,
+                    search_body,
+                    sender_label
+                ],
             )?;
         }
 
@@ -760,35 +766,34 @@ impl LocalDatabase {
         limit: usize,
     ) -> Result<Option<Value>, StorageError> {
         let cap = limit.clamp(1, 50) as i64;
-        let rows: Vec<(i64, String, String)> = if let (Some(bts), Some(btid)) =
-            (before_sort_ts, before_thread_id)
-        {
-            let mut stmt = self.conn.prepare(
-                "SELECT sort_ts, thread_id, payload_json
+        let rows: Vec<(i64, String, String)> =
+            if let (Some(bts), Some(btid)) = (before_sort_ts, before_thread_id) {
+                let mut stmt = self.conn.prepare(
+                    "SELECT sort_ts, thread_id, payload_json
                  FROM mail_threads_cache
                  WHERE account_id = ?1 AND folder = ?2
                    AND (sort_ts < ?3 OR (sort_ts = ?3 AND thread_id < ?4))
                  ORDER BY sort_ts DESC, thread_id DESC
                  LIMIT ?5",
-            )?;
-            let mapped = stmt.query_map(
-                params![mail_account_id, folder, bts, btid, cap + 1],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
-            mapped.collect::<Result<Vec<_>, _>>()?
-        } else {
-            let mut stmt = self.conn.prepare(
-                "SELECT sort_ts, thread_id, payload_json
+                )?;
+                let mapped = stmt
+                    .query_map(params![mail_account_id, folder, bts, btid, cap + 1], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?;
+                mapped.collect::<Result<Vec<_>, _>>()?
+            } else {
+                let mut stmt = self.conn.prepare(
+                    "SELECT sort_ts, thread_id, payload_json
                  FROM mail_threads_cache
                  WHERE account_id = ?1 AND folder = ?2
                  ORDER BY sort_ts DESC, thread_id DESC
                  LIMIT ?3",
-            )?;
-            let mapped = stmt.query_map(params![mail_account_id, folder, cap + 1], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?;
-            mapped.collect::<Result<Vec<_>, _>>()?
-        };
+                )?;
+                let mapped = stmt.query_map(params![mail_account_id, folder, cap + 1], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>()?
+            };
 
         if rows.is_empty() && before_sort_ts.is_none() {
             // Check whether this account has any synced data at all; if yes, empty folder is legitimately empty!
@@ -1035,7 +1040,12 @@ mod tests {
         };
 
         let stats = db
-            .apply_mail_sync_batch("acc-1", std::slice::from_ref(&msg1), "acc-1:days90", Some(&cp1))
+            .apply_mail_sync_batch(
+                "acc-1",
+                std::slice::from_ref(&msg1),
+                "acc-1:days90",
+                Some(&cp1),
+            )
             .unwrap();
         assert_eq!(stats.synced_threads, 1);
         assert_eq!(stats.synced_bodies, 1);
