@@ -1,4 +1,4 @@
-name: Desktop Windows Build and Release
+name: Desktop / Windows Client
 
 on:
   pull_request:

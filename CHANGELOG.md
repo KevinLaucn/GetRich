@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-17
+
+### Fixed
+- 修复 `scripts/check-api-contracts.mjs` 在 Windows 环境下因反斜杠路径分隔符导致误报生成 SDK `fetch` 校验失败的问题。
+
+### Changed
+- 规范 GitHub Actions 工作流名称为 `Server / Docker Image` 与 `Desktop / Windows Client`。
+
 ## [0.1.3] - 2026-12-17
 
 ### Added

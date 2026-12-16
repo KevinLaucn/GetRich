@@ -92,7 +92,7 @@ function walk(dir) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) walk(path);
     else if (/\.[cm]?[jt]sx?$/.test(path)) {
-      const file = relative(root, path);
+      const file = relative(root, path).replaceAll('\\', '/');
       if (
         file === 'app/frontend/src/services/http-client.ts' ||
         file.startsWith('app/frontend/src/generated/api/') ||
