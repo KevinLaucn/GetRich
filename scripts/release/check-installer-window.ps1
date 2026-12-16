@@ -91,4 +91,4 @@ if (!$compiler) { throw 'Missing Tauri NSIS compiler' }
 if ($LASTEXITCODE -ne 0) { throw 'Directory test compilation failed' }
 $probe = Start-Process -FilePath (Resolve-Path target/installer-paths-test.exe).Path -Wait -PassThru
 if ($probe.ExitCode -ne 0) { throw "Directory macro assertion failed: $($probe.ExitCode)" }
-Write-Host 'All 10 native directory path assertions passed'
+Write-Host 'All 15 native directory path assertions passed'

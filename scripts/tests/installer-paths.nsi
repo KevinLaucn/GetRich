@@ -4,6 +4,9 @@ SilentInstall silent
 OutFile "..\..\target\installer-paths-test.exe"
 !include LogicLib.nsh
 !include FileFunc.nsh
+!include StrFunc.nsh
+${StrLoc}
+Var ValidationErrorMsg
 !include "..\..\app\desktop\windows\installer\directory-paths.nsh"
 
 !macro CheckFolder SOURCE LEAF EXPECTED CODE
@@ -47,6 +50,45 @@ Section
   ${EndIf}
   ${If} "${GETRICH_PREFERRED_ROOT}" != "D:\Program Files (x86)\GetRich"
     SetErrorLevel 20
+    Quit
+  ${EndIf}
+  InitPluginsDir
+  StrCpy $1 "$PLUGINSDIR"
+  !insertmacro PrepareSelectedFolder "GetRich"
+  ${If} $ValidationErrorMsg != ""
+  ${OrIfNot} ${FileExists} "$PLUGINSDIR\GetRich\*.*"
+    SetErrorLevel 21
+    Quit
+  ${EndIf}
+  StrCpy $1 "$PLUGINSDIR"
+  !insertmacro PrepareSelectedFolder "GetRichData"
+  ${If} $ValidationErrorMsg != ""
+  ${OrIfNot} ${FileExists} "$PLUGINSDIR\GetRichData\*.*"
+    SetErrorLevel 22
+    Quit
+  ${EndIf}
+  FileOpen $0 "$PLUGINSDIR\GetRichData\existing.txt" w
+  FileClose $0
+  StrCpy $1 "$PLUGINSDIR\GetRichData"
+  !insertmacro PrepareSelectedFolder "GetRichData"
+  ${If} $ValidationErrorMsg != ""
+  ${OrIfNot} ${FileExists} "$PLUGINSDIR\GetRichData\existing.txt"
+  ${OrIf} ${FileExists} "$PLUGINSDIR\GetRichData\GetRichData\*.*"
+    SetErrorLevel 23
+    Quit
+  ${EndIf}
+  StrCpy $R0 "$PLUGINSDIR\New Parent\New Child"
+  Call ValidateDirectoryPath
+  ${If} $ValidationErrorMsg != ""
+  ${OrIfNot} ${FileExists} "$PLUGINSDIR\New Parent\New Child\*.*"
+    SetErrorLevel 24
+    Quit
+  ${EndIf}
+  StrCpy $R0 "$PLUGINSDIR\GetRichData\existing.txt"
+  Call ValidateDirectoryPath
+  ${If} $ValidationErrorMsg == ""
+  ${OrIfNot} ${FileExists} "$PLUGINSDIR\GetRichData\existing.txt"
+    SetErrorLevel 25
     Quit
   ${EndIf}
   SetErrorLevel 0

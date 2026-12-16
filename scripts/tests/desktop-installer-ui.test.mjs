@@ -62,8 +62,9 @@ test('passive upgrades skip setup and finish, retain native progress and restart
   }
   assert.match(resource, /1004, "msctls_progress32"/);
   assert.match(template, /Function \.onInstSuccess[\s\S]*?"\/R"[\s\S]*?RunAsUser/);
-  assert.match(template, /GetTempFileName \$R5 "\$R1"/);
-  assert.doesNotMatch(template, /\.getrich-install-probe\.tmp/);
+  const paths = read('app/desktop/windows/installer/directory-paths.nsh');
+  assert.match(paths, /GetTempFileName \$R5 "\$R1"/);
+  assert.doesNotMatch(paths, /\.getrich-install-probe\.tmp/);
 });
 
 test('application updater renders only real known download percentage and respects auto-check setting', () => {

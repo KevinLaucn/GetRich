@@ -304,10 +304,11 @@ Function OnBrowseInstallDir
   nsDialogs::SelectFolderDialog "选择搞钱办安装目录" "$0"
   Pop $1
   ${If} $1 != error
-    !insertmacro AppendSelectedFolder $1 "GetRich"
+  ${AndIf} $1 != ""
+    !insertmacro PrepareSelectedFolder "GetRich"
     !insertmacro DisplayLocalRoot $1
     ${NSD_SetText} $InstallInputCtl "$1"
-    ${NSD_SetText} $InstallErrCtl ""
+    ${NSD_SetText} $InstallErrCtl "$ValidationErrorMsg"
     SendMessage $BrandDialog 0x8047 0 0
   ${EndIf}
 FunctionEnd
@@ -318,115 +319,18 @@ Function OnBrowseDataDir
   nsDialogs::SelectFolderDialog "选择搞钱办数据存储目录" "$0"
   Pop $1
   ${If} $1 != error
-    !insertmacro AppendSelectedFolder $1 "GetRichData"
+  ${AndIf} $1 != ""
+    !insertmacro PrepareSelectedFolder "GetRichData"
     !insertmacro DisplayLocalRoot $1
     ${NSD_SetText} $DataInputCtl "$1"
-    ${NSD_SetText} $DataErrCtl ""
+    ${NSD_SetText} $DataErrCtl "$ValidationErrorMsg"
     SendMessage $BrandDialog 0x8047 0 0
   ${EndIf}
 FunctionEnd
 
-; 校验单个目录路径合法性与真实读写/重命名/删除权限
-; 输入：$R0 = 目标目录；输出：$ValidationErrorMsg = 空字符串表示通过，否则为报错文案
-Function ValidateDirectoryPath
+Function BrandedSetupLeave
   ${NSD_SetText} $InstallErrCtl ""
   ${NSD_SetText} $DataErrCtl ""
-  StrCpy $ValidationErrorMsg ""
-
-  ${If} $R0 == ""
-    StrCpy $ValidationErrorMsg "目录路径不能为空，请选择有效目录。"
-    Return
-  ${EndIf}
-
-  ; 仅接受绝对本地盘符路径，避免在当前工作目录误创建文件夹。
-  StrCpy $R2 $R0 2 1
-  ${If} $R2 != ":\"
-    StrCpy $ValidationErrorMsg "请选择本地磁盘中的完整目录路径。"
-    Return
-  ${EndIf}
-  GetFullPathName $R1 "$R0"
-  StrLen $R2 $R1
-  ${If} $R2 <= 3
-    StrCpy $ValidationErrorMsg "请选择磁盘中的独立文件夹。"
-    Return
-  ${EndIf}
-  StrCpy $R2 $R1 1 -1
-  ${If} $R2 == "\"
-    StrCpy $R1 $R1 -1
-  ${EndIf}
-
-  ; Only relax the legacy name-based rule for the secondary D: tree.
-  StrLen $R2 "D:\Program Files (x86)\"
-  StrCpy $R3 $R1 $R2
-  ${If} $R3 != "D:\Program Files (x86)\"
-    ${StrLoc} $R3 $R1 "\Program Files" ">"
-    ${If} $R3 != ""
-      StrCpy $ValidationErrorMsg "请选择系统程序目录以外的位置。"
-      Return
-    ${EndIf}
-  ${EndIf}
-  !insertmacro RejectProgramFiles "$PROGRAMFILES32"
-  !insertmacro RejectProgramFiles "$PROGRAMFILES64"
-  ${StrLoc} $R3 $R1 "\Windows" ">"
-  ${If} $R3 != ""
-    StrCpy $ValidationErrorMsg "目录写入权限不足，请选择其他位置。"
-    Return
-  ${EndIf}
-  ${StrLoc} $R3 $R1 "\ProgramData" ">"
-  ${If} $R3 != ""
-    StrCpy $ValidationErrorMsg "目录写入权限不足，请选择其他位置。"
-    Return
-  ${EndIf}
-
-  ; 创建目录，验证写入、重命名及删除权限
-  ClearErrors
-  CreateDirectory "$R1"
-  ${If} ${Errors}
-    StrCpy $ValidationErrorMsg "目录写入权限不足，请选择其他位置。"
-    Return
-  ${EndIf}
-
-  Call ProbeDirectory
-FunctionEnd
-
-Function ProbeDirectory
-  ; GetTempFileName atomically reserves a unique file in the selected directory.
-  ClearErrors
-  GetTempFileName $R5 "$R1"
-  ${If} ${Errors}
-    StrCpy $ValidationErrorMsg "目录写入权限不足，请选择其他位置。"
-    Return
-  ${EndIf}
-  ClearErrors
-  FileOpen $R4 "$R5" w
-  ${If} ${Errors}
-    Delete "$R5"
-    StrCpy $ValidationErrorMsg "目录写入权限不足，请选择其他位置。"
-    Return
-  ${EndIf}
-  FileWrite $R4 "getrich-probe"
-  FileClose $R4
-  ${If} ${Errors}
-    Delete "$R5"
-    StrCpy $ValidationErrorMsg "目录写入权限不足，请选择其他位置。"
-    Return
-  ${EndIf}
-
-  ClearErrors
-  Rename "$R5" "$R5.renamed"
-  ${If} ${Errors}
-    Delete "$R5"
-    StrCpy $ValidationErrorMsg "目录重命名权限不足，请选择其他位置。"
-    Return
-  ${EndIf}
-  ClearErrors
-  Delete "$R5.renamed"
-  ${If} ${Errors}
-    StrCpy $ValidationErrorMsg "目录删除权限不足，请选择其他位置。"
-  ${EndIf}
-FunctionEnd
-
-Function BrandedSetupLeave
   ${NSD_GetText} $InstallInputCtl $R8
   ${NSD_GetText} $DataInputCtl $R9
   !insertmacro ExpandLocalRoot $R8
