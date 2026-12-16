@@ -271,7 +271,11 @@ LRESULT CALLBACK pageProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD
             switch (LOWORD(w)) {
             case Minimize: ShowWindow(p.frame,SW_MINIMIZE); return 0;
             case Close:
-                if ((p.mode == Install || p.mode == Update) &&
+                if (p.mode == Finish) {
+                    // NSIS disables Cancel after a successful install. Advance without launching.
+                    PostMessageW(p.frame,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),
+                        reinterpret_cast<LPARAM>(GetDlgItem(p.frame,IDOK)));
+                } else if ((p.mode == Install || p.mode == Update) &&
                     !IsWindowEnabled(GetDlgItem(p.frame,IDCANCEL))) {
                     // Do not interrupt writes. Ask NSIS to skip the launch page on success.
                     HWND frame = p.frame;
@@ -286,6 +290,8 @@ LRESULT CALLBACK pageProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD
                 return 0;
             case Toggle: p.toggle(!p.expanded); return 0;
             case Primary:
+                if (p.mode == Finish)
+                    SetPropW(p.frame,L"GetRichLaunchRequested",reinterpret_cast<HANDLE>(1));
                 PostMessageW(p.frame,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),
                     reinterpret_cast<LPARAM>(GetDlgItem(p.frame,IDOK)));
                 return 0;

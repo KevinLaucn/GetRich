@@ -98,6 +98,7 @@ try {
     $deadline = [datetime]::UtcNow.AddSeconds(120)
     $last = ''
     $finished = $false
+    $capturedProgress = $false
     while ([datetime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 100
         if ($process.HasExited) { throw "Premature exit $($process.ExitCode) after $last" }
@@ -108,8 +109,17 @@ try {
         $primary = [InstallerWindow]::GetDlgItem($page,7404)
         if ([InstallerWindow]::Title($primary) -eq '打开搞钱办') { $finished = $true; break }
         $bar = [InstallerWindow]::GetDlgItem($page,1004)
-        if ([InstallerWindow]::IsWindowVisible($bar) -and ![InstallerWindow]::GetDlgItem($page,7402).ToInt64() -and $title) {
-            throw 'Progress close button missing'
+        if (!$capturedProgress -and [InstallerWindow]::IsWindowVisible($bar) -and $title) {
+            if (![InstallerWindow]::IsWindowVisible([InstallerWindow]::GetDlgItem($page,7402))) { throw 'Progress close button missing' }
+            $bitmap = [Drawing.Bitmap]::new($width,$height)
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            $dc = $graphics.GetHdc()
+            try { $ok = [InstallerWindow]::PrintWindow($frame,$dc,2) }
+            finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+            if (!$ok) { throw 'Progress capture failed' }
+            $bitmap.Save((Join-Path $out.FullName 'progress.png'),[Drawing.Imaging.ImageFormat]::Png)
+            $bitmap.Dispose()
+            $capturedProgress = $true
         }
     }
     if (!$finished) {
@@ -119,6 +129,7 @@ try {
     $saved = Get-ItemProperty 'HKCU:\Software\GetRich'
     if ($saved.InstallLocation -ne $appDir -or $saved.DataLocation -ne $dataDir) { throw 'Unexpected saved directories' }
     if (!(Test-Path "$appDir\uninstall.exe") -or !(Test-Path "$dataDir\data\accounts")) { throw 'Missing installed files' }
+    Write-Host 'Installed files, registry and data checked on Finish page'
     $close = [InstallerWindow]::GetDlgItem($page,7402)
     [void][InstallerWindow]::PostMessageW($close,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
     if (!$process.WaitForExit(10000)) { throw 'Finish close did not exit' }

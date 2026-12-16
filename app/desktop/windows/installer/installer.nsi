@@ -428,7 +428,10 @@ Function BrandedFinishCreate
 FunctionEnd
 
 Function BrandedFinishLeave
-  Call RunMainBinary
+  System::Call 'user32::RemovePropW(p $HWNDPARENT, w "GetRichLaunchRequested") p.r0'
+  ${If} $0 != 0
+    Call RunMainBinary
+  ${EndIf}
 FunctionEnd
 
 Function RunMainBinary
