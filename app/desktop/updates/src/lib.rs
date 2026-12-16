@@ -340,8 +340,14 @@ mod tests {
         coord.mark_verifying();
         coord.mark_ready_to_install();
         assert_eq!(coord.snapshot().state, UpdateState::ReadyToInstall);
-        assert!(matches!(coord.begin_check(), Err(UpdateError::InvalidTransition)));
-        assert!(matches!(coord.begin_download(), Err(UpdateError::InvalidTransition)));
+        assert!(matches!(
+            coord.begin_check(),
+            Err(UpdateError::InvalidTransition)
+        ));
+        assert!(matches!(
+            coord.begin_download(),
+            Err(UpdateError::InvalidTransition)
+        ));
         coord.mark_failed("network error");
         coord.begin_download().unwrap();
         assert_eq!(coord.snapshot().downloaded_bytes, 0);

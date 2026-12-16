@@ -9,6 +9,21 @@ const logo = decodeLogo(readFileSync(new URL('../../app/frontend/src/assets/bran
 const resource = read('app/desktop/windows/installer/brand-ui.rc');
 const template = read('app/desktop/windows/installer/installer.nsi');
 
+function nsisFunction(source, name) {
+  // Windows Git checkouts can use CRLF while Linux/macOS use LF.
+  const match = source.match(new RegExp(`^Function ${name}\\r?\\n([\\s\\S]+?)^FunctionEnd\\r?$`, 'm'));
+  assert.ok(match, `Missing NSIS function: ${name}`);
+  return match[1];
+}
+
+test('NSIS function extraction handles both LF and CRLF checkouts', () => {
+  const lf = template.replace(/\r\n/g, '\n');
+  const crlf = lf.replace(/\n/g, '\r\n');
+  for (const name of ['BrandedSetupCreate', 'BrandedFinishCreate']) {
+    assert.equal(nsisFunction(crlf, name).replace(/\r\n/g, '\n'), nsisFunction(lf, name));
+  }
+});
+
 test('installer uses shared theme and real alpha-composited brand PNG', () => {
   assert.equal(theme.layers.length, 7);
   assert.equal(logo.width, logo.height);
@@ -26,7 +41,7 @@ test('actual NSIS dialog geometry accommodates both directory rows and inline er
   const child = resource.match(/CONTROL "", 1018, "Static", 0x[0-9a-f]+, (\d+), (\d+), (\d+), (\d+)/i);
   assert.ok(child);
   const [, , , width, height] = child.map(Number);
-  const setup = template.match(/Function BrandedSetupCreate\n([\s\S]+?)FunctionEnd/)[1];
+  const setup = nsisFunction(template, 'BrandedSetupCreate');
   let inputs = 0;
   for (const [, control, x, y, w, h] of setup.matchAll(/\$\{NSD_Create(Label|Text|Button)\} (\d+)u (\d+)u (\d+u|100%) (\d+)u/g)) {
     assert.ok(Number(y) + Number(h) <= height, `${control} overflows vertically`);
@@ -43,7 +58,7 @@ test('actual NSIS dialog geometry accommodates both directory rows and inline er
 
 test('passive upgrades skip setup and finish, retain native progress and restart flag', () => {
   for (const name of ['BrandedSetupCreate', 'BrandedFinishCreate']) {
-    const body = template.match(new RegExp(`Function ${name}\\n([\\s\\S]+?)FunctionEnd`))[1];
+    const body = nsisFunction(template, name);
     assert.match(body, /\$PassiveMode = 1[\s\S]*?\$UpdateMode = 1[\s\S]*?Abort/);
   }
   assert.match(resource, /1004, "msctls_progress32"/);
