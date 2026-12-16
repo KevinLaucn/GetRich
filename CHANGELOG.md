@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-17
+
+### Fixed
+- 修复 `app/desktop/core/src/paths.rs` 中 `rejects_overlapping_or_protected_paths` 单元测试在 Windows 平台下对根路径 `C:\` 与 `/` 判定差异导致的断言失败。
+
 ## [0.1.8] - 2026-12-17
 
 ### Added

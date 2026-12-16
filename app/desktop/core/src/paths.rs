@@ -781,8 +781,12 @@ mod tests {
             validate_install_and_data_paths(&base, &nested, 1024, 1024),
             Err(PathError::OverlappingPaths { .. })
         ));
+        #[cfg(windows)]
+        let root_path = Path::new("C:\\");
+        #[cfg(not(windows))]
+        let root_path = Path::new("/");
         assert!(matches!(
-            validate_candidate_path(Path::new("/")),
+            validate_candidate_path(root_path),
             Err(PathError::ProtectedOrUnsafePath(_))
         ));
         assert!(matches!(
