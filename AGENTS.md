@@ -18,4 +18,5 @@
 - 凭据只保存在被忽略的环境文件或运行环境。ReUI key 不使用 `VITE_` 前缀，不进入源码、文档或日志。
 - `dist/` 是现有后台预览的构建入口。保留根目录 `preview.mjs` 兼容路径（实际启动 Rust），不擅自改 LaunchAgent、端口或网络开放范围。
 - 桌面客户端位于 `app/desktop/`（`core`、`updates`、`windows`），遵循 [桌面客户端架构说明](docs/desktop.md)：前端禁止在 `app/frontend/src/lib/platform/` 之外直接调用 Tauri API；桌面业务数据严格跟随安装目录（`data/`、`config/`、`logs/`），禁止将业务数据库默认放到 `%LOCALAPPDATA%` 或直连 PostgreSQL；版本以根目录 `VERSION` 为单一来源，通过 `scripts/release/sync-version.mjs` 同步。
+- **每次推送强制迭代版本号与发布说明**：每次向 `origin/main` 推送前，必须先通过 `node scripts/release/sync-version.mjs <新版本号>` 顺延迭代至未被占用的新 SemVer 版本号，同步更新 [CHANGELOG.md](CHANGELOG.md)（包含新增与改善说明），并同步推送对应 `v<新版本号>` 标签与更新 GitHub Release 说明；严禁复用已被历史提交占用的版本号或跳过版本号直接推送 `main`。
 - 修改文件优先使用 `apply_patch`；大规模移动、格式化和机械迁移可以使用脚本并说明原因。
