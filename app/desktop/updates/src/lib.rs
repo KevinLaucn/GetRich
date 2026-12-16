@@ -184,6 +184,7 @@ impl UpdateCoordinator {
             UpdateState::Checking
                 | UpdateState::Downloading
                 | UpdateState::Verifying
+                | UpdateState::ReadyToInstall
                 | UpdateState::Installing
                 | UpdateState::Restarting
         ) {
@@ -220,13 +221,14 @@ impl UpdateCoordinator {
     pub fn begin_download(&mut self) -> Result<(), UpdateError> {
         if !matches!(
             self.snapshot.state,
-            UpdateState::Available | UpdateState::Failed | UpdateState::ReadyToInstall
+            UpdateState::Available | UpdateState::Failed
         ) || self.snapshot.available.is_none()
         {
             return Err(UpdateError::InvalidTransition);
         }
         self.snapshot.state = UpdateState::Downloading;
         self.snapshot.downloaded_bytes = 0;
+        self.snapshot.total_bytes = None;
         self.snapshot.error = None;
         Ok(())
     }
@@ -338,5 +340,11 @@ mod tests {
         coord.mark_verifying();
         coord.mark_ready_to_install();
         assert_eq!(coord.snapshot().state, UpdateState::ReadyToInstall);
+        assert!(matches!(coord.begin_check(), Err(UpdateError::InvalidTransition)));
+        assert!(matches!(coord.begin_download(), Err(UpdateError::InvalidTransition)));
+        coord.mark_failed("network error");
+        coord.begin_download().unwrap();
+        assert_eq!(coord.snapshot().downloaded_bytes, 0);
+        assert_eq!(coord.snapshot().total_bytes, None);
     }
 }

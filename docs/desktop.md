@@ -38,3 +38,11 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 
 - 根目录 `VERSION` 为全局唯一产品版本来源，使用 `node scripts/release/sync-version.mjs <version>` 同步各端配置，使用 `node scripts/release/check-version-consistency.mjs` 校验一致性。
 - 推送 `main` 时，`.github/workflows/desktop-windows.yml` 自动执行校验、编译、签名并按 `VERSION` 自动打 `vX.Y.Z` 标签发布到 GitHub Releases。
+
+## Windows 安装器与在线更新界面验收
+
+- 安装器外层和安装进度使用 `installer/brand-ui.rc` 的 NSIS 原生窗口资源，保留 NSIS 的原生控制 ID、系统窗口管理和真实安装进度；不再依赖 MUI 的旧向导内容区。
+- `npm run desktop:prepare-installer` 在 Windows SDK / MSVC 环境从 `theme.css` 和共用品牌 PNG 生成位图、颜色宏和资源 PE；Tauri 构建前自动执行。生成目录不纳入 Git。跨平台可运行 `node scripts/release/prepare-installer-ui.mjs --assets-only` 验证品牌资源，无需 Windows SDK。
+- PR 的 Desktop / Windows Client 工作流会构建不发布、不需要正式签名密钥的 NSIS 安装包，并上传 `getrich-windows-pr-installer` 供验收。实际更新包仍走原有正式签名和版本发布流程。
+- 在 Windows 10/11 的 100%、125%、150% DPI 下验证：首次启动完整展示两个独立目录选择框；可键入和浏览；空、相对、系统保护、无写入权限以及互相嵌套的目录错误显示在对应输入下方；安装进度由 NSIS 驱动；成功后可以打开客户端。运行卸载时保留默认数据保护行为。
+- 使用两个真实签名版本验证在线更新：应用内显示最新版本及实际发布说明；下载已知总量时仅展示实际字节百分比，未知总量或校验时展示处理中；被动更新安装器不询问目录、沿用注册表中的两处路径，更新完成由安装器重新启动客户端；检查数据库、配置和凭据未被移除。断网、签名不匹配以及版本发生变化时应停留在可恢复状态，不展示虚假成功。

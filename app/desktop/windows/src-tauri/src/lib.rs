@@ -999,6 +999,7 @@ async fn desktop_check_updates(
         if updates.begin_check().is_err() {
             return Ok(updates.snapshot());
         }
+        let _ = app.emit("desktop://update-status", updates.snapshot());
     }
     let updater = match app.updater() {
         Ok(u) => u,
@@ -1052,11 +1053,14 @@ async fn desktop_download_and_install_update(
     }
     #[cfg(not(debug_assertions))]
     {
-        {
+        let selected_version = {
             let mut updates = state.updates.lock().unwrap();
             updates.begin_download().map_err(|e| e.to_string())?;
-            let _ = app.emit("desktop://update-status", updates.snapshot());
-        }
+            let snap = updates.snapshot();
+            let selected = snap.available.as_ref().map(|info| info.version.clone());
+            let _ = app.emit("desktop://update-status", snap);
+            selected
+        };
         let updater = match app.updater() {
             Ok(u) => u,
             Err(err) => {
@@ -1084,6 +1088,24 @@ async fn desktop_download_and_install_update(
                 return Err(err.to_string());
             }
         };
+
+        // The release may have changed since the user approved the update.
+        // Display the new candidate instead of silently installing a different version.
+        if selected_version.as_deref() != Some(found.version.as_str()) {
+            let mut updates = state.updates.lock().unwrap();
+            let info = UpdateInfo {
+                version: found.version.clone(),
+                release_notes: found.body.clone().unwrap_or_default(),
+                published_at: found.date.map(|date| date.to_string()),
+                channel: updates.snapshot().channel,
+            };
+            if let Err(err) = updates.mark_available(info) {
+                updates.mark_failed(err.to_string());
+            }
+            let snap = updates.snapshot();
+            let _ = app.emit("desktop://update-status", snap.clone());
+            return Ok(snap);
+        }
 
         let chunk_state = Arc::clone(&state);
         let chunk_app = app.clone();
@@ -1144,7 +1166,14 @@ async fn desktop_download_and_install_update(
                 let snap = updates.snapshot();
                 let _ = app.emit("desktop://update-status", snap.clone());
                 drop(updates);
-                app.restart();
+                #[cfg(target_os = "windows")]
+                {
+                    Ok(snap)
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    app.restart();
+                }
             }
             Err(err) => {
                 let mut updates = state.updates.lock().unwrap();
