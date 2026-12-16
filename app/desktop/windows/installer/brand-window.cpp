@@ -30,6 +30,11 @@ enum { Minimize = 7401, Close, Toggle, Primary };
 constexpr int width = 500, height = 480;
 struct Page {
     HWND frame{}, page{}, paths[2]{}, browse[2]{}, errors[2]{};
+    // Each native edit and its folder button share one tinted, rounded surface.
+    static constexpr int fieldLeft = 70, fieldWidth = 360, fieldHeight = 36;
+    static constexpr int fieldTop(int i) { return 235 + i * 74; }
+    HBRUSH fields[2]{};
+    COLORREF fill[2]{};
     int mode{};
     bool expanded{};
     std::wstring version, arch;
@@ -39,6 +44,7 @@ struct Page {
     int scale = 9600;
     ~Page() {
         DeleteObject(background);
+        for (auto brush : fields) DeleteObject(brush);
         for (auto font : {body, small, heading, action}) DeleteObject(font);
     }
     void fonts() {
@@ -58,11 +64,11 @@ struct Page {
         GetClientRect(frame, &client);
         SetWindowPos(page, HWND_TOP, 0, 0, client.right, client.bottom, SWP_NOACTIVATE);
         if (mode == Setup) {
-            place(GetDlgItem(page,Toggle), 165, expanded ? 185 : 333, 170, 34);
+            place(GetDlgItem(page,Toggle), 165, expanded ? 178 : 333, 170, 34);
             for (int i = 0; i < 2; ++i) {
-                int y = 229 + 66*i;
-                place(paths[i], 136,y,245,31,expanded);
-                place(browse[i], 389,y,65,31,expanded);
+                int y = fieldTop(i);
+                place(paths[i], fieldLeft+12,y+9,fieldWidth-62,18,expanded);
+                place(browse[i], fieldLeft+fieldWidth-40,y+2,36,32,expanded);
                 ShowWindow(errors[i],SW_HIDE);
             }
         }
@@ -100,11 +106,20 @@ struct Page {
         text(dc,L"全域运营平台",body,Muted,rect(0,y+41,500,23));
         if (expanded) {
             for (int i = 0; i < 2; ++i) {
-                int row = 229 + i*66;
-                text(dc,i ? L"数据存储目录" : L"安装目录",body,Ink,rect(46,row,90,31),DT_LEFT);
+                const int row = fieldTop(i);
+                text(dc,i ? L"数据存储目录" : L"安装目录",small,Ink,
+                     rect(fieldLeft+2,row-22,fieldWidth,19),DT_LEFT);
                 wchar_t error[256]{};
                 GetWindowTextW(errors[i],error,256);
-                text(dc,error,small,RGB(170,36,48),rect(46,row+32,408,26),DT_RIGHT);
+                const bool focused = GetFocus() == paths[i] || GetFocus() == browse[i];
+                const COLORREF edge = *error ? RGB(170,36,48) : focused ? Muted : RGB(255,255,255);
+                auto pen = CreatePen(PS_SOLID,std::max(1,px(1)),edge);
+                auto prevPen = SelectObject(dc,pen);
+                auto prevBrush = SelectObject(dc,fields[i]);
+                RoundRect(dc,px(fieldLeft),px(row),px(fieldLeft+fieldWidth),px(row+fieldHeight),
+                          px(18),px(18));
+                SelectObject(dc,prevPen); SelectObject(dc,prevBrush); DeleteObject(pen);
+                text(dc,error,small,RGB(170,36,48),rect(fieldLeft+2,row+36,fieldWidth,16),DT_LEFT);
             }
         } else if (mode == Install || mode == Update) {
             text(dc,mode == Update ? L"正在更新搞钱办" : L"正在安装搞钱办",action,Ink,rect(0,305,500,34));
@@ -123,11 +138,23 @@ struct Page {
         RECT client{}; GetClientRect(page,&client);
         draw(b.hDC,client);
         RestoreDC(b.hDC,saved);
-        if (primary || b.hwndItem == browse[0] || b.hwndItem == browse[1]) {
-            auto brush = CreateSolidBrush(primary ? (pressed ? Hover : Ink) : RGB(255,255,255));
+        if (b.hwndItem == browse[0] || b.hwndItem == browse[1]) {
+            // Preserve the real button name for keyboard and screen-reader users.
+            auto line = CreatePen(PS_SOLID,std::max(1,px(1)),pressed ? Hover : Muted);
+            auto oldPen = SelectObject(b.hDC,line);
+            auto oldBrush = SelectObject(b.hDC,GetStockObject(NULL_BRUSH));
+            POINT folderIcon[] = {{px(10),px(22)}, {px(10),px(10)}, {px(16),px(10)},
+                {px(18),px(12)}, {px(26),px(12)}, {px(26),px(22)}, {px(10),px(22)}};
+            Polyline(b.hDC,folderIcon,7);
+            MoveToEx(b.hDC,px(10),px(15),nullptr); LineTo(b.hDC,px(26),px(15));
+            SelectObject(b.hDC,oldPen); SelectObject(b.hDC,oldBrush); DeleteObject(line);
+            return;
+        }
+        if (primary) {
+            auto brush = CreateSolidBrush(pressed ? Hover : Ink);
             auto prev = SelectObject(b.hDC,brush);
             auto pen = SelectObject(b.hDC,GetStockObject(NULL_PEN));
-            RoundRect(b.hDC,0,0,r.right,r.bottom,px(primary ? 20 : 12),px(primary ? 20 : 12));
+            RoundRect(b.hDC,0,0,r.right,r.bottom,px(20),px(20));
             SelectObject(b.hDC,pen); SelectObject(b.hDC,prev); DeleteObject(brush);
         }
         if (b.CtlID == Minimize || b.CtlID == Close) {
@@ -145,7 +172,12 @@ struct Page {
             text(b.hDC,label,primary ? action : body,primary ? Paper : Ink,r);
         }
         if ((b.itemState & ODS_FOCUS) && !(b.itemState & ODS_NOFOCUSRECT)) {
-            InflateRect(&r,-px(5),-px(4)); DrawFocusRect(b.hDC,&r);
+            InflateRect(&r,-px(5),-px(4));
+            auto stroke = CreatePen(PS_SOLID,std::max(1,px(1)),primary ? Paper : Muted);
+            auto prevPen = SelectObject(b.hDC,stroke);
+            auto prevBrush = SelectObject(b.hDC,GetStockObject(NULL_BRUSH));
+            RoundRect(b.hDC,r.left,r.top,r.right,r.bottom,px(12),px(12));
+            SelectObject(b.hDC,prevBrush); SelectObject(b.hDC,prevPen); DeleteObject(stroke);
         }
     }
     void add(int id,const wchar_t* label,int x,int y,int w,int h) {
@@ -160,6 +192,21 @@ struct Page {
         auto next = static_cast<HBITMAP>(LoadImageW(nullptr,(folder + (open ? L"\\expanded.bmp" : L"\\brand-background.bmp")).c_str(),
             IMAGE_BITMAP,0,0,LR_LOADFROMFILE|LR_CREATEDIBSECTION));
         if (next) { DeleteObject(background); background = next; }
+        if (open && background) {
+            // GDI edits require an opaque brush. Pre-blend white over each row's
+            // own gradient sample so the edit has no visible rectangular seam.
+            auto src = CreateCompatibleDC(nullptr);
+            auto old = SelectObject(src,background);
+            BITMAP bm{}; GetObjectW(background,sizeof(bm),&bm);
+            for (int i=0;i<2;i++) {
+                auto tint = GetPixel(src,bm.bmWidth/2,MulDiv(fieldTop(i)+18,bm.bmHeight,height));
+                auto glass = [](int c) { return (c*3+255*7)/10; };
+                fill[i] = RGB(glass(GetRValue(tint)),glass(GetGValue(tint)),glass(GetBValue(tint)));
+                DeleteObject(fields[i]);
+                fields[i] = CreateSolidBrush(fill[i]);
+            }
+            SelectObject(src,old); DeleteDC(src);
+        }
         if (mode == Setup) SetWindowTextW(GetDlgItem(page,Toggle),open ? L"收起安装位置  ∧" : L"选择安装位置  ∨");
         layout();
         RedrawWindow(page,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
@@ -196,7 +243,29 @@ LRESULT CALLBACK pageProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD
             p.button(*reinterpret_cast<DRAWITEMSTRUCT*>(l)); return TRUE;
         }
         break;
+    case WM_CTLCOLOREDIT:
+        for (int i=0;i<2;i++) {
+            if (reinterpret_cast<HWND>(l) == p.paths[i] && p.fields[i]) {
+                auto dc = reinterpret_cast<HDC>(w);
+                SetTextColor(dc,Ink);
+                SetBkColor(dc,p.fill[i]);
+                return reinterpret_cast<LRESULT>(p.fields[i]);
+            }
+        }
+        break;
     case WM_COMMAND:
+        if (p.expanded) {
+            for (int i=0;i<2;i++) {
+                if (reinterpret_cast<HWND>(l) == p.paths[i]) {
+                    if (HIWORD(w) == EN_CHANGE) SetWindowTextW(p.errors[i],L"");
+                    if (HIWORD(w) == EN_CHANGE || HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS)
+                        InvalidateRect(hwnd,nullptr,FALSE);
+                }
+                if (reinterpret_cast<HWND>(l) == p.browse[i] &&
+                    (HIWORD(w) == BN_SETFOCUS || HIWORD(w) == BN_KILLFOCUS))
+                    InvalidateRect(hwnd,nullptr,FALSE);
+            }
+        }
         if (HIWORD(w) == BN_CLICKED) {
             switch (LOWORD(w)) {
             case Minimize: ShowWindow(p.frame,SW_MINIMIZE); return 0;
@@ -276,7 +345,14 @@ extern "C" void __cdecl Attach(HWND frame,int,wchar_t*,Stack** stack,void*) {
     if (p->mode == Setup) {
         p->add(Toggle,L"选择安装位置",165,333,170,34);
         for (int i=0;i<2;i++) {
-            SendMessageW(p->paths[i],WM_SETFONT,reinterpret_cast<WPARAM>(p->body),FALSE);
+            HWND edit = p->paths[i];
+            SetWindowLongW(edit,GWL_EXSTYLE,GetWindowLongW(edit,GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE);
+            SetWindowLongW(edit,GWL_STYLE,(GetWindowLongW(edit,GWL_STYLE) & ~WS_BORDER) | ES_AUTOHSCROLL);
+            SetWindowPos(edit,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+            SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(p->small),FALSE);
+            SendMessageW(edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
+            SetWindowLongW(p->browse[i],GWL_STYLE,GetWindowLongW(p->browse[i],GWL_STYLE)|BS_NOTIFY);
+            SetWindowTextW(p->browse[i],i ? L"浏览数据存储目录" : L"浏览安装目录");
             SendMessageW(p->browse[i],BM_SETSTYLE,BS_OWNERDRAW,FALSE);
         }
     }

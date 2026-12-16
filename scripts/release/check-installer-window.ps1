@@ -65,7 +65,16 @@ try {
         $edit = [IntPtr]::Zero
         do {
             $edit = [InstallerWindow]::Child($page,$edit,'Edit')
-            if ([InstallerWindow]::IsWindowVisible($edit)) { $count++ }
+            if ([InstallerWindow]::IsWindowVisible($edit)) {
+                $count++
+                $bounds = New-Object InstallerWindow+Rect
+                [void][InstallerWindow]::GetWindowRect($edit,[ref]$bounds)
+                if (($bounds.right - $bounds.left) -lt 290*$scale) { throw 'Directory field too narrow' }
+                if (([InstallerWindow]::GetWindowLongW($edit,-20) -band 0x200) -or
+                    ([InstallerWindow]::GetWindowLongW($edit,-16) -band 0x800000)) {
+                    throw 'Native square edit border present'
+                }
+            }
         } while ($edit.ToInt64())
         if ($count -ne $(if ($state -eq 'setup') { 0 } else { 2 })) { throw "Unexpected visible directory count $count" }
         Write-Host "$state captured. Visible directory fields = $count"
