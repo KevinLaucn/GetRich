@@ -11,12 +11,13 @@
 
 Windows 桌面端采用程序目录与数据目录分离的双目录存储模型，均使用 `currentUser` 用户级安装模式：
 
-- `InstallRoot`（默认 `%LOCALAPPDATA%\GetRich`）：仅存放程序可执行文件与安装资源（`GetRich.exe`、`uninstall.exe`、`resources/`），实际运行以可执行文件所在目录为准。
+- `InstallRoot`（首次安装首选 `D:\Program Files (x86)\GetRich`，D 盘不是本地固定磁盘、属于系统保护目录或写入探测失败时回退至 `%LOCALAPPDATA%\GetRich`）：仅存放程序可执行文件与安装资源（`GetRich.exe`、`uninstall.exe`、`resources/`），实际运行以可执行文件所在目录为准。
 - `DataRoot`（默认 `%LOCALAPPDATA%\GetRichData`）：存放客户端管理的持久化数据与运行文件：
   - `data/accounts/{scope}/cache.db`（WAL + FTS5）及 `attachments/`、`thumbnails/`、`snapshots/`
   - `data/metadata/`
   - `config/`（`servers.json`、`desktop-settings.json`、`window-state.json`）
   - `logs/`、`updates/`、`temp/`
+- 重装和更新优先恢复原有安装目录和数据目录。首次安装的默认值不覆盖历史选择，交互式安装可分别修改，显式命令行 `/D=` 仍优先。
 - **唯一持久化定位来源**：安装与客户端启动统一通过 `HKCU\Software\GetRich`（`InstallLocation`、`DataLocation`）读取和持久化双目录位置，禁止将数据目录定位记录保存在数据目录内部。
 - **权限与安全边界校验**：安装时与首次启动均通过真实创建/写入/读取/重命名/删除探针校验读写权限，拒绝系统保护目录、盘符根目录、非法相对路径及两目录相同或互相嵌套。
 - **旧版安全迁移、升级与卸载保护**：从早期“安装目录跟随式存储”升级时，客户端先完整复制并校验文件大小后再更新注册表与标记旧目录为 `*.migrated-backup`；自动更新与覆盖安装保留已配置的数据目录；卸载默认仅删除程序文件与快捷方式，完整保留 `DataRoot` 与 `DataLocation`，仅在交互式卸载中由用户主动勾选确认后才安全清理。迁移目录后可使用 `app/desktop/windows/installer/repair-install-location.ps1` 修复快捷方式与注册表。

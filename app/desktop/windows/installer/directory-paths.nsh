@@ -1,3 +1,14 @@
+!define GETRICH_PREFERRED_ROOT "D:\Program Files (x86)\GetRich"
+
+!macro RejectProgramFiles ROOT
+  StrLen $R2 "${ROOT}\"
+  StrCpy $R3 "$R1\" $R2
+  ${If} $R3 == "${ROOT}\"
+    StrCpy $ValidationErrorMsg "请选择系统程序目录以外的位置。"
+    Return
+  ${EndIf}
+!macroend
+
 ; Use a compact display alias only for the current user's LocalAppData prefix.
 ; Do not expand arbitrary environment variables in manually entered paths.
 !macro DisplayLocalRoot PATHVAR
@@ -38,4 +49,10 @@
     StrCpy ${PATHVAR} "${PATHVAR}\${LEAF}"
   ${EndIf}
   Pop $2
+!macroend
+
+; Read both choices independently. Existing locations are complete paths.
+!macro ReadSavedRoots KEY APPVAR DATAVAR
+  ReadRegStr ${APPVAR} HKCU "${KEY}" "InstallLocation"
+  ReadRegStr ${DATAVAR} HKCU "${KEY}" "DataLocation"
 !macroend

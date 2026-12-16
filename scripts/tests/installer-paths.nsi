@@ -33,5 +33,21 @@ Section
     SetErrorLevel 18
     Quit
   ${EndIf}
+  ; Use only an isolated test key on the disposable Windows runner.
+  System::Call 'kernel32::GetCurrentProcessId() i.r4'
+  StrCpy $5 "Software\GetRich-Installer-Test-$4"
+  WriteRegStr HKCU "$5" "InstallLocation" "E:\Existing App"
+  WriteRegStr HKCU "$5" "DataLocation" "F:\My Data"
+  !insertmacro ReadSavedRoots "$5" $6 $7
+  DeleteRegKey HKCU "$5"
+  ${If} $6 != "E:\Existing App"
+  ${OrIf} $7 != "F:\My Data"
+    SetErrorLevel 19
+    Quit
+  ${EndIf}
+  ${If} "${GETRICH_PREFERRED_ROOT}" != "D:\Program Files (x86)\GetRich"
+    SetErrorLevel 20
+    Quit
+  ${EndIf}
   SetErrorLevel 0
 SectionEnd
