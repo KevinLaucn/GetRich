@@ -69,7 +69,7 @@ try {
                 $count++
                 $bounds = New-Object InstallerWindow+Rect
                 [void][InstallerWindow]::GetWindowRect($edit,[ref]$bounds)
-                if (($bounds.right - $bounds.left) -lt 290*$scale) { throw 'Directory field too narrow' }
+                if ([Math]::Abs(($bounds.right - $bounds.left) - 222*$scale) -gt 2) { throw 'Unexpected compact directory width' }
                 if (([InstallerWindow]::GetWindowLongW($edit,-20) -band 0x200) -or
                     ([InstallerWindow]::GetWindowLongW($edit,-16) -band 0x800000)) {
                     throw 'Native square edit border present'
@@ -82,3 +82,13 @@ try {
 } finally {
     if (!$process.HasExited) { $process.Kill() }
 }
+
+# Exercise the exact NSIS macros used by both native folder pickers.
+$compiler = Get-ChildItem -Path "$env:LOCALAPPDATA\tauri" -Filter makensis.exe -Recurse -File |
+    Sort-Object { $_.FullName.Length } | Select-Object -First 1
+if (!$compiler) { throw 'Missing Tauri NSIS compiler' }
+& $compiler.FullName /V2 scripts/tests/installer-paths.nsi
+if ($LASTEXITCODE -ne 0) { throw 'Directory test compilation failed' }
+$probe = Start-Process -FilePath (Resolve-Path target/installer-paths-test.exe).Path -Wait -PassThru
+if ($probe.ExitCode -ne 0) { throw "Directory macro assertion failed: $($probe.ExitCode)" }
+Write-Host 'All 8 native directory path assertions passed'

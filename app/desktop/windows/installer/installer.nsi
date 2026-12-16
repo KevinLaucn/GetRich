@@ -249,6 +249,8 @@ FunctionEnd
 ; ---------------------------------------------------------------------------
 ; Branded Setup Page (Logo + Title + Dual Directories + Install Now)
 ; ---------------------------------------------------------------------------
+!include "${TAURIDIR}\..\installer\directory-paths.nsh"
+
 Function BrandedSetupCreate
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
@@ -270,14 +272,18 @@ Function BrandedSetupCreate
   ${EndIf}
   ; The native page owns layout, drawing and disclosure. NSIS retains the
   ; edit handles for path validation and folder selection on the same page.
-  ${NSD_CreateText} 0 0 1 1 "$INSTDIR"
+  StrCpy $0 "$INSTDIR"
+  !insertmacro DisplayLocalRoot $0
+  ${NSD_CreateText} 0 0 1 1 "$0"
   Pop $InstallInputCtl
   ${NSD_CreateButton} 0 0 1 1 "浏览"
   Pop $InstallBrowseCtl
   ${NSD_OnClick} $InstallBrowseCtl OnBrowseInstallDir
   ${NSD_CreateLabel} 0 0 1 1 ""
   Pop $InstallErrCtl
-  ${NSD_CreateText} 0 0 1 1 "$DataDir"
+  StrCpy $0 "$DataDir"
+  !insertmacro DisplayLocalRoot $0
+  ${NSD_CreateText} 0 0 1 1 "$0"
   Pop $DataInputCtl
   ${NSD_CreateButton} 0 0 1 1 "浏览"
   Pop $DataBrowseCtl
@@ -291,9 +297,12 @@ FunctionEnd
 
 Function OnBrowseInstallDir
   ${NSD_GetText} $InstallInputCtl $0
+  !insertmacro ExpandLocalRoot $0
   nsDialogs::SelectFolderDialog "选择搞钱办安装目录" "$0"
   Pop $1
   ${If} $1 != error
+    !insertmacro AppendSelectedFolder $1 "GetRich"
+    !insertmacro DisplayLocalRoot $1
     ${NSD_SetText} $InstallInputCtl "$1"
     ${NSD_SetText} $InstallErrCtl ""
     SendMessage $BrandDialog 0x8047 0 0
@@ -302,9 +311,12 @@ FunctionEnd
 
 Function OnBrowseDataDir
   ${NSD_GetText} $DataInputCtl $0
+  !insertmacro ExpandLocalRoot $0
   nsDialogs::SelectFolderDialog "选择搞钱办数据存储目录" "$0"
   Pop $1
   ${If} $1 != error
+    !insertmacro AppendSelectedFolder $1 "GetRichData"
+    !insertmacro DisplayLocalRoot $1
     ${NSD_SetText} $DataInputCtl "$1"
     ${NSD_SetText} $DataErrCtl ""
     SendMessage $BrandDialog 0x8047 0 0
@@ -404,6 +416,8 @@ FunctionEnd
 Function BrandedSetupLeave
   ${NSD_GetText} $InstallInputCtl $R8
   ${NSD_GetText} $DataInputCtl $R9
+  !insertmacro ExpandLocalRoot $R8
+  !insertmacro ExpandLocalRoot $R9
 
   ; 校验安装目录
   StrCpy $R0 "$R8"

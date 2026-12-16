@@ -31,8 +31,8 @@ constexpr int width = 500, height = 480;
 struct Page {
     HWND frame{}, page{}, paths[2]{}, browse[2]{}, errors[2]{};
     // Each native edit and its folder button share one tinted, rounded surface.
-    static constexpr int fieldLeft = 70, fieldWidth = 360, fieldHeight = 36;
-    static constexpr int fieldTop(int i) { return 235 + i * 74; }
+    static constexpr int fieldLeft = 116, fieldWidth = 268, fieldHeight = 30;
+    static constexpr int fieldTop(int i) { return 238 + i * 69; }
     HBRUSH fields[2]{};
     COLORREF fill[2]{};
     int mode{};
@@ -67,8 +67,8 @@ struct Page {
             place(GetDlgItem(page,Toggle), 165, expanded ? 178 : 333, 170, 34);
             for (int i = 0; i < 2; ++i) {
                 int y = fieldTop(i);
-                place(paths[i], fieldLeft+12,y+9,fieldWidth-62,18,expanded);
-                place(browse[i], fieldLeft+fieldWidth-40,y+2,36,32,expanded);
+                place(paths[i], fieldLeft+9,y+6,fieldWidth-46,18,expanded);
+                place(browse[i], fieldLeft+fieldWidth-34,y+2,30,26,expanded);
                 ShowWindow(errors[i],SW_HIDE);
             }
         }
@@ -117,9 +117,9 @@ struct Page {
                 auto prevPen = SelectObject(dc,pen);
                 auto prevBrush = SelectObject(dc,fields[i]);
                 RoundRect(dc,px(fieldLeft),px(row),px(fieldLeft+fieldWidth),px(row+fieldHeight),
-                          px(18),px(18));
+                          px(14),px(14));
                 SelectObject(dc,prevPen); SelectObject(dc,prevBrush); DeleteObject(pen);
-                text(dc,error,small,RGB(170,36,48),rect(fieldLeft+2,row+36,fieldWidth,16),DT_LEFT);
+                text(dc,error,small,RGB(170,36,48),rect(70,row+30,360,17),DT_LEFT);
             }
         } else if (mode == Install || mode == Update) {
             text(dc,mode == Update ? L"正在更新搞钱办" : L"正在安装搞钱办",action,Ink,rect(0,305,500,34));
@@ -143,10 +143,10 @@ struct Page {
             auto line = CreatePen(PS_SOLID,std::max(1,px(1)),pressed ? Hover : Muted);
             auto oldPen = SelectObject(b.hDC,line);
             auto oldBrush = SelectObject(b.hDC,GetStockObject(NULL_BRUSH));
-            POINT folderIcon[] = {{px(10),px(22)}, {px(10),px(10)}, {px(16),px(10)},
-                {px(18),px(12)}, {px(26),px(12)}, {px(26),px(22)}, {px(10),px(22)}};
+            POINT folderIcon[] = {{px(8),px(18)}, {px(8),px(8)}, {px(13),px(8)},
+                {px(15),px(10)}, {px(22),px(10)}, {px(22),px(18)}, {px(8),px(18)}};
             Polyline(b.hDC,folderIcon,7);
-            MoveToEx(b.hDC,px(10),px(15),nullptr); LineTo(b.hDC,px(26),px(15));
+            MoveToEx(b.hDC,px(8),px(12),nullptr); LineTo(b.hDC,px(22),px(12));
             SelectObject(b.hDC,oldPen); SelectObject(b.hDC,oldBrush); DeleteObject(line);
             return;
         }
@@ -199,7 +199,7 @@ struct Page {
             auto old = SelectObject(src,background);
             BITMAP bm{}; GetObjectW(background,sizeof(bm),&bm);
             for (int i=0;i<2;i++) {
-                auto tint = GetPixel(src,bm.bmWidth/2,MulDiv(fieldTop(i)+18,bm.bmHeight,height));
+                auto tint = GetPixel(src,bm.bmWidth/2,MulDiv(fieldTop(i)+15,bm.bmHeight,height));
                 auto glass = [](int c) { return (c*3+255*7)/10; };
                 fill[i] = RGB(glass(GetRValue(tint)),glass(GetGValue(tint)),glass(GetBValue(tint)));
                 DeleteObject(fields[i]);
