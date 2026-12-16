@@ -37,7 +37,7 @@ struct Page {
     COLORREF fill[2]{};
     int mode{};
     bool expanded{};
-    std::wstring version, arch;
+    std::wstring version, arch, stage = L"正在检查 WebView2 运行环境…";
     HBITMAP background{};
     HFONT body{}, small{}, heading{}, action{};
     int px(int x) const { return MulDiv(x, scale, 9600); }
@@ -123,7 +123,8 @@ struct Page {
             }
         } else if (mode == Install || mode == Update) {
             text(dc,mode == Update ? L"正在更新搞钱办" : L"正在安装搞钱办",action,Ink,rect(0,305,500,34));
-            if (mode == Update) text(dc,L"更新完成后将自动重启",small,Muted,rect(0,375,500,27));
+            text(dc,stage.c_str(),small,Muted,rect(25,369,450,26));
+            if (mode == Update) text(dc,L"更新完成后将自动重启",small,Muted,rect(0,398,500,27));
         }
     }
     void button(DRAWITEMSTRUCT& b) {
@@ -269,7 +270,20 @@ LRESULT CALLBACK pageProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD
         if (HIWORD(w) == BN_CLICKED) {
             switch (LOWORD(w)) {
             case Minimize: ShowWindow(p.frame,SW_MINIMIZE); return 0;
-            case Close: PostMessageW(p.frame,WM_CLOSE,0,0); return 0;
+            case Close:
+                if ((p.mode == Install || p.mode == Update) &&
+                    !IsWindowEnabled(GetDlgItem(p.frame,IDCANCEL))) {
+                    // Do not interrupt writes. Ask NSIS to skip the launch page on success.
+                    HWND frame = p.frame;
+                    if (MessageBoxW(frame,L"正在写入文件。要最小化窗口并在完成后自动关闭吗？",
+                        L"搞钱办",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2) == IDYES && IsWindow(hwnd)) {
+                        SetPropW(frame,L"GetRichCloseOnSuccess",reinterpret_cast<HANDLE>(1));
+                        ShowWindow(frame,SW_MINIMIZE);
+                    }
+                } else {
+                    PostMessageW(p.frame,WM_CLOSE,0,0);
+                }
+                return 0;
             case Toggle: p.toggle(!p.expanded); return 0;
             case Primary:
                 PostMessageW(p.frame,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),
@@ -278,6 +292,13 @@ LRESULT CALLBACK pageProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD
             }
         }
         break;
+    case WM_APP+72:
+        if (l && (p.mode == Install || p.mode == Update)) {
+            p.stage = reinterpret_cast<const wchar_t*>(l);
+            SetWindowTextW(hwnd,p.stage.c_str());
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
+        return 0;
     case WM_APP+71: p.toggle(true); return 0;
     case WM_NCDESTROY:
         RemoveWindowSubclass(hwnd,pageProc,id);
@@ -341,7 +362,7 @@ extern "C" void __cdecl Attach(HWND frame,int,wchar_t*,Stack** stack,void*) {
     SetWindowLongW(p->page,GWL_STYLE,GetWindowLongW(p->page,GWL_STYLE)|WS_CLIPCHILDREN);
     SetWindowSubclass(p->page,pageProc,1,reinterpret_cast<DWORD_PTR>(p));
     p->add(Minimize,L"最小化",412,0,44,45);
-    if (p->mode == Setup || p->mode == Finish) p->add(Close,L"关闭",456,0,44,45);
+    p->add(Close,L"关闭",456,0,44,45);
     if (p->mode == Setup) {
         p->add(Toggle,L"选择安装位置",165,333,170,34);
         for (int i=0;i<2;i++) {

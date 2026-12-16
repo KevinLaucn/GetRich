@@ -1,4 +1,4 @@
-# Run the actual PR installer without installing anything. Capture only its own HWND.
+# Install into disposable directories on the hosted Windows runner only.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
@@ -15,12 +15,24 @@ public static class InstallerWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr h, IntPtr after, string cls, string name);
     public static IntPtr Child(IntPtr parent, IntPtr after, string cls) { return FindWindowEx(parent,after,cls,null); }
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder text, int n);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, string text);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    public static string Title(IntPtr h) {
+        var b = new System.Text.StringBuilder(512);
+        GetWindowTextW(h,b,b.Capacity);
+        return b.ToString();
+    }
     [DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, uint param, out Rect rect, uint flags);
 }
 '@
 $exe = Get-ChildItem 'target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
 if (!$exe) { throw 'No NSIS installer' }
 $out = New-Item -ItemType Directory -Force -Path target/installer-captures
+if ($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) { throw 'Requires a disposable GitHub hosted runner' }
+$root = Join-Path $env:RUNNER_TEMP "GetRich smoke $([guid]::NewGuid())"
+$appDir = Join-Path $root 'GetRich'
+$dataDir = Join-Path $root 'GetRichData'
 $process = Start-Process -FilePath $exe.FullName -PassThru
 try {
     $toggle = [IntPtr]::Zero
@@ -67,6 +79,8 @@ try {
             $edit = [InstallerWindow]::Child($page,$edit,'Edit')
             if ([InstallerWindow]::IsWindowVisible($edit)) {
                 $count++
+                $path = if ($count -eq 1) { $appDir } else { $dataDir }
+                [void][InstallerWindow]::SendMessageW($edit,12,[IntPtr]::Zero,[string]$path)
                 $bounds = New-Object InstallerWindow+Rect
                 [void][InstallerWindow]::GetWindowRect($edit,[ref]$bounds)
                 if ([Math]::Abs(($bounds.right - $bounds.left) - 222*$scale) -gt 2) { throw 'Unexpected compact directory width' }
@@ -79,6 +93,36 @@ try {
         if ($count -ne $(if ($state -eq 'setup') { 0 } else { 2 })) { throw "Unexpected visible directory count $count" }
         Write-Host "$state captured. Visible directory fields = $count"
     }
+    $primary = [InstallerWindow]::GetDlgItem($page,7404)
+    [void][InstallerWindow]::PostMessageW($primary,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+    $deadline = [datetime]::UtcNow.AddSeconds(120)
+    $last = ''
+    $finished = $false
+    while ([datetime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 100
+        if ($process.HasExited) { throw "Premature exit $($process.ExitCode) after $last" }
+        $page = [InstallerWindow]::Child($frame,[IntPtr]::Zero,'#32770')
+        if (!$page.ToInt64()) { continue }
+        $title = [InstallerWindow]::Title($page)
+        if ($title -and $title -ne $last) { $last = $title; Write-Host "Stage $last" }
+        $primary = [InstallerWindow]::GetDlgItem($page,7404)
+        if ([InstallerWindow]::Title($primary) -eq '打开搞钱办') { $finished = $true; break }
+        $bar = [InstallerWindow]::GetDlgItem($page,1004)
+        if ([InstallerWindow]::IsWindowVisible($bar) -and ![InstallerWindow]::GetDlgItem($page,7402).ToInt64() -and $title) {
+            throw 'Progress close button missing'
+        }
+    }
+    if (!$finished) {
+        Get-ChildItem $root -Recurse -ErrorAction SilentlyContinue | Select-Object FullName,Length | Out-Host
+        throw "Finish page timeout. Last stage '$last', frame '$([InstallerWindow]::Title($frame))'"
+    }
+    $saved = Get-ItemProperty 'HKCU:\Software\GetRich'
+    if ($saved.InstallLocation -ne $appDir -or $saved.DataLocation -ne $dataDir) { throw 'Unexpected saved directories' }
+    if (!(Test-Path "$appDir\uninstall.exe") -or !(Test-Path "$dataDir\data\accounts")) { throw 'Missing installed files' }
+    $close = [InstallerWindow]::GetDlgItem($page,7402)
+    [void][InstallerWindow]::PostMessageW($close,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+    if (!$process.WaitForExit(10000)) { throw 'Finish close did not exit' }
+    Write-Host 'Interactive install reached Finish with correct directories and closed successfully'
 } finally {
     if (!$process.HasExited) { $process.Kill() }
 }

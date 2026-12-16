@@ -402,6 +402,10 @@ FunctionEnd
 ; Branded Finish Page (interactive installs only)
 ; ---------------------------------------------------------------------------
 Function BrandedFinishCreate
+  System::Call 'user32::RemovePropW(p $HWNDPARENT, w "GetRichCloseOnSuccess") p.r0'
+  ${If} $0 != 0
+    Abort
+  ${EndIf}
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
   ${OrIf} ${Silent}
@@ -440,6 +444,13 @@ Var InstalledSize
 Var InstalledFileCount
 Var InstalledDirCount
 
+!macro InstallStage TEXT
+  DetailPrint "${TEXT}"
+  ${IfNot} ${Silent}
+    SendMessage $BrandDialog 0x8048 0 "STR:${TEXT}"
+  ${EndIf}
+!macroend
+
 Section Install
   SetOutPath $INSTDIR
 
@@ -447,10 +458,10 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
-  DetailPrint "正在检查必要运行环境..."
+  !insertmacro InstallStage "正在检查运行中的客户端…"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  DetailPrint "正在解压程序文件..."
+  !insertmacro InstallStage "正在解压程序文件…"
   File "${MAINBINARYSRCPATH}"
 
   {{#each resources_dirs}}
@@ -478,6 +489,7 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
+  !insertmacro InstallStage "正在注册应用…"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
 
@@ -508,7 +520,7 @@ Section Install
     WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
   !endif
 
-  DetailPrint "正在创建快捷方式..."
+  !insertmacro InstallStage "正在创建快捷方式…"
   !if "${STARTMENUFOLDER}" != ""
     StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
   !else
@@ -517,16 +529,14 @@ Section Install
   Call CreateOrUpdateStartMenuShortcut
   Call CreateOrUpdateDesktopShortcut
 
+  !insertmacro InstallStage "正在初始化数据目录…"
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  DetailPrint "完成安装"
-  ${If} $PassiveMode = 1
-  ${OrIf} $UpdateMode = 1
-  ${OrIf} ${Silent}
-    SetAutoClose true
-  ${EndIf}
+  ; Do not wait for the hidden native Next button after file extraction.
+  !insertmacro InstallStage "安装完成"
+  SetAutoClose true
 SectionEnd
 
 Function .onInstSuccess
