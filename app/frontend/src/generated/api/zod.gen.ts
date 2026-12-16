@@ -305,6 +305,7 @@ export const zMailSendRequest = z.object({
     bcc: z.array(zMailSendRecipient).nullish(),
     body: z.string(),
     cc: z.array(zMailSendRecipient).nullish(),
+    delaySeconds: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     files: z.array(zMailSendFile).nullish(),
     fromEmail: z.string().nullish(),
     kind: zMailSendKind,
@@ -314,6 +315,27 @@ export const zMailSendRequest = z.object({
     thread: z.string().nullish(),
     to: z.array(zMailSendRecipient),
     tracking: z.boolean().nullish()
+});
+
+export const zMailSendState = z.enum([
+    'pending',
+    'running',
+    'sent',
+    'cancelled',
+    'failed',
+    'unconfirmed'
+]);
+
+export const zMailSendCancelResponse = z.object({
+    cancelled: z.boolean(),
+    jobId: z.string(),
+    state: zMailSendState
+});
+
+export const zMailSendStatusResponse = z.object({
+    errorCode: z.string().nullish(),
+    jobId: z.string(),
+    state: zMailSendState
 });
 
 export const zMailSenderDefaults = z.object({
@@ -339,7 +361,9 @@ export const zMailSenderNameResponse = z.object({
 });
 
 export const zMailSentResponse = z.object({
-    sent: z.boolean()
+    jobId: z.string().nullish(),
+    sent: z.boolean(),
+    state: zMailSendState.nullish()
 });
 
 export const zMailSignatureRequest = z.object({
@@ -1238,6 +1262,24 @@ export const zMailSendQuery = z.object({
  * mailSend
  */
 export const zMailSendResponse = zMailSentResponse;
+
+export const zMailSendStatusPath = z.object({
+    jobId: z.string()
+});
+
+/**
+ * mailSendStatus
+ */
+export const zMailSendStatusResponse2 = zMailSendStatusResponse;
+
+export const zMailSendCancelPath = z.object({
+    jobId: z.string()
+});
+
+/**
+ * mailSendCancel
+ */
+export const zMailSendCancelResponse2 = zMailSendCancelResponse;
 
 export const zMailSenderDefaultsBody = zMailSenderDefaultsPatch;
 

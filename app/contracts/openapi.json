@@ -1789,6 +1789,62 @@
         }
       }
     },
+    "/api/integrations/nylas/mail/send/{jobId}": {
+      "get": {
+        "operationId": "mailSendStatus",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "description": "Mail send job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailSendStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSendStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/send/{jobId}/cancel": {
+      "post": {
+        "operationId": "mailSendCancel",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "description": "Mail send job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailSendCancel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSendCancelResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/nylas/mail/sender-defaults": {
       "post": {
         "operationId": "mailSenderDefaults",
@@ -3760,6 +3816,26 @@
         },
         "additionalProperties": false
       },
+      "MailSendCancelResponse": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "cancelled",
+          "state"
+        ],
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailSendState"
+          }
+        },
+        "additionalProperties": false
+      },
       "MailSendFile": {
         "type": "object",
         "required": [
@@ -3845,6 +3921,14 @@
               "$ref": "#/components/schemas/MailSendRecipient"
             }
           },
+          "delaySeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
           "files": {
             "type": [
               "array",
@@ -3892,6 +3976,39 @@
               "boolean",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "sent",
+          "cancelled",
+          "failed",
+          "unconfirmed"
+        ]
+      },
+      "MailSendStatusResponse": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "state"
+        ],
+        "properties": {
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailSendState"
           }
         },
         "additionalProperties": false
@@ -3986,8 +4103,24 @@
           "sent"
         ],
         "properties": {
+          "jobId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "sent": {
             "type": "boolean"
+          },
+          "state": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailSendState"
+              }
+            ]
           }
         },
         "additionalProperties": false

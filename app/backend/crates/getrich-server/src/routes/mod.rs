@@ -154,6 +154,8 @@ pub fn build_openapi_router(
             .routes(routes!(mail::post_spam))
             .routes(routes!(mail::post_trash))
             .routes(routes!(mail::post_send))
+            .routes(routes!(mail::get_send_status))
+            .routes(routes!(mail::post_send_cancel))
             .routes(routes!(mail::post_sender_name))
             .routes(routes!(mail::post_signature))
             .routes(routes!(mail::post_sender_defaults))

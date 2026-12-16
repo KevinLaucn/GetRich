@@ -75,7 +75,7 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             assert!(operations.insert(id), "duplicate operation ID {id}");
         }
     }
-    assert_eq!(operations.len(), 65);
+    assert_eq!(operations.len(), 67);
     for (path, method, name) in [
         (
             "/api/account/integrations/lifecycle",

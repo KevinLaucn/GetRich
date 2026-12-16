@@ -51,11 +51,18 @@ export async function requestApi<T = unknown>(
   { query, payload, signal, keepalive }: RequestApiOptions = {},
 ): Promise<RequestApiResult<T>> {
   const route = Object.hasOwn(routes, id) ? routes[id as ApiRouteId] : undefined;
-  const entries = new URLSearchParams(query);
+  const hasPathParams = Boolean(route && 'params' in route && route.params);
+  const entries = new URLSearchParams(hasPathParams ? undefined : query);
+  const paramsValid = hasPathParams
+    ? (
+        route as unknown as { params: { safeParse: (v: unknown) => { success: boolean } } }
+      ).params.safeParse(query ?? {}).success
+    : true;
   if (
     !route ||
     !['json', 'binary'].includes(route.transport) ||
-    !parseQuery(route, entries).success
+    !paramsValid ||
+    (!hasPathParams && !parseQuery(route, entries).success)
   ) {
     throw invalid(400, 'invalid_request');
   }
@@ -81,6 +88,7 @@ export async function requestApi<T = unknown>(
     const operation = sdk[id as keyof typeof sdk] as unknown as (
       options: typeof transport & {
         baseUrl: string;
+        path?: Record<string, string>;
         query: Record<string, string>;
         body: unknown;
         parseAs: 'stream';
@@ -92,6 +100,7 @@ export async function requestApi<T = unknown>(
     const result = await operation({
       ...transport,
       baseUrl: globalThis.location?.origin ?? 'http://localhost',
+      path: hasPathParams ? query : undefined,
       query: Object.fromEntries(entries),
       body: input?.data,
       parseAs: 'stream',

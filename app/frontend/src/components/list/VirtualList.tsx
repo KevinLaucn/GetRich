@@ -1,0 +1,76 @@
+import type { ReactNode } from 'react';
+import type { Virtualizer } from '@tanstack/react-virtual';
+import type { VirtualListRow } from '@/lib/list';
+
+export interface VirtualListProps<TItem> {
+  rows: readonly VirtualListRow<TItem>[];
+  isVirtualized: boolean;
+  virtualizer: Virtualizer<HTMLElement, Element>;
+  renderItem: (item: TItem, itemIndex: number) => ReactNode;
+  renderGroupHeader?: (label: string, groupIndex: number) => ReactNode;
+  stickyHeaders?: boolean;
+}
+
+export function VirtualList<TItem>({
+  rows,
+  isVirtualized,
+  virtualizer,
+  renderItem,
+  renderGroupHeader,
+  stickyHeaders = false,
+}: VirtualListProps<TItem>) {
+  if (!isVirtualized) {
+    return (
+      <div>
+        {rows.map((row) =>
+          row.kind === 'header' ? (
+            <div
+              key={row.key}
+              className={stickyHeaders ? 'sticky top-0 z-10 bg-background/95 backdrop-blur-xs' : undefined}
+            >
+              {renderGroupHeader ? renderGroupHeader(row.label, row.groupIndex) : row.label}
+            </div>
+          ) : (
+            <div key={row.key}>{renderItem(row.item, row.itemIndex)}</div>
+          ),
+        )}
+      </div>
+    );
+  }
+
+  const virtualItems = virtualizer.getVirtualItems();
+  return (
+    <div
+      style={{
+        height: `${virtualizer.getTotalSize()}px`,
+        width: '100%',
+        position: 'relative',
+      }}
+    >
+      {virtualItems.map((virtualRow) => {
+        const row = rows[virtualRow.index];
+        if (!row) return null;
+        return (
+          <div
+            key={row.key}
+            data-index={virtualRow.index}
+            ref={virtualizer.measureElement}
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              transform: `translateY(${virtualRow.start}px)`,
+            }}
+          >
+            {row.kind === 'header'
+              ? renderGroupHeader
+                ? renderGroupHeader(row.label, row.groupIndex)
+                : row.label
+              : renderItem(row.item, row.itemIndex)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

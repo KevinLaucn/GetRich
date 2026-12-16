@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SignInPage } from '@/pages/sign-in/SignInPage';
 import { readDemoSession, signIn, signOut } from '@/services/auth/demo-session';
@@ -23,6 +24,7 @@ import { navigateTo, readPath, subscribeToPath } from '@/lib/browser-navigation'
 import { invalidateMailAccountDirectory } from '@/services/integrations/nylas';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { subscribeAccountSessionRejected } from '@/services/http-client';
+import { appQueryClient, clearSessionQueryCache } from '@/lib/query-client';
 
 const App = lazy(() => import('./App').then(({ App }) => ({ default: App })));
 
@@ -68,6 +70,7 @@ export function AppEntry() {
     function clearSessionData() {
       integrationStatuses.reset();
       invalidateMailAccountDirectory();
+      clearSessionQueryCache();
     }
     clearSessionData();
     return clearSessionData;
@@ -159,24 +162,27 @@ export function AppEntry() {
   }
 
   return (
-    <Suspense fallback={workspaceLoading}>
-      <App
-        key={session.email}
-        route={routeFromPath(path)}
-        accountEmail={session.email}
-        isSuperAdmin={usesLocalAccountApi && session.isSuperAdmin === true}
-        onSignOut={async (): Promise<void> => {
-          if (usesLocalAccountApi) {
-            try { await revokeAccountSession(); } catch (error: unknown) { if (getErrorStatus(error) !== 401) return; }
-          }
-          sessionCheck.current?.abort();
-          sessionCheck.current = null;
-          signOut();
-          resume.current = null;
-          setSession(null);
-          replaceRoute(signInPath);
-        }}
-      />
-    </Suspense>
+    <QueryClientProvider client={appQueryClient}>
+      <Suspense fallback={workspaceLoading}>
+        <App
+          key={session.email}
+          route={routeFromPath(path)}
+          accountEmail={session.email}
+          isSuperAdmin={usesLocalAccountApi && session.isSuperAdmin === true}
+          onSignOut={async (): Promise<void> => {
+            if (usesLocalAccountApi) {
+              try { await revokeAccountSession(); } catch (error: unknown) { if (getErrorStatus(error) !== 401) return; }
+            }
+            sessionCheck.current?.abort();
+            sessionCheck.current = null;
+            signOut();
+            resume.current = null;
+            clearSessionQueryCache(true);
+            setSession(null);
+            replaceRoute(signInPath);
+          }}
+        />
+      </Suspense>
+    </QueryClientProvider>
   );
 }

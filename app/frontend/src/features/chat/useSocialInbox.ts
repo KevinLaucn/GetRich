@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { cachePolicies, queryKeys } from '@/lib/query-client';
 import {
   requestAccountOperation,
   type ApiContractError,
   type SocialInboxList,
   type SocialInboxMessage,
 } from '@/services/http-client';
+import { integrationStatuses } from '@/services/integrations/connection-state';
 
 export function socialInboxError(error: unknown): string {
   const { code } = (error ?? {}) as Partial<ApiContractError>;
@@ -40,63 +43,82 @@ export function socialReplyFailure(error: unknown): { message: string; definitel
 }
 
 export function useSocialInbox(scope: string | null) {
-  const [state, setState] = useState<{ scope: string; data?: SocialInboxList; error?: string }>();
-  const [busy, setBusy] = useState(false);
+  const queryClient = useQueryClient();
   const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
-  useEffect(() => {
-    if (!scope) {
-      setState(undefined);
-      return;
+  const queryKey = queryKeys.social.inbox(scope ?? '');
+  const integrationSnapshot = useSyncExternalStore(
+    integrationStatuses.subscribe,
+    integrationStatuses.getSnapshot,
+  );
+  const zernioDisabled = integrationSnapshot.zernio?.data?.state === 'disabled';
+
+  const query = useQuery<SocialInboxList>({
+    queryKey,
+    enabled: Boolean(scope),
+    staleTime: cachePolicies.socialInbox.staleTime,
+    gcTime: cachePolicies.socialInbox.gcTime,
+    queryFn: ({ signal }) => requestAccountOperation('socialInboxRead', { signal }),
+  });
+
+  const refresh = useCallback(() => {
+    setRevision((value) => value + 1);
+    if (scope) {
+      void queryClient.invalidateQueries({ queryKey });
     }
-    const controller = new AbortController();
-    setBusy(true);
-    void requestAccountOperation('socialInboxRead', { signal: controller.signal }).then(
-      (data) => {
-        if (!controller.signal.aborted) setState({ scope, data });
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) {
-          setState((previous) => ({
-            scope,
-            data: previous?.scope === scope ? previous.data : undefined,
-            error: socialInboxError(error),
-          }));
-        }
-      },
-    ).finally(() => {
-      if (!controller.signal.aborted) setBusy(false);
-    });
-    return () => controller.abort();
-  }, [scope, revision]);
-  const current = scope && state?.scope === scope ? state : undefined;
-  const token = current?.data?.webhookChangeToken;
+  }, [queryClient, queryKey, scope]);
+
+  const token = scope ? query.data?.webhookChangeToken : undefined;
+  const busy = query.isFetching;
+
   useEffect(() => {
-    if (!scope || !token || busy) return;
+    if (!scope || !token || busy || zernioDisabled) return;
     const controller = new AbortController();
-    let timeout: ReturnType<typeof setTimeout>;
-    const probe = async () => {
-      if (!document.hidden) {
-        try {
-          const status = await requestAccountOperation('socialInboxWebhookStatusRead', { signal: controller.signal });
-          if (controller.signal.aborted) return;
-          if (status.changeToken !== token) {
-            refresh();
-            return;
-          }
-        } catch {
-          // Keep the visible thread; the next poll or manual refresh can recover.
-        }
-      }
-      if (!controller.signal.aborted) timeout = setTimeout(() => void probe(), 8000);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (controller.signal.aborted || document.hidden) return;
+      clearTimeout(timeout);
+      timeout = setTimeout(() => void probe(), 8000);
     };
-    timeout = setTimeout(() => void probe(), 8000);
+    const probe = async () => {
+      if (controller.signal.aborted || document.hidden) return;
+      try {
+        const status = await requestAccountOperation('socialInboxWebhookStatusRead', {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (status.changeToken !== token) {
+          refresh();
+          return;
+        }
+      } catch {
+        // Keep the visible thread; the next poll or manual refresh can recover.
+      }
+      schedule();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        clearTimeout(timeout);
+        timeout = undefined;
+      } else {
+        void probe();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    schedule();
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       controller.abort();
       clearTimeout(timeout);
     };
-  }, [scope, token, busy, refresh]);
-  return { data: current?.data, error: current?.error, loading: !!scope && (!current || busy), revision, refresh };
+  }, [scope, token, busy, refresh, zernioDisabled]);
+
+  return {
+    data: scope ? query.data : undefined,
+    error: scope && query.error ? socialInboxError(query.error) : undefined,
+    loading: Boolean(scope) && (query.isPending || query.isFetching),
+    revision,
+    refresh,
+  };
 }
 
 export type SocialInboxState = ReturnType<typeof useSocialInbox>;

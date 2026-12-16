@@ -353,6 +353,12 @@ export type MailPreviewItem = {
     timestamp: number;
 };
 
+export type MailSendCancelResponse = {
+    cancelled: boolean;
+    jobId: string;
+    state: MailSendState;
+};
+
 export type MailSendFile = {
     content: string;
     content_id?: string | null;
@@ -371,6 +377,7 @@ export type MailSendRequest = {
     bcc?: Array<MailSendRecipient> | null;
     body: string;
     cc?: Array<MailSendRecipient> | null;
+    delaySeconds?: number | null;
     files?: Array<MailSendFile> | null;
     fromEmail?: string | null;
     kind: MailSendKind;
@@ -380,6 +387,14 @@ export type MailSendRequest = {
     thread?: string | null;
     to: Array<MailSendRecipient>;
     tracking?: boolean | null;
+};
+
+export type MailSendState = 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed';
+
+export type MailSendStatusResponse = {
+    errorCode?: string | null;
+    jobId: string;
+    state: MailSendState;
 };
 
 export type MailSenderDefaults = {
@@ -405,7 +420,9 @@ export type MailSenderNameResponse = {
 };
 
 export type MailSentResponse = {
+    jobId?: string | null;
     sent: boolean;
+    state?: null | MailSendState;
 };
 
 export type MailSignatureRequest = {
@@ -1909,6 +1926,48 @@ export type MailSendResponses = {
 };
 
 export type MailSendResponse = MailSendResponses[keyof MailSendResponses];
+
+export type MailSendStatusData = {
+    body?: never;
+    path: {
+        /**
+         * Mail send job ID
+         */
+        jobId: string;
+    };
+    query?: never;
+    url: '/api/integrations/nylas/mail/send/{jobId}';
+};
+
+export type MailSendStatusResponses = {
+    /**
+     * mailSendStatus
+     */
+    200: MailSendStatusResponse;
+};
+
+export type MailSendStatusResponse2 = MailSendStatusResponses[keyof MailSendStatusResponses];
+
+export type MailSendCancelData = {
+    body?: never;
+    path: {
+        /**
+         * Mail send job ID
+         */
+        jobId: string;
+    };
+    query?: never;
+    url: '/api/integrations/nylas/mail/send/{jobId}/cancel';
+};
+
+export type MailSendCancelResponses = {
+    /**
+     * mailSendCancel
+     */
+    200: MailSendCancelResponse;
+};
+
+export type MailSendCancelResponse2 = MailSendCancelResponses[keyof MailSendCancelResponses];
 
 export type MailSenderDefaultsData = {
     body: MailSenderDefaultsPatch;

@@ -16,6 +16,10 @@ impl MailArchiveStore {
         Self { pool }
     }
 
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     pub async fn claim_clean_batch(
         &self,
         app_id: &str,

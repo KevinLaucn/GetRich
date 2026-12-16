@@ -334,8 +334,12 @@ const composeServices = [...serviceBlock.matchAll(/^  ([a-z0-9_-]+):/gm)].map((m
 assert.deepEqual(composeServices.sort(), ['app', 'migrate', 'postgres'], 'Production compose must stay modular monolith (app, migrate, postgres)');
 
 for (const file of walk(frontendSrc).filter((item) => /\.(?:ts|tsx|js|jsx)$/.test(item))) {
+  const rel = relRoot(file);
   const text = readFileSync(file, 'utf8');
-  assert(!/VITE_[A-Z0-9_]*(?:SECRET|PASSWORD|PRIVATE|API_KEY|VERIFIER|TOKEN)\b/.test(text), `${relRoot(file)}: VITE_ must never expose secrets`);
+  assert(!/VITE_[A-Z0-9_]*(?:SECRET|PASSWORD|PRIVATE|API_KEY|VERIFIER|TOKEN)\b/.test(text), `${rel}: VITE_ must never expose secrets`);
+  if (rel !== 'app/frontend/src/lib/query-client.ts') {
+    assert(!/\bnew\s+QueryClient\s*\(/.test(text), `${rel}: only app/frontend/src/lib/query-client.ts may instantiate QueryClient`);
+  }
 }
 
 console.log(

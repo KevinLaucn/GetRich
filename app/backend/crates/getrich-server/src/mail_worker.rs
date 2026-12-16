@@ -2,6 +2,7 @@
 use crate::integration_settings::SavedNylasSettings;
 use crate::mail_reconciliation::MailReconciliation;
 use chrono::{Duration as ChronoDuration, Utc};
+use getrich_db::jobs::{BackgroundJob, BackgroundJobQueue, SYSTEM_WORKSPACE_ID};
 use getrich_db::pool::DbError;
 use getrich_db::{
     mail_archive::MailArchiveStore, nylas_bindings::PostgresNylasStore,
@@ -414,6 +415,291 @@ async fn consume(
     }
 }
 
+pub const MAIL_SEND_QUEUE: &str = "mail_send";
+pub const MAIL_SEND_KIND: &str = "mail.send";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MailSendPayload {
+    pub account_id: String,
+    pub app_id: String,
+    pub region: String,
+    pub request_key: String,
+    pub payload: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendFailureDisposition {
+    RetryRateLimit,
+    TerminalFailed,
+    UnconfirmedBlocked,
+}
+
+pub fn classify_send_error(code: &str) -> SendFailureDisposition {
+    if code == "provider_limit" {
+        SendFailureDisposition::RetryRateLimit
+    } else if matches!(
+        code,
+        "invalid_mail_input"
+            | "provider_not_found"
+            | "mail_reply_unavailable"
+            | "provider_auth"
+            | "integration_disabled"
+    ) {
+        SendFailureDisposition::TerminalFailed
+    } else {
+        // Timeout, 5xx, or network uncertainty must never blindly re-send an email.
+        SendFailureDisposition::UnconfirmedBlocked
+    }
+}
+
+/// Supervise durable `mail_send` jobs using PostgreSQL `LISTEN/NOTIFY` with a 1s fallback scan.
+pub async fn supervise_mail_send(
+    pool: PgPool,
+    mut settings: watch::Receiver<Option<SavedNylasSettings>>,
+    override_origin: Option<String>,
+    mut stopping: watch::Receiver<bool>,
+) {
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        if *stopping.borrow() {
+            return;
+        }
+        let snapshot = settings.borrow_and_update().clone();
+        let Some(snapshot) = snapshot.filter(|config| config.enabled) else {
+            tokio::select! {
+                _ = stop_requested(&mut stopping) => return,
+                changed = settings.changed() => if changed.is_err() { return; },
+            }
+            continue;
+        };
+        let (stop_worker, worker_rx) = watch::channel(false);
+        let config = snapshot.settings(override_origin.clone());
+        let job = run_mail_send(pool.clone(), config, settings.clone(), worker_rx);
+        tokio::pin!(job);
+        let started = Instant::now();
+        tokio::select! {
+            biased;
+            _ = stop_requested(&mut stopping) => {
+                let _ = stop_worker.send(true);
+                let _ = job.await;
+                return;
+            }
+            changed = settings.changed() => {
+                let _ = stop_worker.send(true);
+                let _ = job.await;
+                if changed.is_err() { return; }
+                backoff = Duration::from_secs(1);
+            }
+            result = &mut job => {
+                if let Err(err) = result {
+                    tracing::error!("Mail send worker exited unexpectedly: {err}");
+                }
+                if started.elapsed() >= Duration::from_secs(60) {
+                    backoff = Duration::from_secs(1);
+                }
+                tokio::select! {
+                    _ = stop_requested(&mut stopping) => return,
+                    changed = settings.changed() => if changed.is_err() { return; },
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        }
+    }
+}
+
+async fn run_mail_send(
+    pool: PgPool,
+    settings: NylasSettings,
+    live_settings: watch::Receiver<Option<SavedNylasSettings>>,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<(), DbError> {
+    let queue = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, MAIL_SEND_QUEUE)?;
+    let archive = MailArchiveStore::new(pool.clone());
+    let client = NylasClient::new();
+    let channel = queue.notify_channel_name();
+    let mut listener = match sqlx::postgres::PgListener::connect_with(&pool).await {
+        Ok(mut listener) => {
+            if let Err(err) = listener.listen(&channel).await {
+                tracing::warn!("Mail send worker LISTEN failed, using fallback scan: {err}");
+                None
+            } else {
+                Some(listener)
+            }
+        }
+        Err(err) => {
+            tracing::warn!("Mail send worker PgListener unavailable, using fallback scan: {err}");
+            None
+        }
+    };
+
+    loop {
+        if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
+            return Ok(());
+        }
+
+        loop {
+            if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
+                return Ok(());
+            }
+            let Some(job) = queue.claim(&[MAIL_SEND_KIND], 120_000).await? else {
+                break;
+            };
+            execute_mail_send_job(&queue, &archive, &client, &settings, &live_settings, job).await;
+        }
+
+        let fallback = tokio::time::sleep(Duration::from_secs(1));
+        tokio::pin!(fallback);
+        if let Some(ref mut pg_listener) = listener {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+                res = pg_listener.recv() => {
+                    if let Err(err) = res {
+                        tracing::warn!("Mail send worker LISTEN disconnected, falling back to scan: {err}");
+                        listener = None;
+                    }
+                }
+                _ = &mut fallback => {}
+            }
+        } else {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+                _ = &mut fallback => {}
+            }
+        }
+    }
+}
+
+async fn execute_mail_send_job(
+    queue: &BackgroundJobQueue,
+    archive: &MailArchiveStore,
+    client: &NylasClient,
+    settings: &NylasSettings,
+    live_settings: &watch::Receiver<Option<SavedNylasSettings>>,
+    job: BackgroundJob,
+) {
+    let Some(lease_token) = job.lease_token else {
+        return;
+    };
+    if !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
+        let retry_at = Utc::now() + ChronoDuration::seconds(60);
+        let _ = queue
+            .finish(
+                job.id,
+                lease_token,
+                "failed",
+                Some("integration_disabled"),
+                Some(retry_at),
+            )
+            .await;
+        return;
+    }
+
+    let send_job: MailSendPayload = match job
+        .payload
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    {
+        Some(p) => p,
+        None => {
+            let _ = queue
+                .finish(job.id, lease_token, "failed", Some("invalid_payload"), None)
+                .await;
+            return;
+        }
+    };
+
+    match client
+        .send_message(
+            settings,
+            &send_job.account_id,
+            &send_job.payload,
+            &send_job.request_key,
+        )
+        .await
+    {
+        Ok(send_res) => {
+            let Some(sent_id) = send_res.pointer("/data/id").and_then(|v| v.as_str()) else {
+                let _ = queue
+                    .finish(
+                        job.id,
+                        lease_token,
+                        "blocked",
+                        Some("send_unconfirmed"),
+                        None,
+                    )
+                    .await;
+                return;
+            };
+            if let Some(ref digest) = send_job.prepared_digest {
+                let sent_thread = send_res.pointer("/data/thread_id").and_then(|v| v.as_str());
+                if archive
+                    .confirm_receipt(
+                        &send_job.app_id,
+                        &send_job.region,
+                        &send_job.account_id,
+                        digest,
+                        sent_id,
+                        sent_thread,
+                    )
+                    .await
+                    .is_err()
+                {
+                    let _ = queue
+                        .finish(
+                            job.id,
+                            lease_token,
+                            "blocked",
+                            Some("send_unconfirmed"),
+                            None,
+                        )
+                        .await;
+                    return;
+                }
+            }
+            let _ = queue
+                .finish(job.id, lease_token, "succeeded", None, None)
+                .await;
+        }
+        Err(err) => match classify_send_error(err.code) {
+            SendFailureDisposition::RetryRateLimit
+                if job.attempts < i32::from(job.max_attempts) =>
+            {
+                let retry_at = retry_delay(err.retry_after.as_deref(), job.attempts);
+                let _ = queue
+                    .finish(
+                        job.id,
+                        lease_token,
+                        "failed",
+                        Some(err.code),
+                        Some(retry_at),
+                    )
+                    .await;
+            }
+            SendFailureDisposition::RetryRateLimit | SendFailureDisposition::UnconfirmedBlocked => {
+                let _ = queue
+                    .finish(
+                        job.id,
+                        lease_token,
+                        "blocked",
+                        Some("send_unconfirmed"),
+                        None,
+                    )
+                    .await;
+            }
+            SendFailureDisposition::TerminalFailed => {
+                let _ = queue
+                    .finish(job.id, lease_token, "failed", Some(err.code), None)
+                    .await;
+            }
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +712,25 @@ mod tests {
         let (send, mut receive) = watch::channel(false);
         drop(send);
         assert!(!poll_after(&mut receive, Duration::ZERO).await);
+    }
+
+    #[test]
+    fn classify_send_error_never_retries_ambiguous_failures() {
+        assert_eq!(
+            classify_send_error("provider_limit"),
+            SendFailureDisposition::RetryRateLimit
+        );
+        assert_eq!(
+            classify_send_error("invalid_mail_input"),
+            SendFailureDisposition::TerminalFailed
+        );
+        assert_eq!(
+            classify_send_error("nylas_timeout"),
+            SendFailureDisposition::UnconfirmedBlocked
+        );
+        assert_eq!(
+            classify_send_error("provider_unavailable"),
+            SendFailureDisposition::UnconfirmedBlocked
+        );
     }
 }

@@ -11,6 +11,10 @@ import {
 } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
+import { VirtualList } from '@/components/list';
+import { useListScrollRestoration, useListVirtualizer } from '@/hooks/list';
+import { LIST_DEFAULTS, shouldAutoPrefetch, type VirtualListRow } from '@/lib/list';
+import { cachePolicies, queryKeys } from '@/lib/query-client';
 import { ariaShortcut, mailNavigationBindings } from '@/lib/shortcuts/bindings';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
 import { useLiveMailTotal, useLiveUnreadCount } from './useLiveMailCount';
@@ -50,7 +54,9 @@ import {
   readNylasInlineImage,
   readNylasAttachment,
   nylasPdfPreviewHref,
+  cancelNylasSend,
   readNylasRawMessage,
+  readNylasSendStatus,
   sendNylasMessage,
   spamNylasThread,
   trashNylasThread,
@@ -404,7 +410,16 @@ function LiveThread({
       > & { messages: LiveMessageDetail[] },
     [account, thread.id],
   );
-  const page = useLiveMailPage(fetchPage, 'messages');
+  const page = useLiveMailPage(
+    queryKeys.mail.thread(account, thread.id),
+    fetchPage,
+    'messages',
+    {
+      staleTime: cachePolicies.mailDetail.staleTime,
+      gcTime: cachePolicies.mailDetail.gcTime,
+      maxPages: 8,
+    },
+  );
   const { status: syncStatus } = useMailSyncStatus(account);
   const syncedAt = syncStatus?.enabled ? lastSyncTimestamp(syncStatus) : null;
   const previousSync = useRef<string | null>(null);
@@ -681,6 +696,7 @@ function LiveInbox({
   const [notice, setNotice] = useState('');
   const [mutationError, setMutationError] = useState('');
   const updating = useRef(new Set<string>());
+  const threadOpSeq = useRef(new Map<string, number>());
   const canBlockSender = typeof onUpdateBlockedSenders === 'function';
   const { status: syncStatus } = useMailSyncStatus(account);
   const syncMarker = syncStatus?.enabled
@@ -689,6 +705,8 @@ function LiveInbox({
   const lastSyncMarker = useRef('');
   const navigation = useMailNavigationKeys(opened?.id, closeThread);
   const view = liveViews.get(folder) ?? 'inbox';
+  const scrollScope = `mail:${account}:${view}:${query.trim()}`;
+  const inboxQueryKey = useMemo(() => queryKeys.mail.inbox(account, view), [account, view]);
   const fetchPage = useCallback<FetchLiveMailPage<LiveThreadItem, 'threads'>>(
     async (cursor, signal) =>
       (await readNylasInbox(
@@ -701,7 +719,11 @@ function LiveInbox({
       },
     [account, view],
   );
-  const page = useLiveMailPage(fetchPage, 'threads');
+  const page = useLiveMailPage(inboxQueryKey, fetchPage, 'threads', {
+    staleTime: cachePolicies.mailList.staleTime,
+    gcTime: cachePolicies.mailList.gcTime,
+    maxPages: 10,
+  });
   useEffect(() => {
     if (!syncMarker) return;
     if (!lastSyncMarker.current) {
@@ -730,7 +752,14 @@ function LiveInbox({
   ): Promise<boolean> {
     if (!canWrite || updating.current.has(thread.id)) return false;
     updating.current.add(thread.id);
+    const seq = (threadOpSeq.current.get(thread.id) ?? 0) + 1;
+    threadOpSeq.current.set(thread.id, seq);
+    const snapshotIndex = page.entries.findIndex((item) => item.id === thread.id);
+    const snapshotItem = snapshotIndex >= 0 ? page.entries[snapshotIndex] : null;
+    const wasOpened = opened?.id === thread.id;
     setMutationError('');
+    page.updateEntry(thread.id, () => null);
+    if (wasOpened) closeThread();
     try {
       if (kind === 'trash' || kind === 'restore') {
         await trashNylasThread(account, thread.id, kind === 'restore');
@@ -739,12 +768,17 @@ function LiveInbox({
       } else {
         await spamNylasThread(account, thread.id);
       }
-      page.updateEntry(thread.id, () => null);
-      if (opened?.id === thread.id) closeThread();
-      refreshUnread();
+      if (threadOpSeq.current.get(thread.id) === seq) {
+        refreshUnread();
+      }
       return true;
     } catch (error: unknown) {
-      setMutationError(getErrorInfo(error).message);
+      if (threadOpSeq.current.get(thread.id) === seq) {
+        if (snapshotItem && snapshotIndex >= 0) {
+          page.restoreEntry(snapshotItem, snapshotIndex);
+        }
+        setMutationError(getErrorInfo(error).message);
+      }
       return false;
     } finally {
       updating.current.delete(thread.id);
@@ -794,16 +828,42 @@ function LiveInbox({
   async function setUnread(thread: BaseThread): Promise<void> {
     if (!canWrite || updating.current.has(thread.id)) return;
     updating.current.add(thread.id);
+    const seq = (threadOpSeq.current.get(thread.id) ?? 0) + 1;
+    threadOpSeq.current.set(thread.id, seq);
+    const prevUnread = thread.unread;
+    const optimisticUnread = !prevUnread;
+    const snapshotIndex = page.entries.findIndex((item) => item.id === thread.id);
+    const snapshotItem = snapshotIndex >= 0 ? page.entries[snapshotIndex] : null;
     setMutationError('');
+    page.updateEntry(thread.id, (entry) =>
+      view === 'unread' && !optimisticUnread ? null : { ...entry, unread: optimisticUnread },
+    );
+    patchOpened((current) =>
+      current?.id === thread.id ? { ...current, unread: optimisticUnread } : current,
+    );
     try {
-      const { unread } = await updateNylasUnread(account, thread.id, !thread.unread);
-      page.updateEntry(thread.id, (entry) =>
-        view === 'unread' && !unread ? null : { ...entry, unread },
-      );
-      patchOpened((current) => (current?.id === thread.id ? { ...current, unread } : current));
-      refreshUnread();
+      const { unread } = await updateNylasUnread(account, thread.id, optimisticUnread);
+      if (threadOpSeq.current.get(thread.id) === seq) {
+        if (unread !== optimisticUnread) {
+          page.updateEntry(thread.id, (entry) =>
+            view === 'unread' && !unread ? null : { ...entry, unread },
+          );
+          patchOpened((current) => (current?.id === thread.id ? { ...current, unread } : current));
+        }
+        refreshUnread();
+      }
     } catch (error: unknown) {
-      setMutationError(getErrorInfo(error).message);
+      if (threadOpSeq.current.get(thread.id) === seq) {
+        if (view === 'unread' && !optimisticUnread && snapshotItem && snapshotIndex >= 0) {
+          page.restoreEntry(snapshotItem, snapshotIndex);
+        } else {
+          page.updateEntry(thread.id, (entry) => ({ ...entry, unread: prevUnread }));
+        }
+        patchOpened((current) =>
+          current?.id === thread.id ? { ...current, unread: prevUnread } : current,
+        );
+        setMutationError(getErrorInfo(error).message);
+      }
     } finally {
       updating.current.delete(thread.id);
     }
@@ -822,6 +882,70 @@ function LiveInbox({
     )
     .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
   const groups = Map.groupBy(sorted, (item) => group(dateFields(item.timestamp).date));
+  const virtualRows = useMemo<VirtualListRow<LiveThreadItem>[]>(() => {
+    const rows: VirtualListRow<LiveThreadItem>[] = [];
+    let itemIndex = 0;
+    let groupIndex = 0;
+    for (const [label, items] of groups) {
+      rows.push({
+        kind: 'header',
+        key: `header:${label}`,
+        label,
+        groupIndex,
+      });
+      for (const item of items) {
+        rows.push({
+          kind: 'item',
+          key: item.id,
+          item,
+          itemIndex,
+          groupIndex,
+        });
+        itemIndex += 1;
+      }
+      groupIndex += 1;
+    }
+    return rows;
+  }, [groups]);
+  const isVirtualized = sorted.length >= LIST_DEFAULTS.virtualizeThreshold;
+  const { virtualizer, keyToIndex } = useListVirtualizer({
+    rows: virtualRows,
+    scrollElementRef: navigation.list,
+    estimateRowHeight: LIST_DEFAULTS.mailEstimateRowHeight,
+    estimateHeaderHeight: 28,
+    overscanPx: LIST_DEFAULTS.overscanPx,
+    focusedKey: opened?.id ?? null,
+    enabled: isVirtualized,
+  });
+  const getAnchorItemTop = useCallback(
+    (anchorKey: string) => {
+      const idx = keyToIndex.get(anchorKey);
+      if (idx === undefined) return null;
+      const offset = virtualizer.getOffsetForIndex(idx, 'start');
+      return offset ? offset[0] : null;
+    },
+    [keyToIndex, virtualizer],
+  );
+  const findVisibleAnchor = useCallback(
+    (scrollTop: number) => {
+      if (!isVirtualized) return null;
+      const first = virtualizer
+        .getVirtualItems()
+        .find((v) => v.end > scrollTop && virtualRows[v.index]?.kind === 'item');
+      const row = first ? virtualRows[first.index] : undefined;
+      if (!first || !row || row.kind !== 'item') return null;
+      return { key: row.key, offsetPx: first.start - scrollTop };
+    },
+    [isVirtualized, virtualRows, virtualizer],
+  );
+  const { save: saveScroll } = useListScrollRestoration({
+    scopeKey: scrollScope,
+    scrollElementRef: navigation.list,
+    ready: !page.pending,
+    getAnchorItemTop,
+    findVisibleAnchor,
+    focusedKey: opened?.id ?? null,
+  });
 
   return (
     <WorkspaceSplitMain
@@ -903,6 +1027,23 @@ function LiveInbox({
         <div
           className="mx-scroll workspace-split-scroll glide-list mx-message-list workspace-pane-inset workspace-scroll-no-gutter"
           {...bindings}
+          onScroll={(event) => {
+            saveScroll();
+            const el = event.currentTarget;
+            if (
+              shouldAutoPrefetch({
+                scrollHeight: el.scrollHeight,
+                scrollTop: el.scrollTop,
+                clientHeight: el.clientHeight,
+                thresholdPx: LIST_DEFAULTS.prefetchDistancePx,
+                hasNextPage: Boolean(page.cursor),
+                isFetchingNextPage: page.pending,
+                hasError: Boolean(page.error),
+              })
+            ) {
+              void page.load(page.cursor);
+            }
+          }}
           ref={navigation.list}
         >
           <ListGlide hover={hover} />
@@ -913,98 +1054,104 @@ function LiveInbox({
           {!page.pending && !page.error && !sorted.length && (term || !page.cursor) && (
             <MailState title={term ? '当前已加载邮件没有匹配项' : '此视图没有邮件'} />
           )}
-          {Array.from(groups, ([label, items]) => (
-            <section className="mx-group" key={label} aria-label={label}>
-              <h2>{label}</h2>
-              {items.map((item) => {
-                const date = dateFields(item.timestamp);
-                const people = item.participants.map(display).join('、') || '—';
-                return (
-                  <MailListRow
-                    key={item.id}
-                    readOnly
-                    canSetUnread={canWrite}
-                    canCopyThreadLink={isMailThreadId(item.id)}
-                    showTracking={showTracking}
-                    message={{
-                      ...item,
-                      ...date,
-                      name: subject(item),
-                      from: people,
-                      body: item.snippet,
-                      star: item.starred,
-                      folder,
-                    }}
-                    fromTitle={`对话参与者：${people}`}
-                    unread={item.unread}
-                    showUnreadDot={showUnreadDot}
-                    count={item.count ?? 1}
-                    hasAttachments={item.hasAttachments}
-                    hovered={isHovered(item.id)}
-                    blockedSenders={blockedSenders.map((b) => b.email)}
-                    loadBlockSender={
-                      canBlockSender
-                        ? (signal) =>
-                            readMailBlockSender(account, item.id, address, aliases, signal)
-                        : undefined
+          <VirtualList
+            rows={virtualRows}
+            isVirtualized={isVirtualized}
+            virtualizer={virtualizer}
+            stickyHeaders
+            renderGroupHeader={(label) => (
+              <div className="mx-group" aria-label={label}>
+                <h2>{label}</h2>
+              </div>
+            )}
+            renderItem={(item) => {
+              const date = dateFields(item.timestamp);
+              const people = item.participants.map(display).join('、') || '—';
+              return (
+                <MailListRow
+                  key={item.id}
+                  readOnly
+                  canSetUnread={canWrite}
+                  canCopyThreadLink={isMailThreadId(item.id)}
+                  showTracking={showTracking}
+                  message={{
+                    ...item,
+                    ...date,
+                    name: subject(item),
+                    from: people,
+                    body: item.snippet,
+                    star: item.starred,
+                    folder,
+                  }}
+                  fromTitle={`对话参与者：${people}`}
+                  unread={item.unread}
+                  showUnreadDot={showUnreadDot}
+                  count={item.count ?? 1}
+                  hasAttachments={item.hasAttachments}
+                  hovered={isHovered(item.id)}
+                  blockedSenders={blockedSenders.map((b) => b.email)}
+                  loadBlockSender={
+                    canBlockSender
+                      ? (signal) =>
+                          readMailBlockSender(account, item.id, address, aliases, signal)
+                      : undefined
+                  }
+                  canMoveBlockedThread={canWrite}
+                  onBlockSender={
+                    canBlockSender ? (payload) => handleBlockSender(item, payload) : undefined
+                  }
+                  onUnblockSender={
+                    canBlockSender
+                      ? (sender) =>
+                          handleUnblockSender(
+                            typeof sender === 'string'
+                              ? { email: sender, name: sender }
+                              : sender,
+                          )
+                      : undefined
+                  }
+                  readSource={(signal) => readLatestMailSource(account, item.id, signal)}
+                  onOpen={() => openThread(item)}
+                  onAction={async (action) => {
+                    if (action === 'open') openThread(item);
+                    if (action === 'popout') {
+                      if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
                     }
-                    canMoveBlockedThread={canWrite}
-                    onBlockSender={
-                      canBlockSender ? (payload) => handleBlockSender(item, payload) : undefined
+                    if (action === 'unread') await setUnread(item);
+                    if (action === 'trash') {
+                      const restoring = folder === '废纸篓';
+                      const ok = await moveThread(item, restoring ? 'restore' : 'trash');
+                      if (ok) toast.success(restoring ? '已恢复到收件箱' : '已移至废纸篓');
                     }
-                    onUnblockSender={
-                      canBlockSender
-                        ? (sender) =>
-                            handleUnblockSender(
-                              typeof sender === 'string'
-                                ? { email: sender, name: sender }
-                                : sender,
-                            )
-                        : undefined
+                    if (
+                      action === 'copySubject' ||
+                      action === 'copyThreadLink' ||
+                      action === 'copyId'
+                    ) {
+                      try {
+                        const text =
+                          action === 'copyThreadLink'
+                            ? new URL(mailLocation(item.id), location.origin).href
+                            : action === 'copyId'
+                              ? item.id
+                              : subject(item);
+                        await navigator.clipboard.writeText(text);
+                        setNotice(
+                          action === 'copyThreadLink'
+                            ? '已复制线程链接。'
+                            : action === 'copyId'
+                              ? '已复制邮件 ID。'
+                              : '已复制邮件主题。',
+                        );
+                      } catch {
+                        setNotice('未能访问剪贴板。');
+                      }
                     }
-                    readSource={(signal) => readLatestMailSource(account, item.id, signal)}
-                    onOpen={() => openThread(item)}
-                    onAction={async (action) => {
-                      if (action === 'open') openThread(item);
-                      if (action === 'popout') {
-                        if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
-                      }
-                      if (action === 'unread') await setUnread(item);
-                      if (action === 'trash') {
-                        const restoring = folder === '废纸篓';
-                        const ok = await moveThread(item, restoring ? 'restore' : 'trash');
-                        if (ok) toast.success(restoring ? '已恢复到收件箱' : '已移至废纸篓');
-                      }
-                      if (
-                        action === 'copySubject' ||
-                        action === 'copyThreadLink' ||
-                        action === 'copyId'
-                      ) {
-                        try {
-                          const text =
-                            action === 'copyThreadLink'
-                              ? new URL(mailLocation(item.id), location.origin).href
-                              : action === 'copyId'
-                                ? item.id
-                                : subject(item);
-                          await navigator.clipboard.writeText(text);
-                          setNotice(
-                            action === 'copyThreadLink'
-                              ? '已复制线程链接。'
-                              : action === 'copyId'
-                                ? '已复制邮件 ID。'
-                                : '已复制邮件主题。',
-                          );
-                        } catch {
-                          setNotice('未能访问剪贴板。');
-                        }
-                      }
-                    }}
-                  />
-                );
-              })}
-            </section>
-          ))}
+                  }}
+                />
+              );
+            }}
+          />
           {page.cursor && (
             <div className="flex justify-center p-3">
               <Button
@@ -1044,7 +1191,16 @@ function LocalInbox({
   blockedSenders = [],
   onUpdateBlockedSenders,
 }: LiveMailWorkspaceProps) {
-  const page = useLiveMailPage(fetchAccounts, 'accounts');
+  const page = useLiveMailPage(
+    queryKeys.integrations.nylasAccounts('live'),
+    fetchAccounts,
+    'accounts',
+    {
+      staleTime: cachePolicies.integrationLifecycle.staleTime,
+      gcTime: cachePolicies.integrationLifecycle.gcTime,
+      maxPages: 5,
+    },
+  );
   useWatchMailSyncAccounts(page.pending || page.error ? null : page.entries);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [folder, setFolder] = useState(() => readMailFolderFromUrl({ onlyLive: true }));
@@ -1235,7 +1391,7 @@ function LocalInbox({
     if (restored) setComposer(restored);
   }, [account, composer, restoredDrafts, sendQueue]);
 
-  function scheduleSend({
+  async function scheduleSend({
     accountId,
     payload,
     draft,
@@ -1247,22 +1403,54 @@ function LocalInbox({
     draft: MailComposeDraft;
     composer: LiveMailComposerSpec;
     seconds: number;
-  }) {
+  }): Promise<void> {
     const id = `mail-undo-send:${payload.requestKey}`;
     const previousDraft: LiveMailComposerSpec = { ...pendingComposer, accountId, draft };
+    // Persist the send job on the server immediately so browser refresh/close cannot lose it.
+    const accepted = await sendNylasMessage(accountId, {
+      ...payload,
+      delaySeconds: seconds,
+    });
+    if (accepted.sent) {
+      setComposer(null);
+      toast.success('已成功发送', { id, action: undefined });
+      removeSentDraft(pendingComposer);
+      finishSent({ accountId, kind: pendingComposer.kind, thread: pendingComposer.thread });
+      return;
+    }
+    const jobId = accepted.jobId;
+    if (!jobId) throw new Error('未能安排发送，请重试。');
+
+    const pollSendStatus = async () => {
+      const deadline = Date.now() + 90_000;
+      while (Date.now() < deadline) {
+        const status = await readNylasSendStatus(jobId);
+        if (status.state === 'sent') return { sent: true };
+        if (status.state === 'cancelled') return { cancelled: true };
+        if (status.state === 'unconfirmed') {
+          throw Object.assign(new Error('send_unconfirmed'), { code: status.errorCode ?? 'send_unconfirmed' });
+        }
+        if (status.state === 'failed') {
+          throw Object.assign(new Error('send_failed'), { code: status.errorCode ?? 'send_failed' });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+      throw new Error('send_unconfirmed');
+    };
+
     const undo = sendQueue.schedule({
       key: payload.requestKey,
       delay: seconds * 1000,
       draft: previousDraft,
-      send: async () => {
-        const result = (await sendNylasMessage(accountId, payload)) as { sent?: boolean } | null;
-        if (result?.sent !== true) throw new Error('send_failed');
-        return result;
-      },
+      send: pollSendStatus,
       onStart: () => {
         toast.loading('正在发送…', { id, action: undefined });
       },
-      onSuccess: () => {
+      onSuccess: (result) => {
+        if ((result as { cancelled?: boolean } | null)?.cancelled) {
+          toast.dismiss(id);
+          return;
+        }
         toast.success('已成功发送', { id, action: undefined });
         removeSentDraft(pendingComposer);
         finishSent({ accountId, kind: pendingComposer.kind, thread: pendingComposer.thread });
@@ -1294,22 +1482,34 @@ function LocalInbox({
     });
     if (!undo) throw new Error('未能安排发送，请重试。');
     setComposer(null);
-    toast('等待发送', {
-      id,
-      duration: Infinity,
-      description: `${seconds} 秒内可撤销`,
-      action: {
-        label: '撤销',
-        onClick: () => {
-          if (undo()) {
-            void persistDraft(previousDraft).catch(() => {
-              toast.error('未能更新已撤销发送的本地草稿。');
-            });
-            toast.dismiss(id);
-          }
+    if (seconds > 0) {
+      toast('等待发送', {
+        id,
+        duration: Infinity,
+        description: `${seconds} 秒内可撤销`,
+        action: {
+          label: '撤销',
+          onClick: () => {
+            void cancelNylasSend(jobId)
+              .then((res) => {
+                if (res.cancelled && undo()) {
+                  void persistDraft(previousDraft).catch(() => {
+                    toast.error('未能更新已撤销发送的本地草稿。');
+                  });
+                  toast.dismiss(id);
+                } else if (!res.cancelled) {
+                  toast.info('发送已开始，无法撤销');
+                }
+              })
+              .catch(() => {
+                toast.error('未能撤销发送，请稍后查看「已发送」。');
+              });
+          },
         },
-      },
-    });
+      });
+    } else {
+      toast.loading('正在发送…', { id, action: undefined });
+    }
   }
 
   if (!account) {

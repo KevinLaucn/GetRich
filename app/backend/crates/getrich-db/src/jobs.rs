@@ -15,6 +15,8 @@ static NAME_RE: LazyLock<Regex> =
 static REF_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^[a-z\d_.:/-]{1,180}$").unwrap());
 
+pub const SYSTEM_WORKSPACE_ID: Uuid = Uuid::from_u128(1);
+
 #[derive(Debug, Clone)]
 pub struct BackgroundJob {
     pub id: Uuid,
@@ -28,6 +30,7 @@ pub struct BackgroundJob {
     pub run_at: DateTime<Utc>,
     pub lease_token: Option<Uuid>,
     pub lease_until: Option<DateTime<Utc>>,
+    pub payload: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +71,19 @@ impl BackgroundJobQueue {
         run_at: DateTime<Utc>,
         max_attempts: i16,
     ) -> Result<EnqueueResult, DbError> {
+        self.enqueue_with_payload(kind, subject_ref, dedupe_key, run_at, max_attempts, None)
+            .await
+    }
+
+    pub async fn enqueue_with_payload(
+        &self,
+        kind: &str,
+        subject_ref: &str,
+        dedupe_key: &str,
+        run_at: DateTime<Utc>,
+        max_attempts: i16,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<EnqueueResult, DbError> {
         if !NAME_RE.is_match(kind) {
             return Err(DbError::InvalidInput("kind".to_string()));
         }
@@ -79,10 +95,10 @@ impl BackgroundJobQueue {
         }
 
         let created = sqlx::query(
-            "INSERT INTO facai.background_jobs (workspace_id, queue, job_type, subject_ref, dedupe_key, next_run_at, max_attempts)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+            "INSERT INTO facai.background_jobs (workspace_id, queue, job_type, subject_ref, dedupe_key, next_run_at, max_attempts, payload)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (workspace_id, queue, job_type, dedupe_key) DO NOTHING
-             RETURNING id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until",
+             RETURNING id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until, payload",
         )
         .bind(self.workspace_id)
         .bind(&self.queue)
@@ -91,6 +107,7 @@ impl BackgroundJobQueue {
         .bind(dedupe_key)
         .bind(run_at)
         .bind(max_attempts)
+        .bind(payload)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -102,7 +119,7 @@ impl BackgroundJobQueue {
         }
 
         let existing = sqlx::query(
-            "SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until
+            "SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, NULL::uuid AS lease_token, NULL::timestamptz AS lease_until, payload
              FROM facai.background_jobs
              WHERE workspace_id = $1 AND queue = $2 AND job_type = $3 AND dedupe_key = $4",
         )
@@ -165,7 +182,7 @@ impl BackgroundJobQueue {
                INSERT INTO facai.background_job_runs (workspace_id, job_id, attempt, status)
                SELECT workspace_id, id, attempts, 'running' FROM changed WHERE status = 'running'
              )
-             SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, lease_token, lease_until
+             SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts, next_run_at, lease_token, lease_until, payload
              FROM changed WHERE status = 'running'",
         )
         .bind(self.workspace_id)
@@ -278,6 +295,19 @@ impl BackgroundJobQueue {
         .await?;
 
         Ok(row.map(|r| row_to_job(&r)))
+    }
+
+    pub async fn latest_error_code(&self, id: Uuid) -> Result<Option<String>, DbError> {
+        let row = sqlx::query(
+            "SELECT error_code FROM facai.background_job_runs
+             WHERE workspace_id = $1 AND job_id = $2
+             ORDER BY attempt DESC LIMIT 1",
+        )
+        .bind(self.workspace_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|r| r.try_get("error_code").ok().flatten()))
     }
 
     pub fn notify_channel_name(&self) -> String {
@@ -445,5 +475,6 @@ fn row_to_job(row: &sqlx::postgres::PgRow) -> BackgroundJob {
         run_at: row.get("next_run_at"),
         lease_token: row.try_get("lease_token").ok().flatten(),
         lease_until: row.try_get("lease_until").ok().flatten(),
+        payload: row.try_get("payload").ok().flatten(),
     }
 }

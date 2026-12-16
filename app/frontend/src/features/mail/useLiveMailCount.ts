@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { cachePolicies, queryKeys } from '@/lib/query-client';
 import { readNylasMailTotal, readNylasUnreadCount } from '@/services/integrations/nylas';
 
 interface CountLoaderResult {
@@ -25,52 +27,60 @@ const loadTotal: CountLoader = async (account, signal) => {
 
 function useLiveMailCount(
   account: string | null | undefined,
+  kind: 'unread' | 'total',
   load: CountLoader,
   refreshInterval: number,
   revision?: string | null,
 ): { count: number | null; refresh: () => Promise<void> } {
-  const [result, setResult] = useState<{ account: string; count: number | null } | null>(null);
-  const request = useRef<AbortController | null>(null);
-  const refresh = useCallback(async () => {
-    if (!account || document.visibilityState !== 'visible' || request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    try {
-      const { count, incomplete } = await load(account, controller.signal);
-      if (!controller.signal.aborted && !incomplete) {
-        setResult({
-          account,
-          count:
-            typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null,
-        });
+  const queryClient = useQueryClient();
+  const queryKey =
+    kind === 'unread'
+      ? queryKeys.mail.unreadCount(account ?? '')
+      : ([...queryKeys.mail.totalCount(account ?? ''), revision ?? ''] as const);
+
+  const query = useQuery<number | null>({
+    queryKey,
+    enabled: Boolean(account),
+    staleTime: cachePolicies.unreadCount.staleTime,
+    gcTime: cachePolicies.unreadCount.gcTime,
+    refetchOnWindowFocus: true,
+    refetchInterval: () =>
+      typeof document !== 'undefined' && document.visibilityState === 'visible'
+        ? refreshInterval
+        : false,
+    queryFn: async ({ signal }) => {
+      if (!account) return null;
+      const { count, incomplete } = await load(account, signal);
+      if (incomplete) {
+        return queryClient.getQueryData<number | null>(queryKey) ?? null;
       }
-    } catch {
-      // Do not turn a temporary provider error into a definitive zero.
-    } finally {
-      if (request.current === controller) request.current = null;
+      return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null;
+    },
+  });
+
+  const refresh = useCallback(async () => {
+    if (!account || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) {
+      return;
     }
-  }, [account, load]);
+    await queryClient.invalidateQueries({ queryKey });
+  }, [account, queryClient, queryKey]);
 
   useEffect(() => {
-    if (!account) return;
-    void refresh();
-    const timer = window.setInterval(refresh, refreshInterval);
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
-      request.current?.abort();
-      request.current = null;
+    if (!account || typeof document === 'undefined') return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void queryClient.invalidateQueries({ queryKey });
+      }
     };
-  }, [account, refresh, refreshInterval, revision]);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [account, queryClient, queryKey]);
 
-  // Never show a number from the mailbox the user just switched away from.
-  const current = account && result?.account === account ? result : null;
-  return { count: current?.count ?? null, refresh };
+  return { count: account ? (query.data ?? null) : null, refresh };
 }
 
 export const useLiveUnreadCount = (account: string | null | undefined) =>
-  useLiveMailCount(account, loadUnread, 60_000);
+  useLiveMailCount(account, 'unread', loadUnread, 60_000);
 
 export const useLiveMailTotal = (account: string | null | undefined, archiveRevision?: string | null) =>
-  useLiveMailCount(account, loadTotal, 30 * 60_000, archiveRevision);
+  useLiveMailCount(account, 'total', loadTotal, 30 * 60_000, archiveRevision);

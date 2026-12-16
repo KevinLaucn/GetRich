@@ -2,6 +2,7 @@ import { useEffect, useRef, type MutableRefObject } from 'react';
 import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
 import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath } from '@/config/page-paths';
 import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
+import { appQueryClient, broadcastQueryInvalidation, queryKeys } from '@/lib/query-client';
 import {
   acknowledgeForegroundMail,
   activeMailPush,
@@ -210,6 +211,11 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         return;
       }
       if (signal.aborted || !isMailForeground()) return;
+      if (typeof account === 'string' && account) {
+        void appQueryClient.invalidateQueries({ queryKey: ['mail', account, 'inbox'] });
+        void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(account) });
+        broadcastQueryInvalidation(queryKeys.mail.unreadCount(account));
+      }
       if (!canNotify(latest.current, account)) {
         void acknowledgeForegroundMail(receipt);
         return;

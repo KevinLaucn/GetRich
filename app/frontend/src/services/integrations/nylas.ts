@@ -401,10 +401,37 @@ export const updateNylasUnread = (
 ): Promise<MailUnreadResponse> =>
   request<MailUnreadResponse>('mailUnread', { account }, { thread, unread });
 
+export interface MailSendQueuedResponse {
+  sent: boolean;
+  jobId?: string;
+  state?: 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed';
+}
+
+export interface MailSendStatusResult {
+  jobId: string;
+  state: 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed';
+  errorCode?: string;
+}
+
+export interface MailSendCancelResult {
+  jobId: string;
+  cancelled: boolean;
+  state: 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed';
+}
+
 export const sendNylasMessage = (
   account: string,
   payload: Record<string, unknown>,
-): Promise<unknown> => request<unknown>('mailSend', { account }, payload);
+): Promise<MailSendQueuedResponse> => request<MailSendQueuedResponse>('mailSend', { account }, payload);
+
+export const readNylasSendStatus = (
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<MailSendStatusResult> =>
+  request<MailSendStatusResult>('mailSendStatus', { jobId }, undefined, signal);
+
+export const cancelNylasSend = (jobId: string): Promise<MailSendCancelResult> =>
+  request<MailSendCancelResult>('mailSendCancel', { jobId });
 
 export const checkNylasMailboxConnection = (
   account: string,

@@ -303,7 +303,7 @@ async fn main() {
     let (stop, stop_rx) = watch::channel(false);
 
     let mut app = build_router(Arc::clone(&state));
-    let worker = if let Some(admin) = &state.integrations {
+    let (worker, send_worker) = if let Some(admin) = &state.integrations {
         if let Some(pool) = webhook_pool {
             app = app.merge(public_mail::webhook::router_from_settings(
                 config.allowed_hosts.clone(),
@@ -318,16 +318,25 @@ async fn main() {
                 admin.nylas.subscribe(),
             ));
         }
-        worker_pool.map(|pool| {
+        let sync_worker = worker_pool.clone().map(|pool| {
             tokio::spawn(mail_worker::supervise_persisted(
+                pool,
+                admin.nylas.subscribe(),
+                admin.nylas_origin_override.clone(),
+                stop_rx.clone(),
+            ))
+        });
+        let send_worker = worker_pool.map(|pool| {
+            tokio::spawn(mail_worker::supervise_mail_send(
                 pool,
                 admin.nylas.subscribe(),
                 admin.nylas_origin_override.clone(),
                 stop_rx,
             ))
-        })
+        });
+        (sync_worker, send_worker)
     } else {
-        None
+        (None, None)
     };
     let dispatcher = getrich_server::mail_notifications::start(&state);
     let bind_ip = if config.is_docker() {
@@ -356,6 +365,9 @@ async fn main() {
     }
     if let Some(worker) = worker {
         let _ = worker.await;
+    }
+    if let Some(send_worker) = send_worker {
+        let _ = send_worker.await;
     }
     result.expect("serve app");
 }

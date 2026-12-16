@@ -2933,6 +2933,70 @@ pub async fn post_send(
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
     }
 
+    if let Some(ref archive) = nylas.archive {
+        let queue = match getrich_db::jobs::BackgroundJobQueue::new(
+            archive.pool().clone(),
+            getrich_db::jobs::SYSTEM_WORKSPACE_ID,
+            crate::mail_worker::MAIL_SEND_QUEUE,
+        ) {
+            Ok(q) => q,
+            Err(_) => {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+            }
+        };
+        let delay_secs = i64::from(req.delay_seconds.unwrap_or(0));
+        let run_at = Utc::now() + chrono::Duration::seconds(delay_secs);
+        let subject_ref: String = format!("nylas/{}/{}", acc.id, req.request_key)
+            .chars()
+            .take(180)
+            .collect();
+        let job_payload = crate::mail_worker::MailSendPayload {
+            account_id: acc.id.clone(),
+            app_id: cfg.settings.application_id.clone(),
+            region: cfg.settings.region_str().to_string(),
+            request_key: req.request_key.clone(),
+            payload: payload_val,
+            prepared_digest,
+        };
+        let payload_json = match serde_json::to_value(&job_payload) {
+            Ok(v) => v,
+            Err(_) => {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+            }
+        };
+        let outcome = match queue
+            .enqueue_with_payload(
+                crate::mail_worker::MAIL_SEND_KIND,
+                &subject_ref,
+                &req.request_key,
+                run_at,
+                3,
+                Some(&payload_json),
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(getrich_db::pool::DbError::DedupeConflict) => {
+                return json_error(StatusCode::CONFLICT, "mail_send_conflict");
+            }
+            Err(_) => {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+            }
+        };
+        if delay_secs == 0 && outcome.created {
+            let _ = queue.notify_due().await;
+        }
+        let state = map_mail_send_state(&outcome.job.status);
+        return json_ok(
+            StatusCode::OK,
+            &MailSentResponse {
+                sent: state == getrich_core::contracts::MailSendState::Sent,
+                job_id: Some(outcome.job.id.to_string()),
+                state: Some(state),
+            },
+        );
+    }
+
     let send_res = match nylas
         .client
         .send_message(&cfg.settings, &acc.id, &payload_val, &req.request_key)
@@ -2942,28 +3006,142 @@ pub async fn post_send(
         Err(e) => return nylas_error_response(e),
     };
 
-    let Some(sent_id) = send_res.pointer("/data/id").and_then(|v| v.as_str()) else {
+    if send_res
+        .pointer("/data/id")
+        .and_then(|v| v.as_str())
+        .is_none()
+    {
         return json_error(StatusCode::BAD_GATEWAY, "invalid_response");
-    };
-    if let (Some(digest), Some(archive)) = (prepared_digest, nylas.archive.as_ref()) {
-        let sent_thread = send_res.pointer("/data/thread_id").and_then(|v| v.as_str());
-        if archive
-            .confirm_receipt(
-                &cfg.settings.application_id,
-                cfg.settings.region_str(),
-                &acc.id,
-                &digest,
-                sent_id,
-                sent_thread,
-            )
-            .await
-            .is_err()
-        {
-            return json_error(StatusCode::BAD_GATEWAY, "provider_unavailable");
-        }
     }
 
-    json_ok(StatusCode::OK, &MailSentResponse { sent: true })
+    json_ok(
+        StatusCode::OK,
+        &MailSentResponse {
+            sent: true,
+            job_id: None,
+            state: Some(getrich_core::contracts::MailSendState::Sent),
+        },
+    )
+}
+
+fn map_mail_send_state(status: &str) -> getrich_core::contracts::MailSendState {
+    match status {
+        "pending" => getrich_core::contracts::MailSendState::Pending,
+        "running" => getrich_core::contracts::MailSendState::Running,
+        "succeeded" => getrich_core::contracts::MailSendState::Sent,
+        "cancelled" => getrich_core::contracts::MailSendState::Cancelled,
+        "blocked" => getrich_core::contracts::MailSendState::Unconfirmed,
+        _ => getrich_core::contracts::MailSendState::Failed,
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/send/{jobId}",
+    operation_id = "mailSendStatus",
+    params(("jobId" = String, Path, description = "Mail send job ID")),
+    responses((status = 200, description = "mailSendStatus", body = getrich_core::contracts::MailSendStatusResponse))
+)]
+pub async fn get_send_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    axum::extract::Path(job_id): axum::extract::Path<String>,
+) -> Response {
+    let (nylas, _cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(id) = uuid::Uuid::parse_str(&job_id) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let Ok(queue) = getrich_db::jobs::BackgroundJobQueue::new(
+        archive.pool().clone(),
+        getrich_db::jobs::SYSTEM_WORKSPACE_ID,
+        crate::mail_worker::MAIL_SEND_QUEUE,
+    ) else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+    };
+    let Ok(Some(job)) = queue.get(id).await else {
+        return json_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let send_state = map_mail_send_state(&job.status);
+    let error_code = if matches!(
+        send_state,
+        getrich_core::contracts::MailSendState::Failed
+            | getrich_core::contracts::MailSendState::Unconfirmed
+    ) {
+        queue.latest_error_code(id).await.ok().flatten()
+    } else {
+        None
+    };
+    json_ok(
+        StatusCode::OK,
+        &getrich_core::contracts::MailSendStatusResponse {
+            job_id: job.id.to_string(),
+            state: send_state,
+            error_code,
+        },
+    )
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/send/{jobId}/cancel",
+    operation_id = "mailSendCancel",
+    params(("jobId" = String, Path, description = "Mail send job ID")),
+    responses((status = 200, description = "mailSendCancel", body = getrich_core::contracts::MailSendCancelResponse))
+)]
+pub async fn post_send_cancel(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    axum::extract::Path(job_id): axum::extract::Path<String>,
+) -> Response {
+    let (nylas, _cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(id) = uuid::Uuid::parse_str(&job_id) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let Ok(queue) = getrich_db::jobs::BackgroundJobQueue::new(
+        archive.pool().clone(),
+        getrich_db::jobs::SYSTEM_WORKSPACE_ID,
+        crate::mail_worker::MAIL_SEND_QUEUE,
+    ) else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+    };
+    match queue.cancel(id).await {
+        Ok(Some(job)) => json_ok(
+            StatusCode::OK,
+            &getrich_core::contracts::MailSendCancelResponse {
+                job_id: job.id.to_string(),
+                cancelled: true,
+                state: map_mail_send_state(&job.status),
+            },
+        ),
+        Ok(None) => {
+            let Ok(Some(existing)) = queue.get(id).await else {
+                return json_error(StatusCode::NOT_FOUND, "not_found");
+            };
+            json_ok(
+                StatusCode::OK,
+                &getrich_core::contracts::MailSendCancelResponse {
+                    job_id: existing.id.to_string(),
+                    cancelled: false,
+                    state: map_mail_send_state(&existing.status),
+                },
+            )
+        }
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed"),
+    }
 }
 
 #[utoipa::path(

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { broadcastQueryInvalidation, cachePolicies, queryKeys } from '@/lib/query-client';
 import {
   readAccountMailPreferences,
   updateAccountMailPreferences,
@@ -30,83 +32,88 @@ const defaults: MailPreferences = {
 
 const loginRequired = '请退出后重新登录，再管理账号的邮件偏好。';
 
+function errorStatus(reason: unknown): number | undefined {
+  return typeof reason === 'object' && reason !== null && 'status' in reason
+    ? (reason as { status?: number }).status
+    : undefined;
+}
+
 export function useAccountMailPreferences(accountEmail: string | null | undefined) {
-  const [preferences, setPreferences] = useState<MailPreferences>(defaults);
-  const [ready, setReady] = useState(false);
-  const [loading, setLoading] = useState(usesLocalAccountApi);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
-  const [reloadToken, setReloadToken] = useState(0);
-  const saving = useRef(false);
+  const queryClient = useQueryClient();
+  const [saveError, setSaveError] = useState('');
+  const queryKey = queryKeys.account.preferences(accountEmail ?? '');
+  const enabled = usesLocalAccountApi && Boolean(accountEmail);
 
-  const reload = useCallback(() => {
-    setReloadToken((current) => current + 1);
-  }, []);
-
-  useEffect(() => {
-    if (!usesLocalAccountApi) return;
-    const controller = new AbortController();
-    setReady(false);
-    setLoading(true);
-    setPreferences(defaults);
-    setError('');
-    async function load(): Promise<void> {
-      try {
-        const session = await readAccountSession(controller.signal);
-        if (session?.email !== accountEmail) {
-          throw Object.assign(new Error(loginRequired), { status: 401 });
-        }
-        const stored = (await readAccountMailPreferences(controller.signal)) as MailPreferences;
-        if (controller.signal.aborted) return;
-        setPreferences(stored);
-        setReady(true);
-      } catch (reason: unknown) {
-        if (controller.signal.aborted) return;
-        const status =
-          typeof reason === 'object' && reason !== null && 'status' in reason
-            ? (reason as { status?: number }).status
-            : undefined;
-        setError(
-          status === 401 ? loginRequired : '无法读取邮件偏好，请检查连接状态后重试。',
-        );
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
+  const query = useQuery<MailPreferences>({
+    queryKey,
+    enabled,
+    staleTime: cachePolicies.userPreferences.staleTime,
+    gcTime: cachePolicies.userPreferences.gcTime,
+    retry: (failureCount, error) => errorStatus(error) !== 401 && failureCount < 1,
+    queryFn: async ({ signal }) => {
+      const session = await readAccountSession(signal);
+      if (session?.email !== accountEmail) {
+        throw Object.assign(new Error(loginRequired), { status: 401 });
       }
-    }
-    void load();
-    return () => controller.abort();
-  }, [accountEmail, reloadToken]);
+      return (await readAccountMailPreferences(signal)) as MailPreferences;
+    },
+  });
 
-  async function update(patch: MailPreferencesPatch): Promise<boolean> {
-    if (!ready || saving.current) return false;
-    saving.current = true;
-    setPending(true);
-    setError('');
-    try {
+  const mutation = useMutation({
+    mutationFn: async (patch: MailPreferencesPatch) => {
       const session = await readAccountSession();
       if (session?.email !== accountEmail) {
         throw Object.assign(new Error(loginRequired), { status: 401 });
       }
-      setPreferences((await updateAccountMailPreferences(patch)) as MailPreferences);
-      return true;
-    } catch (reason: unknown) {
-      const status =
-        typeof reason === 'object' && reason !== null && 'status' in reason
-          ? (reason as { status?: number }).status
-          : undefined;
-      if (status === 401) {
-        setPreferences(defaults);
-        setReady(false);
-        setError(loginRequired);
+      return (await updateAccountMailPreferences(patch)) as MailPreferences;
+    },
+    onSuccess: (next) => {
+      setSaveError('');
+      queryClient.setQueryData(queryKey, next);
+      broadcastQueryInvalidation(queryKey);
+    },
+    onError: (reason: unknown) => {
+      if (errorStatus(reason) === 401) {
+        queryClient.removeQueries({ queryKey });
+        setSaveError(loginRequired);
       } else {
-        setError('未能保存邮件偏好，请重试。');
+        setSaveError('未能保存邮件偏好，请重试。');
       }
-      return false;
-    } finally {
-      setPending(false);
-      saving.current = false;
-    }
-  }
+    },
+  });
 
-  return { preferences, ready, loading, pending, error, update, reload };
+  const reload = useCallback(() => {
+    setSaveError('');
+    void queryClient.invalidateQueries({ queryKey });
+  }, [queryClient, queryKey]);
+
+  const update = useCallback(
+    async (patch: MailPreferencesPatch): Promise<boolean> => {
+      if (!query.isSuccess || mutation.isPending) return false;
+      setSaveError('');
+      try {
+        await mutation.mutateAsync(patch);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [mutation, query.isSuccess],
+  );
+
+  const loadError = query.error
+    ? errorStatus(query.error) === 401
+      ? loginRequired
+      : '无法读取邮件偏好，请检查连接状态后重试。'
+    : '';
+
+  return {
+    preferences: query.data ?? defaults,
+    ready: query.isSuccess,
+    loading: enabled && query.isPending,
+    pending: mutation.isPending,
+    error: saveError || loadError,
+    update,
+    reload,
+  };
 }

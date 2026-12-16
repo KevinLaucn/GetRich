@@ -124,3 +124,22 @@ flowchart LR
 ## 新业务模块接入检查清单（20 项）
 
 新增模块前须逐项核对：1) 是否已有相同能力；2) 复用已有实体；3) 明确数据所有权；4) 明确权威来源；5) 走统一 Rust/OpenAPI 契约；6) 复用统一前端数据层；7) 遵守业务状态机；8) 按需使用后台任务；9) 复用 `JobQueueStore`；10) 明确第三方同步策略；11) 接入统一集成生命周期；12) 服务端权限与作用域边界；13) 精确金额与 UTC/业务时区；14) 文件元数据与权限隔离；15) 有界缓存与失效策略；16) 错误处理与待对账路径；17) 关键变更审计；18) 数据保留与删除规则；19) 性能与资源预算；20) 隔离回归测试。
+
+## 前端服务端状态基础设施（Phase 2.1）
+
+- **唯一 `QueryClient`**：全局仅在 `app/frontend/src/lib/query-client.ts` 创建 `appQueryClient`，通过 `AppEntry.tsx` 注入 `QueryClientProvider`；`scripts/check-architecture.mjs` 禁止在其他前端文件实例化 `QueryClient`。
+- **作用域隔离 `queryKeys` 与分层 `cachePolicies`**：所有查询键集中定义在 `queryKeys`，按账户/邮箱/工作区隔离；按数据特性配置有界 `staleTime` 与 `gcTime`，防止长期运行无界增长。
+- **跨标签页一致性与会话清理**：登出与会话切换调用 `clearSessionQueryCache(true)` 取消在途查询、清空缓存并通过 `BroadcastChannel('getrich-query-sync')` 同步各标签页；跨标签页仅广播基本类型 `queryKey` 与 `clear` 指令，严禁传播 Token、Cookie、凭据或业务正文。
+
+## 全局共享列表基础设施（Phase 2.8）
+
+- **分层落位**：遵循 `scripts/check-architecture.mjs` 分层约束，纯核心算法位于 `app/frontend/src/lib/list/`（`types.ts`、`pagination.ts`、`cache.ts`、`scroll.ts`、`selection.ts`），状态与控制 Hooks 位于 `app/frontend/src/hooks/list/`（`useInfiniteList.ts`、`useListVirtualizer.ts`、`useListScrollRestoration.ts`、`useListSelection.ts`、`useListKeyboard.ts`、`useListController.ts`），UI 状态与虚拟列表渲染位于 `app/frontend/src/components/list/`（`VirtualList.tsx`、`InfiniteList.tsx`、`ListSkeleton.tsx`、`ListEmpty.tsx`、`ListError.tsx`、`ListLoadingMore.tsx`）。
+- **统一默认参数（支持业务覆盖）**：默认每页 `50` 条（邮件 `100` 条）、距离底部 `600px` 提前加载、虚拟渲染缓冲区 `500px`（按预估行高换算为行数 `Math.ceil(overscanPx / estimateRowHeight)`）、默认预估行高 `48px`（邮件 `44px`）、`staleTime = 60s`、`gcTime = 30m`、短列表（`< 30` 行）自动关闭虚拟化。
+- **强制规范**：今后新增业务列表默认复用共享列表基础设施与 `@tanstack/react-virtual`，禁止各业务模块重复实现游标分页状态、滚动恢复或自行引入其他虚拟列表库；表格型业务继续复用 ReUI `DataGrid`，聊天正文反向分页独立扩展。
+
+### 新业务列表接入模式
+
+- **最简 / 无限滚动 / 虚拟列表**：业务层提供 `queryKey`、`queryFn`、`getNextPageParam`、`getItems`、`setItems`、`getItemKey` 与 `renderItem`，调用 `useListController` 并将返回值传入 `<InfiniteList />`（按需开启 `groupBy`、`stickyHeaders`、`enableKeyboard`、`selection`）。
+- **搜索与筛选列表**：将搜索词、筛选条件、排序字段纳入 `queryKey` 与 `scopeKey`，切换条件时自动隔离缓存与滚动锚点。
+- **实时与乐观更新**：使用 `useInfiniteList` 返回的 `prependItem`、`upsertItem`、`updateItem`、`batchUpdateItems`、`removeItems`、`restoreItem` 直接更新分页缓存；并发操作须配合操作序号防旧失败回滚覆盖新状态。
+- **DataGrid 集成**：保留 `DataGrid` 列管理与表格渲染，通过 `useQuery` / `useInfiniteList` 与 `useListSelection` 复用查询缓存与多选状态。

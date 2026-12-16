@@ -1453,6 +1453,8 @@ pub struct MailSendRequest {
     pub thread: Option<String>,
     pub message: Option<String>,
     pub tracking: Option<bool>,
+    #[serde(rename = "delaySeconds")]
+    pub delay_seconds: Option<u8>,
     pub files: Option<Vec<MailSendFile>>,
 }
 
@@ -1494,14 +1496,53 @@ impl MailSendRequest {
         {
             return false;
         }
+        if let Some(delay) = self.delay_seconds
+            && delay > 30
+        {
+            return false;
+        }
         true
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MailSendState {
+    Pending,
+    Running,
+    Sent,
+    Cancelled,
+    Failed,
+    Unconfirmed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSentResponse {
     pub sent: bool,
+    #[serde(rename = "jobId", skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<MailSendState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSendStatusResponse {
+    #[serde(rename = "jobId")]
+    pub job_id: String,
+    pub state: MailSendState,
+    #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSendCancelResponse {
+    #[serde(rename = "jobId")]
+    pub job_id: String,
+    pub cancelled: bool,
+    pub state: MailSendState,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]

@@ -151,4 +151,96 @@ async fn background_jobs_are_scoped_and_recover_leases() {
         assert_eq!(finished.status, status);
     }
     assert!(queue.claim(&kinds, lease).await.unwrap().is_none());
+
+    // Verify durable mail_send persistence: idempotency by request_key, cancel during undo window, and unconfirmed blocking.
+    let send_queue = BackgroundJobQueue::new(
+        db.clone(),
+        getrich_db::jobs::SYSTEM_WORKSPACE_ID,
+        "mail_send",
+    )
+    .unwrap();
+    let send_payload = serde_json::json!({
+        "account_id": "acc-1",
+        "app_id": "app-1",
+        "region": "us",
+        "request_key": "1700000000000.00000000-0000-0000-0000-000000000001",
+        "payload": { "subject": "Hello", "body": "World" }
+    });
+    let future_run = Utc::now() + Duration::seconds(30);
+    let first_send = send_queue
+        .enqueue_with_payload(
+            "mail.send",
+            "nylas/acc-1/req-1",
+            "1700000000000.00000000-0000-0000-0000-000000000001",
+            future_run,
+            3,
+            Some(&send_payload),
+        )
+        .await
+        .unwrap();
+    assert!(first_send.created);
+    let dup_send = send_queue
+        .enqueue_with_payload(
+            "mail.send",
+            "nylas/acc-1/req-1",
+            "1700000000000.00000000-0000-0000-0000-000000000001",
+            future_run,
+            3,
+            Some(&send_payload),
+        )
+        .await
+        .unwrap();
+    assert!(!dup_send.created);
+    assert_eq!(dup_send.job.id, first_send.job.id);
+
+    // Cancel during undo window prevents claim.
+    let cancelled = send_queue.cancel(first_send.job.id).await.unwrap().unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    assert!(
+        send_queue
+            .claim(&["mail.send"], lease)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Ambiguous send failure transitions to blocked(send_unconfirmed) and records latest_error_code.
+    let due_send = send_queue
+        .enqueue_with_payload(
+            "mail.send",
+            "nylas/acc-1/req-2",
+            "1700000000000.00000000-0000-0000-0000-000000000002",
+            due,
+            3,
+            Some(&send_payload),
+        )
+        .await
+        .unwrap();
+    let claimed_send = send_queue
+        .claim(&["mail.send"], lease)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed_send.id, due_send.job.id);
+    assert_eq!(claimed_send.payload, Some(send_payload));
+    let blocked_send = send_queue
+        .finish(
+            claimed_send.id,
+            claimed_send.lease_token.unwrap(),
+            "blocked",
+            Some("send_unconfirmed"),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(blocked_send.status, "blocked");
+    assert_eq!(
+        send_queue
+            .latest_error_code(blocked_send.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("send_unconfirmed")
+    );
 }

@@ -63,8 +63,8 @@ export const apiFailureMatches = (route, data) =>
 const make = (
   method,
   path,
-  { query = empty, body, response, transport = 'json', bodyError, failure } = {},
-) => Object.freeze({ method, path, query, body, response, transport, bodyError, failure });
+  { query = empty, params, body, response, transport = 'json', bodyError, failure } = {},
+) => Object.freeze({ method, path, query, params, body, response, transport, bodyError, failure });
 const accountRoot = '/api/account';
 const nylasRoot = '/api/integrations/nylas';
 const a = (method, path, opts) => make(method, accountRoot + path, opts);
@@ -170,6 +170,7 @@ const send = z.strictObject({
   thread: threadId.optional(),
   message: opaqueId.optional(),
   tracking: optBool,
+  delaySeconds: z.number().int().min(0).max(30).optional(),
   files: z
     .array(
       z.strictObject({
@@ -183,6 +184,22 @@ const send = z.strictObject({
     .optional(),
 });
 const view = z.enum(['inbox', 'unread', 'starred', 'sent', 'all', 'archive', 'junk', 'trash']);
+const mailSendState = z.enum(['pending', 'running', 'sent', 'cancelled', 'failed', 'unconfirmed']);
+const mailSendResult = z.strictObject({
+  sent: b,
+  jobId: s.optional(),
+  state: mailSendState.optional(),
+});
+const mailSendStatusResult = z.strictObject({
+  jobId: s,
+  state: mailSendState,
+  errorCode: s.optional(),
+});
+const mailSendCancelResult = z.strictObject({
+  jobId: s,
+  cancelled: b,
+  state: mailSendState,
+});
 const mailRead = (path, result, query = account) =>
   n('GET', '/mail/' + path, { query, response: result });
 const mailWrite = (path, body, result, bodyError = 'invalid_mail_input') =>
@@ -403,7 +420,15 @@ export const routes = Object.freeze({
     z.strictObject({ thread: threadId, restore: optBool }),
     z.union([ok('restored'), ok('trashed')]),
   ),
-  mailSend: mailWrite('send', send, ok('sent')),
+  mailSend: mailWrite('send', send, mailSendResult),
+  mailSendStatus: n('GET', '/mail/send/{jobId}', {
+    params: z.strictObject({ jobId: s }),
+    response: mailSendStatusResult,
+  }),
+  mailSendCancel: n('POST', '/mail/send/{jobId}/cancel', {
+    params: z.strictObject({ jobId: s }),
+    response: mailSendCancelResult,
+  }),
   mailSenderName: mailWrite(
     'sender-name',
     z.strictObject({ name: s }),
