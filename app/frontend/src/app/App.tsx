@@ -12,7 +12,6 @@ import { quotes } from '@/services/demo-records';
 import { useCRM } from '@/features/crm/useCRM';
 import { crmRows, crmStorageKey } from '@/features/crm/crm-browser-store';
 import { nav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
-import { chatTabsForConnectedChannels } from '@/config/chat-channels';
 import { useSocialInbox } from '@/features/chat/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { workspacePaths } from '@/config/page-paths';
@@ -58,6 +57,7 @@ export interface LocalProfile {
   mailOpenTrackingEnabled?: boolean;
   mailBlockTrackersEnabled?: boolean;
   mailNotificationsEnabled?: boolean;
+  chatNotificationsEnabled?: boolean;
   mailNotificationScope?: string;
   mailNotificationPreview?: boolean;
   mailNotificationSound?: boolean;
@@ -91,6 +91,7 @@ export interface AppProps {
 const noLiveMailboxes: never[] = [];
 const dbNotificationKeys: readonly string[] = [
   'mailNotificationsEnabled',
+  'chatNotificationsEnabled',
   'mailNotificationScope',
   'mailNotificationPreview',
   'mailNotificationSound',
@@ -234,9 +235,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     route === 'chat' && usesLiveData(profile) && usesLocalAccountApi && isSuperAdmin
       ? accountEmail : null,
   );
-  const visibleTabs = route === 'chat'
-    ? chatTabsForConnectedChannels(socialInbox.data?.accounts.map((account) => account.channel) ?? [])
-    : views[route];
+  const visibleTabs = route === 'chat' ? ['网站消息'] : views[route];
   const selectedTab = selections[route];
   const tab = selectedTab && visibleTabs.includes(selectedTab) ? selectedTab : visibleTabs[0];
   const selectTab = (view: string): void => setSelections((prev) => ({ ...prev, [route]: view }));
@@ -272,11 +271,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         active={route}
         onActiveChange={go}
         tabs={visibleTabs.map((label) => ({ id: label, label }))}
-        balancedTabCount={
-          route === 'mail' || route === 'chat'
-            ? Math.max(views.mail.length, visibleTabs.length)
-            : undefined
-        }
+        balancedTabCount={route === 'mail' ? views.mail.length : undefined}
         value={tab}
         onValueChange={selectTab}
         onSearch={() => setSearch(true)}

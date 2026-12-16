@@ -688,6 +688,7 @@ async fn zernio_candidate(
             webhook_secret: None,
             webhook_generation: None,
             inbox_accounts: Vec::new(),
+            channel_settings: std::collections::BTreeMap::new(),
         },
     ))
 }
@@ -832,13 +833,17 @@ pub async fn put_zernio(
             .unwrap_or_else(Uuid::new_v4)
     });
     let enabled = old.as_ref().is_none_or(|config| config.enabled);
-    let inbox_accounts = old.map(|config| config.inbox_accounts).unwrap_or_default();
+    let (inbox_accounts, channel_settings) = match old {
+        Some(config) => (config.inbox_accounts, config.channel_settings),
+        None => (Vec::new(), std::collections::BTreeMap::new()),
+    };
     let candidate = SavedZernioSettings {
         enabled,
         api_key,
         webhook_secret,
         webhook_generation,
         inbox_accounts,
+        channel_settings,
     };
     let error = match if explicitly_disable_webhook {
         None

@@ -383,6 +383,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         http_client: reqwest::Client::new(),
         nylas: Some(nylas_runtime),
         push: None,
+        notifications: None,
         integrations: Some(admin),
     }));
     let failed_origin = request(

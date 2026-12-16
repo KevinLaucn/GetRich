@@ -76,7 +76,7 @@ async fn foreground_without_ack_falls_back_with_same_notification_identity() {
     };
     let receive = async { rx.recv().await.unwrap() };
     let (status, event) =
-        tokio::join!(dispatch(&hub, &crypto, "test-account", &row, send), receive);
+        tokio::join!(dispatch(&hub, &crypto, "local-preview", "test-account", &row, send), receive);
     assert_eq!(status, "sent");
     assert_eq!(event.id, seen.into_inner().unwrap().unwrap());
 }
@@ -268,12 +268,12 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         event
     };
     let (result, event) = tokio::join!(
-        scan_accounts(&push, &nylas, &crypto, &mut scan_state, &send),
+        scan_accounts(&push, &nylas, &crypto, "local-preview", &mut scan_state, &send),
         acknowledge,
     );
     result.unwrap();
     assert_eq!(*seen.lock().unwrap(), vec![(event.path, event.id)]);
-    scan_accounts(&push, &nylas, &crypto, &mut scan_state, &send)
+    scan_accounts(&push, &nylas, &crypto, "local-preview", &mut scan_state, &send)
         .await
         .unwrap();
     assert!(rx.try_recv().is_err());

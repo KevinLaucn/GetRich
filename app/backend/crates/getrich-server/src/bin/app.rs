@@ -4,6 +4,7 @@ use getrich_db::account::AccountMailPreferencesStore;
 use getrich_db::frankfurter::{FrankfurterStore, frankfurter_subject};
 use getrich_db::integration_settings::IntegrationSettingsStore;
 use getrich_db::mail_archive::MailArchiveStore;
+use getrich_db::notifications::UnifiedNotificationStore;
 use getrich_db::pool::{DbRole, open_role_pool, open_url_pool};
 use getrich_db::push::MailPushStore;
 use getrich_integrations::frankfurter::build_no_redirect_client;
@@ -14,10 +15,10 @@ use getrich_server::config::{AppConfig, env, listener_port};
 use getrich_server::integration_settings::{IntegrationAdministration, import_legacy_environment};
 use getrich_server::routes::build_router;
 use getrich_server::state::{
-    AppState, HandleStore, MailForegroundHub, NylasRuntime, PersistedNylasRuntime, PictureCache,
-    PushRuntime,
+    AppState, HandleStore, MailForegroundHub, NotificationRuntime, NylasRuntime,
+    PersistedNylasRuntime, PictureCache, PushRuntime,
 };
-use getrich_server::{mail_worker, public_mail};
+use getrich_server::{mail_worker, notifications, public_mail};
 use rand::RngCore;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -228,16 +229,22 @@ async fn main() {
     let prefs_store = pool.clone().map(AccountMailPreferencesStore::new);
     let frankfurter_store = pool.clone().map(FrankfurterStore::new);
 
+    let foreground_hub = Arc::new(MailForegroundHub::new());
+    let notifications = pool.clone().map(|p| {
+        Arc::new(NotificationRuntime {
+            store: UnifiedNotificationStore::new(p),
+            foreground: Arc::clone(&foreground_hub),
+        })
+    });
+
     let push = if config.web_push_enabled
-        && config.is_nylas_enabled()
-        && config.local_mail_sync
         && let Some(ref p) = pool
     {
         match load_web_push_vapid(&config.web_push_vapid_file).await {
             Ok(vapid) => Some(Arc::new(PushRuntime {
                 store: MailPushStore::new(p.clone()),
                 vapid,
-                foreground: Arc::new(MailForegroundHub::new()),
+                foreground: Arc::clone(&foreground_hub),
                 http_client: build_web_push_client(),
             })),
             Err(_) => {
@@ -297,9 +304,10 @@ async fn main() {
         http_client: build_no_redirect_client(),
         nylas,
         push,
+        notifications,
     });
 
-    let foreground = state.push.as_ref().map(|push| Arc::clone(&push.foreground));
+    let foreground = Some(foreground_hub);
     let (stop, stop_rx) = watch::channel(false);
 
     let mut app = build_router(Arc::clone(&state));
@@ -331,13 +339,14 @@ async fn main() {
                 pool,
                 admin.nylas.subscribe(),
                 admin.nylas_origin_override.clone(),
-                stop_rx,
+                stop_rx.clone(),
             ))
         });
         (sync_worker, send_worker)
     } else {
         (None, None)
     };
+    let _notification_worker = notifications::start(&state, stop_rx.clone());
     let dispatcher = getrich_server::mail_notifications::start(&state);
     let bind_ip = if config.is_docker() {
         [0, 0, 0, 0]

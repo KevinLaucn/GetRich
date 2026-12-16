@@ -15,6 +15,7 @@ export interface WorkspaceNotificationOptions {
   subtitle?: ReactNode;
   description?: ReactNode;
   email?: string;
+  channel?: string;
   avatarSrc?: string | null;
   initials?: string;
   icon?: ReactNode;
@@ -35,6 +36,7 @@ export function showWorkspaceNotification({
   subtitle,
   description,
   email,
+  channel,
   avatarSrc,
   initials,
   icon,
@@ -55,6 +57,7 @@ export function showWorkspaceNotification({
           {icon ?? (
             <ChatAvatar
               identity={email || title}
+              channel={channel}
               avatarSrc={avatarSrc}
               initials={fallbackInitials}
             />

@@ -1,12 +1,8 @@
 # 外部服务连接器
 
-此处是后端连接器的唯一目录。接入服务时按提供方建子目录，例如 `etsy/`、`amazon/`、`nylas/`。先实现实际用到的能力，不预建空目录、框架或统一插件系统。
+运行中的厂商适配器在 `app/backend/crates/getrich-integrations/src/`，包括 Nylas、Zernio、Frankfurter 和 Web Push。接入新服务按职责组织为 Rust 模块；不预建空目录或另建通用插件框架。
 
-- 连接器负责外部 API 请求、厂商鉴权、错误转换等提供方相关细节；密钥和 OAuth Token 仅由后端管理。
-- 业务模块负责何时同步、业务规则及数据持久化。连接器不引用设置 UI，也不决定业务流程。
-- 系统设置通过自己的后端 API 读取连接状态、发起绑定或断开，只返回可展示的状态和元数据，不返回密钥或 Token。前端不直接请求外部厂商 API。
-- Nylas 已有本机专用适配器。Zernio 提供[本机管理员只读连接检测](./zernio.md)；没有配置凭据或完成授权时不展示已连接。
-
-配套结构见 [外部集成接入约定](./contracts/integrations.md)。接入时按前端注册的同一服务 ID 建目录；连接管理、权限和保存编排放在 `app/backend/crates/getrich-server/src/`，厂商适配器不依赖业务模块。现在不预建空连接器。
-
-- 邮箱绑定文件按实际存储命名：`json-binding-store.mjs`、`server-configured-bindings.mjs`（包括旧迁移适配）、`postgres-bindings.mjs`。正文归档保持独立。Frankfurter 客户端只请求公开汇率；配置与迁移属于业务模块和数据库，不由客户端建表。
+- 适配器负责厂商 HTTP 请求、鉴权、数据映射和错误转换，不建表、不决定业务流程。
+- `getrich-server` 负责连接管理、版本和权限校验、同步及业务编排；`getrich-db` 负责 PostgreSQL 持久化，包括邮箱绑定、归档及密文配置。
+- 普通接口只返回可展示的状态；显式管理员凭据回显受专门约束，见[外部集成接入约定](contracts/integrations.md)。前端不直接请求厂商 API。
+- Nylas 对接真实邮箱；[Zernio](zernio.md) 支持已绑定渠道的会话读取、现有会话回复与 Webhook 回执。配置、授权、已启用与实际健康状态分别判断。

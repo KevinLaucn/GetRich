@@ -535,6 +535,12 @@ export const zMailAccountsResponse = z.object({
     accounts: z.array(zMailbox)
 });
 
+export const zNotificationKind = z.enum([
+    'mail_new',
+    'chat_message',
+    'task_reminder'
+]);
+
 export const zNylasAuthProvider = z.enum([
     'google',
     'microsoft',
@@ -689,6 +695,7 @@ export const zReplyMode = z.enum(['reply', 'replyAll']);
 
 export const zMailPreferences = z.object({
     browserNotificationsEnabled: z.boolean(),
+    chatNotificationsEnabled: z.boolean().optional(),
     mailAutoArchiveOnSend: z.boolean(),
     mailBlockTrackersEnabled: z.boolean(),
     mailBlockedSenders: z.array(zBlockedSender),
@@ -709,6 +716,7 @@ export const zMailPreferences = z.object({
 
 export const zMailPreferencesPatch = z.object({
     browserNotificationsEnabled: z.boolean().nullish(),
+    chatNotificationsEnabled: z.boolean().nullish(),
     mailAutoArchiveOnSend: z.boolean().nullish(),
     mailBlockTrackersEnabled: z.boolean().nullish(),
     mailBlockedSenders: z.array(zBlockedSender).nullish(),
@@ -738,18 +746,51 @@ export const zSocialInboxChannel = z.enum([
     'whatsapp'
 ]);
 
+export const zNotificationTarget = z.union([
+    z.object({
+        threadId: z.string(),
+        type: z.enum(['mail_thread'])
+    }),
+    z.object({
+        accountId: z.string(),
+        channel: zSocialInboxChannel,
+        conversationId: z.string(),
+        type: z.enum(['chat_conversation'])
+    }),
+    z.object({
+        channel: zSocialInboxChannel.nullish(),
+        type: z.enum(['chat_inbox'])
+    })
+]);
+
 export const zSocialInboxAccount = z.object({
     channel: zSocialInboxChannel,
     id: z.string(),
     label: z.string()
 });
 
+export const zSocialInboxChannelState = z.object({
+    channel: zSocialInboxChannel,
+    configuredEnabled: z.boolean(),
+    effectiveEnabled: z.boolean(),
+    selectedAccountCount: z.int().gte(0)
+});
+
+export const zSocialInboxChannelUpdateRequest = z.object({
+    accountIds: z.array(z.string()).nullish(),
+    channel: zSocialInboxChannel,
+    enabled: z.boolean().nullish(),
+    revision: z.string()
+});
+
 export const zSocialInboxConfiguration = z.object({
     accounts: z.array(zSocialInboxAccount),
     accountsUnavailable: z.boolean(),
+    channelSettings: z.array(zSocialInboxChannelState),
     configured: z.boolean(),
     revision: z.string().nullish(),
-    selectedAccountIds: z.array(z.string())
+    selectedAccountIds: z.array(z.string()),
+    serviceEnabled: z.boolean()
 });
 
 export const zSocialInboxConfigurationUpdate = z.object({
@@ -759,10 +800,13 @@ export const zSocialInboxConfigurationUpdate = z.object({
 
 export const zSocialInboxConversation = z.object({
     accountId: z.string(),
+    accountUsername: z.string().nullish(),
     archived: z.boolean(),
     channel: zSocialInboxChannel,
     id: z.string(),
     name: z.string(),
+    participantPicture: z.string().nullish(),
+    participantUsername: z.string().nullish(),
     preview: z.string(),
     unread: z.boolean(),
     updatedAt: z.string()
@@ -819,6 +863,23 @@ export const zSocialInboxWebhookStatus = z.object({
     configured: z.boolean(),
     lastEventAt: z.string().nullish(),
     lastTestAt: z.string().nullish()
+});
+
+export const zWorkspaceNotificationEvent = z.object({
+    channel: zSocialInboxChannel.nullish(),
+    createdAt: z.string(),
+    description: z.string(),
+    id: z.string(),
+    kind: zNotificationKind,
+    path: z.string(),
+    previewRedacted: z.boolean(),
+    receipt: z.string(),
+    recipient: z.string(),
+    sourceAccountId: z.string(),
+    subtitle: z.string().nullish(),
+    target: zNotificationTarget,
+    title: z.string(),
+    workspaceScope: z.string()
 });
 
 export const zZernioAuthorizedAccount = z.object({
@@ -921,6 +982,13 @@ export const zSocialInboxConfigurationUpdateBody = zSocialInboxConfigurationUpda
  * Saved explicit account binding
  */
 export const zSocialInboxConfigurationUpdateResponse = zSocialInboxConfiguration;
+
+export const zSocialInboxChannelUpdateBody = zSocialInboxChannelUpdateRequest;
+
+/**
+ * Updated channel state or channel account binding
+ */
+export const zSocialInboxChannelUpdateResponse = zSocialInboxConfiguration;
 
 export const zSocialInboxMessagesReadBody = zSocialInboxMessageQuery;
 

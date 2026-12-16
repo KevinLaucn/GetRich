@@ -39,9 +39,9 @@
 - `pages` 是页面入口，组合功能组件；页面专用的小组件放在该页面的 `components/`。
 - `features` 保存业务交互、业务 Hook 和局部样式；功能之间共享的内容提升到 `components/common`、`hooks` 或 `lib`。
 - `components/ui` 不放业务请求或业务数据。保留官方组件 API；骨架只做必要的中文配置、事件和内容插槽接入。
-- `config/navigation.jsx` 是导航和页面 TAB 的唯一配置，侧栏和应用共同使用。
+- `config/navigation.tsx` 是导航和页面 TAB 的唯一配置，侧栏和应用共同使用。
 - 页面和功能通过 `services` 获取业务数据，不直接绑定 mock 文件路径。邮件种子数据暂存于邮件功能内部。
-- 网站消息的样例、旧会话状态兼容和浏览器持久化由 `services/chat-example-store.js` 负责，真实模式不读取样例消息或访客状态。
+- 网站消息的样例、旧会话状态兼容和浏览器持久化由 `services/chat-example-store.ts` 负责，真实模式不读取样例消息或访客状态。
 - 颜色和字体值只在 `styles/theme.css` 编辑。功能 CSS 可以定义局部布局变量、引用主题变量，不能另建一套配色。
 - 前端源码不引用后端源码；运行时请求使用 OpenAPI 生成的 SDK，经共享 HTTP 层调用。旧 `app/contracts/http` 仅作兼容检查；后端 `getrich-core` 不导入具体业务模块。
 
@@ -62,15 +62,19 @@ flowchart LR
   Features --> UI[components / 公共组件]
   Pages --> Services[services / 数据入口]
   Features --> Services
-  Services --> Mock[本地演示数据]
+  Services --> API[共享 HTTP 层 / 生成 SDK]
+  API --> Axum[Rust / Axum]
+  Axum --> Storage[PostgreSQL]
+  Axum --> ProvidersAPI[厂商适配器]
+  Services --> Mock[演示模式数据]
   Theme[styles/theme.css] --> Shell
   Theme --> UI
 ```
 
-## 后续接后端的流程
+## 新功能接入后端
 
-1. 在 [共享契约目录](contracts/README.md) 登记请求与响应，用统一客户端并补兼容性测试。
-2. 后端实现 `modules → 业务服务 → 持久化或 integrations`；配置从后端环境读取。
+1. 在 Rust 路由与 DTO 定义请求和响应，按[共享契约规范](contracts/README.md)生成客户端并补回归。
+2. `getrich-server` 编排业务，`getrich-db` 持久化，`getrich-integrations` 封装厂商请求。部署参数由运行环境注入，业务集成配置由数据库保存。
 3. 前端在 `services` 新建真实接口适配器，替换当前 mock 入口，页面和基础组件不直接调用平台 API。
 4. 页面和功能显式处理加载、空结果、错误和权限；完成接口验证后才移除对应演示数据。
 
@@ -80,13 +84,19 @@ flowchart LR
 
 - “安全”显示登录信息与当前会话退出，保留密码修改、两步验证和其他设备管理的界面，未接入时不执行这些操作。邮件未读数和会话未读圆点默认显示，可在「通知」关闭；邮箱偏好按稳定账号 ID 单独保存，只影响未读数字，不改变邮件的未读状态或列表；免打扰仍按设备时间临时隐藏提示，不改变未读状态；桌面通知在 HTTPS 或浏览器信任的本机地址上，由用户打开开关时请求浏览器授权；保存设备内偏好，测试通知走原生 API 并遵守免打扰。已配置 Web Push 的本机服务支持站内与系统通知的互斥投递，详见 [邮件 Web Push](mail-web-push.md)。账号邮件偏好读取服务器；设备实际授权和演示偏好仍留在浏览器。
 
-- `app/frontend/src/pages/settings/SettingsPage.jsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.js` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
-- 账号页在 `sections/AccountSettings.jsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区目前是个人资料字段，不改变邮件与聊天的现有日期口径。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
-- 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.jsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
-- 集成目录读取 `app/frontend/src/config/integrations/index.ts`。连接状态按会话共享；静态目录不代替配置。管理员在「服务连接」配置 Nylas、Zernio 和 Frankfurter。Nylas、Zernio 凭据经服务端加密后写入 PostgreSQL，接口只返回配置元数据。Frankfurter 预填官方公开 URL，启停、币种和验证状态按账户保存在数据库；当前没有定时汇率同步。
+- `app/frontend/src/pages/settings/SettingsPage.tsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.ts` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
+- 账号页在 `sections/AccountSettings.tsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区目前是个人资料字段，不改变邮件与聊天的现有日期口径。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
+- 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.tsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
+- 集成目录读取 `app/frontend/src/config/integrations/index.ts`。连接状态按会话共享；静态目录不代替配置。管理员在「服务连接」配置 Nylas、Zernio 和 Frankfurter。Nylas、Zernio 凭据经服务端加密后写入 PostgreSQL，普通状态/配置接口只返回元数据；管理员按需回显受[专门权限约束](contracts/integrations.md)。Frankfurter 预填官方公开 URL，启停、币种和验证状态按账户保存在数据库；当前没有定时汇率同步。
 - 凭据有效、OAuth 回调登记及具体账号授权分别显示。邮箱设置和渠道设置可跳到相应服务配置，不把已保存的 API Key 当作已绑定邮箱或已接通社媒同步。部署密钥和公开 Origin 仍由服务器提供。
 
-前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](contracts/integrations.md)。本机预览的账号路由不是生产认证入口。
+前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](contracts/integrations.md)。演示会话不授予生产权限；生产使用[服务端管理员会话](admin-auth.md)。
+
+## 通知边界
+
+**当前**：邮件和集成异常已复用 `WorkspaceNotification`；邮件可按设备使用浏览器系统通知，关页后的后台 Web Push 受[本机开发投递边界](mail-web-push.md)限制。Chat 的 Webhook 回执只驱动列表刷新，不等于用户通知。Windows 原生客户端与投递尚未实现。
+
+**后续接入规范**：业务提交有稳定 ID、接收人作用域和类型化站内目标的事件；Rust/OpenAPI 定义契约，后端按权限与偏好选择投递和裁剪内容。关闭预览时不发送敏感摘要。可靠执行复用现有 PostgreSQL 队列，只通过引用关联业务数据。前台卡片与同设备系统通知共享事件 ID；前台真正展示后确认，不把推送服务受理当作已经弹窗。保留设备与会话撤销边界。Windows 仅预留独立展示适配，不承诺退出后的投递。界面复用见 [UI 通知规范](ui.md#通知与操作反馈)。
 
 ## Rust Workspace 与契约生成链路
 
@@ -129,12 +139,12 @@ flowchart LR
 
 - **唯一 `QueryClient`**：全局仅在 `app/frontend/src/lib/query-client.ts` 创建 `appQueryClient`，通过 `AppEntry.tsx` 注入 `QueryClientProvider`；`scripts/check-architecture.mjs` 禁止在其他前端文件实例化 `QueryClient`。
 - **作用域隔离 `queryKeys` 与分层 `cachePolicies`**：所有查询键集中定义在 `queryKeys`，按账户/邮箱/工作区隔离；按数据特性配置有界 `staleTime` 与 `gcTime`，防止长期运行无界增长。
-- **跨标签页一致性与会话清理**：登出与会话切换调用 `clearSessionQueryCache(true)` 取消在途查询、清空缓存并通过 `BroadcastChannel('getrich-query-sync')` 同步各标签页；跨标签页仅广播基本类型 `queryKey` 与 `clear` 指令，严禁传播 Token、Cookie、凭据或业务正文。
+- **跨标签页缓存与会话边界**：会话变化时清当前标签缓存，主动登出另广播 `clear` 清其他标签的查询和滚动状态。当前广播不是认证事件，不保证其他标签立即切走。查询失效只广播必要的键，不传凭据或业务正文。接入落盘缓存前须另做跨标签退出、旧会话迟到读写拦截及数据隔离，不清除独立草稿。
 
 ## 全局共享列表基础设施（Phase 2.8）
 
 - **分层落位**：遵循 `scripts/check-architecture.mjs` 分层约束，纯核心算法位于 `app/frontend/src/lib/list/`（`types.ts`、`pagination.ts`、`cache.ts`、`scroll.ts`、`selection.ts`），状态与控制 Hooks 位于 `app/frontend/src/hooks/list/`（`useInfiniteList.ts`、`useListVirtualizer.ts`、`useListScrollRestoration.ts`、`useListSelection.ts`、`useListKeyboard.ts`、`useListController.ts`），UI 状态与虚拟列表渲染位于 `app/frontend/src/components/list/`（`VirtualList.tsx`、`InfiniteList.tsx`、`ListSkeleton.tsx`、`ListEmpty.tsx`、`ListError.tsx`、`ListLoadingMore.tsx`）。
-- **统一默认参数（支持业务覆盖）**：默认每页 `50` 条（邮件 `100` 条）、距离底部 `600px` 提前加载、虚拟渲染缓冲区 `500px`（按预估行高换算为行数 `Math.ceil(overscanPx / estimateRowHeight)`）、默认预估行高 `48px`（邮件 `44px`）、`staleTime = 60s`、`gcTime = 30m`、短列表（`< 30` 行）自动关闭虚拟化。
+- **列表默认参数**：预取、虚拟化缓冲、预估行高和阈值以 `app/frontend/src/lib/list/types.ts` 的 `LIST_DEFAULTS` 为准；缓存策略以共享数据层及业务调用为准。前端目标页大小不是后端接口承诺，不在文档重复维护数值。
 - **强制规范**：今后新增业务列表默认复用共享列表基础设施与 `@tanstack/react-virtual`，禁止各业务模块重复实现游标分页状态、滚动恢复或自行引入其他虚拟列表库；表格型业务继续复用 ReUI `DataGrid`，聊天正文反向分页独立扩展。
 
 ### 新业务列表接入模式
@@ -143,3 +153,9 @@ flowchart LR
 - **搜索与筛选列表**：将搜索词、筛选条件、排序字段纳入 `queryKey` 与 `scopeKey`，切换条件时自动隔离缓存与滚动锚点。
 - **实时与乐观更新**：使用 `useInfiniteList` 返回的 `prependItem`、`upsertItem`、`updateItem`、`batchUpdateItems`、`removeItems`、`restoreItem` 直接更新分页缓存；并发操作须配合操作序号防旧失败回滚覆盖新状态。
 - **DataGrid 集成**：保留 `DataGrid` 列管理与表格渲染，通过 `useQuery` / `useInfiniteList` 与 `useListSelection` 复用查询缓存与多选状态。
+
+
+## 统一业务通知底座规范
+
+- **事件与反馈分离**：保存成功、同步完成、操作失败等界面反馈使用本地 Toast，不入库、不发系统通知；新邮件、新私信、未来任务提醒等业务事件统一写入 `facai.notification_events` 并在同一 PostgreSQL 事务内入队至 `facai.background_jobs`（`queue = 'notifications'`），业务模块只负责产生事件，禁止自建通知卡片、直接调用系统通知或另建队列。
+- **契约、安全裁剪与去重**：统一通知契约由 `getrich-core` 定义（`WorkspaceNotificationEvent`、`NotificationTarget`、`NotificationDeliveryAdapter`），经 OpenAPI 生成前端 TypeScript/Zod/SDK；客户端按类型化目标映射站内路由，绝不信任外部跳转 URL。后台按接收主体、来源开关、免打扰（跨午夜按设备时区）与预览偏好裁剪载荷后投递；关闭预览时，发往前台 SSE 或 Web Push 的载荷均不得包含发件人、标题或正文摘要。同一浏览器设备通过前台 SSE + 2s ACK + Service Worker IndexedDB 账本实现前后台去重，应用聚焦时仅展示站内卡片不再发系统通知；Windows 原生客户端暂只预留 `NotificationDeliveryAdapter` 边界，不引入 Tauri 插件或假开关。

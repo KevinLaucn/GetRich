@@ -58,6 +58,10 @@ impl AccountSessionStore {
         self.verifier.is_some()
     }
 
+    pub fn super_admin_email(&self) -> Option<&str> {
+        self.super_admin_email.as_deref()
+    }
+
     pub fn is_super_admin(&self, email: &str) -> bool {
         self.super_admin_email
             .as_deref()

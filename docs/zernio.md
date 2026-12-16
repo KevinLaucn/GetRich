@@ -21,7 +21,7 @@
 
 1. 先运行新版迁移 `0034_social_inbox_webhook_receipts.sql` 并启动镜像。对外 HTTPS Origin 经现有反向代理把 `POST /webhooks/zernio` 送到 GetRich 应用，不增加容器。
 2. 在「设置 → 服务连接 → Zernio → 配置」复制显示的 Webhook 地址，用 Zernio **v2** 的 `POST /webhooks` 创建一个端点，订阅 `message.received`、`message.sent`、`message.delivered`、`message.read`、`message.failed`，可按需再订阅 `message.edited`、`message.deleted`、`message.played` 或 `message.held`。可在 Zernio 用绑定账号限制通知范围；扩大绑定后同步调整该范围。接口创建返回的签名密钥是 **Webhook Secret**，不是 API Key。
-3. 将签名密钥粘到 GetRich 的 Zernio 配置里并保存。在 Zernio 触发测试投递，再点击 GetRich「刷新投递状态」。测试通过不等于已收到真实消息。仅已绑定账号的真实事件使聊天刷新，打开聊天页时约每 8 秒检查一次轻量事件状态；新正文仍从 Zernio 读取。
+3. 将签名密钥粘到 GetRich 的 Zernio 配置里并保存。在 Zernio 触发测试投递，再点击 GetRich「刷新投递状态」。测试通过不等于已收到真实消息。仅已绑定账号的真实事件使聊天刷新，打开聊天页时约每 8 秒检查一次轻量事件状态；新正文仍从 Zernio 读取。这是列表刷新，不是向用户投递的站内或系统通知。Instagram 的陌生人请求可能未同步，不能把空列表当作没有请求。
 4. 若以前用 v1 配过，需新建 v2 端点，不能修改旧端点把它变成 v2；旧端点是否停用由管理员决定。v2 使用 Standard Webhooks 签名，支持 Zernio 生成的 `whsec_` 密钥。系统校验时间戳和原始正文，并对重投去重。数据库只留事件 ID、来源账号及接收时间，不存私信正文；轮换签名密钥后测试和真实投递状态重新计算。
 
 厂商固定版本技能曾写消息事件只能收 v1，但[当前 v2 OpenAPI](https://zernio.com/openapi-v2.json) 已列出 `message.*`，本项目以当前契约为准。

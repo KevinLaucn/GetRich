@@ -1,5 +1,7 @@
 use crate::{
-    auth::resolve_allowed_origin, integration_settings::SavedZernioSettings, state::AppState,
+    auth::resolve_allowed_origin,
+    integration_settings::SavedZernioSettings,
+    state::{AppState, notification_subject, push_encryption_workspace},
 };
 use axum::{
     Router,
@@ -17,7 +19,7 @@ use getrich_db::integration_settings::Provider;
 use getrich_integrations::zernio::valid_zernio_id;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub(super) const WEBHOOK_PATH: &str = "/webhooks/zernio";
@@ -103,6 +105,14 @@ struct EventData {
 struct MessageScope {
     account_id: String,
     platform: Option<String>,
+    #[serde(alias = "messageId")]
+    id: Option<String>,
+    conversation_id: Option<String>,
+    direction: Option<String>,
+    sender_name: Option<String>,
+    sender_username: Option<String>,
+    #[serde(alias = "message", alias = "body")]
+    text: Option<String>,
 }
 
 pub(super) fn message_event(kind: &str) -> bool {
@@ -161,34 +171,112 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
     if event.api_version != 2 || event.id != id {
         return StatusCode::BAD_REQUEST;
     }
-    let account_id = if event.kind == "webhook.test" || (event.test && message_event(&event.kind)) {
-        None
-    } else if message_event(&event.kind) {
-        let Some(object) = event.data.and_then(|data| data.object) else {
-            return StatusCode::BAD_REQUEST;
-        };
-        let Some(bound) = saved
-            .inbox_accounts
-            .iter()
-            .find(|a| a.id == object.account_id)
-        else {
+    let (account_id, inbound_notification) =
+        if event.kind == "webhook.test" || (event.test && message_event(&event.kind)) {
+            (None, None)
+        } else if message_event(&event.kind) {
+            let Some(object) = event.data.and_then(|data| data.object) else {
+                return StatusCode::BAD_REQUEST;
+            };
+            let Some(bound) = saved
+                .inbox_accounts
+                .iter()
+                .find(|a| a.id == object.account_id)
+            else {
+                return StatusCode::NO_CONTENT;
+            };
+            if !saved.effective_channel_enabled(bound.channel) {
+                return StatusCode::NO_CONTENT;
+            }
+            if object.platform.as_deref().is_some_and(|p| {
+                !getrich_integrations::zernio::matches_inbox_platform(bound.channel, p)
+            }) {
+                return StatusCode::NO_CONTENT;
+            }
+            let notif = if event.kind == "message.received"
+                && object.direction.as_deref() != Some("outgoing")
+            {
+                state
+                    .sessions
+                    .as_deref()
+                    .and_then(|s| s.super_admin_email())
+                    .map(|admin_email| {
+                        let stable_msg_id = object
+                            .id
+                            .as_deref()
+                            .filter(|s| valid_zernio_id(s))
+                            .unwrap_or(id);
+                        let event_key = hex::encode(Sha256::digest(
+                            format!("chat:{}:{stable_msg_id}", bound.id).as_bytes(),
+                        ))[..32]
+                            .to_owned();
+                        let channel_str = match bound.channel {
+                            getrich_core::contracts::SocialInboxChannel::Instagram => "instagram",
+                            getrich_core::contracts::SocialInboxChannel::Facebook => "facebook",
+                            getrich_core::contracts::SocialInboxChannel::Whatsapp => "whatsapp",
+                        };
+                        let conv_id = object
+                            .conversation_id
+                            .as_deref()
+                            .filter(|s| valid_zernio_id(s));
+                        let (target_type, target_payload) = match conv_id {
+                            Some(cid) => (
+                                "chat_conversation".to_owned(),
+                                serde_json::json!({
+                                    "accountId": bound.id,
+                                    "conversationId": cid,
+                                    "channel": channel_str,
+                                }),
+                            ),
+                            None => (
+                                "chat_inbox".to_owned(),
+                                serde_json::json!({ "channel": channel_str }),
+                            ),
+                        };
+                        let sender = object
+                            .sender_name
+                            .as_deref()
+                            .or(object.sender_username.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.chars().take(120).collect::<String>());
+                        let snippet = object
+                            .text
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.chars().take(240).collect::<String>());
+                        getrich_db::notifications::NewNotificationEvent {
+                            event_key,
+                            kind: "chat_message".to_owned(),
+                            workspace_scope: push_encryption_workspace(&state.config).to_owned(),
+                            recipient_subject: notification_subject(&state.config, admin_email),
+                            source_account_id: bound.id.clone(),
+                            channel: Some(channel_str.to_owned()),
+                            target_type,
+                            target_payload,
+                            sender_label: sender,
+                            title_label: Some(bound.label.clone()),
+                            preview_snippet: snippet,
+                        }
+                    })
+            } else {
+                None
+            };
+            (Some(object.account_id), notif)
+        } else {
             return StatusCode::NO_CONTENT;
         };
-        if object.platform.as_deref().is_some_and(|p| {
-            !getrich_integrations::zernio::matches_inbox_platform(bound.channel, p)
-        }) {
-            return StatusCode::NO_CONTENT;
-        }
-        Some(object.account_id)
-    } else {
-        return StatusCode::NO_CONTENT;
-    };
-    match admin
+    if admin
         .store
         .record_social_inbox_receipt(revision, generation, id, account_id.as_deref())
         .await
+        .is_err()
     {
-        Ok(()) => StatusCode::NO_CONTENT,
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+        return StatusCode::SERVICE_UNAVAILABLE;
     }
+    if let (Some(notifications), Some(event)) = (state.notifications.as_ref(), inbound_notification) {
+        let _ = notifications.store.enqueue_event_tx(&event).await;
+    }
+    StatusCode::NO_CONTENT
 }

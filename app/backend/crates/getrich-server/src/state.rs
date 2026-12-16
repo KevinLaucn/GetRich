@@ -1,8 +1,9 @@
-use getrich_core::contracts::ForegroundMailEvent;
+use getrich_core::contracts::{ForegroundMailEvent, WorkspaceNotificationEvent};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::account::AccountMailPreferencesStore;
 use getrich_db::frankfurter::FrankfurterStore;
 use getrich_db::mail_archive::MailArchiveStore;
+use getrich_db::notifications::UnifiedNotificationStore;
 use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_db::push::MailPushStore;
 use getrich_integrations::nylas::{NylasClient, NylasSettings};
@@ -372,10 +373,16 @@ fn parse_url_expiry_ms(raw_url: &str) -> Option<i64> {
     None
 }
 
+#[derive(Debug, Clone)]
+pub enum ForegroundNotificationItem {
+    Mail(ForegroundMailEvent),
+    Unified(WorkspaceNotificationEvent),
+}
+
 struct ForegroundStream {
     id: Uuid,
     session: String,
-    tx: mpsc::Sender<ForegroundMailEvent>,
+    tx: mpsc::Sender<ForegroundNotificationItem>,
 }
 
 pub struct PendingAck {
@@ -409,8 +416,8 @@ impl MailForegroundHub {
         &self,
         device: String,
         session: String,
-    ) -> (Uuid, mpsc::Receiver<ForegroundMailEvent>) {
-        let (tx, rx) = mpsc::channel(8);
+    ) -> (Uuid, mpsc::Receiver<ForegroundNotificationItem>) {
+        let (tx, rx) = mpsc::channel(16);
         let id = Uuid::new_v4();
         let mut streams = self.streams.lock().await;
         if self.closing.load(Ordering::Acquire) {
@@ -453,6 +460,23 @@ impl MailForegroundHub {
     }
 
     pub async fn offer(&self, device: &str, event: ForegroundMailEvent) -> bool {
+        let receipt = event.receipt.clone();
+        self.offer_item(device, receipt, ForegroundNotificationItem::Mail(event))
+            .await
+    }
+
+    pub async fn offer_unified(&self, device: &str, event: WorkspaceNotificationEvent) -> bool {
+        let receipt = event.receipt.clone();
+        self.offer_item(device, receipt, ForegroundNotificationItem::Unified(event))
+            .await
+    }
+
+    async fn offer_item(
+        &self,
+        device: &str,
+        receipt: String,
+        item: ForegroundNotificationItem,
+    ) -> bool {
         let stream_tx_and_session = {
             let streams = self.streams.lock().await;
             streams
@@ -462,7 +486,6 @@ impl MailForegroundHub {
         let Some((tx, session)) = stream_tx_and_session else {
             return false;
         };
-        let receipt = event.receipt.clone();
         let (ack_tx, ack_rx) = oneshot::channel();
         {
             let mut pending = self.pending.lock().await;
@@ -475,7 +498,7 @@ impl MailForegroundHub {
                 },
             );
         }
-        if tx.try_send(event).is_err() {
+        if tx.try_send(item).is_err() {
             self.pending.lock().await.remove(&receipt);
             return false;
         }
@@ -581,6 +604,27 @@ pub struct PushRuntime {
     pub http_client: reqwest::Client,
 }
 
+pub fn notification_subject(config: &AppConfig, email: &str) -> String {
+    if config.dev_mode {
+        format!("local-preview:{email}")
+    } else {
+        format!("production-admin:{email}")
+    }
+}
+
+pub fn push_encryption_workspace(config: &AppConfig) -> &'static str {
+    if config.dev_mode {
+        "local-preview"
+    } else {
+        "production-admin"
+    }
+}
+
+pub struct NotificationRuntime {
+    pub store: UnifiedNotificationStore,
+    pub foreground: Arc<MailForegroundHub>,
+}
+
 pub struct AppState {
     pub config: AppConfig,
     pub crypto: Option<CredentialCrypto>,
@@ -591,6 +635,7 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub nylas: Option<Arc<NylasRuntime>>,
     pub push: Option<Arc<PushRuntime>>,
+    pub notifications: Option<Arc<NotificationRuntime>>,
     pub integrations: Option<IntegrationAdministration>,
 }
 

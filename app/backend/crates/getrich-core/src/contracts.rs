@@ -129,6 +129,8 @@ pub struct MailPreferences {
     pub mail_block_trackers_enabled: bool,
     #[serde(rename = "mailNotificationsEnabled")]
     pub mail_notifications_enabled: bool,
+    #[serde(rename = "chatNotificationsEnabled", default = "default_true_pref")]
+    pub chat_notifications_enabled: bool,
     #[serde(rename = "mailNotificationScope")]
     pub mail_notification_scope: String,
     #[serde(rename = "mailNotificationPreview")]
@@ -153,6 +155,10 @@ pub struct MailPreferences {
     pub mail_auto_archive_on_send: bool,
     #[serde(rename = "mailBlockedSenders")]
     pub mail_blocked_senders: Vec<BlockedSender>,
+}
+
+fn default_true_pref() -> bool {
+    true
 }
 
 fn deserialize_non_null_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -268,6 +274,12 @@ pub struct MailPreferencesPatch {
         rename = "mailBlockedSenders"
     )]
     pub mail_blocked_senders: Option<Vec<BlockedSender>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "chatNotificationsEnabled"
+    )]
+    pub chat_notifications_enabled: Option<bool>,
 }
 
 impl MailPreferencesPatch {
@@ -288,7 +300,8 @@ impl MailPreferencesPatch {
             || self.mail_default_reply_mode.is_some()
             || self.mail_undo_send_seconds.is_some()
             || self.mail_auto_archive_on_send.is_some()
-            || self.mail_blocked_senders.is_some();
+            || self.mail_blocked_senders.is_some()
+            || self.chat_notifications_enabled.is_some();
         if !has_any {
             return false;
         }
@@ -566,6 +579,10 @@ pub enum SocialInboxChannel {
     Whatsapp,
 }
 
+impl SocialInboxChannel {
+    pub const ALL: [Self; 3] = [Self::Instagram, Self::Facebook, Self::Whatsapp];
+}
+
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SocialInboxAccount {
@@ -574,14 +591,25 @@ pub struct SocialInboxAccount {
     pub label: String,
 }
 
+#[derive(Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialInboxChannelState {
+    pub channel: SocialInboxChannel,
+    pub configured_enabled: bool,
+    pub effective_enabled: bool,
+    pub selected_account_count: usize,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SocialInboxConfiguration {
     pub configured: bool,
+    pub service_enabled: bool,
     pub accounts_unavailable: bool,
     pub revision: Option<String>,
     pub accounts: Vec<SocialInboxAccount>,
     pub selected_account_ids: Vec<String>,
+    pub channel_settings: Vec<SocialInboxChannelState>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -591,6 +619,17 @@ pub struct SocialInboxConfigurationUpdate {
     pub account_ids: Vec<String>,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SocialInboxChannelUpdateRequest {
+    pub revision: String,
+    pub channel: SocialInboxChannel,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub account_ids: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SocialInboxConversation {
@@ -598,6 +637,12 @@ pub struct SocialInboxConversation {
     pub account_id: String,
     pub channel: SocialInboxChannel,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participant_username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participant_picture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_username: Option<String>,
     pub preview: String,
     pub updated_at: String,
     pub archived: bool,
@@ -921,6 +966,86 @@ pub struct ForegroundMailEvent {
     pub description: String,
     pub account: String,
     pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationKind {
+    MailNew,
+    ChatMessage,
+    TaskReminder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NotificationTarget {
+    MailThread {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+    },
+    ChatConversation {
+        #[serde(rename = "accountId")]
+        account_id: String,
+        #[serde(rename = "conversationId")]
+        conversation_id: String,
+        channel: SocialInboxChannel,
+    },
+    ChatInbox {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        channel: Option<SocialInboxChannel>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceNotificationEvent {
+    pub id: String,
+    pub receipt: String,
+    pub kind: NotificationKind,
+    pub workspace_scope: String,
+    pub recipient: String,
+    pub source_account_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<SocialInboxChannel>,
+    pub created_at: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    pub description: String,
+    pub preview_redacted: bool,
+    pub target: NotificationTarget,
+    pub path: String,
+}
+
+/// Reserved transport-agnostic endpoint description for future desktop/Windows native
+/// notification adapters. No Tauri plugin or Windows background push is implemented yet.
+#[derive(Debug, Clone)]
+pub enum NotificationDeliveryEndpoint {
+    WebPush {
+        device_id: String,
+        subscription: PushSubscription,
+    },
+    DesktopNativeReserved {
+        device_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationDeliveryOutcome {
+    Sent,
+    Retry,
+    Gone,
+    Unsupported,
+}
+
+/// Future desktop/Windows clients will implement this trait to forward authorized,
+/// preference-redacted `WorkspaceNotificationEvent` payloads to OS native notification APIs.
+pub trait NotificationDeliveryAdapter: Send + Sync {
+    fn deliver<'a>(
+        &'a self,
+        event: &'a WorkspaceNotificationEvent,
+        endpoint: &'a NotificationDeliveryEndpoint,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NotificationDeliveryOutcome> + Send + 'a>>;
 }
 
 // ============================================================================

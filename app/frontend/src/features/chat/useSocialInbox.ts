@@ -14,9 +14,11 @@ export function socialInboxError(error: unknown): string {
   const { code } = (error ?? {}) as Partial<ApiContractError>;
   if (code === 'inbox_access_unavailable') return '无法读取私信，请检查 Zernio 的消息权限。';
   if (code === 'integration_changed') return '渠道配置已更新，请刷新后重试。';
+  if (code === 'integration_disabled') return '该服务或聊天渠道已暂停，请先启用后再试。';
   if (code === 'provider_limit') return 'Zernio 暂时限流，请稍后刷新。';
   if (code === 'inbox_conversation_unavailable') return '此会话已不可用，请刷新会话列表。';
-  if (code === 'inbox_account_unavailable') return '有账号已不可用，请重新加载后选择。';
+  if (code === 'inbox_account_unavailable') return '有账号已不可用或不属于当前渠道，请重新加载后选择。';
+  if (code === 'inbox_account_limit_exceeded') return '全局最多只能选择 8 个聊天收件账号。';
   if (code === 'inbox_reply_window_closed') return '已超出平台回复窗口，需要使用已批准的模板。';
   if (code === 'inbox_reply_unconfirmed') return '发送结果未确认。先刷新核对；原文重试会沿用同一发送编号。';
   if (code === 'inbox_reply_conflict') return '上一笔发送仍可能在处理。请刷新核对，再用原文重试。';

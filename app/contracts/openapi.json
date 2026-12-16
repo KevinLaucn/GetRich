@@ -128,6 +128,73 @@
         }
       }
     },
+    "/api/account/chat/inbox/configuration/channel": {
+      "patch": {
+        "operationId": "socialInboxChannelUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SocialInboxChannelUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated channel state or channel account binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SocialInboxConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid channel payload or account limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configuration changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Account unavailable or belongs to another channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/chat/inbox/messages": {
       "post": {
         "operationId": "socialInboxMessagesRead",
@@ -3648,6 +3715,9 @@
           "browserNotificationsEnabled": {
             "type": "boolean"
           },
+          "chatNotificationsEnabled": {
+            "type": "boolean"
+          },
           "mailAutoArchiveOnSend": {
             "type": "boolean"
           },
@@ -3707,6 +3777,12 @@
         "type": "object",
         "properties": {
           "browserNotificationsEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "chatNotificationsEnabled": {
             "type": [
               "boolean",
               "null"
@@ -4668,6 +4744,86 @@
         },
         "additionalProperties": false
       },
+      "NotificationKind": {
+        "type": "string",
+        "enum": [
+          "mail_new",
+          "chat_message",
+          "task_reminder"
+        ]
+      },
+      "NotificationTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "threadId",
+              "type"
+            ],
+            "properties": {
+              "threadId": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "mail_thread"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "accountId",
+              "conversationId",
+              "channel",
+              "type"
+            ],
+            "properties": {
+              "accountId": {
+                "type": "string"
+              },
+              "channel": {
+                "$ref": "#/components/schemas/SocialInboxChannel"
+              },
+              "conversationId": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chat_conversation"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "channel": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SocialInboxChannel"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chat_inbox"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "NylasAuthProvider": {
         "type": "string",
         "enum": [
@@ -5161,13 +5317,70 @@
           "whatsapp"
         ]
       },
+      "SocialInboxChannelState": {
+        "type": "object",
+        "required": [
+          "channel",
+          "configuredEnabled",
+          "effectiveEnabled",
+          "selectedAccountCount"
+        ],
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/SocialInboxChannel"
+          },
+          "configuredEnabled": {
+            "type": "boolean"
+          },
+          "effectiveEnabled": {
+            "type": "boolean"
+          },
+          "selectedAccountCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "SocialInboxChannelUpdateRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "channel"
+        ],
+        "properties": {
+          "accountIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "channel": {
+            "$ref": "#/components/schemas/SocialInboxChannel"
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "SocialInboxConfiguration": {
         "type": "object",
         "required": [
           "configured",
+          "serviceEnabled",
           "accountsUnavailable",
           "accounts",
-          "selectedAccountIds"
+          "selectedAccountIds",
+          "channelSettings"
         ],
         "properties": {
           "accounts": {
@@ -5178,6 +5391,12 @@
           },
           "accountsUnavailable": {
             "type": "boolean"
+          },
+          "channelSettings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SocialInboxChannelState"
+            }
           },
           "configured": {
             "type": "boolean"
@@ -5193,6 +5412,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "serviceEnabled": {
+            "type": "boolean"
           }
         }
       },
@@ -5231,6 +5453,12 @@
           "accountId": {
             "type": "string"
           },
+          "accountUsername": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "archived": {
             "type": "boolean"
           },
@@ -5242,6 +5470,18 @@
           },
           "name": {
             "type": "string"
+          },
+          "participantPicture": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "participantUsername": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "preview": {
             "type": "string"
@@ -5461,6 +5701,78 @@
             ]
           }
         }
+      },
+      "WorkspaceNotificationEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "receipt",
+          "kind",
+          "workspaceScope",
+          "recipient",
+          "sourceAccountId",
+          "createdAt",
+          "title",
+          "description",
+          "previewRedacted",
+          "target",
+          "path"
+        ],
+        "properties": {
+          "channel": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SocialInboxChannel"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NotificationKind"
+          },
+          "path": {
+            "type": "string"
+          },
+          "previewRedacted": {
+            "type": "boolean"
+          },
+          "receipt": {
+            "type": "string"
+          },
+          "recipient": {
+            "type": "string"
+          },
+          "sourceAccountId": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/NotificationTarget"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspaceScope": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "ZernioAuthorizedAccount": {
         "type": "object",

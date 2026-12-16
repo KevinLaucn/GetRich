@@ -10,7 +10,7 @@ import {
   mailForegroundLock,
   mailPushChange,
   reserveForegroundMail,
-  watchForegroundMail,
+  watchForegroundNotifications,
 } from '@/services/mail-web-push';
 import {
   notifyNewMail,
@@ -23,12 +23,18 @@ import {
   readNylasMailAccounts,
   readNylasNotificationPreview,
 } from '@/services/integrations/nylas';
-import type { ForegroundMailPayload, MailPreviewItem } from '@/services/http-client';
+import type {
+  ForegroundMailPayload,
+  MailPreviewItem,
+  WorkspaceNotificationPayload,
+} from '@/services/http-client';
+import { usesLocalAccountApi } from '@/services/auth/account-session';
 
 const interval = 60_000;
 
 export interface MailNotificationProfile {
   mailNotificationsEnabled?: boolean;
+  chatNotificationsEnabled?: boolean;
   mailNotificationScope?: string;
   mailNotificationPreview?: boolean;
   mailNotificationSound?: boolean;
@@ -36,6 +42,21 @@ export interface MailNotificationProfile {
   quietHoursEnabled?: boolean;
   quietHoursStart?: string;
   quietHoursEnd?: string;
+}
+
+function resolveNotificationPath(event: WorkspaceNotificationPayload): string {
+  const target = event.target;
+  if (target.type === 'mail_thread' && isMailThreadId(target.threadId)) {
+    return mailThreadPath(target.threadId);
+  }
+  if (target.type === 'chat_conversation') {
+    const conv = `${target.accountId}:${target.conversationId}`;
+    return target.conversationId ? `/app/chat?conversation=${encodeURIComponent(conv)}` : '/app/chat';
+  }
+  if (target.type === 'chat_inbox') {
+    return '/app/chat';
+  }
+  return '/app/mail';
 }
 
 function canNotify(profile: MailNotificationProfile, accountId: string): boolean {
@@ -238,6 +259,62 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       }
       void acknowledgeForegroundMail(receipt);
     };
+    const onNotification = async (event: WorkspaceNotificationPayload) => {
+      if (signal.aborted || !isMailForeground()) return;
+      if (event.kind === 'mail_new') {
+        void appQueryClient.invalidateQueries({ queryKey: ['mail', event.sourceAccountId, 'inbox'] });
+        void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(event.sourceAccountId) });
+        broadcastQueryInvalidation(queryKeys.mail.unreadCount(event.sourceAccountId));
+      } else if (event.kind === 'chat_message') {
+        void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
+        broadcastQueryInvalidation(queryKeys.social.all);
+      }
+      const allowed =
+        !quietHoursActive(latest.current) &&
+        (event.kind === 'mail_new'
+          ? canNotify(latest.current, event.sourceAccountId)
+          : event.kind === 'chat_message'
+            ? latest.current.chatNotificationsEnabled !== false
+            : true);
+      if (!allowed) {
+        void acknowledgeForegroundMail(event.receipt);
+        return;
+      }
+      const claimed = await reserveForegroundMail(event.id);
+      if (claimed === null) return;
+      if (signal.aborted || !isMailForeground()) {
+        if (claimed) void reserveForegroundMail(event.id, 'release');
+        else void acknowledgeForegroundMail(event.receipt);
+        return;
+      }
+      if (claimed) {
+        const previewAllowed = latest.current.mailNotificationPreview !== false && !event.previewRedacted;
+        const path = resolveNotificationPath(event);
+        const title = previewAllowed
+          ? event.title
+          : event.kind === 'chat_message'
+            ? '收到新私信'
+            : '收到新邮件';
+        const subtitle = previewAllowed ? event.subtitle ?? undefined : undefined;
+        const description = previewAllowed
+          ? event.description
+          : event.kind === 'chat_message'
+            ? '您有一条新私信。'
+            : '您有一封新邮件。';
+        showWorkspaceNotification({
+          id: `${event.kind}:${event.id}`,
+          title,
+          subtitle,
+          description,
+          channel: event.channel ?? undefined,
+          href: path,
+          linkLabel: event.kind === 'chat_message' ? '打开会话' : '打开邮件线程',
+        });
+        if (latest.current.mailNotificationSound === true) playNotificationSound();
+        await reserveForegroundMail(event.id, 'commit');
+      }
+      void acknowledgeForegroundMail(event.receipt);
+    };
     async function reconcile(): Promise<void> {
       const version = ++generation;
       updateLock();
@@ -250,8 +327,9 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (signal.aborted || version !== generation) return;
       if (push !== next) baselines.clear();
       push = next;
-      if (push && isMailForeground()) stream ??= watchForegroundMail(onMail);
-      else if (stream) {
+      if (usesLocalAccountApi && isMailForeground()) {
+        stream ??= watchForegroundNotifications(onMail, onNotification);
+      } else if (stream) {
         stream();
         stream = undefined;
       }

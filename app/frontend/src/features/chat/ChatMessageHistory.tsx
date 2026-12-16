@@ -64,6 +64,7 @@ export interface ChatMessageHistoryProps {
   contact: string;
   identity: string;
   channel: string;
+  avatarUrl?: string;
   example?: boolean;
 }
 
@@ -74,6 +75,7 @@ export function ChatMessageHistory({
   contact,
   identity,
   channel,
+  avatarUrl,
   example = true,
 }: ChatMessageHistoryProps) {
   const groups = groupChatMessages(messages);
@@ -97,6 +99,8 @@ export function ChatMessageHistory({
                 <MessageAvatar className={own ? 'justify-end bg-transparent' : 'justify-start bg-transparent'}>
                   {last && <ChatAvatar
                     identity={own ? operatorIdentity : identity}
+                    providerAvatarUrl={!own ? avatarUrl : undefined}
+                    displayName={!own ? contact : undefined}
                     avatarSrc={own && example ? demoOperatorAvatar : undefined}
                     size="sm"
                   />}

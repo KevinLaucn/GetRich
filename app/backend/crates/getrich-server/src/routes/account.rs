@@ -31,7 +31,9 @@ use crate::auth::{
 use crate::routes::{
     apply_api_headers, is_json_content_type, json_error, json_error_retry_after, json_ok,
 };
-use crate::state::AppState;
+use crate::state::{
+    AppState, ForegroundNotificationItem, notification_subject, push_encryption_workspace,
+};
 
 pub(crate) async fn require_auth_and_origin(
     state: &AppState,
@@ -215,12 +217,16 @@ pub async fn post_logout(
     let device = read_cookie(&headers, PUSH_COOKIE_NAME);
     if let Some(ref tok) = token {
         if let Some(session) = sessions.get_session(tok).await
-            && let (Some(push), Some(dev)) = (state.push.as_ref(), device.as_deref())
-            && let Ok(uuid) = Uuid::parse_str(dev)
+            && let Some(dev) = device.as_deref()
         {
-            let subject = format!("local-preview:{}", session.email);
-            let _ = push.store.remove_device(&subject, uuid).await;
-            push.foreground.unregister(dev).await;
+            if let Some(notifications) = state.notifications.as_ref() {
+                notifications.foreground.unregister(dev).await;
+            }
+            if let (Some(push), Ok(uuid)) = (state.push.as_ref(), Uuid::parse_str(dev)) {
+                let subject = notification_subject(&state.config, &session.email);
+                let _ = push.store.remove_device(&subject, uuid).await;
+                push.foreground.unregister(dev).await;
+            }
         }
         sessions.delete_session(tok).await;
     }
@@ -254,7 +260,7 @@ pub async fn get_preferences(
     let Some(ref store) = state.prefs_store else {
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "not_available");
     };
-    let subject = format!("local-preview:{}", session.email);
+    let subject = notification_subject(&state.config, &session.email);
     match store.read(&subject).await {
         Ok(prefs) => json_ok(StatusCode::OK, &prefs),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
@@ -290,7 +296,7 @@ pub async fn patch_preferences(
     if !patch.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_preferences");
     }
-    let subject = format!("local-preview:{}", session.email);
+    let subject = notification_subject(&state.config, &session.email);
     match store.update(&subject, &patch).await {
         Ok(prefs) => json_ok(StatusCode::OK, &prefs),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
@@ -535,7 +541,7 @@ pub async fn get_push_status(
     let (Some(push), Some(crypto)) = (state.push.as_ref(), state.crypto.as_ref()) else {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     };
-    let subject = format!("local-preview:{}", session.email);
+    let subject = notification_subject(&state.config, &session.email);
     let mut endpoint_hash = None;
     if let Some(dev_str) = device.as_deref().filter(|s| is_uuid(s))
         && let Ok(uuid) = Uuid::parse_str(dev_str)
@@ -543,7 +549,7 @@ pub async fn get_push_status(
     {
         let ctx = EncryptionContext {
             purpose: "mail-web-push",
-            workspace_id: "local-preview",
+            workspace_id: push_encryption_workspace(&state.config),
             record_id: dev_str,
         };
         if let Ok(plain) = crypto.decrypt(&rec.encrypted_subscription, &ctx)
@@ -593,7 +599,7 @@ pub async fn post_push_subscribe(
     if !req.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "subscription_rejected");
     }
-    let subject = format!("local-preview:{}", session.email);
+    let subject = notification_subject(&state.config, &session.email);
     let Ok(prefs) = prefs_store.read(&subject).await else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
     };
@@ -615,7 +621,7 @@ pub async fn post_push_subscribe(
     let dev_str = dev_uuid.to_string();
     let ctx = EncryptionContext {
         purpose: "mail-web-push",
-        workspace_id: "local-preview",
+        workspace_id: push_encryption_workspace(&state.config),
         record_id: &dev_str,
     };
     let plain = serde_json::to_string(&approved).unwrap_or_default();
@@ -667,7 +673,7 @@ pub async fn delete_push(
     let Some(push) = state.push.as_ref() else {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     };
-    let subject = format!("local-preview:{}", session.email);
+    let subject = notification_subject(&state.config, &session.email);
     if let Some(dev_str) = device.as_deref().filter(|s| is_uuid(s))
         && let Ok(uuid) = Uuid::parse_str(dev_str)
     {
@@ -718,7 +724,7 @@ pub async fn post_push_test(
     if !req.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let subject = format!("local-preview:{}", session.email);
+    let subject = notification_subject(&state.config, &session.email);
     let Some(dev_str) = device.as_deref().filter(|s| is_uuid(s)) else {
         return json_ok(
             StatusCode::GONE,
@@ -756,7 +762,7 @@ pub async fn post_push_test(
     }
     let ctx = EncryptionContext {
         purpose: "mail-web-push",
-        workspace_id: "local-preview",
+        workspace_id: push_encryption_workspace(&state.config),
         record_id: dev_str,
     };
     let Ok(plain) = crypto.decrypt(&rec.encrypted_subscription, &ctx) else {
@@ -822,8 +828,13 @@ pub async fn post_push_ack(
             Ok(v) => v,
             Err(r) => return r,
         };
-    let (Some(push), Some(dev), Some(session_tok)) =
-        (state.push.as_ref(), device.as_deref(), tok.as_deref())
+    let foreground = state
+        .notifications
+        .as_ref()
+        .map(|n| Arc::clone(&n.foreground))
+        .or_else(|| state.push.as_ref().map(|p| Arc::clone(&p.foreground)));
+    let (Some(foreground), Some(dev), Some(session_tok)) =
+        (foreground, device.as_deref(), tok.as_deref())
     else {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     };
@@ -833,10 +844,7 @@ pub async fn post_push_ack(
     if !req.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let accepted = push
-        .foreground
-        .acknowledge(dev, session_tok, &req.receipt)
-        .await;
+    let accepted = foreground.acknowledge(dev, session_tok, &req.receipt).await;
     json_ok(
         if accepted {
             StatusCode::OK
@@ -858,38 +866,28 @@ pub async fn get_push_foreground(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (_origin, session, tok, device) =
+    let (_origin, _session, tok, device) =
         match require_auth_and_origin(&state, &headers, "GET", &uri).await {
             Ok(v) => v,
             Err(r) => return r,
         };
-    let (Some(push), Some(dev_str), Some(session_tok)) = (state.push.as_ref(), device, tok) else {
+    let foreground = state
+        .notifications
+        .as_ref()
+        .map(|n| Arc::clone(&n.foreground))
+        .or_else(|| state.push.as_ref().map(|p| Arc::clone(&p.foreground)));
+    let (Some(foreground), Some(dev_str), Some(session_tok)) = (foreground, device, tok) else {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     };
     if !is_uuid(&dev_str) {
         return json_error(StatusCode::NOT_FOUND, "not_available");
     }
-    let Ok(dev_uuid) = Uuid::parse_str(&dev_str) else {
-        return json_error(StatusCode::NOT_FOUND, "not_available");
-    };
-    let subject = format!("local-preview:{}", session.email);
-    if push
-        .store
-        .read_device(&subject, dev_uuid)
-        .await
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        return json_error(StatusCode::NOT_FOUND, "not_available");
-    }
 
-    let (stream_id, mut rx) = push
-        .foreground
+    let (stream_id, mut rx) = foreground
         .register(dev_str.clone(), session_tok.clone())
         .await;
     let sessions = state.sessions.clone();
-    let push_hub = push.foreground.clone();
+    let push_hub = foreground;
 
     let stream = async_stream::stream! {
         yield Ok::<Event, Infallible>(Event::default().comment("ready"));
@@ -909,7 +907,7 @@ pub async fn get_push_foreground(
                 }
                 msg = rx.recv() => {
                     match msg {
-                        Some(mail) => {
+                        Some(item) => {
                             let valid = match sessions.as_ref() {
                                 Some(s) => s.get_session(&session_tok).await.is_some(),
                                 None => false,
@@ -917,8 +915,17 @@ pub async fn get_push_foreground(
                             if !valid {
                                 break;
                             }
-                            if let Ok(json) = serde_json::to_string(&mail) {
-                                yield Ok(Event::default().event("mail").data(json));
+                            match item {
+                                ForegroundNotificationItem::Mail(mail) => {
+                                    if let Ok(json) = serde_json::to_string(&mail) {
+                                        yield Ok(Event::default().event("mail").data(json));
+                                    }
+                                }
+                                ForegroundNotificationItem::Unified(notification) => {
+                                    if let Ok(json) = serde_json::to_string(&notification) {
+                                        yield Ok(Event::default().event("notification").data(json));
+                                    }
+                                }
                             }
                         }
                         None => break,

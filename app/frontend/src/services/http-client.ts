@@ -6,7 +6,10 @@ import {
 } from '../../../contracts/http/routes.mjs';
 import * as sdk from '../generated/api/sdk.gen.ts';
 import * as zodSchemas from '../generated/api/zod.gen.ts';
-import type { ForegroundMailEvent } from '../generated/api/types.gen.ts';
+import type {
+  ForegroundMailEvent,
+  WorkspaceNotificationEvent,
+} from '../generated/api/types.gen.ts';
 export type * from '../generated/api/types.gen.ts';
 export type ApiRouteId = keyof typeof routes;
 
@@ -231,9 +234,11 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
 }
 
 export type ForegroundMailPayload = ForegroundMailEvent;
+export type WorkspaceNotificationPayload = WorkspaceNotificationEvent;
 
-export function watchMailStream(
+export function watchNotificationStream(
   onMail: (event: ForegroundMailPayload) => void | Promise<void>,
+  onNotification?: (event: WorkspaceNotificationPayload) => void | Promise<void>,
 ): () => void {
   const source = new EventSource(routes.pushForeground.path);
   source.addEventListener('mail', (event: MessageEvent<string>) => {
@@ -244,5 +249,20 @@ export function watchMailStream(
       /* Ignore malformed events. */
     }
   });
+  source.addEventListener('notification', (event: MessageEvent<string>) => {
+    if (!onNotification) return;
+    try {
+      const parsed = zodSchemas.zWorkspaceNotificationEvent.safeParse(JSON.parse(event.data));
+      if (parsed.success) void onNotification(parsed.data as WorkspaceNotificationPayload);
+    } catch {
+      /* Ignore malformed events. */
+    }
+  });
   return () => source.close();
+}
+
+export function watchMailStream(
+  onMail: (event: ForegroundMailPayload) => void | Promise<void>,
+): () => void {
+  return watchNotificationStream(onMail);
 }

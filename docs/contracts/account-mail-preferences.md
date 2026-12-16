@@ -1,14 +1,7 @@
 # 账号邮件偏好
 
-`GET /api/account/mail-preferences` 返回两个布尔值，初次读取时均为 `false`：
+`GET /api/account/mail-preferences` 返回账号级邮件偏好，字段以 Rust 的 `MailPreferences` 和 [生成的 OpenAPI](../../app/contracts/openapi.json) 为准。除远程图片和打开跟踪外，还包括邮件通知开关、范围、预览、声音、免打扰和发件偏好等。外链图片与打开跟踪初始关闭，不用旧的两字段示例描述完整响应。
 
-```json
-{
-  "mailRemoteImagesEnabled": false,
-  "mailOpenTrackingEnabled": false
-}
-```
+`PATCH /api/account/mail-preferences` 接受 `MailPreferencesPatch`。未提交的字段不更新，可空字段遵守该 DTO 的语义；成功后返回保存后的完整偏好。API 不接受客户端提供的用户 ID，作用域来自服务端会话。账号级偏好不等于某个 Nylas 邮箱账号的独立设置。
 
-`PATCH /api/account/mail-preferences` 接受其中一个或两个布尔字段，返回保存后的完整偏好。更新某个开关不会覆盖另一项。接口不接受邮箱、工作区或用户 ID；账号来自服务端会话。两个选项跟随登录搞钱办的账号，而不是 Nylas 已连接的邮箱账号。
-
-当前仅限本机 Docker 开发环境，沿用开发账号的邮箱和密码，由服务端验证并签发短期 HttpOnly 会话。生产没有启用这套开发验证；接入真实认证后需使用其不可变用户 ID。请勿公开转发开发服务。没有会话或服务不可用时，客户端不写入浏览器替代存储，正文外链和跟踪默认关闭。不迁移旧浏览器中的值。跟踪配置仍须满足 [跟踪服务条件](../nylas-local.md#图片与邮件打开跟踪)。
+生产和本机均走有效服务端会话与 PostgreSQL；无会话或服务不可用时，不写浏览器替代存储。当前偏好实现以服务端会话邮箱定位存储记录，不把现有实现描述成完整的多租户账号模型。浏览器/操作系统授权是设备能力，不由保存偏好替代。外链和跟踪见[邮件接入说明](../nylas-local.md#图片与邮件打开跟踪)，后台通知范围见[邮件 Web Push](../mail-web-push.md)。

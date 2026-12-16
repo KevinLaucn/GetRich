@@ -2,7 +2,9 @@ use super::account::parse_json_body;
 use super::integration_settings::{changed, invalid, require_admin, unavailable};
 use super::{json_error, json_ok};
 use crate::{
-    integration_settings::{IntegrationAdministration, SavedZernioSettings},
+    integration_settings::{
+        IntegrationAdministration, SavedSocialChannelSettings, SavedZernioSettings,
+    },
     state::AppState,
 };
 use axum::{
@@ -13,7 +15,8 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_core::contracts::{
-    ApiErrorResponse, SocialInboxAccount, SocialInboxConfiguration, SocialInboxConfigurationUpdate,
+    ApiErrorResponse, SocialInboxAccount, SocialInboxChannel, SocialInboxChannelState,
+    SocialInboxChannelUpdateRequest, SocialInboxConfiguration, SocialInboxConfigurationUpdate,
     SocialInboxConversation, SocialInboxList, SocialInboxMessageQuery, SocialInboxMessages,
     SocialInboxPageQuery, SocialInboxReplyRequest, SocialInboxReplyResponse,
     SocialInboxWebhookStatus,
@@ -101,18 +104,36 @@ async fn revision_matches(
     }
 }
 
+fn default_channel_states() -> Vec<SocialInboxChannelState> {
+    SocialInboxChannel::ALL
+        .into_iter()
+        .map(|channel| SocialInboxChannelState {
+            channel,
+            configured_enabled: false,
+            effective_enabled: false,
+            selected_account_count: 0,
+        })
+        .collect()
+}
+
 fn configuration(
     revision: Option<Uuid>,
+    saved: Option<&SavedZernioSettings>,
     accounts: Vec<SocialInboxAccount>,
-    selected: &[SocialInboxAccount],
     accounts_unavailable: bool,
 ) -> SocialInboxConfiguration {
     SocialInboxConfiguration {
         configured: revision.is_some(),
+        service_enabled: saved.is_some_and(|cfg| cfg.enabled),
         accounts_unavailable,
         revision: revision.map(|rev| rev.to_string()),
         accounts,
-        selected_account_ids: selected.iter().map(|account| account.id.clone()).collect(),
+        selected_account_ids: saved
+            .map(|cfg| cfg.inbox_accounts.iter().map(|account| account.id.clone()).collect())
+            .unwrap_or_default(),
+        channel_settings: saved
+            .map(SavedZernioSettings::channel_states)
+            .unwrap_or_else(default_channel_states),
     }
 }
 
@@ -130,7 +151,7 @@ pub async fn get_configuration(
         let Some((revision, saved)) = stored(admin).await? else {
             return Ok(json_ok(
                 StatusCode::OK,
-                &configuration(None, vec![], &[], false),
+                &configuration(None, None, vec![], false),
             ));
         };
         let client = ZernioClient::with_client(
@@ -144,8 +165,8 @@ pub async fn get_configuration(
             StatusCode::OK,
             &configuration(
                 Some(revision),
+                Some(&saved),
                 accounts.as_ref().cloned().unwrap_or_default(),
-                &saved.inbox_accounts,
                 accounts.is_err(),
             ),
         ))
@@ -194,7 +215,7 @@ pub async fn put_configuration(
                 .ok_or_else(changed)?;
             return Ok(json_ok(
                 StatusCode::OK,
-                &configuration(Some(revision), vec![], &[], false),
+                &configuration(Some(revision), Some(&saved), vec![], false),
             ));
         }
         let client = ZernioClient::with_client(
@@ -222,7 +243,103 @@ pub async fn put_configuration(
             .ok_or_else(changed)?;
         Ok(json_ok(
             StatusCode::OK,
-            &configuration(Some(revision), available, &saved.inbox_accounts, false),
+            &configuration(Some(revision), Some(&saved), available, false),
+        ))
+    })
+    .await
+}
+
+#[utoipa::path(patch, path = "/api/account/chat/inbox/configuration/channel", operation_id = "socialInboxChannelUpdate",
+    request_body = SocialInboxChannelUpdateRequest,
+    responses((status = 200, description = "Updated channel state or channel account binding", body = SocialInboxConfiguration),
+              (status = 400, description = "Invalid channel payload or account limit exceeded", body = ApiErrorResponse),
+              (status = 403, description = "Administrator required", body = ApiErrorResponse),
+              (status = 409, description = "Configuration changed", body = ApiErrorResponse),
+              (status = 422, description = "Account unavailable or belongs to another channel", body = ApiErrorResponse)))]
+pub async fn patch_channel_configuration(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    social_api(async {
+        let (admin, _) = require_admin(&state, &headers, "PATCH", &uri).await?;
+        let _guard = admin.zernio_write.lock().await;
+        let req = parse_json_body::<SocialInboxChannelUpdateRequest>(&headers, &body, 4096)
+            .map_err(|_| invalid())?;
+        if req.enabled.is_none() && req.account_ids.is_none() {
+            return Err(invalid());
+        }
+        let Some((revision, mut saved)) = stored(admin).await? else {
+            return Err(changed());
+        };
+        if Uuid::parse_str(&req.revision).ok() != Some(revision) {
+            return Err(changed());
+        }
+
+        let mut available_accounts = Vec::new();
+        if let Some(account_ids) = req.account_ids {
+            let selected: HashSet<&str> = account_ids.iter().map(String::as_str).collect();
+            if selected.len() != account_ids.len()
+                || selected.iter().any(|id| !valid_zernio_id(id))
+            {
+                return Err(invalid());
+            }
+            let mut other_accounts: Vec<SocialInboxAccount> = saved
+                .inbox_accounts
+                .iter()
+                .filter(|account| account.channel != req.channel)
+                .cloned()
+                .collect();
+            if other_accounts.len() + selected.len() > MAX_ACCOUNTS {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "inbox_account_limit_exceeded",
+                ));
+            }
+            if selected.is_empty() {
+                saved.inbox_accounts = other_accounts;
+            } else {
+                let client = ZernioClient::with_client(
+                    state.http_client.clone(),
+                    &saved.api_key,
+                    admin.zernio_origin_override.as_deref(),
+                );
+                let available = client.inbox_accounts().await.map_err(upstream_problem)?;
+                let channel_accounts: Vec<SocialInboxAccount> = available
+                    .iter()
+                    .filter(|account| {
+                        account.channel == req.channel && selected.contains(account.id.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                if channel_accounts.len() != selected.len() {
+                    return Err(json_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "inbox_account_unavailable",
+                    ));
+                }
+                other_accounts.extend(channel_accounts);
+                saved.inbox_accounts = other_accounts;
+                available_accounts = available;
+            }
+        }
+
+        if let Some(enabled) = req.enabled {
+            saved
+                .channel_settings
+                .insert(req.channel, SavedSocialChannelSettings { enabled });
+        }
+
+        let revision = admin
+            .store
+            .write(Provider::Zernio, Some(revision), &saved)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(changed)?;
+        Ok(json_ok(
+            StatusCode::OK,
+            &configuration(Some(revision), Some(&saved), available_accounts, false),
         ))
     })
     .await
@@ -243,12 +360,13 @@ async fn load_social_inbox_page(
     };
     let incoming_cursor = req.cursor.as_deref().map(decode_cursor).transpose()?;
     if let Some((revision, saved)) = stored(admin).await? {
+        let active_accounts = saved.active_inbox_accounts();
+        let active_ids: HashSet<String> = active_accounts.iter().map(|acc| acc.id.clone()).collect();
         if let Some(generation) = saved
             .webhook_generation
             .filter(|_| saved.webhook_secret.is_some())
         {
-            let ids: Vec<_> = saved
-                .inbox_accounts
+            let ids: Vec<_> = active_accounts
                 .iter()
                 .map(|account| account.id.clone())
                 .collect();
@@ -259,7 +377,7 @@ async fn load_social_inbox_page(
                 .map_err(|_| unavailable())?;
             inbox.webhook_change_token = Some(format!("{revision}:{count}"));
         }
-        inbox.accounts = saved.inbox_accounts;
+        inbox.accounts = active_accounts;
         if saved.enabled && !inbox.accounts.is_empty() {
             let client = ZernioClient::with_client(
                 state.http_client.clone(),
@@ -282,9 +400,21 @@ async fn load_social_inbox_page(
             };
 
             let mut next_cursors = BTreeMap::new();
-            let mut combined = incoming_cursor
+            let mut combined: Vec<_> = incoming_cursor
                 .as_ref()
-                .map(|c| c.overflow.clone())
+                .map(|c| {
+                    c.overflow
+                        .iter()
+                        .filter(|item| {
+                            active_ids.contains(&item.account_id)
+                                && req
+                                    .account_id
+                                    .as_deref()
+                                    .is_none_or(|wanted| item.account_id == wanted)
+                        })
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default();
 
             let mut tasks = Vec::new();
@@ -435,14 +565,14 @@ pub async fn post_messages(
         let Some((revision, saved)) = stored(admin).await? else {
             return Err(not_found());
         };
-        if !saved.enabled {
-            return Err(json_error(StatusCode::CONFLICT, "integration_disabled"));
-        }
         let account = saved
             .inbox_accounts
             .iter()
             .find(|account| account.id == req.account_id)
             .ok_or_else(not_found)?;
+        if !saved.effective_channel_enabled(account.channel) {
+            return Err(json_error(StatusCode::CONFLICT, "integration_disabled"));
+        }
         let client = ZernioClient::with_client(
             state.http_client.clone(),
             &saved.api_key,
@@ -502,14 +632,14 @@ pub async fn post_reply(
         let Some((_, saved)) = stored(admin).await? else {
             return Err(not_found());
         };
-        if !saved.enabled {
-            return Err(json_error(StatusCode::CONFLICT, "integration_disabled"));
-        }
         let account = saved
             .inbox_accounts
             .iter()
             .find(|account| account.id == req.account_id)
             .ok_or_else(not_found)?;
+        if !saved.effective_channel_enabled(account.channel) {
+            return Err(json_error(StatusCode::CONFLICT, "integration_disabled"));
+        }
         let client = ZernioClient::with_client(
             state.http_client.clone(),
             &saved.api_key,
@@ -578,8 +708,11 @@ pub async fn get_webhook_status(
                 .webhook_generation
                 .filter(|_| saved.webhook_secret.is_some())
             {
-                let account_ids: Vec<_> =
-                    saved.inbox_accounts.iter().map(|a| a.id.clone()).collect();
+                let account_ids: Vec<_> = saved
+                    .active_inbox_accounts()
+                    .into_iter()
+                    .map(|a| a.id)
+                    .collect();
                 let (count, latest, test) = admin
                     .store
                     .social_inbox_receipts(generation, &account_ids)

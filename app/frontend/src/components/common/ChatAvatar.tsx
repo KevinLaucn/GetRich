@@ -76,6 +76,7 @@ export function ChatAvatar({
         <TypedAvatarImage
           src={activeUrl}
           alt=""
+          referrerPolicy="no-referrer"
           onError={() =>
             setFailedUrls((prev) => (prev[activeUrl] ? prev : { ...prev, [activeUrl]: true }))
           }

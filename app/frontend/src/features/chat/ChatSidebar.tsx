@@ -1,10 +1,45 @@
 import { Archive, Inbox, Mail, MessageSquare, Users } from 'lucide-react';
+import instagramLogo from '@/assets/brands/integrations/instagram.png';
+import facebookLogo from '@/assets/brands/integrations/facebook.png';
+import whatsappLogo from '@/assets/brands/integrations/whatsapp.svg';
+import wechatLogo from '@/assets/brands/integrations/wechat.svg';
 import { WorkspaceSplitSidebar } from '@/components/common/WorkspaceSplit';
 import { WorkspaceNavigation } from '@/components/common/WorkspaceNavigation';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
+import { chatChannelIcons, type ChatChannel } from '@/components/common/ChatChannelIcons';
 import { chatStates } from './chat-state';
 import type { ChatStateKey } from '@/lib/chat-record';
 import type { SocialInboxAccount } from '@/services/http-client';
+
+const brandLogoByChannel: Partial<Record<ChatChannel, string>> = {
+  instagram: instagramLogo,
+  facebook: facebookLogo,
+  whatsapp: whatsappLogo,
+  wechat: wechatLogo,
+};
+
+function makeChannelLogoIcon(channel: string) {
+  const src = brandLogoByChannel[channel as ChatChannel];
+  if (src) {
+    return function BrandLogoIcon({
+      className,
+      'aria-hidden': ariaHidden = true,
+    }: {
+      className?: string;
+      'aria-hidden'?: boolean | 'true' | 'false';
+    }) {
+      return (
+        <img
+          src={src}
+          alt=""
+          aria-hidden={ariaHidden}
+          className={(className ? className + ' ' : '') + 'object-contain'}
+        />
+      );
+    };
+  }
+  return chatChannelIcons[channel as ChatChannel] ?? MessageSquare;
+}
 
 export type ChatNavFilter = 'all' | 'unread' | 'archived' | ChatStateKey;
 
@@ -97,7 +132,7 @@ export function ChatSidebar({
               ...accounts.map((acc) => ({
                 id: acc.id,
                 name: acc.label,
-                icon: MessageSquare,
+                icon: makeChannelLogoIcon(acc.channel),
                 compact: true,
               })),
             ]}

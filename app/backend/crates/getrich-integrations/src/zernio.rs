@@ -73,8 +73,10 @@ struct UpstreamConversation {
     id: Option<String>,
     account_id: String,
     platform: String,
+    account_username: Option<String>,
     participant_name: Option<String>,
     participant_username: Option<String>,
+    participant_picture: Option<String>,
     last_message: Option<String>,
     updated_time: String,
     status: String,
@@ -172,6 +174,18 @@ fn channel(platform: &str) -> Option<SocialInboxChannel> {
 fn compact(text: Option<String>, limit: usize) -> Option<String> {
     text.map(|value| value.trim().chars().take(limit).collect::<String>())
         .filter(|value| !value.is_empty())
+}
+
+fn safe_picture_url(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?.trim().to_owned();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(&trimmed).ok()?;
+    (parsed.scheme() == "https" && parsed.host_str().is_some()).then_some(trimmed)
 }
 
 fn timestamp(value: &str) -> Option<String> {
@@ -411,13 +425,18 @@ impl<'a> ZernioClient<'a> {
             .into_iter()
             .take(50)
             .filter_map(|item| {
+                let participant_username = compact(item.participant_username, 160);
+                let name = compact(item.participant_name, 160)
+                    .or_else(|| participant_username.clone())
+                    .unwrap_or_else(|| "未命名联系人".to_owned());
                 Some(SocialInboxConversation {
                     id: item.id.filter(|id| valid_zernio_id(id))?,
                     account_id: account.id.clone(),
                     channel: account.channel,
-                    name: compact(item.participant_name, 160)
-                        .or_else(|| compact(item.participant_username, 160))
-                        .unwrap_or_else(|| "未命名联系人".to_owned()),
+                    name,
+                    participant_username,
+                    participant_picture: safe_picture_url(item.participant_picture),
+                    account_username: compact(item.account_username, 160),
                     preview: compact(item.last_message, 500).unwrap_or_default(),
                     updated_at: timestamp(&item.updated_time)?,
                     archived,

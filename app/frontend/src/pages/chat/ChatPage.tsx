@@ -16,7 +16,7 @@ export interface ChatPageProps {
 export function ChatPage({ tab, onContactChange, suppressUnreadHints, profile, socialInbox, isSuperAdmin }: ChatPageProps) {
   return (
     <ChatWorkspace
-      channel={chatChannelForTab(tab)}
+      channel={chatChannelForTab(tab ?? '')}
       example={usesExampleData(profile)}
       inbox={usesLiveData(profile) && isSuperAdmin ? socialInbox : undefined}
       onContactChange={onContactChange}

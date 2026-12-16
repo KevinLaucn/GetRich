@@ -1,12 +1,8 @@
-import { useEffect, useState, useSyncExternalStore, type ChangeEvent, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
+import { useState, useSyncExternalStore, type ChangeEvent, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
 import type { AccountMailPreferencesState, LocalProfile } from '@/app/App';
-import { ArrowLeft, PlugZap, Sparkles, Webhook } from 'lucide-react';
+import { ArrowLeft, Sparkles, Webhook } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
-import { Switch } from '@/components/ui/switch';
-import { integrationStatuses } from '@/services/integrations/connection-state';
 import { usesLocalAccountApi } from '@/services/auth/account-session';
-import { IntegrationCard } from '@/features/integrations/IntegrationCard';
-import { chatChannelNames } from '@/config/chat-channels';
 import { WorkspaceNavigation } from '@/components/common/WorkspaceNavigation';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import {
@@ -21,6 +17,7 @@ import { normalizeDataSource } from '@/config/data-source';
 import { navigateTo, readPath, subscribeToPath } from '@/lib/browser-navigation';
 import { SettingsGroup, SettingsRow } from './components/SettingsGroup';
 import { AccountSettings } from './sections/AccountSettings';
+import { ChannelSettings } from './sections/ChannelSettings';
 import { ConnectionsSettings } from './sections/ConnectionsSettings';
 import { SecuritySettings } from './sections/SecuritySettings';
 import { NotificationSettings } from './sections/NotificationSettings';
@@ -28,7 +25,6 @@ import { CRMSettings } from './sections/CRMSettings';
 import { DataSourceSettings } from './sections/DataSourceSettings';
 import { LabelSettings } from './sections/LabelSettings';
 import { MailboxSettings } from './sections/MailboxSettings';
-import { SocialInboxSettings } from './sections/SocialInboxSettings';
 import {
   defaultSettingsSection,
   filterSettingsGroups,
@@ -46,145 +42,6 @@ const descriptions: Record<string, string | undefined> = {
 
 const paneClass = 'workspace-pane-inset workspace-split-scroll workspace-scroll-no-gutter';
 const integrationSections = new Set(['shipping', 'connections']);
-
-const channelDirectory = [
-  {
-    id: 'web',
-    name: chatChannelNames.web,
-    purpose: '独立站网页在线聊天，实时接待访客咨询。',
-  },
-  {
-    id: 'instagram',
-    name: chatChannelNames.instagram,
-    purpose: '连接 Instagram 账号，统一接待私信与评论。',
-  },
-  {
-    id: 'facebook',
-    name: chatChannelNames.facebook,
-    purpose: '连接 Facebook 主页，同步 Messenger 会话。',
-  },
-  {
-    id: 'whatsapp',
-    name: 'WhatsApp',
-    purpose: '通过 Zernio 连接 WhatsApp Business。',
-  },
-  {
-    id: 'wechat',
-    name: chatChannelNames.wechat,
-    purpose: '连接微信客服或公众号，统一接待消息咨询。',
-  },
-];
-
-const zernioChannels = new Set(['instagram', 'facebook', 'whatsapp']);
-
-function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: boolean }) {
-  const managed = live && isSuperAdmin && usesLocalAccountApi;
-  const snapshot = useSyncExternalStore(
-    integrationStatuses.subscribe,
-    integrationStatuses.getSnapshot,
-  );
-  const status = managed ? snapshot.zernio : undefined;
-  useEffect(() => {
-    if (managed) void integrationStatuses.refresh('zernio');
-  }, [managed]);
-  const verified = status?.data?.state === 'verified' ? status.data : null;
-  const needsZernioSetup = status?.data?.state === 'not_configured';
-  const settingsHref = integrationSettingsPath('zernio');
-  return (
-    <div className="@container grid min-w-0 gap-4">
-      {needsZernioSetup && (
-        <SettingsGroup id="zernio-channel-connection" title="社媒渠道" icon={PlugZap}>
-          <SettingsRow title="Zernio" description="先连接 Zernio，再授权社交渠道。">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              nativeButton={false}
-              render={
-                <a
-                  href={settingsHref}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    navigateTo(settingsHref);
-                  }}
-                />
-              }
-            >
-              配置 Zernio
-            </Button>
-          </SettingsRow>
-        </SettingsGroup>
-      )}
-      <div className="grid grid-cols-1 gap-5 @sm:grid-cols-2 @2xl:grid-cols-3">
-        {channelDirectory.map((channel) => {
-          const isZernio = zernioChannels.has(channel.id);
-          const authorization = verified?.channels?.[channel.id];
-          const count = authorization?.connectedCount ?? 0;
-          const reconnect =
-            (authorization?.reconnectCount ?? 0) + (authorization?.parkedCount ?? 0);
-          return (
-            <IntegrationCard
-              key={channel.id}
-              app={{
-                ...channel,
-                connectionStatus: !isZernio
-                  ? 'not_connected'
-                  : count > 0
-                    ? 'healthy'
-                    : reconnect > 0
-                      ? 'auth_expired'
-                      : verified?.channels || needsZernioSetup
-                        ? 'not_connected'
-                        : 'unverified',
-              }}
-              statusLabel={count > 0 ? '已授权' : reconnect > 0 ? '需处理' : undefined}
-              statusDetail={
-                count > 0
-                  ? `${count} 个授权账号`
-                  : reconnect > 0
-                    ? '前往 Zernio 检查账号状态'
-                    : undefined
-              }
-              connectionControls={
-                managed && isZernio ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    nativeButton={false}
-                    render={
-                      verified ? (
-                        <a href="https://zernio.com" target="_blank" rel="noopener noreferrer" />
-                      ) : (
-                        <a
-                          href={settingsHref}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            navigateTo(settingsHref);
-                          }}
-                        />
-                      )
-                    }
-                  >
-                    {verified ? (count > 0 ? '管理授权' : '前往 Zernio 授权') : '配置 Zernio'}
-                  </Button>
-                ) : (
-                  <>
-                    <Button size="sm" type="button" disabled>
-                      <PlugZap aria-hidden="true" data-icon="inline-start" />
-                      连接
-                    </Button>
-                    <Switch disabled checked={false} aria-label={`启用 ${channel.name}`} />
-                  </>
-                )
-              }
-            />
-          );
-        })}
-      </div>
-      {managed && status?.data && !needsZernioSetup ? <SocialInboxSettings /> : null}
-    </div>
-  );
-}
 
 function WebhookSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: boolean }) {
   const canConfigure = live && isSuperAdmin && usesLocalAccountApi;

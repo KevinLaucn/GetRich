@@ -4,6 +4,7 @@ pub mod integration_settings;
 pub mod mail_notifications;
 pub mod mail_reconciliation;
 pub mod mail_worker;
+pub mod notifications;
 pub mod openapi;
 pub mod public_mail;
 pub mod routes;

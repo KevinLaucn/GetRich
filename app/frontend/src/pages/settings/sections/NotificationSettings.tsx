@@ -109,6 +109,8 @@ export function NotificationSettings({
       ? profile.mailNotificationScope
       : 'all';
   const mailEnabled = profile.mailNotificationsEnabled !== false;
+  const chatEnabled = profile.chatNotificationsEnabled !== false;
+  const anySourceEnabled = mailEnabled || chatEnabled;
   const saving = usesLocalAccountApi && (!accountMailPreferences?.ready || Boolean(accountMailPreferences.pending));
 
   const persist = async (patch: Partial<LocalProfile>): Promise<boolean> => {
@@ -206,7 +208,7 @@ export function NotificationSettings({
   };
   return (
     <div className="grid gap-4">
-      <SettingsGroup id="notification-mail" title="邮件通知" icon={Mail}>
+      <SettingsGroup id="notification-sources" title="通知来源" icon={Mail}>
         <SettingsRow
           title="新邮件通知"
           labelFor="mail-notifications-toggle"
@@ -221,11 +223,11 @@ export function NotificationSettings({
           />
         </SettingsRow>
         <SettingsRow
-          title="通知范围"
+          title="邮件通知范围"
           description="选择哪些邮箱账户的新邮件触发通知。"
         >
           <AccountChoice
-            label="通知范围"
+            label="邮件通知范围"
             options={scopeOptions}
             value={scopeValue}
             disabled={saving || !mailEnabled}
@@ -233,9 +235,60 @@ export function NotificationSettings({
           />
         </SettingsRow>
         <SettingsRow
+          title="Chat 私信通知"
+          labelFor="chat-notifications-toggle"
+          description="收到已启用社媒渠道的新入站私信时提醒。"
+        >
+          <Switch
+            id="chat-notifications-toggle"
+            aria-label="Chat 私信通知"
+            checked={chatEnabled}
+            disabled={saving}
+            onCheckedChange={(chatNotificationsEnabled: boolean) => persist({ chatNotificationsEnabled })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          title="通知提示音"
+          labelFor="mail-notification-sound"
+          description="收到新消息通知时播放提示音。"
+        >
+          <div className="flex items-center justify-end gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="cursor-pointer"
+              disabled={!anySourceEnabled}
+              onClick={() => {
+                primeNotificationSound();
+                playNotificationSound();
+              }}
+            >
+              试听
+            </Button>
+            <Switch
+              id="mail-notification-sound"
+              aria-label="通知提示音"
+              disabled={saving || !anySourceEnabled}
+              checked={profile.mailNotificationSound === true}
+              onCheckedChange={(mailNotificationSound: boolean) => {
+                if (mailNotificationSound) primeNotificationSound();
+                return persist({ mailNotificationSound });
+              }}
+            />
+          </div>
+        </SettingsRow>
+      </SettingsGroup>
+      <SettingsGroup
+        id="notification-quiet"
+        title="免打扰与内容预览"
+        description="共用于邮件与 Chat 通知；免打扰按当前设备时间，可跨午夜。"
+        icon={BellOff}
+      >
+        <SettingsRow
           title="通知内容预览"
           labelFor="mail-notification-preview"
-          description="开启后显示发件人、主题和摘要。"
+          description="开启后显示发件人/联系人、标题和摘要；关闭后仅提示通用消息。"
         >
           <div className="flex items-center justify-end gap-3">
             <Button
@@ -250,7 +303,7 @@ export function NotificationSettings({
             <Switch
               id="mail-notification-preview"
               aria-label="通知内容预览"
-              disabled={saving || !mailEnabled}
+              disabled={saving || !anySourceEnabled}
               checked={profile.mailNotificationPreview !== false}
               onCheckedChange={(mailNotificationPreview: boolean) => persist({ mailNotificationPreview })}
             />
@@ -268,44 +321,6 @@ export function NotificationSettings({
             </div>
           )}
         </SettingsRow>
-        <SettingsRow
-          title="邮件提示音"
-          labelFor="mail-notification-sound"
-          description="收到新邮件时播放提示音。"
-        >
-          <div className="flex items-center justify-end gap-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="cursor-pointer"
-              disabled={!mailEnabled}
-              onClick={() => {
-                primeNotificationSound();
-                playNotificationSound();
-              }}
-            >
-              试听
-            </Button>
-            <Switch
-              id="mail-notification-sound"
-              aria-label="邮件提示音"
-              disabled={saving || !mailEnabled}
-              checked={profile.mailNotificationSound === true}
-              onCheckedChange={(mailNotificationSound: boolean) => {
-                if (mailNotificationSound) primeNotificationSound();
-                return persist({ mailNotificationSound });
-              }}
-            />
-          </div>
-        </SettingsRow>
-      </SettingsGroup>
-      <SettingsGroup
-        id="notification-quiet"
-        title="免打扰"
-        description="按当前设备时间，可跨午夜。"
-        icon={BellOff}
-      >
         <SettingsRow
           title="启用免打扰"
           labelFor="quiet-hours-toggle"
@@ -339,7 +354,7 @@ export function NotificationSettings({
         </SettingsRow>
       </SettingsGroup>
       {(feedback || accountMailPreferences?.error) && <small role="status">{feedback || accountMailPreferences?.error}</small>}
-      <SettingsGroup id="notification-delivery" title="外部通知" icon={Monitor}>
+      <SettingsGroup id="notification-delivery" title="系统通知" icon={Monitor}>
         <BrowserNotificationSettings profile={profile} updateProfile={persist} disabled={saving} loadLatestMail={loadLatestMail} />
         <SettingsRow title="邮件摘要" description="目前不发送定期汇总邮件。">
           <Badge variant="outline">未接入</Badge>

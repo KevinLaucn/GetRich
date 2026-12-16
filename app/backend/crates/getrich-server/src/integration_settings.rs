@@ -61,6 +61,12 @@ impl SavedNylasSettings {
     }
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct SavedSocialChannelSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedZernioSettings {
     #[serde(default = "default_true")]
@@ -72,6 +78,58 @@ pub struct SavedZernioSettings {
     pub webhook_generation: Option<uuid::Uuid>,
     #[serde(default)]
     pub inbox_accounts: Vec<getrich_core::contracts::SocialInboxAccount>,
+    #[serde(default)]
+    pub channel_settings: std::collections::BTreeMap<
+        getrich_core::contracts::SocialInboxChannel,
+        SavedSocialChannelSettings,
+    >,
+}
+
+impl SavedZernioSettings {
+    pub fn configured_channel_enabled(
+        &self,
+        channel: getrich_core::contracts::SocialInboxChannel,
+    ) -> bool {
+        self.channel_settings
+            .get(&channel)
+            .map(|entry| entry.enabled)
+            .unwrap_or_else(|| self.inbox_accounts.iter().any(|acc| acc.channel == channel))
+    }
+
+    pub fn effective_channel_enabled(
+        &self,
+        channel: getrich_core::contracts::SocialInboxChannel,
+    ) -> bool {
+        self.enabled && self.configured_channel_enabled(channel)
+    }
+
+    pub fn active_inbox_accounts(&self) -> Vec<getrich_core::contracts::SocialInboxAccount> {
+        self.inbox_accounts
+            .iter()
+            .filter(|acc| self.effective_channel_enabled(acc.channel))
+            .cloned()
+            .collect()
+    }
+
+    pub fn channel_states(&self) -> Vec<getrich_core::contracts::SocialInboxChannelState> {
+        getrich_core::contracts::SocialInboxChannel::ALL
+            .into_iter()
+            .map(|channel| {
+                let configured_enabled = self.configured_channel_enabled(channel);
+                let selected_account_count = self
+                    .inbox_accounts
+                    .iter()
+                    .filter(|acc| acc.channel == channel)
+                    .count();
+                getrich_core::contracts::SocialInboxChannelState {
+                    channel,
+                    configured_enabled,
+                    effective_enabled: self.enabled && configured_enabled,
+                    selected_account_count,
+                }
+            })
+            .collect()
+    }
 }
 
 /// The stored record is authoritative. A watch snapshot fans committed changes
@@ -225,6 +283,7 @@ pub async fn import_legacy_environment(
                     webhook_secret: None,
                     webhook_generation: None,
                     inbox_accounts: Vec::new(),
+                    channel_settings: std::collections::BTreeMap::new(),
                 },
             )
             .await

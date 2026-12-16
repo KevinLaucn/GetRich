@@ -75,6 +75,16 @@ try {
     return r.result.value;
   };
   await call('Page.enable');
+  await call('Runtime.enable');
+  ws.addEventListener('message', ({ data }) => {
+    const msg = JSON.parse(data);
+    if (msg.method === 'Runtime.exceptionThrown') {
+      console.error('BROWSER_EXCEPTION:', JSON.stringify(msg.params.exceptionDetails));
+    }
+    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+      console.error('BROWSER_CONSOLE_ERROR:', JSON.stringify(msg.params.args));
+    }
+  });
   await call('Network.enable');
   // Limit the guard to runtime API calls; Vite also serves source modules with an /api/ segment.
   await call('Network.setBlockedURLs', { urls: [new URL('/api/*', base).href, 'https://*/*'] });
@@ -93,7 +103,31 @@ try {
       window.inboxToken='fixture:0';
       window.replyRequests=[];
       window.inboxReplyAccepted=false;
-      const socialAccount={id:'fixture-wa',channel:'whatsapp',label:'Studio Business'};
+      const socialAccounts=[
+        {id:'fixture-wa',channel:'whatsapp',label:'Studio Business'},
+        {id:'fixture-fb',channel:'facebook',label:'Studio FB page'},
+      ];
+      window.channelSettings={whatsapp:{enabled:false},facebook:{enabled:false},instagram:{enabled:false}};
+      window.inboxAccounts=[];
+      const buildInboxConfig=()=>{
+        const channels=['instagram','facebook','whatsapp'].map(ch=>{
+          const selectedCount=window.inboxAccounts.filter(id=>{
+            const acc=socialAccounts.find(a=>a.id===id);
+            return acc?.channel===ch;
+          }).length;
+          const configuredEnabled=window.channelSettings[ch]?.enabled ?? (selectedCount>0);
+          return {channel:ch,configuredEnabled,effectiveEnabled:window.zernio.enabled && configuredEnabled,selectedAccountCount:selectedCount};
+        });
+        return {
+          configured:window.zernio.configured,
+          serviceEnabled:window.zernio.enabled,
+          accountsUnavailable:false,
+          revision:'inbox-revision',
+          accounts:socialAccounts,
+          selectedAccountIds:[...window.inboxAccounts],
+          channelSettings:channels,
+        };
+      };
       window.frankfurter={apiUrl:'https://api.frankfurter.dev/v2',enabled:false,baseCurrency:'CNY',enabledAssets:['USD','EUR'],syncFrequency:'hourly',lastStatus:'unverified',lastCheckedAt:null};
       window.nylas={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookState:'disabled',webhookEnabled:false,syncEnabled:false,trackingEnabled:false,trackingAvailable:false,callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
       window.zernio={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookUrl:'https://test.example.test/webhooks/zernio'};
@@ -115,14 +149,35 @@ try {
         if(pathname==='/api/account/chat/inbox/configuration'){
           if(method==='PUT'){
             const input=await readBody();
-            if(input.revision!=='inbox-revision' || input.accountIds.some(x=>x!==socialAccount.id)) throw Error('Wrong inbox scope');
-            window.inboxBound=input.accountIds.includes(socialAccount.id);
+            if(input.revision!=='inbox-revision' || input.accountIds.some(x=>!socialAccounts.some(a=>a.id===x))) throw Error('Wrong inbox scope');
+            window.inboxAccounts=[...input.accountIds];
+            window.inboxBound=window.inboxAccounts.includes('fixture-wa');
           }
-          return Response.json({configured:true,accountsUnavailable:false,revision:'inbox-revision',accounts:[socialAccount],selectedAccountIds:window.inboxBound?[socialAccount.id]:[]});
+          return Response.json(buildInboxConfig());
         }
-        if(pathname==='/api/account/chat/inbox'){
-          return Response.json({accounts:window.inboxBound?[socialAccount]:[],failedAccountIds:[],truncated:false,webhookChangeToken:window.inboxToken,
-            conversations:window.inboxBound?[{id:'fixture-thread',accountId:'fixture-wa',channel:'whatsapp',name:'Live customer fixture',
+        if(pathname==='/api/account/chat/inbox/configuration/channel' && method==='PATCH'){
+          const input=await readBody();
+          if(input.revision!=='inbox-revision') return Response.json({error:'integration_changed'},{status:409});
+          if(typeof input.enabled==='boolean'){
+            window.channelSettings[input.channel]={enabled:input.enabled};
+          }
+          if(Array.isArray(input.accountIds)){
+            const others=window.inboxAccounts.filter(id=>socialAccounts.find(a=>a.id===id)?.channel!==input.channel);
+            const valid=input.accountIds.filter(id=>socialAccounts.some(a=>a.id===id && a.channel===input.channel));
+            if(valid.length!==input.accountIds.length) return Response.json({error:'inbox_account_unavailable'},{status:422});
+            window.inboxAccounts=[...others,...valid];
+            if(!(input.channel in window.channelSettings) || valid.length>0 && !window.channelSettings[input.channel].enabled){
+              if(typeof input.enabled!=='boolean' && valid.length>0) window.channelSettings[input.channel]={enabled:true};
+            }
+          }
+          window.inboxBound=window.inboxAccounts.includes('fixture-wa') && window.zernio.enabled && (window.channelSettings.whatsapp?.enabled ?? false);
+          return Response.json(buildInboxConfig());
+        }
+        if(pathname==='/api/account/chat/inbox' || pathname==='/api/account/chat/inbox/page'){
+          const activeAccounts=socialAccounts.filter(a=>window.inboxAccounts.includes(a.id) && window.zernio.enabled && (window.channelSettings[a.channel]?.enabled ?? false));
+          const waActive=activeAccounts.some(a=>a.id==='fixture-wa');
+          return Response.json({accounts:activeAccounts,failedAccountIds:[],truncated:false,webhookChangeToken:window.inboxToken,
+            conversations:waActive?[{id:'fixture-thread',accountId:'fixture-wa',channel:'whatsapp',name:'Live customer fixture',
               preview:'Live inbox preview',updatedAt:'2026-12-15T20:00:00Z',archived:false,unread:true}]:[]});
         }
         if(pathname==='/api/account/chat/inbox/messages'){
@@ -332,26 +387,32 @@ try {
   const connectionsUrl = await evaluate('location.pathname + location.search');
   const goTo = (path) => evaluate(`history.pushState(null, '', ${JSON.stringify(path)}); dispatchEvent(new PopStateEvent('popstate'))`);
   await goTo('/app/settings/chat');
-  await check("!!document.querySelector('[role=article][aria-label=Instagram] a[href^=\"https://zernio.com\"]')");
-  await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('1 个授权账号')");
-  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=WhatsApp]').textContent.includes('管理授权')"), true);
-  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=Instagram]').textContent.includes('需处理')"), true);
-  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=Facebook]').textContent.includes('已授权')"), true);
+  await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('配置')");
+  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=WhatsApp]').textContent.includes('管理授权')"), false);
+  assert.equal(await evaluate("!!document.querySelector('#social-inbox-accounts')"), false);
+  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=Instagram]').textContent.includes('需要重新授权')"), true);
+  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=Facebook]').textContent.includes('配置')"), true);
   assert.equal(await evaluate(`!!document.querySelector('${zernioGuide}')`), false);
   await goTo('/app/chat');
   await check("!!document.querySelector('.cx-detail')");
-  assert.deepEqual(await evaluate("[...document.querySelector('[role=tablist]').querySelectorAll('[role=tab]')].map(tab => tab.textContent.trim())"), ['全部渠道']);
   await check("document.body.textContent.includes('配置聊天收件账号')");
   await goTo('/app/settings/chat');
+  await evaluate("document.querySelector('[role=article][aria-label=WhatsApp] button')?.click()");
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('配置 WhatsApp')");
+  assert.equal(await evaluate("document.querySelector('[role=dialog]').textContent.includes('Studio Business')"), true);
+  assert.equal(await evaluate("document.querySelector('[role=dialog]').textContent.includes('Studio FB page')"), false);
   await check("!!document.querySelector('[aria-label=\"接收 Studio Business 的会话\"]')");
   await evaluate("document.querySelector('[aria-label=\"接收 Studio Business 的会话\"]').click()");
-  const saveInbox = "[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='保存收件账号')";
-  await check(saveInbox + ' && !' + saveInbox + '.disabled');
-  await evaluate(saveInbox + '.click()');
+  const saveChannelBtn = "[...document.querySelectorAll('[role=dialog] button')].find(x=>x.textContent.trim()==='保存配置')";
+  await check(saveChannelBtn + ' && !' + saveChannelBtn + '.disabled');
+  await evaluate(saveChannelBtn + '.click()');
   await check('window.inboxBound');
+  await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('1 / 1 个收件账号')");
   await goTo('/app/chat');
-  await check("!!document.querySelector('.cx-entry') && document.body.textContent.includes('Current inbox text <img src=no>')");
-  assert.deepEqual(await evaluate("[...document.querySelector('[role=tablist]').querySelectorAll('[role=tab]')].map(tab => tab.textContent.trim())"), ['全部渠道', 'WhatsApp']);
+  await check("!!document.querySelector('[aria-label=\"社媒账号筛选\"] img')");
+  await check("!!document.querySelector('.cx-row')");
+  await evaluate("document.querySelector('.cx-row')?.click()");
+  await check("!!document.querySelector('.cx-detail') && document.body.textContent.includes('Current inbox text <img src=no>')");
   assert.equal(await evaluate("!!document.querySelector('[aria-label=聊天记录] img[src=no]')"), false);
   await evaluate("[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='加载更早消息').click()");
   await check("document.body.textContent.includes('Earlier inbox text')");

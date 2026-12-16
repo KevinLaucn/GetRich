@@ -1,6 +1,7 @@
 import {
   requestApi,
   watchMailStream,
+  watchNotificationStream,
   type ApiRouteId, type PushStatusResponse, type PushTestResponse,
 } from './http-client.ts';
 import { usesLocalAccountApi } from './auth/account-session.ts';
@@ -159,6 +160,7 @@ export const isMailForeground = (): boolean =>
   document.visibilityState === 'visible' && document.hasFocus();
 
 export const watchForegroundMail = watchMailStream;
+export const watchForegroundNotifications = watchNotificationStream;
 
 export function acknowledgeForegroundMail(
   receipt: string,

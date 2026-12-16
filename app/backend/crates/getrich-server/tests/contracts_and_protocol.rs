@@ -52,6 +52,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         http_client: reqwest::Client::new(),
         nylas: None,
         push: None,
+        notifications: None,
         integrations: None,
     })
 }
@@ -75,7 +76,7 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             assert!(operations.insert(id), "duplicate operation ID {id}");
         }
     }
-    assert_eq!(operations.len(), 68);
+    assert_eq!(operations.len(), 69);
     for (path, method, name) in [
         (
             "/api/account/integrations/lifecycle",
@@ -101,6 +102,11 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             "/api/account/chat/inbox/configuration",
             "PUT",
             "socialInboxConfigurationUpdate",
+        ),
+        (
+            "/api/account/chat/inbox/configuration/channel",
+            "PATCH",
+            "socialInboxChannelUpdate",
         ),
         ("/api/account/chat/inbox", "GET", "socialInboxRead"),
         (
@@ -528,6 +534,7 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         http_client: reqwest::Client::new(),
         nylas: Some(Arc::clone(&nylas_runtime)),
         push: None,
+        notifications: None,
         integrations: Some(admin),
     }));
 
@@ -591,4 +598,120 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
 
     assert_eq!(upstream_hits.load(Ordering::SeqCst), 0);
     mock_task.abort();
+}
+
+#[test]
+fn saved_zernio_settings_legacy_compat_and_channel_enablement_isolation() {
+    use getrich_core::contracts::{SocialInboxAccount, SocialInboxChannel};
+    use getrich_server::integration_settings::{SavedSocialChannelSettings, SavedZernioSettings};
+
+    // 旧版无 channel_settings 字段的 JSON 必须能正常反序列化，并按已有绑定账号推导出默认启用状态
+    let legacy_json = serde_json::json!({
+        "enabled": true,
+        "api_key": "zernio_test_key_1234567890",
+        "inbox_accounts": [
+            { "id": "ig_1", "channel": "instagram", "label": "IG Main" }
+        ]
+    });
+    let mut settings: SavedZernioSettings = serde_json::from_value(legacy_json).unwrap();
+    assert!(settings.configured_channel_enabled(SocialInboxChannel::Instagram));
+    assert!(!settings.configured_channel_enabled(SocialInboxChannel::Whatsapp));
+    assert!(!settings.configured_channel_enabled(SocialInboxChannel::Facebook));
+    assert_eq!(settings.active_inbox_accounts().len(), 1);
+
+    // 新增 WhatsApp 账号并显式暂停 Instagram：应保留 ig_1 绑定，只激活 wa_1
+    settings.inbox_accounts.push(SocialInboxAccount {
+        id: "wa_1".to_owned(),
+        channel: SocialInboxChannel::Whatsapp,
+        label: "WA Main".to_owned(),
+    });
+    settings.channel_settings.insert(
+        SocialInboxChannel::Instagram,
+        SavedSocialChannelSettings { enabled: false },
+    );
+    settings.channel_settings.insert(
+        SocialInboxChannel::Whatsapp,
+        SavedSocialChannelSettings { enabled: true },
+    );
+    assert!(!settings.effective_channel_enabled(SocialInboxChannel::Instagram));
+    assert!(settings.effective_channel_enabled(SocialInboxChannel::Whatsapp));
+    let active = settings.active_inbox_accounts();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, "wa_1");
+    assert_eq!(settings.inbox_accounts.len(), 2);
+
+    // 关闭 Zernio 总开关后，effective 全部为 false，但保留原始 configured 偏好和账号绑定
+    settings.enabled = false;
+    assert!(!settings.effective_channel_enabled(SocialInboxChannel::Whatsapp));
+    assert!(settings.configured_channel_enabled(SocialInboxChannel::Whatsapp));
+    assert!(!settings.configured_channel_enabled(SocialInboxChannel::Instagram));
+    assert!(settings.active_inbox_accounts().is_empty());
+
+    // 重新开启 Zernio 总开关后，WhatsApp 恢复、Instagram 保持暂停
+    settings.enabled = true;
+    assert!(settings.effective_channel_enabled(SocialInboxChannel::Whatsapp));
+    assert!(!settings.effective_channel_enabled(SocialInboxChannel::Instagram));
+    assert_eq!(settings.active_inbox_accounts().len(), 1);
+}
+
+#[test]
+fn unified_notification_preview_redaction_safe_routing_and_scope() {
+    use getrich_core::contracts::{NotificationKind, NotificationTarget};
+    use getrich_db::notifications::StoredNotificationEvent;
+    use getrich_server::config::AppConfig;
+    use getrich_server::notifications::build_event_for_target;
+    use getrich_server::state::{notification_subject, push_encryption_workspace};
+    use uuid::Uuid;
+
+    let stored_chat = StoredNotificationEvent {
+        id: Uuid::new_v4(),
+        event_key: "0123456789abcdef0123456789abcdef".to_owned(),
+        kind: "chat_message".to_owned(),
+        workspace_scope: "production-admin".to_owned(),
+        recipient_subject: "production-admin:admin@example.com".to_owned(),
+        source_account_id: "acc_ig_1".to_owned(),
+        channel: Some("instagram".to_owned()),
+        target_type: "chat_conversation".to_owned(),
+        target_payload: serde_json::json!({
+            "accountId": "acc_ig_1",
+            "conversationId": "conv_99",
+            "channel": "instagram",
+            "externalUrl": "https://evil.example.test/phish"
+        }),
+        sender_label: Some("Alice".to_owned()),
+        title_label: Some("@brand".to_owned()),
+        preview_snippet: Some("Secret pricing details".to_owned()),
+        created_at: "2026-12-16T12:00:00.000Z".to_owned(),
+    };
+
+    // 关闭内容预览时，载荷必须彻底裁剪发件人、标题与正文摘要
+    let redacted = build_event_for_target(&stored_chat, false);
+    assert_eq!(redacted.kind, NotificationKind::ChatMessage);
+    assert!(redacted.preview_redacted);
+    assert_eq!(redacted.title, "收到新私信");
+    assert_eq!(redacted.subtitle, None);
+    assert_eq!(redacted.description, "您有一条新私信。");
+    assert_eq!(redacted.path, "/app/chat?conversation=acc_ig_1:conv_99");
+    assert!(!serde_json::to_string(&redacted).unwrap().contains("Secret pricing"));
+    assert!(!serde_json::to_string(&redacted).unwrap().contains("evil.example.test"));
+
+    // 开启内容预览时保留安全截断展示，且缺少会话 ID 时退回渠道入口不猜线程
+    let mut missing_conv = stored_chat.clone();
+    missing_conv.target_payload = serde_json::json!({ "accountId": "acc_ig_1", "channel": "instagram" });
+    let open = build_event_for_target(&missing_conv, true);
+    assert!(!open.preview_redacted);
+    assert_eq!(open.title, "Alice");
+    assert_eq!(open.subtitle.as_deref(), Some("@brand"));
+    assert_eq!(open.description, "Secret pricing details");
+    assert_eq!(open.path, "/app/chat");
+    assert!(matches!(open.target, NotificationTarget::ChatInbox { .. }));
+
+    // 生产与本地预览作用域必须隔离
+    let mut cfg = AppConfig::from_env().unwrap();
+    cfg.dev_mode = true;
+    assert_eq!(notification_subject(&cfg, "u@example.com"), "local-preview:u@example.com");
+    assert_eq!(push_encryption_workspace(&cfg), "local-preview");
+    cfg.dev_mode = false;
+    assert_eq!(notification_subject(&cfg, "u@example.com"), "production-admin:u@example.com");
+    assert_eq!(push_encryption_workspace(&cfg), "production-admin");
 }

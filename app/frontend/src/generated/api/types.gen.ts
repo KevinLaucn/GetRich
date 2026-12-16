@@ -305,6 +305,7 @@ export type MailNotificationPreviewResponse = {
 
 export type MailPreferences = {
     browserNotificationsEnabled: boolean;
+    chatNotificationsEnabled?: boolean;
     mailAutoArchiveOnSend: boolean;
     mailBlockTrackersEnabled: boolean;
     mailBlockedSenders: Array<BlockedSender>;
@@ -325,6 +326,7 @@ export type MailPreferences = {
 
 export type MailPreferencesPatch = {
     browserNotificationsEnabled?: boolean | null;
+    chatNotificationsEnabled?: boolean | null;
     mailAutoArchiveOnSend?: boolean | null;
     mailBlockTrackersEnabled?: boolean | null;
     mailBlockedSenders?: Array<BlockedSender> | null;
@@ -544,6 +546,21 @@ export type Mailbox = {
     signatureHtml?: string | null;
 };
 
+export type NotificationKind = 'mail_new' | 'chat_message' | 'task_reminder';
+
+export type NotificationTarget = {
+    threadId: string;
+    type: 'mail_thread';
+} | {
+    accountId: string;
+    channel: SocialInboxChannel;
+    conversationId: string;
+    type: 'chat_conversation';
+} | {
+    channel?: null | SocialInboxChannel;
+    type: 'chat_inbox';
+};
+
 export type NylasAuthProvider = 'google' | 'microsoft' | 'imap' | 'yahoo' | 'icloud';
 
 export type NylasAuthorizeRequest = {
@@ -678,12 +695,28 @@ export type SocialInboxAccount = {
 
 export type SocialInboxChannel = 'instagram' | 'facebook' | 'whatsapp';
 
+export type SocialInboxChannelState = {
+    channel: SocialInboxChannel;
+    configuredEnabled: boolean;
+    effectiveEnabled: boolean;
+    selectedAccountCount: number;
+};
+
+export type SocialInboxChannelUpdateRequest = {
+    accountIds?: Array<string> | null;
+    channel: SocialInboxChannel;
+    enabled?: boolean | null;
+    revision: string;
+};
+
 export type SocialInboxConfiguration = {
     accounts: Array<SocialInboxAccount>;
     accountsUnavailable: boolean;
+    channelSettings: Array<SocialInboxChannelState>;
     configured: boolean;
     revision?: string | null;
     selectedAccountIds: Array<string>;
+    serviceEnabled: boolean;
 };
 
 export type SocialInboxConfigurationUpdate = {
@@ -693,10 +726,13 @@ export type SocialInboxConfigurationUpdate = {
 
 export type SocialInboxConversation = {
     accountId: string;
+    accountUsername?: string | null;
     archived: boolean;
     channel: SocialInboxChannel;
     id: string;
     name: string;
+    participantPicture?: string | null;
+    participantUsername?: string | null;
     preview: string;
     unread: boolean;
     updatedAt: string;
@@ -753,6 +789,23 @@ export type SocialInboxWebhookStatus = {
     configured: boolean;
     lastEventAt?: string | null;
     lastTestAt?: string | null;
+};
+
+export type WorkspaceNotificationEvent = {
+    channel?: null | SocialInboxChannel;
+    createdAt: string;
+    description: string;
+    id: string;
+    kind: NotificationKind;
+    path: string;
+    previewRedacted: boolean;
+    receipt: string;
+    recipient: string;
+    sourceAccountId: string;
+    subtitle?: string | null;
+    target: NotificationTarget;
+    title: string;
+    workspaceScope: string;
 };
 
 export type ZernioAuthorizedAccount = {
@@ -918,6 +971,43 @@ export type SocialInboxConfigurationUpdateResponses = {
 };
 
 export type SocialInboxConfigurationUpdateResponse = SocialInboxConfigurationUpdateResponses[keyof SocialInboxConfigurationUpdateResponses];
+
+export type SocialInboxChannelUpdateData = {
+    body: SocialInboxChannelUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/chat/inbox/configuration/channel';
+};
+
+export type SocialInboxChannelUpdateErrors = {
+    /**
+     * Invalid channel payload or account limit exceeded
+     */
+    400: ApiErrorResponse;
+    /**
+     * Administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Account unavailable or belongs to another channel
+     */
+    422: ApiErrorResponse;
+};
+
+export type SocialInboxChannelUpdateError = SocialInboxChannelUpdateErrors[keyof SocialInboxChannelUpdateErrors];
+
+export type SocialInboxChannelUpdateResponses = {
+    /**
+     * Updated channel state or channel account binding
+     */
+    200: SocialInboxConfiguration;
+};
+
+export type SocialInboxChannelUpdateResponse = SocialInboxChannelUpdateResponses[keyof SocialInboxChannelUpdateResponses];
 
 export type SocialInboxMessagesReadData = {
     body: SocialInboxMessageQuery;

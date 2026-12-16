@@ -18,6 +18,7 @@ impl AccountMailPreferencesStore {
 
     pub async fn read(&self, subject: &str) -> Result<MailPreferences, DbError> {
         let versions = [
+            "read_local_account_mail_preferences_v7",
             "read_local_account_mail_preferences_v6",
             "read_local_account_mail_preferences_v5",
             "read_local_account_mail_preferences_v4",
@@ -73,6 +74,37 @@ impl AccountMailPreferencesStore {
                 .collect();
             Value::Array(normalized)
         });
+
+        // Try v7
+        let v7_res = sqlx::query(
+            "SELECT * FROM facai.update_local_account_mail_preferences_v7($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18)",
+        )
+        .bind(subject)
+        .bind(mode_str)
+        .bind(patch.mail_open_tracking_enabled)
+        .bind(patch.mail_block_trackers_enabled)
+        .bind(patch.mail_notifications_enabled)
+        .bind(patch.mail_notification_scope.as_deref())
+        .bind(patch.mail_notification_preview)
+        .bind(patch.mail_notification_sound)
+        .bind(patch.quiet_hours_enabled)
+        .bind(patch.quiet_hours_start.as_deref())
+        .bind(patch.quiet_hours_end.as_deref())
+        .bind(patch.browser_notifications_enabled)
+        .bind(patch.mail_default_send_account.as_deref())
+        .bind(reply_mode_str)
+        .bind(patch.mail_undo_send_seconds)
+        .bind(patch.mail_auto_archive_on_send)
+        .bind(blocked_senders_json.clone())
+        .bind(patch.chat_notifications_enabled)
+        .fetch_one(&self.pool)
+        .await;
+
+        match v7_res {
+            Ok(row) => return Ok(row_to_preferences(&row)),
+            Err(err) if !is_pg_undefined_or_permission(&err) => return Err(DbError::Sqlx(err)),
+            Err(_) => {}
+        }
 
         // Try v6
         let v6_res = sqlx::query(
@@ -294,12 +326,19 @@ fn row_to_preferences(row: &sqlx::postgres::PgRow) -> MailPreferences {
         _ => Vec::new(),
     };
 
+    let chat_notifications_enabled: bool = row
+        .try_get::<Option<bool>, _>("chat_notifications_enabled")
+        .ok()
+        .flatten()
+        .unwrap_or(true);
+
     MailPreferences {
         mail_remote_images_enabled: mode == RemoteImagesMode::Always,
         mail_remote_images_mode: mode,
         mail_open_tracking_enabled: open_tracking_enabled,
         mail_block_trackers_enabled: block_trackers_enabled,
         mail_notifications_enabled,
+        chat_notifications_enabled,
         mail_notification_scope,
         mail_notification_preview,
         mail_notification_sound,

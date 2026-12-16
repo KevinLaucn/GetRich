@@ -1,7 +1,14 @@
 const mailThread = /^\/app\/mail\?thread=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const chatConversation = /^\/app\/chat\?conversation=[A-Za-z0-9_.:-]+$/;
+const chatInbox = '/app/chat';
 const defaultPath = '/app/mail';
-function safePath(path) {
-  return typeof path === 'string' && mailThread.test(path) ? path : defaultPath;
+function safePath(path, kind) {
+  if (typeof path === 'string') {
+    if (mailThread.test(path) || chatConversation.test(path) || path === chatInbox) {
+      return path;
+    }
+  }
+  return kind === 'chat' ? chatInbox : defaultPath;
 }
 
 const notificationId = /^[a-f0-9]{32}$/;
@@ -84,15 +91,18 @@ self.addEventListener('push', (event) => {
       }
       if (claimed !== true) return;
     }
+    const kind = message.kind === 'chat' ? 'chat' : 'mail';
+    const fallbackTitle = kind === 'chat' ? '收到新私信' : '收到新邮件';
+    const fallbackBody = kind === 'chat' ? '您有一条新私信。' : '您有一封新邮件。';
     let outcome = 'displayed';
     try {
       await self.registration.showNotification(
-        typeof message.title === 'string' ? message.title : '收到新邮件',
+        typeof message.title === 'string' && message.title ? message.title : fallbackTitle,
         {
-          body: typeof message.body === 'string' ? message.body : '您有一封新邮件。',
-          tag: testId ? 'mail-push-test' : typeof message.tag === 'string' ? message.tag : 'getrich-mail',
+          body: typeof message.body === 'string' && message.body ? message.body : fallbackBody,
+          tag: testId ? 'mail-push-test' : typeof message.tag === 'string' ? message.tag : 'getrich-' + kind,
           ...(testId ? { renotify: true } : {}),
-          data: { path: safePath(message.path) },
+          data: { path: safePath(message.path, kind), kind },
         },
       );
     } catch {
@@ -112,7 +122,7 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const target = new URL(safePath(event.notification.data?.path), self.location.origin).href;
+  const target = new URL(safePath(event.notification.data?.path, event.notification.data?.kind), self.location.origin).href;
   event.waitUntil((async () => {
     const tabs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const existing = tabs.find(({ url }) => url === target);

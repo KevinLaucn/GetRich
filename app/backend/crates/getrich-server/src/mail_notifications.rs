@@ -2,7 +2,7 @@
 //! acknowledged foreground notification doesn't also produce a browser push.
 
 use crate::routes::mail::find_folder_id;
-use crate::state::{AppState, MailForegroundHub, NylasRuntime, PushRuntime};
+use crate::state::{AppState, MailForegroundHub, NylasRuntime, PushRuntime, push_encryption_workspace};
 use getrich_core::contracts::{ForegroundMailEvent, PushSubscription};
 use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use getrich_core::navigation::mail_thread_path;
@@ -42,17 +42,15 @@ impl ScanState {
     }
 }
 
-/// Preserve the existing local-development-only boundary; do not start this
-/// single-workspace scanner as part of a production admin deployment.
+/// Start the mail Web Push scanner whenever Web Push and sessions are configured.
 pub fn start(state: &AppState) -> Option<JoinHandle<()>> {
-    if !state.config.dev_mode
-        || !state.config.is_docker()
+    if !state.config.is_docker()
         || !state.config.web_push_enabled
-        || !state.config.local_mail_sync
         || !state.sessions.as_ref().is_some_and(|s| s.is_configured())
     {
         return None;
     }
+    let workspace_scope = push_encryption_workspace(&state.config);
     let (push, nylas, crypto) = (
         Arc::clone(state.push.as_ref()?),
         Arc::clone(state.nylas.as_ref()?),
@@ -75,7 +73,7 @@ pub fn start(state: &AppState) -> Option<JoinHandle<()>> {
                     send_web_push_with_client(client, vapid, &sub, &payload, Some(&topic)).await
                 }
             };
-            if scan_accounts(&push, &nylas, &crypto, &mut scan, &send)
+            if scan_accounts(&push, &nylas, &crypto, workspace_scope, &mut scan, &send)
                 .await
                 .is_err()
             {
@@ -89,6 +87,7 @@ async fn scan_accounts<F, SendFuture>(
     push: &PushRuntime,
     nylas: &NylasRuntime,
     crypto: &CredentialCrypto,
+    workspace_scope: &str,
     scan: &mut ScanState,
     send: &F,
 ) -> Result<(), DbError>
@@ -148,6 +147,7 @@ where
                     &push.store,
                     &push.foreground,
                     crypto,
+                    workspace_scope,
                     &local_id,
                     lease,
                     rows,
@@ -169,6 +169,7 @@ async fn finish_batch<F, SendFuture>(
     store: &MailPushStore,
     foreground: &MailForegroundHub,
     crypto: &CredentialCrypto,
+    workspace_scope: &str,
     local_id: &str,
     lease: Uuid,
     rows: Vec<ClaimedPushDelivery>,
@@ -183,7 +184,7 @@ where
     // deadlines safely inside the existing PostgreSQL lease.
     for batch in rows.chunks(CONCURRENCY) {
         let results = futures::future::join_all(batch.iter().map(|row| async {
-            let result = dispatch(foreground, crypto, local_id, row, &send).await;
+            let result = dispatch(foreground, crypto, workspace_scope, local_id, row, &send).await;
             store
                 .finish_delivery(row.device, row.ws, row.message_id, lease, result)
                 .await
@@ -241,6 +242,7 @@ fn content(row: &ClaimedPushDelivery) -> (String, String, String, String) {
 async fn dispatch<F, SendFuture>(
     foreground: &MailForegroundHub,
     crypto: &CredentialCrypto,
+    workspace_scope: &str,
     local_id: &str,
     row: &ClaimedPushDelivery,
     send: F,
@@ -276,7 +278,7 @@ where
     }
     let ctx = EncryptionContext {
         purpose: "mail-web-push",
-        workspace_id: "local-preview",
+        workspace_id: workspace_scope,
         record_id: &device,
     };
     let Ok(plain) = crypto.decrypt(&row.encrypted_subscription, &ctx) else {

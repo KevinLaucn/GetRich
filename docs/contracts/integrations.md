@@ -4,14 +4,14 @@
 
 | 位置                                                           | 职责                                                         |
 | -------------------------------------------------------------- | ------------------------------------------------------------ |
-| `app/frontend/src/pages/settings/sections/ConnectionsSettings.jsx` | 设置入口、分类与页面路由                                     |
+| `app/frontend/src/pages/settings/sections/ConnectionsSettings.tsx` | 设置入口、分类与页面路由                                     |
 | `app/frontend/src/features/integrations/`                          | 集成卡片、品牌展示、配置弹窗和字段渲染；不请求厂商接口       |
-| `app/frontend/src/config/integrations/index.js` | 静态服务目录、公开描述与分类；不表示已连接 |
-| `app/frontend/src/config/integrations/frankfurter.js` | 已接入的 Frankfurter 公开配置选项 |
+| `app/frontend/src/config/integrations/index.ts` | 静态服务目录、公开描述与分类；不表示已连接 |
+| `app/frontend/src/config/integrations/frankfurter.ts` | 已接入的 Frankfurter 公开配置选项 |
 | `app/frontend/src/assets/brands/integrations/`                     | 独立存放 Logo，按服务 ID 命名                                |
-| `app/frontend/src/services/integrations/connection-state.js` | 共享站内连接状态、在途请求去重与会话切换清理 |
-| `app/backend/crates/getrich-server/src/`                            | 真正接入时建立；编排连接状态、测试、保存和权限               |
-| `app/backend/crates/getrich-integrations/src/`                               | 真正接入时建立；封装该服务的 API、授权、探测和错误转换       |
+| `app/frontend/src/services/integrations/connection-state.ts` | 共享站内连接状态、在途请求去重与会话切换清理 |
+| `app/backend/crates/getrich-server/src/`                            | 编排连接状态、测试、保存和权限               |
+| `app/backend/crates/getrich-integrations/src/`                               | 封装该服务的 API、授权、探测和错误转换       |
 
 新增集成，先用稳定的小写短横线 ID，例如 `nylas`；前端注册和后端连接器使用同一名称。仅展示目录时不建空连接器、不收凭据、不创建无效开关；实际跨前后端才新增共享契约。服务是否允许多账号、要不要 OAuth 回调、可选哪些同步范围，由各服务能力决定，不强塞成同一套字段。
 
@@ -19,7 +19,7 @@
 
 已保存的 Nylas API Key、Nylas Webhook 签名密钥及 Zernio API Key 默认遮挡。管理员明确点击眼睛时，浏览器经同源 POST 提交单个字段和当前配置版本；服务器重新检查管理员会话，并仅在 HTTPS 或本机可信地址解密该字段，响应为 `no-store`。明文只在弹窗内临时展示，30 秒后、切走页面或更换配置时清除，不能当作编辑草稿，不写浏览器持久化存储。部署密钥、数据库密码和邮箱 OAuth 令牌不属于可回显凭据。
 
-Frankfurter 用的是[按来源发布的参考汇率](https://frankfurter.dev/)，不是交易实时价。已选择的非基准资产都需有有效报价才通过验证。当前没有定时同步，旧频率字段只保留兼容。Zernio 的检测不修改外部账号；生产环境须另行实现和验收正式认证，不放开本机预览限制。
+Frankfurter 用的是[按来源发布的参考汇率](https://frankfurter.dev/)，不是交易实时价。已选择的非基准资产都需有有效报价才通过验证。当前没有定时同步，旧频率字段只保留兼容。Zernio 的检测不修改外部账号；生产复用正式管理员会话，并单独验收真实授权、Webhook 和发送能力。
 
 ## 数据权威、同步恢复与请求预算
 

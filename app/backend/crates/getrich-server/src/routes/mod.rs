@@ -103,6 +103,7 @@ pub fn build_openapi_router(
                 social_inbox::get_configuration,
                 social_inbox::put_configuration
             ))
+            .routes(routes!(social_inbox::patch_channel_configuration))
             .routes(routes!(social_inbox::get_inbox))
             .routes(routes!(social_inbox::post_inbox_page))
             .routes(routes!(social_inbox::post_messages))

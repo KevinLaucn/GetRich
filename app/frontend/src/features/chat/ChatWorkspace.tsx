@@ -97,6 +97,33 @@ function chatLocation(conversationId: string | null): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
+function formatSocialHandle(handle: string | undefined, channel: string, displayName?: string): string | undefined {
+  const clean = handle?.trim();
+  if (!clean) return undefined;
+  const bare = clean.replace(/^@/, '').toLowerCase();
+  if (displayName && displayName.trim().replace(/^@/, '').toLowerCase() === bare) {
+    return undefined;
+  }
+  if (channel !== 'whatsapp' && channel !== 'website' && !clean.startsWith('@') && !clean.startsWith('+') && !clean.includes('@')) {
+    return `@${clean}`;
+  }
+  return clean;
+}
+
+function formatViaAccount(account: string | undefined, channel: string): string | undefined {
+  const clean = account?.trim();
+  if (!clean) return undefined;
+  if (channel === 'instagram' && !clean.startsWith('@') && !clean.startsWith('+') && !clean.includes('@')) {
+    return `@${clean}`;
+  }
+  return clean;
+}
+
+function readOptionalString(record: object, key: 'avatarUrl' | 'handle'): string | undefined {
+  const value = (record as Record<string, unknown>)[key];
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
 export interface ChatWorkspaceProps {
   channel: string;
   onContactChange?: (contact: ChatConversationRecord | null) => void;
@@ -121,7 +148,10 @@ export function ChatWorkspace({
         row,
         id: `${row.accountId}:${row.id}`,
         from: row.name,
+        avatarUrl: row.participantPicture ?? undefined,
+        handle: row.participantUsername ?? undefined,
         name:
+          row.accountUsername ??
           inbox?.data?.accounts.find((account) => account.id === row.accountId)?.label ??
           chatChannelNames[row.channel as ChatChannelKey],
         channel: row.channel,
@@ -597,7 +627,10 @@ export function ChatWorkspace({
       >
         {current ? (
           <>
-            <header className="cx-detail-head workspace-split-toolbar">
+            <header
+              className="cx-detail-head workspace-split-toolbar workspace-content-width"
+              data-content-width="reading"
+            >
               <Button
                 type="button"
                 variant="ghost"
@@ -611,6 +644,8 @@ export function ChatWorkspace({
               <ChatAvatar
                 identity={chatIdentity(current)}
                 channel={current.channel}
+                providerAvatarUrl={readOptionalString(current, 'avatarUrl')}
+                displayName={current.from}
                 presence={presence}
               />
               <div className="cx-visitor">
@@ -651,7 +686,7 @@ export function ChatWorkspace({
                       aria-label="聊天记录"
                     >
                       <MessageScrollerContent className={undefined}>
-                        <div className="cx-thread">
+                        <div className="cx-thread workspace-content-width" data-content-width="reading">
                           {history.more && (
                             <Button
                               type="button"
@@ -687,6 +722,7 @@ export function ChatWorkspace({
                             contact={current.from}
                             identity={chatIdentity(current)}
                             channel={current.channel}
+                            avatarUrl={readOptionalString(current, 'avatarUrl')}
                             example={example}
                           />
                         </div>
@@ -718,7 +754,7 @@ export function ChatWorkspace({
                     groupResizeBehavior="preserve-pixel-size"
                     className="cx-bottom-panel"
                   >
-                    <div className="cx-bottom">
+                    <div className="cx-bottom workspace-content-width" data-content-width="reading">
                       <ChatComposer
                         key={current.id}
                         recipient={current.from}
@@ -835,6 +871,13 @@ export function ChatWorkspace({
                       const previewText = latest
                         ? `${latest.author === 'operator' ? '我：' : ''}${latest.text || chatAttachmentSummary(latest.attachments)}`
                         : x.body;
+                      const avatarUrl = readOptionalString(x, 'avatarUrl');
+                      const handleLabel = formatSocialHandle(
+                        readOptionalString(x, 'handle'),
+                        x.channel,
+                        x.from,
+                      );
+                      const viaLabel = formatViaAccount(x.name, x.channel);
                       return (
                         <WorkspaceAction
                           type="button"
@@ -848,24 +891,36 @@ export function ChatWorkspace({
                           }
                           onClick={() => choose(x)}
                         >
-                          <ChatAvatar identity={chatIdentity(x)} channel={x.channel} />
-                          <span className="cx-row-sender">
-                            <strong>{x.from}</strong>
-                            {Boolean(x.starred) && (
-                              <Star
-                                fill="currentColor"
-                                className="size-3.25 cx-star shrink-0"
-                                aria-label="已星标"
-                              />
-                            )}
+                          <ChatAvatar
+                            identity={chatIdentity(x)}
+                            channel={x.channel}
+                            providerAvatarUrl={avatarUrl}
+                            displayName={x.from}
+                          />
+                          <span className="cx-row-body">
+                            <span className="cx-row-head">
+                              <strong>{x.from}</strong>
+                              {handleLabel && (
+                                <span className="cx-row-handle">· {handleLabel}</span>
+                              )}
+                              {viaLabel && (
+                                <span className="cx-row-via">· via {viaLabel}</span>
+                              )}
+                              {Boolean(x.starred) && (
+                                <Star
+                                  fill="currentColor"
+                                  className="size-3.25 cx-star shrink-0"
+                                  aria-label="已星标"
+                                />
+                              )}
+                            </span>
+                            <span className="cx-row-preview">{previewText}</span>
+                          </span>
+                          <span className="cx-row-side">
+                            <small className="cx-row-time">{latest?.time ?? x.time}</small>
                             {showUnreadDot && Boolean(x.unread) && (
                               <span className="cx-dot" aria-label="未读" />
                             )}
-                          </span>
-                          <span className="cx-row-preview">{previewText}</span>
-                          <span className="cx-row-meta">
-                            <span className="cx-row-account">{x.name}</span>
-                            <small className="cx-row-time">{latest?.time ?? x.time}</small>
                           </span>
                         </WorkspaceAction>
                       );
