@@ -112,6 +112,7 @@ try {
   const sendRequests = [];
   const cancelRequests = [];
   let sendPollCount = 0;
+  let retryConfirmed = false;
   let archiveShouldFail = true;
   let slowStarredMs = 0;
 
@@ -235,7 +236,7 @@ try {
       }
       if (view === 'sent') {
         return reply(200, {
-          threads: [{ id: T_SENT, subject: 'Sent Thread', snippet: 'Sent', unread: false, starred: false, hasAttachments: false, timestamp: 1700000300, count: 1, participants: [{ name: 'Out', email: 'out@example.com' }] }],
+          threads: [{ id: T_SENT, subject: retryConfirmed ? 'Confirmed Thread' : 'Sent Thread', snippet: 'Sent', unread: false, starred: false, hasAttachments: false, timestamp: 1700000300, count: 1, participants: [{ name: 'Out', email: 'out@example.com' }] }],
           nextCursor: null,
         });
       }
@@ -260,6 +261,10 @@ try {
     if (path === '/api/integrations/nylas/mail/send') {
       const body = request.postData ? JSON.parse(request.postData) : {};
       sendRequests.push(body);
+      if (sendRequests.length === 3) {
+        retryConfirmed = true;
+        return reply(200, { sent: true });
+      }
       return reply(200, { sent: false, jobId: '00000000-0000-0000-0000-000000000099', state: 'pending' });
     }
     if (path === '/api/integrations/nylas/mail/send/00000000-0000-0000-0000-000000000099/cancel') {
@@ -281,8 +286,9 @@ try {
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 15000;
     const tick = () => {
-      if (document.body.innerText.includes('Cold Inbox Thread')) return resolve(true);
-      if (Date.now() > deadline) return reject(new Error('Inbox did not load: ' + document.body.innerText.slice(0, 300)));
+      const text = document.body?.innerText ?? '';
+      if (text.includes('Cold Inbox Thread')) return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('Inbox did not load: ' + text.slice(0, 300)));
       setTimeout(tick, 100);
     };
     tick();
@@ -441,6 +447,32 @@ try {
   const bodyAfterUnconfirmed = await evaluate(`document.body.innerText`);
   assert.ok(!bodyAfterUnconfirmed.includes('已成功发送'), 'Unconfirmed send must never display success');
 
+  // Confirm the same send on retry. Rendering the refreshed result must not start another read.
+  const sentReads = () => inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'sent').length;
+  const beforeConfirmation = sentReads();
+  await evaluate(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 5000;
+    const button = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
+    button('继续处理').click();
+    let submitted = false;
+    const tick = () => {
+      const send = button('发送');
+      if (!submitted && send && !send.disabled) {
+        submitted = true;
+        send.click();
+      }
+      if (document.body.innerText.includes('Confirmed Thread')) return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('Sent folder did not refresh after confirmation'));
+      setTimeout(tick, 30);
+    };
+    tick();
+  })`);
+  await wait(300);
+  assert.equal(sendRequests.length, 3);
+  assert.ok(sendRequests[1].requestKey);
+  assert.equal(sendRequests[2].requestKey, sendRequests[1].requestKey);
+  assert.equal(sentReads() - beforeConfirmation, 1, 'Each confirmed send must refresh the active folder once');
+
   // 5. Virtualized rendering check with 1,000 items (DOM row count must stay bounded)
   await evaluate(`(() => {
     const link = [...document.querySelectorAll('a,button')].find((el) => el.textContent?.trim().startsWith('所有邮件'));
@@ -463,6 +495,7 @@ try {
     ok: true,
     hotSwitchMs,
     duplicateRequestsOnHotSwitch: afterHotCount - beforeHotCount,
+    sentReadsAfterConfirmation: sentReads() - beforeConfirmation,
     totalInboxRequests: inboxRequests.length,
     sendRequests: sendRequests.length,
     cancelRequests: cancelRequests.length,
@@ -473,6 +506,6 @@ try {
   ws?.close();
   chrome.kill('SIGKILL');
   vite.kill('SIGKILL');
-  await rm(folder, { recursive: true, force: true });
+  await rm(folder, { recursive: true, force: true, maxRetries: 3 });
 }
 process.exit(0);

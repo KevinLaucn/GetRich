@@ -13,6 +13,8 @@ export const cachePolicies = {
   jobStatus: { staleTime: 2_000, gcTime: 5 * 60_000 },
 } as const;
 
+const mailListPrefix = (accountId: string) => ['mail', accountId, 'inbox'] as const;
+
 export const queryKeys = {
   account: {
     all: ['account'] as const,
@@ -30,15 +32,14 @@ export const queryKeys = {
   mail: {
     all: ['mail'] as const,
     account: (accountId: string) => ['mail', accountId] as const,
+    lists: mailListPrefix,
     inbox: (
       accountId: string,
       view: string,
       params?: { search?: string; filter?: string; sort?: string },
     ) =>
       [
-        'mail',
-        accountId,
-        'inbox',
+        ...mailListPrefix(accountId),
         view,
         params?.search ?? '',
         params?.filter ?? '',
@@ -78,6 +79,19 @@ export const appQueryClient = new QueryClient({
     },
   },
 });
+
+export async function invalidateMailAfterSend(accountId: string, threadId?: string): Promise<void> {
+  const { mail } = queryKeys;
+  // Inactive folders stay cached and refetch on open. Total counts include a revision suffix.
+  const keys = [mail.lists(accountId), mail.totalCount(accountId), mail.unreadCount(accountId)];
+  const refreshes = keys.map((queryKey) => appQueryClient.invalidateQueries({ queryKey }));
+  if (threadId) {
+    refreshes.push(
+      appQueryClient.invalidateQueries({ queryKey: mail.thread(accountId, threadId), exact: true }),
+    );
+  }
+  await Promise.all(refreshes);
+}
 
 const QUERY_SYNC_CHANNEL = 'getrich-query-sync';
 let syncChannel: BroadcastChannel | null = null;
