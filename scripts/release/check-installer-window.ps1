@@ -13,6 +13,7 @@ public static class InstallerWindow {
     [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int index);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr h, IntPtr after, string cls, string name);
+    public static IntPtr Child(IntPtr parent, IntPtr after, string cls) { return FindWindowEx(parent,after,cls,null); }
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, uint param, out Rect rect, uint flags);
 }
@@ -29,7 +30,7 @@ try {
         if ($process.HasExited) { throw "Installer exited with $($process.ExitCode)" }
         $frame = $process.MainWindowHandle
         if (!$frame.ToInt64()) { continue }
-        $page = [InstallerWindow]::FindWindowEx($frame, [IntPtr]::Zero, '#32770', $null)
+        $page = [InstallerWindow]::Child($frame, [IntPtr]::Zero, '#32770')
         $toggle = [InstallerWindow]::GetDlgItem($page, 7403)
         if ([InstallerWindow]::IsWindowVisible($toggle)) { break }
     }
@@ -63,7 +64,7 @@ try {
         $count = 0
         $edit = [IntPtr]::Zero
         do {
-            $edit = [InstallerWindow]::FindWindowEx($page,$edit,'Edit',$null)
+            $edit = [InstallerWindow]::Child($page,$edit,'Edit')
             if ([InstallerWindow]::IsWindowVisible($edit)) { $count++ }
         } while ($edit.ToInt64())
         if ($count -ne $(if ($state -eq 'setup') { 0 } else { 2 })) { throw "Unexpected visible directory count $count" }
