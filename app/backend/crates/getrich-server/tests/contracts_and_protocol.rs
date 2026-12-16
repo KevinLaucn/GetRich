@@ -75,8 +75,18 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             assert!(operations.insert(id), "duplicate operation ID {id}");
         }
     }
-    assert_eq!(operations.len(), 63);
+    assert_eq!(operations.len(), 65);
     for (path, method, name) in [
+        (
+            "/api/account/integrations/lifecycle",
+            "GET",
+            "integrationLifecycleList",
+        ),
+        (
+            "/api/account/integrations/{provider}/enabled",
+            "PATCH",
+            "integrationSetEnabled",
+        ),
         (
             "/api/account/integrations/credentials/reveal",
             "POST",
@@ -110,6 +120,7 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             "GET" => item.get.as_ref(),
             "POST" => item.post.as_ref(),
             "PUT" => item.put.as_ref(),
+            "PATCH" => item.patch.as_ref(),
             _ => unreachable!(),
         };
         assert_eq!(

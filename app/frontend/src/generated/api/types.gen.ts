@@ -85,6 +85,15 @@ export type FrankfurterUpdateRequest = {
 
 export type IntegrationCallbackState = 'unknown' | 'registered' | 'not_registered';
 
+export type IntegrationCapabilities = {
+    canAuthorize: boolean;
+    canConfigure: boolean;
+    canHealthCheck: boolean;
+    canSync: boolean;
+    canToggle: boolean;
+    canWebhook: boolean;
+};
+
 export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret';
 
 export type IntegrationCredentialRevealRequest = {
@@ -94,6 +103,23 @@ export type IntegrationCredentialRevealRequest = {
 
 export type IntegrationCredentialRevealResponse = {
     value: string;
+};
+
+export type IntegrationLifecycleListResponse = {
+    integrations: Array<IntegrationLifecycleSummary>;
+};
+
+export type IntegrationLifecycleSummary = {
+    capabilities: IntegrationCapabilities;
+    configured: boolean;
+    connectedAccounts?: number | null;
+    enabled: boolean;
+    health: string;
+    lastCheckedAt?: string | null;
+    providerId: string;
+    revision?: string | null;
+    runtimeState: string;
+    updatedAt?: string | null;
 };
 
 export type IntegrationNylasDisableRequest = {
@@ -124,6 +150,15 @@ export type IntegrationNylasUpdateRequest = {
     webhookDestinationId?: string | null;
     webhookEnabled?: boolean | null;
     webhookState?: null | IntegrationWebhookState;
+};
+
+export type IntegrationToggleRequest = {
+    enabled: boolean;
+    revision?: string | null;
+};
+
+export type IntegrationToggleResponse = {
+    integration: IntegrationLifecycleSummary;
 };
 
 export type IntegrationWebhookState = 'disabled' | 'pending_secret' | 'enabled';
@@ -509,6 +544,7 @@ export type NylasIntegrationConfigurationResponse = {
     callbackState: IntegrationCallbackState;
     callbackUrl: string;
     configured: boolean;
+    enabled: boolean;
     hasApiKey: boolean;
     hasWebhookSecret: boolean;
     region?: null | NylasRegion;
@@ -708,6 +744,7 @@ export type ZernioChannelAuthorization = {
 
 export type ZernioIntegrationConfigurationResponse = {
     configured: boolean;
+    enabled: boolean;
     hasApiKey: boolean;
     hasWebhookSecret: boolean;
     revision?: string | null;
@@ -726,6 +763,8 @@ export type ZernioStatusResponse = {
     state: 'verified';
 } | {
     state: 'not_configured';
+} | {
+    state: 'disabled';
 } | {
     state: 'unavailable';
 } | {
@@ -1040,6 +1079,39 @@ export type FrankfurterTestResponses = {
 
 export type FrankfurterTestResponse2 = FrankfurterTestResponses[keyof FrankfurterTestResponses];
 
+export type IntegrationLifecycleListData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/lifecycle';
+};
+
+export type IntegrationLifecycleListErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin session required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type IntegrationLifecycleListError = IntegrationLifecycleListErrors[keyof IntegrationLifecycleListErrors];
+
+export type IntegrationLifecycleListResponses = {
+    /**
+     * Unified lifecycle status for implemented integrations
+     */
+    200: IntegrationLifecycleListResponse;
+};
+
+export type IntegrationLifecycleListResponse2 = IntegrationLifecycleListResponses[keyof IntegrationLifecycleListResponses];
+
 export type NylasConfigurationReadData = {
     body?: never;
     path?: never;
@@ -1237,6 +1309,56 @@ export type ZernioConfigurationTestResponses = {
 };
 
 export type ZernioConfigurationTestResponse = ZernioConfigurationTestResponses[keyof ZernioConfigurationTestResponses];
+
+export type IntegrationSetEnabledData = {
+    body: IntegrationToggleRequest;
+    path: {
+        /**
+         * Integration provider identifier
+         */
+        provider: string;
+    };
+    query?: never;
+    url: '/api/account/integrations/{provider}/enabled';
+};
+
+export type IntegrationSetEnabledErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Unknown integration provider
+     */
+    404: ApiErrorResponse;
+    /**
+     * Configuration changed or not configured
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type IntegrationSetEnabledError = IntegrationSetEnabledErrors[keyof IntegrationSetEnabledErrors];
+
+export type IntegrationSetEnabledResponses = {
+    /**
+     * Integration enabled state persisted
+     */
+    200: IntegrationToggleResponse;
+};
+
+export type IntegrationSetEnabledResponse = IntegrationSetEnabledResponses[keyof IntegrationSetEnabledResponses];
 
 export type AccountLoginData = {
     body: LoginRequest;

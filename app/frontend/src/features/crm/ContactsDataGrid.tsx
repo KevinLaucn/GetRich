@@ -8,7 +8,7 @@ import {
   DataGridTableRowSelect,
   DataGridTableRowSelectAll,
 } from '@/components/reui/data-grid/data-grid-table';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { ContactAvatar } from '@/components/common/ChatAvatar';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/reui/badge';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -70,9 +70,13 @@ export function ContactsDataGrid({
         meta: { headerTitle: title },
         cell: ({ row }) => (
           <div className="flex items-center gap-2">
-            <Avatar className="size-8 shrink-0">
-              <AvatarFallback>{Array.from(row.original.name).slice(0, 2).join('')}</AvatarFallback>
-            </Avatar>
+            <ContactAvatar
+              identity={row.original.id}
+              displayName={row.original.name}
+              email={row.original.contact}
+              size="default"
+              className="shrink-0"
+            />
             <div className="min-w-0">
               <DropdownMenu>
                 <DropdownMenuTrigger

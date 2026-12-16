@@ -467,6 +467,7 @@ mod tests {
             .connect_lazy("postgres://unused@127.0.0.1/unused")
             .unwrap();
         let saved = SavedNylasSettings {
+            enabled: true,
             application_id: "fixture-app".into(),
             region: getrich_core::contracts::NylasRegion::Us,
             api_key: "fixture-key".into(),

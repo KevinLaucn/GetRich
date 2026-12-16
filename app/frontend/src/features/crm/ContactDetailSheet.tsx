@@ -1,4 +1,4 @@
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { ContactAvatar } from '@/components/common/ChatAvatar';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
@@ -44,9 +44,13 @@ export function ContactDetailSheet({
             <SheetHeader className="shrink-0 gap-3 border-b px-4 pt-4 pb-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <Avatar className="size-9 shrink-0">
-                    <AvatarFallback>{Array.from(contact.name).slice(0, 2).join('')}</AvatarFallback>
-                  </Avatar>
+                  <ContactAvatar
+                    identity={contact.id}
+                    displayName={contact.name}
+                    email={contact.contact}
+                    size="lg"
+                    className="shrink-0"
+                  />
                   <div className="min-w-0">
                     <SheetTitle className="truncate text-sm">{contact.name}</SheetTitle>
                     <SheetDescription className="truncate text-xs">

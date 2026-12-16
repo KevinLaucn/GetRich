@@ -1,4 +1,8 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
+use getrich_core::contracts::job_queue::{
+    BoxFuture, JobDescriptor, JobEnqueueOutcome, JobOutcome, JobQueueError, JobQueueStore,
+    JobStatus, JobSubmission,
+};
 use regex::Regex;
 use sqlx::{PgPool, Row};
 use std::sync::LazyLock;
@@ -274,6 +278,147 @@ impl BackgroundJobQueue {
         .await?;
 
         Ok(row.map(|r| row_to_job(&r)))
+    }
+
+    pub fn notify_channel_name(&self) -> String {
+        let sanitized: String = self
+            .queue
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("getrich_job_{sanitized}")
+    }
+
+    /// Best-effort PostgreSQL NOTIFY wakeup for LISTEN subscribers (workers still keep fallback scan).
+    pub async fn notify_due(&self) -> Result<(), DbError> {
+        let channel = self.notify_channel_name();
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(channel)
+            .bind(self.workspace_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+impl From<BackgroundJob> for JobDescriptor {
+    fn from(job: BackgroundJob) -> Self {
+        Self {
+            id: job.id,
+            workspace_id: job.workspace_id,
+            queue: job.queue,
+            kind: job.kind,
+            subject_ref: job.subject_ref,
+            status: JobStatus::parse(&job.status).unwrap_or(JobStatus::Pending),
+            attempts: job.attempts,
+            max_attempts: job.max_attempts,
+            run_at: job.run_at,
+            lease_token: job.lease_token,
+            lease_until: job.lease_until,
+        }
+    }
+}
+
+fn map_db_err(err: DbError) -> JobQueueError {
+    match err {
+        DbError::InvalidInput(msg) => JobQueueError::InvalidInput(msg),
+        DbError::DedupeConflict => JobQueueError::DedupeConflict,
+        _ => JobQueueError::Unavailable,
+    }
+}
+
+impl JobQueueStore for BackgroundJobQueue {
+    fn enqueue<'a>(
+        &'a self,
+        submission: &'a JobSubmission,
+    ) -> BoxFuture<'a, Result<JobEnqueueOutcome, JobQueueError>> {
+        Box::pin(async move {
+            let res = self
+                .enqueue(
+                    &submission.kind,
+                    &submission.subject_ref,
+                    &submission.dedupe_key,
+                    submission.run_at,
+                    submission.max_attempts,
+                )
+                .await
+                .map_err(map_db_err)?;
+            Ok(JobEnqueueOutcome {
+                created: res.created,
+                job: res.job.into(),
+            })
+        })
+    }
+
+    fn claim<'a>(
+        &'a self,
+        kinds: &'a [&'a str],
+        lease_ms: i64,
+    ) -> BoxFuture<'a, Result<Option<JobDescriptor>, JobQueueError>> {
+        Box::pin(async move {
+            let claimed = self.claim(kinds, lease_ms).await.map_err(map_db_err)?;
+            Ok(claimed.map(Into::into))
+        })
+    }
+
+    fn renew<'a>(
+        &'a self,
+        id: Uuid,
+        lease_token: Uuid,
+        lease_ms: i64,
+    ) -> BoxFuture<'a, Result<bool, JobQueueError>> {
+        Box::pin(async move {
+            self.renew(id, lease_token, lease_ms)
+                .await
+                .map_err(map_db_err)
+        })
+    }
+
+    fn finish<'a>(
+        &'a self,
+        id: Uuid,
+        lease_token: Uuid,
+        outcome: &'a JobOutcome,
+    ) -> BoxFuture<'a, Result<Option<JobDescriptor>, JobQueueError>> {
+        Box::pin(async move {
+            let (status, error_code, retry_at) = match outcome {
+                JobOutcome::Succeeded => ("succeeded", None, None),
+                JobOutcome::Retry {
+                    delay_secs,
+                    error_code,
+                } => {
+                    let delay = i64::try_from(*delay_secs).unwrap_or(3600).clamp(1, 86_400);
+                    (
+                        "failed",
+                        Some(error_code.as_str()),
+                        Some(Utc::now() + Duration::seconds(delay)),
+                    )
+                }
+                JobOutcome::Failed { error_code } => ("failed", Some(error_code.as_str()), None),
+                JobOutcome::Blocked { error_code } => ("blocked", Some(error_code.as_str()), None),
+            };
+            let finished = self
+                .finish(id, lease_token, status, error_code, retry_at)
+                .await
+                .map_err(map_db_err)?;
+            Ok(finished.map(Into::into))
+        })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> BoxFuture<'a, Result<Option<JobDescriptor>, JobQueueError>> {
+        Box::pin(async move {
+            let cancelled = self.cancel(id).await.map_err(map_db_err)?;
+            Ok(cancelled.map(Into::into))
+        })
     }
 }
 

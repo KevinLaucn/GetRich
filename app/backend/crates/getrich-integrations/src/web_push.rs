@@ -154,8 +154,28 @@ fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Vec<u8> {
     out
 }
 
+pub fn build_web_push_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 /// Encrypt payload using RFC 8291 (aes128gcm) and send with VAPID JWT authorization.
 pub async fn send_web_push(
+    vapid: &VapidConfig,
+    subscription: &PushSubscription,
+    payload: &serde_json::Value,
+    topic: Option<&str>,
+) -> &'static str {
+    let client = build_web_push_client();
+    send_web_push_with_client(&client, vapid, subscription, payload, topic).await
+}
+
+/// Encrypt payload using RFC 8291 (aes128gcm) and send using a shared `reqwest::Client`.
+pub async fn send_web_push_with_client(
+    client: &reqwest::Client,
     vapid: &VapidConfig,
     subscription: &PushSubscription,
     payload: &serde_json::Value,
@@ -240,17 +260,9 @@ pub async fn send_web_push(
     body.extend_from_slice(as_pub.as_bytes());
     body.extend_from_slice(&ciphertext);
 
-    let client = match reqwest::Client::builder()
-        .redirect(Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return "retry",
-    };
-
     let mut req = client
         .post(&approved.endpoint)
+        .timeout(Duration::from_secs(5))
         .header("TTL", "300")
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")

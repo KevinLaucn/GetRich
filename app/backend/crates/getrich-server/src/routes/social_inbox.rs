@@ -96,8 +96,11 @@ pub async fn get_configuration(
                 &configuration(None, vec![], &[], false),
             ));
         };
-        let client = ZernioClient::new(&saved.api_key, admin.zernio_origin_override.as_deref())
-            .map_err(upstream_problem)?;
+        let client = ZernioClient::with_client(
+            state.http_client.clone(),
+            &saved.api_key,
+            admin.zernio_origin_override.as_deref(),
+        );
         let accounts = client.inbox_accounts().await;
         revision_matches(admin, revision).await?;
         Ok(json_ok(
@@ -157,8 +160,11 @@ pub async fn put_configuration(
                 &configuration(Some(revision), vec![], &[], false),
             ));
         }
-        let client = ZernioClient::new(&saved.api_key, admin.zernio_origin_override.as_deref())
-            .map_err(upstream_problem)?;
+        let client = ZernioClient::with_client(
+            state.http_client.clone(),
+            &saved.api_key,
+            admin.zernio_origin_override.as_deref(),
+        );
         let available = client.inbox_accounts().await.map_err(upstream_problem)?;
         saved.inbox_accounts = available
             .iter()
@@ -220,10 +226,12 @@ pub async fn get_inbox(
                 inbox.webhook_change_token = Some(format!("{revision}:{count}"));
             }
             inbox.accounts = saved.inbox_accounts;
-            if !inbox.accounts.is_empty() {
-                let client =
-                    ZernioClient::new(&saved.api_key, admin.zernio_origin_override.as_deref())
-                        .map_err(upstream_problem)?;
+            if saved.enabled && !inbox.accounts.is_empty() {
+                let client = ZernioClient::with_client(
+                    state.http_client.clone(),
+                    &saved.api_key,
+                    admin.zernio_origin_override.as_deref(),
+                );
                 // Both folders are independent, so an unavailable account cannot hide the others.
                 let results =
                     futures::future::join_all(inbox.accounts.iter().map(|account| async {
@@ -285,13 +293,19 @@ pub async fn post_messages(
         let Some((revision, saved)) = stored(admin).await? else {
             return Err(not_found());
         };
+        if !saved.enabled {
+            return Err(json_error(StatusCode::CONFLICT, "integration_disabled"));
+        }
         let account = saved
             .inbox_accounts
             .iter()
             .find(|account| account.id == req.account_id)
             .ok_or_else(not_found)?;
-        let client = ZernioClient::new(&saved.api_key, admin.zernio_origin_override.as_deref())
-            .map_err(upstream_problem)?;
+        let client = ZernioClient::with_client(
+            state.http_client.clone(),
+            &saved.api_key,
+            admin.zernio_origin_override.as_deref(),
+        );
         let data = client
             .inbox_messages(account, &req.conversation_id, req.cursor.as_deref())
             .await
@@ -346,13 +360,19 @@ pub async fn post_reply(
         let Some((_, saved)) = stored(admin).await? else {
             return Err(not_found());
         };
+        if !saved.enabled {
+            return Err(json_error(StatusCode::CONFLICT, "integration_disabled"));
+        }
         let account = saved
             .inbox_accounts
             .iter()
             .find(|account| account.id == req.account_id)
             .ok_or_else(not_found)?;
-        let client = ZernioClient::new(&saved.api_key, admin.zernio_origin_override.as_deref())
-            .map_err(upstream_problem)?;
+        let client = ZernioClient::with_client(
+            state.http_client.clone(),
+            &saved.api_key,
+            admin.zernio_origin_override.as_deref(),
+        );
         client
             .verify_reply_target(account, &req.conversation_id)
             .await

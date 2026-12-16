@@ -176,7 +176,9 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const nylasDetail = nylasEntry?.error ? '无法读取配置'
     : nylasEntry?.pending ? '正在读取配置…'
     : nylasEntry?.data?.configured
-      ? nylasEntry.data.webhookState === 'pending_secret'
+      ? nylasEntry.data.enabled === false
+        ? '已停用 · 保留配置'
+        : nylasEntry.data.webhookState === 'pending_secret'
         ? 'Webhook 待配置密钥'
         : nylasEntry.data.callbackState === 'registered'
           ? 'OAuth 回调已登记'
@@ -190,6 +192,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
       ? Number(zernioEntry?.data && 'connectedCount' in zernioEntry.data ? zernioEntry.data.connectedCount : 0) > 0
         ? `已授权 ${(zernioEntry?.data as { connectedCount: number }).connectedCount} 个社媒账号`
         : '凭据有效 · 暂未授权社媒账号'
+    : zernioState === 'disabled' ? '已停用 · 保留配置'
     : zernioState === 'not_configured' ? '尚未配置 API Key'
     : zernioState === 'invalid_key' ? 'API Key 无效，请重新配置'
     : zernioState === 'insufficient_access' ? '凭据权限不足'

@@ -51,13 +51,15 @@ pub fn nylas_error_status(code: &str) -> StatusCode {
         | "stale_test"
         | "application_mismatch"
         | "callback_unavailable"
-        | "missing_configuration" => StatusCode::CONFLICT,
+        | "missing_configuration"
+        | "integration_disabled" => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
 #[derive(Clone)]
 pub struct LoadedNylasConfig {
+    pub enabled: bool,
     pub settings: NylasSettings,
     pub name: String,
     pub environment: Option<String>,
@@ -94,6 +96,7 @@ pub async fn load_current_nylas_config(
             IntegrationCallbackState::Unknown => "unknown",
         };
         return Ok(Some(LoadedNylasConfig {
+            enabled: stored.enabled,
             settings,
             name: "Nylas".to_string(),
             environment: None,
@@ -103,8 +106,8 @@ pub async fn load_current_nylas_config(
             pg_store: Some(pg),
             webhook_state: stored.webhook_state(),
             webhook_destination_id: stored.webhook_destination_id,
-            sync_enabled: nylas.sync_available && stored.sync_enabled,
-            tracking_enabled: nylas.tracking_available && stored.tracking_enabled,
+            sync_enabled: stored.enabled && nylas.sync_available && stored.sync_enabled,
+            tracking_enabled: stored.enabled && nylas.tracking_available && stored.tracking_enabled,
             callback_checked_url: stored.callback_checked_url,
         }));
     }
@@ -114,6 +117,7 @@ pub async fn load_current_nylas_config(
             let parsed: LocalNylasJsonConfig =
                 serde_json::from_str(&raw).map_err(|_| "storage_error")?;
             Ok(Some(LoadedNylasConfig {
+                enabled: true,
                 settings: NylasSettings {
                     application_id: parsed.application_id,
                     region: parsed.region,
@@ -529,6 +533,9 @@ pub async fn post_authorize(
     let Ok(Some(current)) = load_current_nylas_config(nylas).await else {
         return json_error(StatusCode::CONFLICT, "missing_configuration");
     };
+    if !current.enabled {
+        return json_error(StatusCode::CONFLICT, "integration_disabled");
+    }
 
     let callback_url = state
         .config

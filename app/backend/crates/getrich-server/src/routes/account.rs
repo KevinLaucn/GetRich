@@ -16,7 +16,8 @@ use getrich_db::frankfurter::{
 };
 use getrich_integrations::frankfurter::verify_frankfurter_rates;
 use getrich_integrations::web_push::{
-    push_endpoint_digest, send_web_push, valid_push_timezone, validate_push_subscription,
+    push_endpoint_digest, send_web_push_with_client, valid_push_timezone,
+    validate_push_subscription,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -782,7 +783,8 @@ pub async fn post_push_test(
         "tag": "mail-push-test",
         "testId": req.test_id,
     });
-    let outcome = send_web_push(&push.vapid, &sub, &payload, None).await;
+    let outcome =
+        send_web_push_with_client(&push.http_client, &push.vapid, &sub, &payload, None).await;
     if outcome == "gone" {
         let _ = push.store.remove_device(&subject, dev_uuid).await;
     }

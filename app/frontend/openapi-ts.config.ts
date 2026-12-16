@@ -7,5 +7,5 @@ export default defineConfig({
     importFileExtension: '.ts',
     postProcess: [],
   },
-  plugins: ['@hey-api/typescript', '@hey-api/sdk'],
+  plugins: ['@hey-api/typescript', '@hey-api/sdk', 'zod'],
 });

@@ -56,7 +56,13 @@ export function useSocialInbox(scope: string | null) {
         if (!controller.signal.aborted) setState({ scope, data });
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setState({ scope, error: socialInboxError(error) });
+        if (!controller.signal.aborted) {
+          setState((previous) => ({
+            scope,
+            data: previous?.scope === scope ? previous.data : undefined,
+            error: socialInboxError(error),
+          }));
+        }
       },
     ).finally(() => {
       if (!controller.signal.aborted) setBusy(false);
@@ -98,6 +104,7 @@ export type SocialInboxState = ReturnType<typeof useSocialInbox>;
 interface MessagePageState {
   key: string;
   messages: SocialInboxMessage[];
+  loaded: boolean;
   cursor?: string | null;
   error?: string;
   loadedOlder?: boolean;
@@ -133,6 +140,7 @@ export function useSocialInboxMessages(
           return {
             key,
             messages: Array.from(messages.values()).sort((a, b) => (a.sentAt ?? '').localeCompare(b.sentAt ?? '')),
+            loaded: true,
             cursor: !cursor && current?.loadedOlder ? current.cursor : result.nextCursor,
             loadedOlder: Boolean(cursor || current?.loadedOlder),
           };
@@ -141,7 +149,7 @@ export function useSocialInboxMessages(
       (error: unknown) => {
         if (controller.signal.aborted) return;
         setPage((previous) => ({
-          ...(previous?.key === key ? previous : { key, messages: [] }),
+          ...(previous?.key === key ? previous : { key, messages: [], loaded: false }),
           error: socialInboxError(error),
         }));
       },
@@ -165,9 +173,11 @@ export function useSocialInboxMessages(
     };
   }, [key, load, revision]);
   const current = page?.key === key ? page : undefined;
+  const loading = !!key && (!current || busy);
   return {
     messages: current?.messages ?? [],
-    loading: !!key && (!current || busy),
+    loading,
+    initialLoading: loading && !current?.loaded,
     error: current?.error,
     more: Boolean(current?.cursor),
     loadMore: () => { if (current?.cursor) load(current.cursor); },

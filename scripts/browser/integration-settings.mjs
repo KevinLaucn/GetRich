@@ -76,7 +76,8 @@ try {
   };
   await call('Page.enable');
   await call('Network.enable');
-  await call('Network.setBlockedURLs', { urls: ['*://*/api/*'] });
+  // Limit the guard to runtime API calls; Vite also serves source modules with an /api/ segment.
+  await call('Network.setBlockedURLs', { urls: [new URL('/api/*', base).href, 'https://*/*'] });
   await call('Page.addScriptToEvaluateOnNewDocument', {
     source: `{
       const email='zernio@example.test';
@@ -249,6 +250,7 @@ try {
     }
     await check(input + "?.type==='password' && " + input + ".value===''");
   };
+  const connectionHeading = "[...document.querySelectorAll('[role=dialog] [data-slot=frame-panel-title]')].some(title => title.textContent === '连接配置')";
   await call('Page.navigate', { url: base + '/app/settings/mail' });
   await check("window.isSecureContext && document.body.textContent.includes('先连接 Nylas')");
   assert.equal(
@@ -256,6 +258,7 @@ try {
     false,
   );
   await evaluate(`document.querySelector('a[href*="service=nylas"]').click()`);
+  await check(connectionHeading);
   await check("!!document.querySelector('[role=dialog] input[type=password]')");
   await enter('[role=dialog] input[type=text]', 'fixture-app');
   await enter('[role=dialog] input[type=password]', 'fixture-nylas-key');
@@ -280,6 +283,7 @@ try {
   await check(`!!document.querySelector('${zernioGuideLink}')`);
   await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('配置 Zernio')");
   await evaluate(`document.querySelector('${zernioGuideLink}').click()`);
+  await check(connectionHeading);
   await check("!!document.querySelector('[role=dialog] input[type=password]')");
   await enter('[role=dialog] input[type=password]', 'fixture-zernio-key');
   await evaluate(testButton + '.click()');
@@ -355,6 +359,7 @@ try {
       JSON.stringify(selector + ' button[aria-label="配置 Frankfurter"]') +
       ').click()',
   );
+  await check(connectionHeading);
   await check(testButton + ' && !' + testButton + '.disabled');
   await evaluate(testButton + '.click()');
   await check("document.querySelector('[role=dialog]').textContent.includes('测试草稿结果')");

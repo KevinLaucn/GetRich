@@ -425,6 +425,53 @@
         }
       }
     },
+    "/api/account/integrations/lifecycle": {
+      "get": {
+        "operationId": "integrationLifecycleList",
+        "responses": {
+          "200": {
+            "description": "Unified lifecycle status for implemented integrations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationLifecycleListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/integrations/nylas/configuration": {
       "get": {
         "operationId": "nylasConfigurationRead",
@@ -696,6 +743,104 @@
           },
           "400": {
             "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/{provider}/enabled": {
+      "patch": {
+        "operationId": "integrationSetEnabled",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Integration provider identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationToggleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Integration enabled state persisted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationToggleResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Same-origin administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown integration provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configuration changed or not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2469,6 +2614,37 @@
           "not_registered"
         ]
       },
+      "IntegrationCapabilities": {
+        "type": "object",
+        "required": [
+          "canConfigure",
+          "canToggle",
+          "canAuthorize",
+          "canSync",
+          "canWebhook",
+          "canHealthCheck"
+        ],
+        "properties": {
+          "canAuthorize": {
+            "type": "boolean"
+          },
+          "canConfigure": {
+            "type": "boolean"
+          },
+          "canHealthCheck": {
+            "type": "boolean"
+          },
+          "canSync": {
+            "type": "boolean"
+          },
+          "canToggle": {
+            "type": "boolean"
+          },
+          "canWebhook": {
+            "type": "boolean"
+          }
+        }
+      },
       "IntegrationCredential": {
         "type": "string",
         "enum": [
@@ -2502,6 +2678,76 @@
         "properties": {
           "value": {
             "type": "string"
+          }
+        }
+      },
+      "IntegrationLifecycleListResponse": {
+        "type": "object",
+        "required": [
+          "integrations"
+        ],
+        "properties": {
+          "integrations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IntegrationLifecycleSummary"
+            }
+          }
+        }
+      },
+      "IntegrationLifecycleSummary": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "enabled",
+          "configured",
+          "health",
+          "runtimeState",
+          "capabilities"
+        ],
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/IntegrationCapabilities"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "connectedAccounts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "health": {
+            "type": "string"
+          },
+          "lastCheckedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtimeState": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -2680,6 +2926,35 @@
           }
         },
         "additionalProperties": false
+      },
+      "IntegrationToggleRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "IntegrationToggleResponse": {
+        "type": "object",
+        "required": [
+          "integration"
+        ],
+        "properties": {
+          "integration": {
+            "$ref": "#/components/schemas/IntegrationLifecycleSummary"
+          }
+        }
       },
       "IntegrationWebhookState": {
         "type": "string",
@@ -4267,6 +4542,7 @@
         "type": "object",
         "required": [
           "configured",
+          "enabled",
           "hasApiKey",
           "hasWebhookSecret",
           "webhookState",
@@ -4292,6 +4568,9 @@
             "type": "string"
           },
           "configured": {
+            "type": "boolean"
+          },
+          "enabled": {
             "type": "boolean"
           },
           "hasApiKey": {
@@ -5018,12 +5297,16 @@
         "type": "object",
         "required": [
           "configured",
+          "enabled",
           "hasApiKey",
           "hasWebhookSecret",
           "webhookUrl"
         ],
         "properties": {
           "configured": {
+            "type": "boolean"
+          },
+          "enabled": {
             "type": "boolean"
           },
           "hasApiKey": {
@@ -5110,6 +5393,20 @@
                 "type": "string",
                 "enum": [
                   "not_configured"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "disabled"
                 ]
               }
             }

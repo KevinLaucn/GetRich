@@ -3,12 +3,23 @@ import { frankfurterProvider } from './frankfurter.ts';
 export type IntegrationProviderCategory = 'ai' | 'tools' | 'social' | 'commerce' | 'shipping';
 export type IntegrationCategory = 'all' | IntegrationProviderCategory;
 
+export interface IntegrationCapabilitiesMeta {
+  canConfigure: boolean;
+  canToggle: boolean;
+  canAuthorize: boolean;
+  canSync: boolean;
+  canWebhook: boolean;
+  canHealthCheck: boolean;
+}
+
 export interface IntegrationProvider {
   id: string;
   category: IntegrationProviderCategory;
   name: string;
   purpose: string;
   homepage?: string;
+  implemented?: boolean;
+  capabilities?: IntegrationCapabilitiesMeta;
 }
 
 export interface IntegrationCategoryOption {
@@ -98,6 +109,15 @@ const nylas: IntegrationProvider = {
   name: 'Nylas',
   purpose: '连接 Gmail、Outlook 和 IMAP 邮箱。',
   homepage: 'https://www.nylas.com/',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: true,
+    canSync: true,
+    canWebhook: true,
+    canHealthCheck: true,
+  },
 };
 
 const zernio: IntegrationProvider = {
@@ -106,6 +126,15 @@ const zernio: IntegrationProvider = {
   name: 'Zernio',
   purpose: '统一社交媒体 API，支持发布、消息与分析。',
   homepage: 'https://zernio.com',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: true,
+    canSync: false,
+    canWebhook: true,
+    canHealthCheck: true,
+  },
 };
 
 export const integrationProviders: IntegrationProvider[] = [
@@ -145,5 +174,10 @@ export function integrationCategoryFromLocation(
 export function listIntegrationCatalog(
   category: IntegrationCategory | string = 'all',
 ): IntegrationProvider[] {
-  return integrationProviders.filter((app) => category === 'all' || app.category === category);
+  return integrationProviders
+    .filter((app) => category === 'all' || app.category === category)
+    .map((app) => ({
+      ...app,
+      implemented: app.implemented === true || app.id === 'frankfurter',
+    }));
 }

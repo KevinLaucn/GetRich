@@ -85,6 +85,8 @@ pub fn build_openapi_router(
                 account::patch_preferences
             ))
             .routes(routes!(integration_settings::get_zernio_status))
+            .routes(routes!(integration_settings::get_lifecycle_list))
+            .routes(routes!(integration_settings::patch_integration_enabled))
             .routes(routes!(
                 integration_settings::get_nylas,
                 integration_settings::put_nylas

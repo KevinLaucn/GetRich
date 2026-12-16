@@ -422,6 +422,7 @@ pub enum IntegrationNylasTestState {
 #[serde(rename_all = "camelCase")]
 pub struct NylasIntegrationConfigurationResponse {
     pub configured: bool,
+    pub enabled: bool,
     pub revision: Option<String>,
     pub application_id: Option<String>,
     pub region: Option<NylasRegion>,
@@ -470,10 +471,56 @@ pub struct IntegrationZernioUpdateRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ZernioIntegrationConfigurationResponse {
     pub configured: bool,
+    pub enabled: bool,
     pub revision: Option<String>,
     pub has_api_key: bool,
     pub has_webhook_secret: bool,
     pub webhook_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationCapabilities {
+    pub can_configure: bool,
+    pub can_toggle: bool,
+    pub can_authorize: bool,
+    pub can_sync: bool,
+    pub can_webhook: bool,
+    pub can_health_check: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationLifecycleSummary {
+    pub provider_id: String,
+    pub enabled: bool,
+    pub configured: bool,
+    pub health: String,
+    pub runtime_state: String,
+    pub connected_accounts: Option<i64>,
+    pub last_checked_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub revision: Option<String>,
+    pub capabilities: IntegrationCapabilities,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationLifecycleListResponse {
+    pub integrations: Vec<IntegrationLifecycleSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrationToggleRequest {
+    pub enabled: bool,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationToggleResponse {
+    pub integration: IntegrationLifecycleSummary,
 }
 
 #[derive(Clone, Copy, Deserialize, ToSchema)]
@@ -634,6 +681,7 @@ pub enum ZernioStatusResponse {
         authorized_accounts: Vec<ZernioAuthorizedAccount>,
     },
     NotConfigured,
+    Disabled,
     Unavailable,
     InvalidKey,
     InsufficientAccess,
@@ -1758,5 +1806,178 @@ pub fn build_mail_notification_content(
         subtitle,
         description,
         body,
+    }
+}
+
+pub mod job_queue {
+    use chrono::{DateTime, Utc};
+    use serde::{Deserialize, Serialize};
+    use std::future::Future;
+    use std::pin::Pin;
+    use uuid::Uuid;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum JobStatus {
+        Pending,
+        Running,
+        Succeeded,
+        Failed,
+        Blocked,
+        Cancelled,
+    }
+
+    impl JobStatus {
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Pending => "pending",
+                Self::Running => "running",
+                Self::Succeeded => "succeeded",
+                Self::Failed => "failed",
+                Self::Blocked => "blocked",
+                Self::Cancelled => "cancelled",
+            }
+        }
+
+        pub fn parse(raw: &str) -> Option<Self> {
+            match raw {
+                "pending" => Some(Self::Pending),
+                "running" => Some(Self::Running),
+                "succeeded" => Some(Self::Succeeded),
+                "failed" => Some(Self::Failed),
+                "blocked" => Some(Self::Blocked),
+                "cancelled" => Some(Self::Cancelled),
+                _ => None,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct JobCorrelation {
+        pub workflow_instance_id: Option<String>,
+        pub workflow_step_id: Option<String>,
+        pub integration_provider: Option<String>,
+        pub trace_id: Option<String>,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct JobSubmission {
+        pub kind: String,
+        pub subject_ref: String,
+        pub dedupe_key: String,
+        pub run_at: DateTime<Utc>,
+        pub max_attempts: i16,
+        pub correlation: JobCorrelation,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct JobDescriptor {
+        pub id: Uuid,
+        pub workspace_id: Uuid,
+        pub queue: String,
+        pub kind: String,
+        pub subject_ref: String,
+        pub status: JobStatus,
+        pub attempts: i32,
+        pub max_attempts: i16,
+        pub run_at: DateTime<Utc>,
+        pub lease_token: Option<Uuid>,
+        pub lease_until: Option<DateTime<Utc>>,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct JobEnqueueOutcome {
+        pub created: bool,
+        pub job: JobDescriptor,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum JobOutcome {
+        Succeeded,
+        Retry { delay_secs: u64, error_code: String },
+        Failed { error_code: String },
+        Blocked { error_code: String },
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    pub enum JobQueueError {
+        #[error("invalid job input: {0}")]
+        InvalidInput(String),
+        #[error("dedupe key conflict")]
+        DedupeConflict,
+        #[error("job queue storage unavailable")]
+        Unavailable,
+    }
+
+    pub fn compute_backoff_secs(attempt: i32, base_secs: u64, max_secs: u64) -> u64 {
+        let shift = attempt.saturating_sub(1).clamp(0, 16) as u32;
+        base_secs
+            .saturating_mul(1u64.checked_shl(shift).unwrap_or(u64::MAX))
+            .min(max_secs.max(base_secs))
+    }
+
+    pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+    /// Storage-agnostic job queue boundary. Current production runs on PostgreSQL
+    /// `BackgroundJobQueue`; business modules depend on this contract rather than SQLx/Redis.
+    pub trait JobQueueStore: Send + Sync {
+        fn enqueue<'a>(
+            &'a self,
+            submission: &'a JobSubmission,
+        ) -> BoxFuture<'a, Result<JobEnqueueOutcome, JobQueueError>>;
+
+        fn claim<'a>(
+            &'a self,
+            kinds: &'a [&'a str],
+            lease_ms: i64,
+        ) -> BoxFuture<'a, Result<Option<JobDescriptor>, JobQueueError>>;
+
+        fn renew<'a>(
+            &'a self,
+            id: Uuid,
+            lease_token: Uuid,
+            lease_ms: i64,
+        ) -> BoxFuture<'a, Result<bool, JobQueueError>>;
+
+        fn finish<'a>(
+            &'a self,
+            id: Uuid,
+            lease_token: Uuid,
+            outcome: &'a JobOutcome,
+        ) -> BoxFuture<'a, Result<Option<JobDescriptor>, JobQueueError>>;
+
+        fn cancel<'a>(
+            &'a self,
+            id: Uuid,
+        ) -> BoxFuture<'a, Result<Option<JobDescriptor>, JobQueueError>>;
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn backoff_grows_exponentially_and_caps() {
+            assert_eq!(compute_backoff_secs(1, 5, 300), 5);
+            assert_eq!(compute_backoff_secs(2, 5, 300), 10);
+            assert_eq!(compute_backoff_secs(3, 5, 300), 20);
+            assert_eq!(compute_backoff_secs(10, 5, 300), 300);
+        }
+
+        #[test]
+        fn status_roundtrip_matches_db_states() {
+            for status in [
+                JobStatus::Pending,
+                JobStatus::Running,
+                JobStatus::Succeeded,
+                JobStatus::Failed,
+                JobStatus::Blocked,
+                JobStatus::Cancelled,
+            ] {
+                assert_eq!(JobStatus::parse(status.as_str()), Some(status));
+            }
+            assert_eq!(JobStatus::parse("unknown"), None);
+        }
     }
 }

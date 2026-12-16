@@ -23,8 +23,12 @@ export function ActionTooltip({
   wrapTrigger,
   side = 'top',
 }: ActionTooltipProps) {
+  const wrapped = disabled || wrapTrigger;
   return (
     <Tooltip.Root
+      // Base UI attaches native hover listeners to the original trigger node.
+      // Rebind them if loading changes the trigger from the wrapper to the button.
+      key={wrapped ? 'wrapped' : 'direct'}
       onOpenChange={(open, details) => {
         if (open && details.reason === 'trigger-focus') {
           // The previous control may have been removed when a popup closed.
@@ -53,7 +57,7 @@ export function ActionTooltip({
         }
       }}
     >
-      {disabled || wrapTrigger ? (
+      {wrapped ? (
         <Tooltip.Trigger
           delay={0}
           closeDelay={0}

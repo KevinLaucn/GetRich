@@ -209,17 +209,25 @@ impl Account {
 }
 
 impl<'a> ZernioClient<'a> {
+    pub fn with_client(
+        client: reqwest::Client,
+        api_key: &'a str,
+        override_base: Option<&'a str>,
+    ) -> Self {
+        Self {
+            client,
+            api_key,
+            base: override_base.unwrap_or(ZERNIO_BASE_URL),
+        }
+    }
+
     pub fn new(api_key: &'a str, override_base: Option<&'a str>) -> Result<Self, ZernioReadError> {
         let client = reqwest::Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(8))
             .build()
             .map_err(|_| ZernioReadError::Unavailable)?;
-        Ok(Self {
-            client,
-            api_key,
-            base: override_base.unwrap_or(ZERNIO_BASE_URL),
-        })
+        Ok(Self::with_client(client, api_key, override_base))
     }
 
     async fn get<T: DeserializeOwned>(
@@ -230,6 +238,7 @@ impl<'a> ZernioClient<'a> {
         let response = self
             .client
             .get(format!("{}{path}", self.base))
+            .timeout(Duration::from_secs(8))
             .bearer_auth(self.api_key)
             .header("Accept", "application/json")
             .query(query)
@@ -512,10 +521,23 @@ pub async fn check_zernio_connection(
     api_key: &str,
     base_url: Option<&str>,
 ) -> ZernioStatusResponse {
-    let result = match ZernioClient::new(api_key, base_url) {
-        Ok(client) => client.accounts().await,
-        Err(err) => Err(err),
-    };
+    match ZernioClient::new(api_key, base_url) {
+        Ok(client) => check_zernio_with_client(&client).await,
+        Err(_) => ZernioStatusResponse::Unavailable,
+    }
+}
+
+pub async fn check_zernio_connection_with_client(
+    http_client: &reqwest::Client,
+    api_key: &str,
+    base_url: Option<&str>,
+) -> ZernioStatusResponse {
+    let client = ZernioClient::with_client(http_client.clone(), api_key, base_url);
+    check_zernio_with_client(&client).await
+}
+
+async fn check_zernio_with_client(client: &ZernioClient<'_>) -> ZernioStatusResponse {
+    let result = client.accounts().await;
     let accounts = match result {
         Ok(accounts) => accounts,
         Err(ZernioReadError::Http(401)) => return ZernioStatusResponse::InvalidKey,

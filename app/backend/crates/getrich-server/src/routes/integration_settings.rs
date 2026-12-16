@@ -9,20 +9,22 @@ use crate::public_mail::webhook::WEBHOOK_PATH;
 use crate::state::AppState;
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, Uri},
     response::Response,
 };
 use getrich_core::contracts::{
-    ApiErrorResponse, IntegrationCallbackState as Callback, IntegrationCredential,
-    IntegrationCredentialRevealRequest, IntegrationCredentialRevealResponse,
-    IntegrationNylasDisableRequest, IntegrationNylasDraft, IntegrationNylasTestState as Test,
-    IntegrationNylasUpdateRequest, IntegrationWebhookState, IntegrationZernioDraft,
-    IntegrationZernioUpdateRequest, NylasIntegrationConfigurationResponse,
+    ApiErrorResponse, IntegrationCallbackState as Callback, IntegrationCapabilities,
+    IntegrationCredential, IntegrationCredentialRevealRequest, IntegrationCredentialRevealResponse,
+    IntegrationLifecycleListResponse, IntegrationLifecycleSummary, IntegrationNylasDisableRequest,
+    IntegrationNylasDraft, IntegrationNylasTestState as Test, IntegrationNylasUpdateRequest,
+    IntegrationToggleRequest, IntegrationToggleResponse, IntegrationWebhookState,
+    IntegrationZernioDraft, IntegrationZernioUpdateRequest, NylasIntegrationConfigurationResponse,
     NylasIntegrationTestResponse, ZernioIntegrationConfigurationResponse, ZernioStatusResponse,
 };
+use getrich_db::frankfurter::{default_frankfurter_settings, frankfurter_subject};
 use getrich_db::integration_settings::Provider;
-use getrich_integrations::{nylas::NylasClient, zernio::check_zernio_connection};
+use getrich_integrations::{nylas::NylasClient, zernio::check_zernio_connection_with_client};
 use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
@@ -218,6 +220,7 @@ fn make_nylas_candidate(
         return Err(json_error(StatusCode::CONFLICT, "mail_sync_unavailable"));
     }
     Ok(SavedNylasSettings {
+        enabled: previous.is_none_or(|old| old.enabled),
         application_id: id,
         region: input.region,
         api_key,
@@ -287,6 +290,7 @@ fn nylas_public(
     let saved = row.map(|(_, settings)| settings);
     NylasIntegrationConfigurationResponse {
         configured: saved.is_some(),
+        enabled: saved.is_some_and(|settings| settings.enabled),
         revision,
         application_id: saved.map(|settings| settings.application_id.clone()),
         region: saved.map(|settings| settings.region),
@@ -537,6 +541,9 @@ pub async fn put_nylas(
         Ok(Some(new_revision)) => {
             let result = nylas_public(&state, admin, &origin, Some((new_revision, &candidate)));
             admin.nylas.send_replace(Some(candidate));
+            if let Some(nylas) = state.nylas.as_ref() {
+                nylas.picture_cache.invalidate_all();
+            }
             json_ok(StatusCode::OK, &result)
         }
         Ok(None) => changed(),
@@ -612,6 +619,9 @@ pub async fn post_nylas_disable(
         Ok(Some(new_revision)) => {
             let result = nylas_public(&state, admin, &origin, Some((new_revision, &updated)));
             admin.nylas.send_replace(Some(updated));
+            if let Some(nylas) = state.nylas.as_ref() {
+                nylas.picture_cache.invalidate_all();
+            }
             json_ok(StatusCode::OK, &result)
         }
         Ok(None) => changed(),
@@ -626,6 +636,7 @@ fn zernio_public(
 ) -> ZernioIntegrationConfigurationResponse {
     ZernioIntegrationConfigurationResponse {
         configured: saved.is_some(),
+        enabled: saved.is_some_and(|(_, config)| config.enabled),
         revision: saved.map(|(rev, _)| rev.to_string()),
         has_api_key: saved.is_some(),
         has_webhook_secret: saved.is_some_and(|(_, config)| config.webhook_secret.is_some()),
@@ -635,10 +646,18 @@ fn zernio_public(
     }
 }
 
-async fn probe_zernio(admin: &IntegrationAdministration, api_key: &str) -> ZernioStatusResponse {
+async fn probe_zernio(
+    state: &AppState,
+    admin: &IntegrationAdministration,
+    api_key: &str,
+) -> ZernioStatusResponse {
     tokio::time::timeout(
         Duration::from_secs(15),
-        check_zernio_connection(api_key, admin.zernio_origin_override.as_deref()),
+        check_zernio_connection_with_client(
+            &state.http_client,
+            api_key,
+            admin.zernio_origin_override.as_deref(),
+        ),
     )
     .await
     .unwrap_or(ZernioStatusResponse::Unavailable)
@@ -664,6 +683,7 @@ async fn zernio_candidate(
     Ok((
         revision,
         SavedZernioSettings {
+            enabled: true,
             api_key,
             webhook_secret: None,
             webhook_generation: None,
@@ -718,7 +738,8 @@ pub async fn get_zernio_status(
         .read::<SavedZernioSettings>(Provider::Zernio)
         .await
     {
-        Ok(Some((_, config))) => probe_zernio(admin, &config.api_key).await,
+        Ok(Some((_, config))) if !config.enabled => ZernioStatusResponse::Disabled,
+        Ok(Some((_, config))) => probe_zernio(&state, admin, &config.api_key).await,
         Ok(None) => ZernioStatusResponse::NotConfigured,
         Err(_) => return unavailable(),
     };
@@ -744,7 +765,7 @@ pub async fn test_zernio(
     };
     json_ok(
         StatusCode::OK,
-        &probe_zernio(admin, &candidate.api_key).await,
+        &probe_zernio(&state, admin, &candidate.api_key).await,
     )
 }
 
@@ -810,8 +831,10 @@ pub async fn put_zernio(
             .and_then(|config| config.webhook_generation)
             .unwrap_or_else(Uuid::new_v4)
     });
+    let enabled = old.as_ref().is_none_or(|config| config.enabled);
     let inbox_accounts = old.map(|config| config.inbox_accounts).unwrap_or_default();
     let candidate = SavedZernioSettings {
+        enabled,
         api_key,
         webhook_secret,
         webhook_generation,
@@ -820,7 +843,7 @@ pub async fn put_zernio(
     let error = match if explicitly_disable_webhook {
         None
     } else {
-        Some(probe_zernio(admin, &candidate.api_key).await)
+        Some(probe_zernio(&state, admin, &candidate.api_key).await)
     } {
         None | Some(ZernioStatusResponse::Verified { .. }) => None,
         Some(ZernioStatusResponse::InvalidKey) => Some("invalid_key"),
@@ -843,5 +866,408 @@ pub async fn put_zernio(
         ),
         Ok(None) => changed(),
         Err(_) => unavailable(),
+    }
+}
+
+fn nylas_lifecycle_summary(
+    saved: Option<(Uuid, &SavedNylasSettings)>,
+    connected_accounts: Option<i64>,
+) -> IntegrationLifecycleSummary {
+    let configured = saved.is_some();
+    let enabled = saved.is_some_and(|(_, cfg)| cfg.enabled);
+    let revision = saved.map(|(rev, _)| rev.to_string());
+    let (health, runtime_state) = match saved {
+        None => ("not_connected", "unconfigured"),
+        Some((_, cfg)) if !cfg.enabled => ("disabled", "paused"),
+        Some((_, cfg)) => {
+            let health = match cfg.callback_state {
+                Callback::Registered => "healthy",
+                Callback::NotRegistered | Callback::Unknown => "unverified",
+            };
+            (health, "active")
+        }
+    };
+    IntegrationLifecycleSummary {
+        provider_id: "nylas".to_string(),
+        enabled,
+        configured,
+        health: health.to_string(),
+        runtime_state: runtime_state.to_string(),
+        connected_accounts: if configured { connected_accounts } else { None },
+        last_checked_at: None,
+        updated_at: None,
+        revision,
+        capabilities: IntegrationCapabilities {
+            can_configure: true,
+            can_toggle: configured,
+            can_authorize: true,
+            can_sync: true,
+            can_webhook: true,
+            can_health_check: true,
+        },
+    }
+}
+
+fn zernio_lifecycle_summary(
+    saved: Option<(Uuid, &SavedZernioSettings)>,
+) -> IntegrationLifecycleSummary {
+    let configured = saved.is_some();
+    let enabled = saved.is_some_and(|(_, cfg)| cfg.enabled);
+    let revision = saved.map(|(rev, _)| rev.to_string());
+    let connected_accounts = saved.map(|(_, cfg)| cfg.inbox_accounts.len() as i64);
+    let (health, runtime_state) = match saved {
+        None => ("not_connected", "unconfigured"),
+        Some((_, cfg)) if !cfg.enabled => ("disabled", "paused"),
+        Some(_) => ("unverified", "active"),
+    };
+    IntegrationLifecycleSummary {
+        provider_id: "zernio".to_string(),
+        enabled,
+        configured,
+        health: health.to_string(),
+        runtime_state: runtime_state.to_string(),
+        connected_accounts,
+        last_checked_at: None,
+        updated_at: None,
+        revision,
+        capabilities: IntegrationCapabilities {
+            can_configure: true,
+            can_toggle: configured,
+            can_authorize: true,
+            can_sync: false,
+            can_webhook: true,
+            can_health_check: true,
+        },
+    }
+}
+
+fn frankfurter_lifecycle_summary(
+    cfg: &getrich_core::contracts::FrankfurterSettings,
+    revision: Option<String>,
+) -> IntegrationLifecycleSummary {
+    let (health, runtime_state) = if !cfg.enabled {
+        ("disabled", "paused")
+    } else if cfg.last_status == getrich_core::contracts::FrankfurterLastStatus::Error {
+        ("error", "error")
+    } else if cfg.last_status == getrich_core::contracts::FrankfurterLastStatus::Healthy {
+        ("healthy", "active")
+    } else {
+        ("unverified", "active")
+    };
+    IntegrationLifecycleSummary {
+        provider_id: "frankfurter".to_string(),
+        enabled: cfg.enabled,
+        configured: true,
+        health: health.to_string(),
+        runtime_state: runtime_state.to_string(),
+        connected_accounts: None,
+        last_checked_at: cfg.last_checked_at.clone(),
+        updated_at: revision.clone(),
+        revision,
+        capabilities: IntegrationCapabilities {
+            can_configure: true,
+            can_toggle: true,
+            can_authorize: false,
+            can_sync: false,
+            can_webhook: false,
+            can_health_check: true,
+        },
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/integrations/lifecycle",
+    operation_id = "integrationLifecycleList",
+    responses(
+        (status = 200, description = "Unified lifecycle status for implemented integrations", body = IntegrationLifecycleListResponse),
+        (status = 401, description = "Login required", body = ApiErrorResponse),
+        (status = 403, description = "Same-origin session required", body = ApiErrorResponse),
+        (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
+    )
+)]
+pub async fn get_lifecycle_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (_, session, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    let is_super_admin = state
+        .sessions
+        .as_ref()
+        .is_some_and(|sessions| sessions.is_super_admin(&session.email));
+    let mut integrations = Vec::new();
+    if is_super_admin && let Some(admin) = state.integrations.as_ref() {
+        let nylas_row = match admin
+            .store
+            .read::<SavedNylasSettings>(Provider::Nylas)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        let connected_nylas = if let Some(ref nylas) = state.nylas
+            && let Some((_, _, pg)) = nylas.saved_configuration()
+        {
+            pg.list_accounts().await.ok().map(|rows| rows.len() as i64)
+        } else {
+            None
+        };
+        integrations.push(nylas_lifecycle_summary(
+            nylas_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+            connected_nylas,
+        ));
+        let zernio_row = match admin
+            .store
+            .read::<SavedZernioSettings>(Provider::Zernio)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(zernio_lifecycle_summary(
+            zernio_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
+    }
+
+    let subject = frankfurter_subject(state.config.production_admin, &session.email);
+    let (frankfurter_cfg, frankfurter_rev) = if let Some(ref store) = state.frankfurter_store {
+        match store.read_record(&subject).await {
+            Ok(Some(rec)) => (rec.settings, rec.revision),
+            Ok(None) => (
+                state
+                    .config
+                    .frankfurter_defaults
+                    .clone()
+                    .unwrap_or_else(default_frankfurter_settings),
+                None,
+            ),
+            Err(_) => return unavailable(),
+        }
+    } else {
+        let mem = state.frankfurter_mem.lock().await;
+        (
+            mem.get(&subject)
+                .cloned()
+                .or_else(|| state.config.frankfurter_defaults.clone())
+                .unwrap_or_else(default_frankfurter_settings),
+            None,
+        )
+    };
+    integrations.push(frankfurter_lifecycle_summary(
+        &frankfurter_cfg,
+        frankfurter_rev,
+    ));
+
+    json_ok(
+        StatusCode::OK,
+        &IntegrationLifecycleListResponse { integrations },
+    )
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/account/integrations/{provider}/enabled",
+    operation_id = "integrationSetEnabled",
+    params(("provider" = String, Path, description = "Integration provider identifier")),
+    request_body = IntegrationToggleRequest,
+    responses(
+        (status = 200, description = "Integration enabled state persisted", body = IntegrationToggleResponse),
+        (status = 400, description = "Invalid request", body = ApiErrorResponse),
+        (status = 401, description = "Login required", body = ApiErrorResponse),
+        (status = 403, description = "Same-origin administrator required", body = ApiErrorResponse),
+        (status = 404, description = "Unknown integration provider", body = ApiErrorResponse),
+        (status = 409, description = "Configuration changed or not configured", body = ApiErrorResponse),
+        (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
+    )
+)]
+pub async fn patch_integration_enabled(
+    State(state): State<Arc<AppState>>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let provider_id = provider.trim().to_ascii_lowercase();
+    let req: IntegrationToggleRequest = match parse_json_body(&headers, &body, 4096) {
+        Ok(value) => value,
+        Err(_) => return invalid(),
+    };
+
+    match provider_id.as_str() {
+        "nylas" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.nylas_write.lock().await;
+            let _mail_guard = match state.nylas.as_ref() {
+                Some(nylas) => match nylas.op_lock.try_lock() {
+                    Ok(guard) => Some(guard),
+                    Err(_) => return json_error(StatusCode::CONFLICT, "integration_busy"),
+                },
+                None => None,
+            };
+            let row = match admin
+                .store
+                .read::<SavedNylasSettings>(Provider::Nylas)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin
+                .store
+                .write(Provider::Nylas, Some(current_rev), &updated)
+                .await
+            {
+                Ok(Some(new_rev)) => {
+                    admin.nylas.send_replace(Some(updated.clone()));
+                    if let Some(nylas) = state.nylas.as_ref() {
+                        nylas.picture_cache.invalidate_all();
+                    }
+                    let connected_accounts = if let Some(ref nylas) = state.nylas
+                        && let Some((_, _, pg)) = nylas.saved_configuration()
+                    {
+                        pg.list_accounts().await.ok().map(|rows| rows.len() as i64)
+                    } else {
+                        None
+                    };
+                    json_ok(
+                        StatusCode::OK,
+                        &IntegrationToggleResponse {
+                            integration: nylas_lifecycle_summary(
+                                Some((new_rev, &updated)),
+                                connected_accounts,
+                            ),
+                        },
+                    )
+                }
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "zernio" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.zernio_write.lock().await;
+            let row = match admin
+                .store
+                .read::<SavedZernioSettings>(Provider::Zernio)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin
+                .store
+                .write(Provider::Zernio, Some(current_rev), &updated)
+                .await
+            {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: zernio_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "frankfurter" => {
+            let (_, session, _, _) =
+                match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
+                    Ok(value) => value,
+                    Err(error) => return error,
+                };
+            let subject = frankfurter_subject(state.config.production_admin, &session.email);
+            if let Some(ref store) = state.frankfurter_store {
+                let (mut current, current_rev) = match store.read_record(&subject).await {
+                    Ok(Some(rec)) => (rec.settings, rec.revision),
+                    Ok(None) => (
+                        state
+                            .config
+                            .frankfurter_defaults
+                            .clone()
+                            .unwrap_or_else(default_frankfurter_settings),
+                        None,
+                    ),
+                    Err(_) => return unavailable(),
+                };
+                if let Some(ref submitted) = req.revision
+                    && current_rev.as_deref() != Some(submitted.trim())
+                {
+                    return changed();
+                }
+                current.enabled = req.enabled;
+                match store
+                    .upsert_if_unchanged(&subject, &current, current_rev.as_deref())
+                    .await
+                {
+                    Ok(Some(updated_settings)) => {
+                        let next_rev = store
+                            .read_record(&subject)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|rec| rec.revision);
+                        json_ok(
+                            StatusCode::OK,
+                            &IntegrationToggleResponse {
+                                integration: frankfurter_lifecycle_summary(
+                                    &updated_settings,
+                                    next_rev,
+                                ),
+                            },
+                        )
+                    }
+                    Ok(None) => changed(),
+                    Err(_) => unavailable(),
+                }
+            } else {
+                let mut mem = state.frankfurter_mem.lock().await;
+                let mut current = mem
+                    .get(&subject)
+                    .cloned()
+                    .or_else(|| state.config.frankfurter_defaults.clone())
+                    .unwrap_or_else(default_frankfurter_settings);
+                current.enabled = req.enabled;
+                mem.insert(subject, current.clone());
+                json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: frankfurter_lifecycle_summary(&current, None),
+                    },
+                )
+            }
+        }
+        _ => json_error(StatusCode::NOT_FOUND, "not_found"),
     }
 }

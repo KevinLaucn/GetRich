@@ -1,6 +1,6 @@
 # 搞钱办 · 项目技能入口
 
-项目通用约定以 [根目录 AGENTS.md](../AGENTS.md) 为准。按任务选择相应技能，非 UI 任务不必加载 UI 技能。
+项目通用约定以 [根目录 AGENTS.md](../AGENTS.md) 与 [全局架构规范](../docs/architecture.md) 为准（涵盖模块化单体、Rust Crate 依赖方向、实体/ID/时间/金额/状态机、权限审计、新模块 20 项接入清单及 ADR 摘要）。按任务选择相应技能，非 UI 任务不必加载 UI 技能。
 
 页面、组件和动画任务统一遵循 [UI 规范的固定执行流程](../docs/ui.md#固定执行流程)：先查现有实现，再问 ReUI MCP 推荐，读取官方 API 与示例后复用接入；不要自行手搓替代组件或动画。
 
@@ -10,7 +10,7 @@
 | `facai-ui`              | 修改搞钱办 UI、修复样式、引入组件或验收交互 | [SKILL.md](skills/facai-ui/SKILL.md) → [docs/ui.md](../docs/ui.md) |
 | `shadcn`                | 查找、安装、组合或更新 shadcn/ReUI 组件       | [SKILL.md](skills/shadcn/SKILL.md)                       |
 | `migrate-radix-to-base` | 只有明确需要把 Radix 组件改为 Base UI 时      | [SKILL.md](skills/migrate-radix-to-base/SKILL.md)        |
-| `facai-api-contracts` | 新增、修改或验收 API、数据访问和接口兼容性 | [SKILL.md](skills/facai-api-contracts/SKILL.md) → [共享契约](../docs/contracts/README.md) |
+| `facai-api-contracts` | 新增、修改或验收 API、数据访问和接口兼容性 | [SKILL.md](skills/facai-api-contracts/SKILL.md) → [共享契约](../docs/contracts/README.md) · [后台任务](../docs/background-jobs.md) |
 | `nylas-api` | 开发 Nylas v3 邮件集成：OAuth、收发、线程、附件、同步与通知 | [SKILL.md](skills/nylas-api/SKILL.md) |
 | `facai-mail-deploy` | 部署邮件服务、配置 Webhook、验收增量同步或对账 | [SKILL.md](skills/facai-mail-deploy/SKILL.md) → [部署说明](../docs/nylas-webhook.md) |
 | `nylas-cli` | 仅在任务明确涉及 Nylas CLI 时，查阅命令和诊断说明 | [SKILL.md](skills/nylas-cli/SKILL.md) |

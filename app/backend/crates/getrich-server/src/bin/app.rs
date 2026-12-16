@@ -8,13 +8,14 @@ use getrich_db::pool::{DbRole, open_role_pool, open_url_pool};
 use getrich_db::push::MailPushStore;
 use getrich_integrations::frankfurter::build_no_redirect_client;
 use getrich_integrations::nylas::NylasClient;
-use getrich_integrations::web_push::load_web_push_vapid;
+use getrich_integrations::web_push::{build_web_push_client, load_web_push_vapid};
 use getrich_server::auth::{AccountSessionStore, load_dev_account_verifier};
 use getrich_server::config::{AppConfig, env, listener_port};
 use getrich_server::integration_settings::{IntegrationAdministration, import_legacy_environment};
 use getrich_server::routes::build_router;
 use getrich_server::state::{
-    AppState, MailForegroundHub, NylasRuntime, PersistedNylasRuntime, PushRuntime,
+    AppState, HandleStore, MailForegroundHub, NylasRuntime, PersistedNylasRuntime, PictureCache,
+    PushRuntime,
 };
 use getrich_server::{mail_worker, public_mail};
 use rand::RngCore;
@@ -22,7 +23,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock, watch};
+use tokio::sync::{Mutex, watch};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -237,6 +238,7 @@ async fn main() {
                 store: MailPushStore::new(p.clone()),
                 vapid,
                 foreground: Arc::new(MailForegroundHub::new()),
+                http_client: build_web_push_client(),
             })),
             Err(_) => {
                 eprintln!("Web Push is disabled: check private VAPID configuration.");
@@ -276,9 +278,9 @@ async fn main() {
             draft: Mutex::new(None),
             authorization: Mutex::new(None),
             op_lock: Mutex::new(()),
-            handles: RwLock::new(HashMap::new()),
+            handles: HandleStore::default(),
             handle_secret,
-            picture_cache: Mutex::new(HashMap::new()),
+            picture_cache: PictureCache::default(),
         }))
     } else {
         None

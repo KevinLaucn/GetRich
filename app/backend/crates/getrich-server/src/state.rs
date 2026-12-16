@@ -12,8 +12,8 @@ use sha2::Sha256;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::{Mutex, RwLock, mpsc, oneshot, watch};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use crate::auth::SharedSessionStore;
@@ -64,6 +64,255 @@ pub enum HandleEntry {
         before_local_id: Option<String>,
         expires_ms: i64,
     },
+}
+
+impl HandleEntry {
+    pub fn expires_ms(&self) -> i64 {
+        match self {
+            Self::Thread { expires_ms, .. }
+            | Self::Message { expires_ms, .. }
+            | Self::Page { expires_ms, .. } => *expires_ms,
+        }
+    }
+}
+
+const MAX_HANDLE_ENTRIES: usize = 4096;
+
+#[derive(Debug, Clone)]
+struct StoredHandle {
+    entry: HandleEntry,
+    last_used_ms: i64,
+    seq: u64,
+}
+
+pub struct HandleStore {
+    entries: std::sync::Mutex<HashMap<String, StoredHandle>>,
+    seq: AtomicU64,
+}
+
+impl Default for HandleStore {
+    fn default() -> Self {
+        Self {
+            entries: std::sync::Mutex::new(HashMap::new()),
+            seq: AtomicU64::new(0),
+        }
+    }
+}
+
+impl HandleStore {
+    pub fn insert(&self, id: String, entry: HandleEntry, now_ms: i64) -> String {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut entries = self.entries.lock().unwrap();
+        entries.retain(|_, stored| stored.entry.expires_ms() >= now_ms);
+        if entries.len() >= MAX_HANDLE_ENTRIES
+            && !entries.contains_key(&id)
+            && let Some(lru_key) = entries
+                .iter()
+                .min_by_key(|(_, stored)| (stored.last_used_ms, stored.seq))
+                .map(|(key, _)| key.clone())
+        {
+            entries.remove(&lru_key);
+        }
+        entries.insert(
+            id.clone(),
+            StoredHandle {
+                entry,
+                last_used_ms: now_ms,
+                seq,
+            },
+        );
+        id
+    }
+
+    pub fn get(&self, id: &str, now_ms: i64) -> Option<HandleEntry> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut entries = self.entries.lock().unwrap();
+        let expired = entries
+            .get(id)
+            .is_some_and(|stored| stored.entry.expires_ms() < now_ms);
+        if expired {
+            entries.remove(id);
+            return None;
+        }
+        if let Some(stored) = entries.get_mut(id) {
+            stored.last_used_ms = now_ms;
+            stored.seq = seq;
+            return Some(stored.entry.clone());
+        }
+        None
+    }
+}
+
+const MAX_PICTURE_CACHE_ENTRIES: usize = 2048;
+const PICTURE_POSITIVE_TTL_MS: i64 = 6 * 3600 * 1000;
+const PICTURE_NEGATIVE_TTL_MS: i64 = 5 * 60 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PictureCacheKey {
+    pub provider: &'static str,
+    pub config_scope: String,
+    pub account_id: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone)]
+struct PictureCacheEntry {
+    url: Option<String>,
+    expires_ms: i64,
+    last_used_ms: i64,
+    seq: u64,
+}
+
+type PictureWaiter = Arc<watch::Sender<Option<Option<String>>>>;
+
+pub struct PictureCache {
+    entries: std::sync::Mutex<HashMap<PictureCacheKey, PictureCacheEntry>>,
+    in_flight: std::sync::Mutex<HashMap<PictureCacheKey, PictureWaiter>>,
+    seq: AtomicU64,
+}
+
+impl Default for PictureCache {
+    fn default() -> Self {
+        Self {
+            entries: std::sync::Mutex::new(HashMap::new()),
+            in_flight: std::sync::Mutex::new(HashMap::new()),
+            seq: AtomicU64::new(0),
+        }
+    }
+}
+
+impl PictureCache {
+    pub fn get_fresh(&self, key: &PictureCacheKey, now_ms: i64) -> Option<Option<String>> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut entries = self.entries.lock().unwrap();
+        if entries
+            .get(key)
+            .is_some_and(|entry| entry.expires_ms <= now_ms)
+        {
+            entries.remove(key);
+            return None;
+        }
+        if let Some(entry) = entries.get_mut(key) {
+            entry.last_used_ms = now_ms;
+            entry.seq = seq;
+            return Some(entry.url.clone());
+        }
+        None
+    }
+
+    pub fn invalidate_all(&self) {
+        self.entries.lock().unwrap().clear();
+    }
+
+    pub fn invalidate_account(&self, provider: &str, account_id: &str) {
+        self.entries
+            .lock()
+            .unwrap()
+            .retain(|key, _| !(key.provider == provider && key.account_id == account_id));
+    }
+
+    fn insert(&self, key: PictureCacheKey, url: Option<String>, now_ms: i64) {
+        let ttl = if let Some(ref raw_url) = url {
+            let max_exp = now_ms + PICTURE_POSITIVE_TTL_MS;
+            parse_url_expiry_ms(raw_url)
+                .map(|exp| exp.min(max_exp))
+                .unwrap_or(max_exp)
+        } else {
+            now_ms + PICTURE_NEGATIVE_TTL_MS
+        };
+        if ttl <= now_ms {
+            return;
+        }
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut entries = self.entries.lock().unwrap();
+        entries.retain(|_, entry| entry.expires_ms > now_ms);
+        if entries.len() >= MAX_PICTURE_CACHE_ENTRIES
+            && !entries.contains_key(&key)
+            && let Some(lru_key) = entries
+                .iter()
+                .min_by_key(|(_, entry)| (entry.last_used_ms, entry.seq))
+                .map(|(k, _)| k.clone())
+        {
+            entries.remove(&lru_key);
+        }
+        entries.insert(
+            key,
+            PictureCacheEntry {
+                url,
+                expires_ms: ttl,
+                last_used_ms: now_ms,
+                seq,
+            },
+        );
+    }
+
+    pub async fn lookup_or_fetch<F, Fut>(
+        &self,
+        key: PictureCacheKey,
+        now_ms: i64,
+        fetcher: F,
+    ) -> Result<Option<String>, ()>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<String>, ()>>,
+    {
+        if let Some(cached) = self.get_fresh(&key, now_ms) {
+            return Ok(cached);
+        }
+        let existing_rx = {
+            let mut in_flight = self.in_flight.lock().unwrap();
+            if let Some(tx) = in_flight.get(&key) {
+                Some(tx.subscribe())
+            } else {
+                let (tx, _) = watch::channel(None);
+                in_flight.insert(key.clone(), Arc::new(tx));
+                None
+            }
+        };
+        if let Some(mut rx) = existing_rx {
+            if rx.borrow().is_none() && rx.changed().await.is_err() {
+                return Err(());
+            }
+            return match rx.borrow().clone() {
+                Some(val) => Ok(val),
+                None => Err(()),
+            };
+        }
+
+        let result = fetcher().await;
+        let finish_now_ms = chrono::Utc::now().timestamp_millis().max(now_ms);
+        let tx = self.in_flight.lock().unwrap().remove(&key);
+        match &result {
+            Ok(url) => {
+                self.insert(key, url.clone(), finish_now_ms);
+                if let Some(tx) = tx {
+                    let _ = tx.send(Some(url.clone()));
+                }
+            }
+            Err(()) => {
+                if let Some(tx) = tx {
+                    let _ = tx.send(None);
+                }
+            }
+        }
+        result
+    }
+}
+
+fn parse_url_expiry_ms(raw_url: &str) -> Option<i64> {
+    let parsed = reqwest::Url::parse(raw_url).ok()?;
+    for (k, v) in parsed.query_pairs() {
+        if (k.eq_ignore_ascii_case("exp") || k.eq_ignore_ascii_case("expires"))
+            && let Ok(num) = v.parse::<i64>()
+        {
+            return Some(if num > 10_000_000_000 {
+                num
+            } else {
+                num.saturating_mul(1000)
+            });
+        }
+    }
+    None
 }
 
 struct ForegroundStream {
@@ -215,9 +464,9 @@ pub struct NylasRuntime {
     pub draft: Mutex<Option<PendingNylasDraft>>,
     pub authorization: Mutex<Option<PendingOAuthState>>,
     pub op_lock: Mutex<()>,
-    pub handles: RwLock<HashMap<String, HandleEntry>>,
+    pub handles: HandleStore,
     pub handle_secret: [u8; 32],
-    pub picture_cache: Mutex<HashMap<String, (i64, Option<String>)>>,
+    pub picture_cache: PictureCache,
 }
 
 pub struct PersistedNylasRuntime {
@@ -253,12 +502,8 @@ impl NylasRuntime {
     }
 
     pub async fn keep_handle(&self, id: String, entry: HandleEntry) -> String {
-        let mut handles = self.handles.write().await;
-        if handles.len() > 1000 {
-            handles.clear();
-        }
-        handles.insert(id.clone(), entry);
-        id
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        self.handles.insert(id, entry, now_ms)
     }
 
     pub fn new_random_id() -> String {
@@ -270,6 +515,7 @@ pub struct PushRuntime {
     pub store: MailPushStore,
     pub vapid: VapidConfig,
     pub foreground: Arc<MailForegroundHub>,
+    pub http_client: reqwest::Client,
 }
 
 pub struct AppState {
@@ -297,5 +543,112 @@ mod foreground_shutdown_tests {
         assert!(existing.recv().await.is_none());
         let (_, mut late) = hub.register("late".into(), "session".into()).await;
         assert!(late.recv().await.is_none());
+    }
+
+    #[test]
+    fn handle_store_evicts_expired_and_lru_without_clearing_active_handles() {
+        let store = HandleStore::default();
+        store.insert(
+            "expired".into(),
+            HandleEntry::Thread {
+                scope: "s".into(),
+                provider_id: "p0".into(),
+                expires_ms: 99,
+            },
+            50,
+        );
+        for i in 0..MAX_HANDLE_ENTRIES {
+            store.insert(
+                format!("h-{i}"),
+                HandleEntry::Thread {
+                    scope: "s".into(),
+                    provider_id: format!("p-{i}"),
+                    expires_ms: 10_000,
+                },
+                100 + i as i64,
+            );
+        }
+        assert!(store.get("expired", 100).is_none());
+        assert!(store.get("h-0", 1000).is_some());
+        store.insert(
+            "newest".into(),
+            HandleEntry::Thread {
+                scope: "s".into(),
+                provider_id: "p-new".into(),
+                expires_ms: 10_000,
+            },
+            5000,
+        );
+        // h-0 was touched at 1000, so h-1 (last_used 101) should be evicted instead of h-0 or clearing all.
+        assert!(store.get("h-0", 5001).is_some());
+        assert!(store.get("h-1", 5001).is_none());
+        assert!(store.get("newest", 5001).is_some());
+    }
+
+    #[tokio::test]
+    async fn picture_cache_dedupes_isolates_and_does_not_poison_on_upstream_error() {
+        use std::sync::atomic::AtomicUsize;
+        let cache = PictureCache::default();
+        let key_a = PictureCacheKey {
+            provider: "nylas",
+            config_scope: "app-1:us".into(),
+            account_id: "acc-a".into(),
+            email: "alice@example.com".into(),
+        };
+        let key_b = PictureCacheKey {
+            provider: "nylas",
+            config_scope: "app-1:us".into(),
+            account_id: "acc-b".into(),
+            email: "alice@example.com".into(),
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (r1, r2) = tokio::join!(
+            cache.lookup_or_fetch(key_a.clone(), 1000, || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    Ok(Some("https://cdn.example.com/a.jpg?exp=5000".into()))
+                }
+            }),
+            cache.lookup_or_fetch(key_a.clone(), 1000, || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some("https://cdn.example.com/should-not-run.jpg".into()))
+                }
+            })
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            r1.unwrap().as_deref(),
+            Some("https://cdn.example.com/a.jpg?exp=5000")
+        );
+        assert_eq!(
+            r2.unwrap().as_deref(),
+            Some("https://cdn.example.com/a.jpg?exp=5000")
+        );
+        // Account isolation: key_b has no cache entry.
+        assert!(cache.get_fresh(&key_b, 1000).is_none());
+
+        // Upstream error does not write negative cache.
+        let err_res = cache
+            .lookup_or_fetch(key_b.clone(), 1000, || async { Err(()) })
+            .await;
+        assert!(err_res.is_err());
+        assert!(cache.get_fresh(&key_b, 1000).is_none());
+
+        // Confirmed no-avatar writes short negative cache.
+        let none_res = cache
+            .lookup_or_fetch(key_b.clone(), 1000, || async { Ok(None) })
+            .await;
+        assert_eq!(none_res.unwrap(), None);
+        assert_eq!(cache.get_fresh(&key_b, 1000), Some(None));
+
+        // Account invalidation removes only acc-a.
+        cache.invalidate_account("nylas", "acc-a");
+        assert!(cache.get_fresh(&key_a, 1000).is_none());
+        assert_eq!(cache.get_fresh(&key_b, 1000), Some(None));
     }
 }

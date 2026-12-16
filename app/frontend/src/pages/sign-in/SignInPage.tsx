@@ -5,11 +5,13 @@ import { PageWash } from '@/components/blocks/app-shell-31/components/page-wash'
 import { ReuiGlyph } from '@/components/blocks/app-shell-31/components/reui-mark';
 import { GLASS_LEAN, SHELL_TOKENS } from '@/components/blocks/app-shell-31/components/shell-tokens';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { AppleLogo, GoogleLogo } from './components/ProviderLogos';
 
 export interface SignInPageProps {
   authenticate: (email: string, password: string) => Promise<boolean>;
+  loading?: boolean;
 }
 
 const PROVIDERS = [
@@ -17,7 +19,9 @@ const PROVIDERS = [
   { name: 'Apple', Icon: AppleLogo },
 ];
 
-export function SignInPage({ authenticate }: SignInPageProps) {
+const controlSkeleton = 'h-9 rounded-full motion-reduce:animate-none';
+
+export function SignInPage({ authenticate, loading = false }: SignInPageProps) {
   const submitting = useRef<boolean>(false);
   const [shown, setShown] = useState<boolean>(false);
   const [pending, setPending] = useState<boolean>(false);
@@ -73,10 +77,7 @@ export function SignInPage({ authenticate }: SignInPageProps) {
               <ReuiGlyph className="size-14" />
             </span>
             <div className="grid gap-1.5">
-              <h1
-                id="sign-in-title"
-                className="text-xl font-medium outline-none"
-              >
+              <h1 id="sign-in-title" className="text-xl font-medium outline-none">
                 登录搞钱办
               </h1>
               <p className="text-xs text-(--shell-ink-soft)">全域运营平台</p>
@@ -114,58 +115,77 @@ export function SignInPage({ authenticate }: SignInPageProps) {
               />
             </div>
           </div>
-          <form onSubmit={submit} aria-busy={pending} className="grid gap-4">
-            <label className="grid gap-1.5">
-              <span className="text-xs font-medium">邮箱</span>
-              <WorkspaceInput
-                name="email"
-                type="email"
-                maxLength={254}
-                autoComplete="username"
-                required
-                disabled={pending}
-                className="bg-(--shell-auth-field) font-(family-name:--font-auth-field) font-normal"
-              />
-            </label>
-            <label className="grid gap-1.5 text-xs font-medium" htmlFor="sign-in-password">
-              密码
-            </label>
-            <div className="relative -mt-2.5">
-              <WorkspaceInput
-                id="sign-in-password"
-                name="password"
-                type={shown ? 'text' : 'password'}
-                maxLength={128}
-                autoComplete="current-password"
-                required
-                disabled={pending}
-                className="bg-(--shell-auth-field) pr-10 font-(family-name:--font-auth-field) font-normal"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={shown ? '隐藏密码' : '显示密码'}
-                aria-pressed={shown}
-                onClick={() => setShown(!shown)}
-                className="absolute inset-y-0 right-1.5 my-auto rounded-full"
-              >
-                {shown ? <EyeOffIcon /> : <EyeIcon />}
-              </Button>
-            </div>
-            {error && (
-              <p role="alert" className="text-xs text-destructive">
-                {error}
-              </p>
-            )}
-            <Button
-              type="submit"
-              disabled={pending}
-              className="h-9 rounded-full bg-(--shell-auth-submit) text-xs text-(--shell-auth-submit-ink) hover:bg-(--shell-auth-submit-hover)"
+          {loading ? (
+            <div
+              role="status"
+              aria-label="正在检查登录状态"
+              aria-busy="true"
+              className="grid gap-4"
             >
-              {pending ? '正在验证…' : '登录'}
-            </Button>
-          </form>
+              <div aria-hidden="true" className="grid gap-1.5">
+                <span className="text-xs font-medium">邮箱</span>
+                <Skeleton className={controlSkeleton} />
+              </div>
+              <span aria-hidden="true" className="text-xs font-medium">
+                密码
+              </span>
+              <Skeleton aria-hidden="true" className={`-mt-2.5 ${controlSkeleton}`} />
+              <Skeleton aria-hidden="true" className={controlSkeleton} />
+            </div>
+          ) : (
+            <form onSubmit={submit} aria-busy={pending} className="grid gap-4">
+              <label className="grid gap-1.5">
+                <span className="text-xs font-medium">邮箱</span>
+                <WorkspaceInput
+                  name="email"
+                  type="email"
+                  maxLength={254}
+                  autoComplete="username"
+                  required
+                  disabled={pending}
+                  className="bg-(--shell-auth-field) font-(family-name:--font-auth-field) font-normal"
+                />
+              </label>
+              <label className="grid gap-1.5 text-xs font-medium" htmlFor="sign-in-password">
+                密码
+              </label>
+              <div className="relative -mt-2.5">
+                <WorkspaceInput
+                  id="sign-in-password"
+                  name="password"
+                  type={shown ? 'text' : 'password'}
+                  maxLength={128}
+                  autoComplete="current-password"
+                  required
+                  disabled={pending}
+                  className="bg-(--shell-auth-field) pr-10 font-(family-name:--font-auth-field) font-normal"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={shown ? '隐藏密码' : '显示密码'}
+                  aria-pressed={shown}
+                  onClick={() => setShown(!shown)}
+                  className="absolute inset-y-0 right-1.5 my-auto rounded-full"
+                >
+                  {shown ? <EyeOffIcon /> : <EyeIcon />}
+                </Button>
+              </div>
+              {error && (
+                <p role="alert" className="text-xs text-destructive">
+                  {error}
+                </p>
+              )}
+              <Button
+                type="submit"
+                disabled={pending}
+                className="h-9 rounded-full bg-(--shell-auth-submit) text-xs text-(--shell-auth-submit-ink) hover:bg-(--shell-auth-submit-hover)"
+              >
+                {pending ? '正在验证…' : '登录'}
+              </Button>
+            </form>
+          )}
         </div>
       </section>
     </main>

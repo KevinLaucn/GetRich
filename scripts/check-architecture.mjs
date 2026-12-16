@@ -304,6 +304,40 @@ for (const file of nonRuntimeFiles) {
   }
 }
 
+// 4. Rust crate dependency direction & forbidden premature infrastructure
+const crateManifests = {
+  core: readFileSync(join(root, 'app/backend/crates/getrich-core/Cargo.toml'), 'utf8'),
+  db: readFileSync(join(root, 'app/backend/crates/getrich-db/Cargo.toml'), 'utf8'),
+  integrations: readFileSync(join(root, 'app/backend/crates/getrich-integrations/Cargo.toml'), 'utf8'),
+  server: readFileSync(join(root, 'app/backend/crates/getrich-server/Cargo.toml'), 'utf8'),
+};
+for (const forbidden of ['getrich-db', 'getrich-integrations', 'getrich-server', 'sqlx', 'axum', 'reqwest']) {
+  assert(!new RegExp(`^${forbidden}\\s*=`, 'm').test(crateManifests.core), `getrich-core must not depend on ${forbidden}`);
+}
+for (const forbidden of ['getrich-integrations', 'getrich-server']) {
+  assert(!new RegExp(`^${forbidden}\\s*=`, 'm').test(crateManifests.db), `getrich-db must not depend on ${forbidden}`);
+}
+assert(!/^getrich-server\s*=/m.test(crateManifests.integrations), 'getrich-integrations must not depend on getrich-server');
+
+const rootCargo = readFileSync(join(root, 'Cargo.toml'), 'utf8');
+const frontendPkgText = readFileSync(join(root, 'app/frontend/package.json'), 'utf8');
+const rootPkgText = readFileSync(join(root, 'package.json'), 'utf8');
+for (const bannedInfra of ['redis', 'ioredis', 'rdkafka', 'lapin', 'meilisearch', 'elasticsearch', 'opensearch']) {
+  const re = new RegExp(`["']?${bannedInfra}["']?\\s*[:=]`, 'i');
+  assert(!re.test(rootCargo) && !re.test(frontendPkgText) && !re.test(rootPkgText), `Premature infrastructure dependency forbidden: ${bannedInfra}`);
+}
+
+// 5. Production modular monolith Compose boundary & frontend VITE_ secret guard
+const composeExample = readFileSync(join(root, 'docker-compose.example.yml'), 'utf8');
+const serviceBlock = composeExample.split('\nservices:')[1]?.split(/\n[a-z]/)[0] ?? '';
+const composeServices = [...serviceBlock.matchAll(/^  ([a-z0-9_-]+):/gm)].map((m) => m[1]);
+assert.deepEqual(composeServices.sort(), ['app', 'migrate', 'postgres'], 'Production compose must stay modular monolith (app, migrate, postgres)');
+
+for (const file of walk(frontendSrc).filter((item) => /\.(?:ts|tsx|js|jsx)$/.test(item))) {
+  const text = readFileSync(file, 'utf8');
+  assert(!/VITE_[A-Z0-9_]*(?:SECRET|PASSWORD|PRIVATE|API_KEY|VERIFIER|TOKEN)\b/.test(text), `${relRoot(file)}: VITE_ must never expose secrets`);
+}
+
 console.log(
   `Architecture: workspace, app/frontend/backend/contracts/runtime boundaries, registry and ${count} local imports verified.`,
 );

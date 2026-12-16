@@ -11,7 +11,13 @@ import {
 import { checkZernioConnection, mapZernioStatus, type ZernioCheckResult } from './zernio.ts';
 
 export type IntegrationConnectionStatus =
-  'not_connected' | 'healthy' | 'error' | 'unverified' | 'auth_expired';
+  | 'not_connected'
+  | 'healthy'
+  | 'error'
+  | 'unverified'
+  | 'auth_expired'
+  | 'disabled'
+  | 'unimplemented';
 
 export interface IntegrationReader<TData> {
   read: (signal: AbortSignal) => Promise<TData>;
@@ -182,24 +188,84 @@ export const integrationStatuses = createIntegrationStatusStore<BuiltinIntegrati
     map: (data) =>
       !data?.configured
         ? 'not_connected'
-        : data.callbackState === 'registered'
-          ? 'healthy'
-          : 'unverified',
+        : data.enabled === false
+          ? 'disabled'
+          : data.callbackState === 'registered'
+            ? 'healthy'
+            : 'unverified',
   },
   frankfurter: { read: fetchFrankfurterConfig, map: mapFrankfurterStatus },
 });
 
-export function summarizeIntegration<TApp extends IntegrationAppSummaryInput>(
+const toggleSequence = new Map<string, number>();
+
+export async function setIntegrationEnabled(
+  providerId: 'nylas' | 'zernio' | 'frankfurter',
+  enabled: boolean,
+  revision?: string | null,
+): Promise<void> {
+  const generation = integrationStatuses.getGeneration();
+  const seq = (toggleSequence.get(providerId) ?? 0) + 1;
+  toggleSequence.set(providerId, seq);
+  const previous = integrationStatuses.getSnapshot()[providerId];
+
+  if (providerId === 'nylas' && previous?.data && typeof previous.data === 'object') {
+    integrationStatuses.set(
+      'nylas',
+      { ...(previous.data as NylasIntegrationConfigurationResponse), enabled },
+      generation,
+    );
+  } else if (providerId === 'zernio' && previous?.data && typeof previous.data === 'object') {
+    if (!enabled) {
+      integrationStatuses.set('zernio', { state: 'disabled' } as ZernioCheckResult, generation);
+    }
+  } else if (providerId === 'frankfurter' && previous?.data && typeof previous.data === 'object') {
+    integrationStatuses.set(
+      'frankfurter',
+      { ...(previous.data as FrankfurterSettings), enabled },
+      generation,
+    );
+  }
+
+  try {
+    await requestAccountOperation('integrationSetEnabled', {
+      path: { provider: providerId },
+      body: { enabled, revision: revision ?? null },
+    });
+    if (
+      generation !== integrationStatuses.getGeneration() ||
+      toggleSequence.get(providerId) !== seq
+    ) {
+      return;
+    }
+    await integrationStatuses.refresh(providerId, { force: true });
+  } catch (error) {
+    if (
+      generation === integrationStatuses.getGeneration() &&
+      toggleSequence.get(providerId) === seq &&
+      previous?.data !== undefined
+    ) {
+      integrationStatuses.set(providerId, previous.data as never, generation);
+    }
+    throw error;
+  }
+}
+
+export function summarizeIntegration<TApp extends IntegrationAppSummaryInput & { implemented?: boolean }>(
   app: TApp,
   entry?: IntegrationStatusEntry<unknown>,
 ): IntegrationAppSummary<TApp> {
+  if (app.implemented === false && !['zernio', 'nylas', 'frankfurter'].includes(app.id)) {
+    return { ...app, connectionStatus: 'unimplemented', connected: false };
+  }
   const status: IntegrationConnectionStatus =
     entry?.status ??
-    (['zernio', 'nylas', 'frankfurter'].includes(app.id) ? 'unverified' : 'not_connected');
+    (['zernio', 'nylas', 'frankfurter'].includes(app.id) ? 'unverified' : 'unimplemented');
   const result = entry?.data;
   let connected = false;
   if (app.id === 'nylas' && result && typeof result === 'object' && 'configured' in result) {
-    connected = result.configured === true && status === 'healthy';
+    const nylas = result as NylasIntegrationConfigurationResponse;
+    connected = nylas.configured === true && (nylas.enabled === false || status === 'healthy');
   } else if (
     app.id === 'frankfurter' &&
     result &&
@@ -212,7 +278,8 @@ export function summarizeIntegration<TApp extends IntegrationAppSummaryInput>(
     result &&
     typeof result === 'object' &&
     'state' in result &&
-    (result as ZernioCheckResult).state === 'verified'
+    ((result as ZernioCheckResult).state === 'verified' ||
+      (result as ZernioCheckResult).state === 'disabled')
   ) {
     connected = true;
   }

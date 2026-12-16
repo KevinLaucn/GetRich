@@ -200,6 +200,7 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         persisted: Some(PersistedNylasRuntime {
             pool: pool.clone(),
             settings: tokio::sync::watch::channel(Some(SavedNylasSettings {
+                enabled: true,
                 application_id: APP_ID.into(),
                 region: NylasRegion::Us,
                 api_key: "synthetic".into(),
@@ -231,6 +232,7 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
             private_key: String::new(),
         },
         foreground: Arc::new(MailForegroundHub::new()),
+        http_client: reqwest::Client::new(),
     };
     let device = FOREGROUND_DEVICE.to_string();
     let (_stream, mut rx) = push

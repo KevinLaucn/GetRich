@@ -143,6 +143,9 @@ async fn receive_event(state: Arc<AppState>, headers: HeaderMap, body: Bytes) ->
         Ok(None) => return StatusCode::UNAUTHORIZED,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
     };
+    if !saved.enabled {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     let Some(key) = saved.webhook_secret.as_deref().and_then(signing_key) else {
         return StatusCode::UNAUTHORIZED;
     };

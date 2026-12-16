@@ -133,13 +133,14 @@ export function AppEntry() {
     }
   }, [path, session, sessionPending]);
 
-  if (sessionPending && !session && path !== signInPath) {
+  if (sessionPending && !session && path !== '/' && path !== signInPath) {
     return workspaceLoading;
   }
 
   if (!session) {
     return (
       <SignInPage
+        loading={sessionPending}
         authenticate={async (email: string, password: string): Promise<boolean> => {
           const next = (usesLocalAccountApi
             ? await signInToAccountApi(email, password)

@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { ComponentPropsWithoutRef, ComponentType } from 'react';
+import { User } from 'lucide-react';
 import './chat-avatar.css';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Avatar, AvatarBadge, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { chatChannelIcons, type ChatChannel } from './ChatChannelIcons';
-import { chatAvatarGradient, chatAvatarTone } from './chat-avatar';
+import { chatAvatarGradient, chatAvatarTone, resolveContactAvatar } from './chat-avatar';
 import { cn } from '@/lib/utils';
 
 export type ChatAvatarSize = 'sm' | 'default' | 'lg';
@@ -26,6 +27,10 @@ export interface ChatAvatarProps {
   channel?: ChatChannel | string | null;
   size?: ChatAvatarSize;
   avatarSrc?: string | null;
+  manualAvatarUrl?: string | null;
+  providerAvatarUrl?: string | null;
+  displayName?: string | null;
+  email?: string | null;
   presence?: ChatPresence | string | null;
   initials?: string | null;
   className?: string;
@@ -36,11 +41,27 @@ export function ChatAvatar({
   channel,
   size,
   avatarSrc,
+  manualAvatarUrl,
+  providerAvatarUrl,
+  displayName,
+  email,
   presence,
   initials,
   className,
 }: ChatAvatarProps) {
-  const [first, second, highlight] = chatAvatarTone(identity);
+  const [failedUrls, setFailedUrls] = useState<Record<string, true>>({});
+  const stableIdentity = identity ?? email ?? displayName;
+  const [first, second, highlight] = chatAvatarTone(stableIdentity);
+  const resolved = resolveContactAvatar({
+    manualAvatarUrl,
+    providerAvatarUrl,
+    avatarSrc,
+    displayName,
+    email,
+    initials,
+  });
+  const activeUrl =
+    resolved.avatarUrl && !failedUrls[resolved.avatarUrl] ? resolved.avatarUrl : undefined;
   const Channel =
     channel && Object.hasOwn(chatChannelIcons, channel)
       ? chatChannelIcons[channel as ChatChannel]
@@ -51,15 +72,23 @@ export function ChatAvatar({
       : null;
   return (
     <TypedAvatar aria-hidden="true" className={cn('cx-avatar', className)} size={size}>
-      {avatarSrc && <TypedAvatarImage src={avatarSrc} alt="" />}
+      {activeUrl && (
+        <TypedAvatarImage
+          src={activeUrl}
+          alt=""
+          onError={() =>
+            setFailedUrls((prev) => (prev[activeUrl] ? prev : { ...prev, [activeUrl]: true }))
+          }
+        />
+      )}
       <TypedAvatarFallback
         className="cx-avatar-gradient"
         data-avatar-first={first}
         data-avatar-second={second}
         data-avatar-light={highlight}
-        style={chatAvatarGradient(identity)}
+        style={chatAvatarGradient(stableIdentity)}
       >
-        {Array.from(String(initials ?? '').trim())[0]}
+        {resolved.initials || <User className="size-3.5 opacity-80" aria-hidden="true" />}
       </TypedAvatarFallback>
       {presenceLabel ? (
         <ActionTooltip
@@ -81,3 +110,5 @@ export function ChatAvatar({
     </TypedAvatar>
   );
 }
+
+export const ContactAvatar = ChatAvatar;

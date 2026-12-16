@@ -17,7 +17,7 @@ import {
   type NylasIntegrationConfigurationResponse,
   type ZernioIntegrationConfigurationResponse,
 } from '@/services/http-client';
-import { integrationStatuses } from '@/services/integrations/connection-state';
+import { integrationStatuses, setIntegrationEnabled } from '@/services/integrations/connection-state';
 import { IntegrationCard, type IntegrationCardApp } from './IntegrationCard';
 import { IntegrationBrand } from './IntegrationBrand';
 import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
@@ -83,6 +83,44 @@ export function ProviderConnectionCard({
   initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(canManage && initiallyOpen === true);
+  const [toggleBusy, setToggleBusy] = useState(false);
+  const [toggleError, setToggleError] = useState<string>();
+  const snapshot = useSyncExternalStore(
+    integrationStatuses.subscribe,
+    integrationStatuses.getSnapshot,
+  );
+  const nylasData = provider === 'nylas' ? snapshot.nylas?.data : undefined;
+  const zernioData = provider === 'zernio' ? snapshot.zernio?.data : undefined;
+  const configured =
+    provider === 'nylas'
+      ? Boolean(nylasData?.configured)
+      : Boolean(zernioData && zernioData.state !== 'not_configured');
+  const isEnabled =
+    provider === 'nylas'
+      ? Boolean(nylasData?.configured && nylasData.enabled !== false)
+      : Boolean(configured && zernioData?.state !== 'disabled');
+
+  async function handleToggle(nextEnabled: boolean) {
+    setToggleBusy(true);
+    setToggleError(undefined);
+    try {
+      const revision = provider === 'nylas' ? nylasData?.revision : undefined;
+      await setIntegrationEnabled(provider, nextEnabled, revision);
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+      setToggleError(
+        code === 'integration_changed'
+          ? '配置已在其他窗口更新，请刷新后重试'
+          : code === 'integration_not_configured'
+            ? '请先完成配置后再启用'
+            : '切换启停状态失败，请重试',
+      );
+    } finally {
+      setToggleBusy(false);
+    }
+  }
+
   return (
     <>
       <IntegrationCard
@@ -90,9 +128,24 @@ export function ProviderConnectionCard({
         statusDetail={statusDetail}
         connectionControls={
           canManage ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
-              配置
-            </Button>
+            <>
+              <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+                配置
+              </Button>
+              {configured ? (
+                <Switch
+                  checked={isEnabled}
+                  disabled={toggleBusy}
+                  onCheckedChange={handleToggle}
+                  aria-label={`启用 ${app.name ?? provider}`}
+                />
+              ) : null}
+              {toggleError ? (
+                <small role="alert" className="text-destructive">
+                  {toggleError}
+                </small>
+              ) : null}
+            </>
           ) : (
             <small className="text-muted-foreground">仅真实模式下的管理员可配置</small>
           )
@@ -529,6 +582,9 @@ function ProviderConnectionDialog({
           </Alert>
         ) : null}
         <Frame>
+          <FrameHeader>
+            <FrameTitle>连接配置</FrameTitle>
+          </FrameHeader>
           <FramePanel className="grid gap-3">
             {readError ? (
               <>

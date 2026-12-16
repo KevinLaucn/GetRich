@@ -227,15 +227,9 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
         <div className="flex flex-col gap-4 px-5 py-4">
           <IntegrationDialogIdentity id={app.id} name={app.name ?? app.id} purpose={app.purpose} badge="公开免密钥" />
 
-          <Frame
-            variant={undefined}
-            spacing="default"
-            stacked={undefined}
-            dense={undefined}
-            className="min-w-0"
-          >
-            <FrameHeader className={undefined}>
-              <FrameTitle className={undefined}>数据配置</FrameTitle>
+          <Frame className="min-w-0">
+            <FrameHeader>
+              <FrameTitle>连接配置</FrameTitle>
             </FrameHeader>
             <FramePanel fit={undefined} className="flex flex-col gap-5">
               <div className="grid gap-2">

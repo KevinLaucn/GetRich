@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -184,50 +183,23 @@ function MailState({
 }
 
 function MailLoading({ fillList = false }: { fillList?: boolean }) {
-  const container = useRef<HTMLDivElement | null>(null);
-  const [rowCount, setRowCount] = useState(1);
-  useLayoutEffect(() => {
-    if (!fillList) return;
-    const panel = container.current;
-    const row = panel?.firstElementChild;
-    if (!panel || !row) return;
-    const measure = () => {
-      const height = row.getBoundingClientRect().height;
-      const gap = Number.parseFloat(getComputedStyle(panel).rowGap) || 0;
-      if (height) setRowCount(Math.max(1, Math.floor((panel.clientHeight + gap) / (height + gap))));
-    };
-    measure();
-    const resize = new ResizeObserver(measure);
-    resize.observe(panel);
-    resize.observe(row);
-    return () => resize.disconnect();
-  }, [fillList]);
-  const rows = (
-    <div
-      ref={container}
-      className={fillList ? 'mx-list-loading-rows' : 'grid gap-2'}
-      aria-hidden="true"
-    >
-      {Array.from({ length: fillList ? rowCount : 4 }, (_, index) => (
-        <Skeleton
-          key={index}
-          className={`${fillList ? 'mx-list-loading-row' : 'h-9'} w-full motion-reduce:animate-none`}
-        />
-      ))}
-    </div>
-  );
   return (
     <div
       aria-busy="true"
       aria-label={fillList ? '正在读取邮件列表' : '正在读取邮件'}
-      className={fillList ? 'mx-list-loading' : undefined}
     >
-      {fillList && (
-        <div className="mx-list-loading-heading" aria-hidden="true">
-          <Skeleton className="w-12 motion-reduce:animate-none" />
-        </div>
-      )}
-      {rows}
+      <div className={fillList ? 'mx-list-loading-rows' : 'grid gap-2'} aria-hidden="true">
+        {Array.from({ length: fillList ? 8 : 4 }, (_, index) =>
+          fillList ? (
+            <div key={index} className="mx-list-loading-row">
+              <Skeleton className="size-4 motion-reduce:animate-none" />
+              <Skeleton className="mx-list-loading-line rounded-full motion-reduce:animate-none" />
+            </div>
+          ) : (
+            <Skeleton key={index} className="h-9 w-full motion-reduce:animate-none" />
+          ),
+        )}
+      </div>
     </div>
   );
 }
@@ -1183,7 +1155,7 @@ function LocalInbox({
       .some((value) => value?.toLowerCase().includes(draftQuery)),
   ) ?? [];
 
-  async function persistDraftAttempt(spec: LiveMailComposerSpec) {
+  const persistDraft = useCallback(async (spec: LiveMailComposerSpec) => {
     if (!spec.localDraftId || !spec.localDraftMailbox) return;
     await localMailDraftStore(accountEmail, spec.localDraftMailbox).put({
       id: spec.localDraftId,
@@ -1191,21 +1163,7 @@ function LocalInbox({
       composer: spec,
     });
     setDraftRevision((revision) => revision + 1);
-  }
-
-  async function saveLocalDraft(spec: LiveMailComposerSpec) {
-    const mailbox = spec.localDraftMailbox ?? account?.id;
-    if (!mailbox) throw new Error('Missing local mailbox');
-    const id = spec.localDraftId ?? crypto.randomUUID();
-    await localMailDraftStore(accountEmail, mailbox).put({
-      id,
-      updatedAt: Date.now(),
-      composer: { ...spec, localDraftId: id, localDraftMailbox: mailbox },
-    });
-    setDraftRevision((revision) => revision + 1);
-    setComposer(null);
-    toast.success('已保存到本地草稿');
-  }
+  }, [accountEmail]);
 
   async function removeLocalDraft(mailbox: string, id: string) {
     try {
@@ -1344,7 +1302,7 @@ function LocalInbox({
         label: '撤销',
         onClick: () => {
           if (undo()) {
-            void persistDraftAttempt(previousDraft).catch(() => {
+            void persistDraft(previousDraft).catch(() => {
               toast.error('未能更新已撤销发送的本地草稿。');
             });
             toast.dismiss(id);
@@ -1375,7 +1333,7 @@ function LocalInbox({
                 <Skeleton className="h-4 w-12 motion-reduce:animate-none" />
               </header>
             )}
-            <div className="mx-scroll workspace-split-scroll workspace-pane-inset">
+            <div className={`mx-scroll workspace-split-scroll workspace-pane-inset${routeId ? '' : ' mx-message-list workspace-scroll-no-gutter'}`}>
               <MailLoading fillList={!routeId} />
             </div>
           </WorkspaceSplitMain>
@@ -1545,11 +1503,11 @@ function LocalInbox({
           replyMode={sendPreferences?.defaultReplyMode ?? 'reply'}
           undoSendSeconds={sendPreferences?.undoSendSeconds ?? 5}
           onClose={() => setComposer(null)}
-          onSaveLocalDraft={saveLocalDraft}
-          onPersistDraftAttempt={persistDraftAttempt}
+          draftMailbox={account.id}
+          onPersistDraft={persistDraft}
           onScheduleSend={scheduleSend}
-          onSent={(info) => {
-            removeSentDraft(composer);
+          onSent={(info, sentComposer) => {
+            removeSentDraft(sentComposer);
             setComposer(null);
             finishSent(
               info ?? {

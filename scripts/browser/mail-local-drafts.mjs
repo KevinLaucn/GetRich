@@ -144,14 +144,33 @@ try {
     }
   }
   await click(byText('写邮件'));
-  await check("!!document.querySelector('[data-slot=dialog-content] input[placeholder*=主题]')");
-  await evaluate(`{
-  const input=document.querySelector('[data-slot=dialog-content] input[placeholder*=主题]');
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'本地草稿回归');
-  input.dispatchEvent(new Event('input',{bubbles:true}));
- }`);
-  await check('!(' + byText('保存本地草稿') + ').disabled');
-  await click(byText('保存本地草稿'));
+  const input = "document.querySelector('[data-slot=dialog-content] input[placeholder*=主题]')";
+  const dialog = "document.querySelector('[data-slot=dialog-content][data-open]')";
+  const editSubject = (subject) => evaluate(`{
+    const input = ${input};
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(subject)});
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  }`);
+  const localSubjects = `indexedDB.databases().then(databases =>
+    !databases.some(db => db.name === 'getrich-mail-drafts') ? [] : new Promise((resolve, reject) => {
+    const request = indexedDB.open('getrich-mail-drafts', 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const rows = db.transaction('drafts', 'readonly').objectStore('drafts').getAll();
+      rows.onerror = () => reject(rows.error);
+      rows.onsuccess = () => { db.close(); resolve(rows.result.map(row => row.composer.draft.name)); };
+    };
+  }))`;
+  const close = `[...${dialog}.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === '关闭')`;
+  await check(`!!${input}`);
+  assert.equal(await evaluate(`${dialog}.textContent.includes('保存本地草稿')`), false);
+  assert.deepEqual(await evaluate(localSubjects), []);
+  await editSubject('初稿');
+  await check(`${input}?.value === '初稿' && !${input}.disabled && ${dialog}.hasAttribute('data-open')`);
+  await check(`(${localSubjects}).then(names => names.join() === '初稿')`);
+  await editSubject('本地草稿回归');
+  await click(close);
   await check("!document.querySelector('[data-slot=dialog-content][data-open]')");
   await click(nav('草稿'));
   await check(
@@ -190,7 +209,7 @@ try {
   await call('Page.navigate', { url: new URL('/app/mail', origin).href });
   await check(`(${nav('定时发送')}).disabled && (${nav('提醒')}).disabled && !(${nav('共享')})`);
   console.log(
-    'Passed: real and sample sidebar, preserved built-ins, muted disabled placeholders, local draft save and reload, account isolation, narrow screen; no provider writes.',
+    'Passed: preserved sidebar, no manual draft button, nonblocking autosave, flush on close, reload, account isolation and narrow screen; no provider writes.',
   );
 } finally {
   ws?.close();

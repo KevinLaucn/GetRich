@@ -9,6 +9,7 @@ export type ZernioMappedStatus =
   | 'auth_expired'
   | 'healthy'
   | 'not_connected'
+  | 'disabled'
   | 'error';
 
 const authExpiredStates = new Set(['invalid_key', 'insufficient_access', 'billing_required']);
@@ -20,6 +21,7 @@ export function mapZernioStatus(result?: ZernioCheckResult | null): ZernioMapped
     if ('reconnectCount' in result && result.reconnectCount > 0) return 'auth_expired';
     return 'healthy';
   }
+  if (result.state === 'disabled') return 'disabled';
   if (authExpiredStates.has(result.state)) return 'auth_expired';
   if (result.state === 'not_configured') return 'not_connected';
   if (errorStates.has(result.state)) return 'error';

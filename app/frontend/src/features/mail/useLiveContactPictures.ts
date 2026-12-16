@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { readNylasContactPicture } from '@/services/integrations/nylas';
+import { integrationStatuses } from '@/services/integrations/connection-state';
 
 export interface ContactPictureMessage {
   from?: Array<{ email?: string | null }> | null;
@@ -15,6 +16,11 @@ export function useLiveContactPictures(
     account,
     urls: {},
   });
+  const snapshot = useSyncExternalStore(
+    integrationStatuses.subscribe,
+    integrationStatuses.getSnapshot,
+  );
+  const nylasDisabled = snapshot.nylas?.data?.enabled === false;
   const emails = JSON.stringify(
     [
       ...new Set(
@@ -28,6 +34,7 @@ export function useLiveContactPictures(
   );
 
   useEffect(() => {
+    if (nylasDisabled) return;
     const controller = new AbortController();
     const queue = JSON.parse(emails) as string[];
     const worker = async (): Promise<void> => {
@@ -49,7 +56,7 @@ export function useLiveContactPictures(
     };
     void Promise.all([worker(), worker()]);
     return () => controller.abort();
-  }, [account, emails]);
+  }, [account, emails, nylasDisabled]);
 
   return result.account === account ? result.urls : {};
 }

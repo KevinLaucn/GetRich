@@ -1,18 +1,21 @@
 # 后台任务
 
-搞钱办先用现有 PostgreSQL 持久化任务和每次执行结果，不用 Redis。不是每种工作都塞进同一个队列：提醒、店铺报表等各用自己的队列和任务类型，外部服务的专用投递链保留。队列只存任务引用、执行时间和去重键，不存邮件正文、客户资料、密钥或报表内容。
+搞钱办当前统一使用现有 PostgreSQL（`facai.background_jobs`、`facai.background_job_runs`）持久化任务和每次执行结果，严禁提前引入 Redis、Redis 容器、Redis 客户端或无实际用途的 Redis 驱动。不是每种工作都塞进同一个队列：提醒、店铺报表、后续自动化步骤等各用自己的队列和任务类型，外部服务的专用投递链保留。队列只存任务引用、执行时间、租约、去重键与轻量关联标识，不存邮件正文、客户资料、密钥或报表内容。
 
-## 接入一个业务
+## 公共任务执行契约与存储边界
 
-1. 在业务模块提交经授权的工作区、队列名、任务类型、业务记录的稳定 ID、业务去重键和执行时间。通过 Rust `getrich_db::jobs::BackgroundJobQueue` 提交任务。当前接口使用连接池；需要与业务写入原子提交时，应先实现明确的事务入口，不假设两次写入天然原子。重复提交同一键返回已有任务，不会静默修改它；重新排程需要明确处理原任务并使用新的业务去重键。使用同一去重键意味着同一次业务动作，不能换成另一条业务记录。
-2. 接入具体业务时，由 Rust 后台任务注册明确的处理器，使用队列的 `claim`、`renew` 和 `finish` 按工作区/队列处理；通用执行器并未接入生产。没有可领取任务时短暂等待；出错按进程级退避，不要空转。任务用 UTC 时间点存储。多条队列分别限制并发，长任务响应租约续期失败带来的 取消信号。检查业务状态、账号权限和取消标记后，再调用外部服务。
-3. 后台任务可能被重复执行。DB 租约阻止旧执行者覆盖现在的结果，**不能阻止已经发出去的第三方请求**。发送邮件、创建外部报告等有副作用的处理器必须能用业务唯一键或上游幂等键查证。上游应答不明确、不能安全重试时，处理器应返回 `blocked` 并交给对应业务对账，不要抛到自动重试。已开始执行不报告为已取消。
-4. 队列负责到期、并发领取、重复提交去重、失联恢复和有上限的退避重试；成功、最终失败和阻塞都可查询。失败原因只存约定的代码。店铺数据、统计快照和任务产生的业务结果保存到业务表；接入真实业务时再按所需保留期清理终态记录，不能提前清除仍用于去重的记录。
+1. **抽象边界**：业务模块必须依赖 `getrich_core::contracts::job_queue`（`JobQueueStore`、`JobSubmission`、`JobDescriptor`、`JobOutcome`、`JobCorrelation`、`compute_backoff_secs`）提交和完成任务，不直接耦合 SQLx 或特定消息队列存储；PostgreSQL 实现由 `getrich_db::jobs::BackgroundJobQueue` 提供。不得在业务模块中各自实现独立的任务队列和通用重试基础设施。
+2. **状态机**：任务状态严格限定为 `pending` → `running` → `succeeded` / `failed` / `blocked` / `cancelled`。其中 `failed` 配合 `retry_at`（通过 `compute_backoff_secs` 计算指数退避）回到 `pending`；达到 `max_attempts` 后进入终态 `failed`；上游应答不明确且不可安全自动重试时进入 `blocked`（待对账）；仅 `pending` 状态可被 `cancel` 取消，已开始执行的外部操作不得伪装为已取消。
+3. **提交、去重与权限隔离**：通过 `JobSubmission` 提交经授权的工作区、队列名、任务类型、业务记录稳定 ID（`subject_ref`）、业务去重键（`dedupe_key`）、UTC 执行时间（`run_at`）和 `max_attempts`。需要与业务写入原子提交时，应先实现明确的事务入口。重复提交同一去重键返回已有任务，若 `subject_ref` 不一致则拒绝（`DedupeConflict`）。
+4. **租约、续期与重启恢复**：Worker 通过 `claim`（`FOR UPDATE SKIP LOCKED`）领取到期任务或租约已过期的 `running` 任务（同时在 `background_job_runs` 记录 `lease_expired`），持 `lease_token` 执行并用 `renew` 续期，长任务必须响应续期失败取消信号。应用重启后未完成任务自动按断点或过期租约恢复。
+5. **唤醒与补偿扫描**：必要时可通过 `BackgroundJobQueue::notify_due()`（PostgreSQL `LISTEN / NOTIFY`）即时唤醒 Worker，同时必须保留低频补偿扫描机制与进程级错误退避，防止通知丢失导致任务饥饿。
+6. **集成启停与作用域联动**：涉及第三方集成的任务在领取或执行前必须检查统一集成生命周期状态（`enabled == true`）及账号授权；集成停用后应暂停领取并保留断点，不得删除队列或历史记录。
+7. **未来工作流预留**：`JobCorrelation` 预留 `workflow_instance_id`、`workflow_step_id`、`integration_provider` 与 `trace_id`，用于未来 Automation / Workflow 步骤关联、延迟调度与上下文追踪；当前不提前开发完整工作流引擎。
 
-## 发布边界
+## 发布边界与未来 Redis 评估准则
 
-迁移 `0029_background_jobs.sql` 将预留的 `sync_jobs` / `sync_runs` 原地更名，保留既有数据；Nylas Webhook 仍使用自己的可靠队列。本通用队列未连接发信、推通知或订单同步处理器，不会为这些功能启动空转服务。生产邮件同步由统一应用的 Tokio 任务运行，仍使用独立数据库角色、已有租约与恢复机制；不把数据库所有者或邮件 API 权限交给后台。将来接入新的后台业务时优先注册明确的处理器，不为每项任务新增容器。
+迁移 `0029_background_jobs.sql` 将预留的 `sync_jobs` / `sync_runs` 原地更名，保留既有数据；Nylas Webhook 仍使用自己的可靠队列。生产邮件同步由统一应用的 Tokio 任务运行，使用独立数据库角色、已有租约与恢复机制；将来接入新的后台业务时优先注册明确的处理器，不为每项任务新增容器。
 
-将来确实需要 Redis 或云队列时，业务继续使用「何时执行哪类任务、处理哪条业务记录」的接口；替换排队与领取实现前，需要明确处理进行中的任务、去重记录、失败历史和回滚。Redis 不替代 PostgreSQL 的业务数据或历史快照。
+只有当实际吞吐量、数据库负载与资源监控证明 PostgreSQL 队列成为瓶颈时，才允许评估引入 Redis 或独立消息系统，且必须先明确：持久化策略、与 PostgreSQL 业务数据的一致性方案、进行中任务与去重/历史记录的迁移路径以及故障回滚方案。Redis 永不替代 PostgreSQL 中的业务主数据与执行历史快照。
 
 `bash scripts/check-db-migrations.sh` 使用一次性 PostgreSQL 验证迁移和任务行为，不会动已有数据库。

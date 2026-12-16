@@ -96,5 +96,31 @@ flowchart LR
   - `app/backend/crates/getrich-integrations`：Nylas v3、Frankfurter、Zernio、Web Push（VAPID）外部适配器。
   - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`），独立的签名 webhook、像素路由和 Tokio 同步任务。各模块继续使用不同数据库角色；部署共用镜像和进程不等于授予共享权限。镜像内一次性数据库入口为 `getrich-bootstrap`，OpenAPI 生成入口为 `getrich-openapi`。
 - **生产部署边界**：长期只运行应用与 PostgreSQL；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，数据库不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
-- 单一契约链路：`utoipa-axum`（`OpenApiRouter` 同一次注册运行路由与 OpenAPI）→ `app/contracts/openapi.json` → `@hey-api/openapi-ts` → `app/frontend/src/generated/api/`（禁止手改生成目录）。
+- 单一契约链路：`utoipa-axum`（`OpenApiRouter` 同一次注册运行路由与 OpenAPI）→ `app/contracts/openapi.json` → `@hey-api/openapi-ts`（生成 `types.gen.ts`、`sdk.gen.ts` 与 `zod.gen.ts`）→ `app/frontend/src/services/http-client.ts`（禁止手改生成目录）。
+- 集成与头像公共约定：新增第三方集成必须接入统一生命周期契约（`GET /api/account/integrations/lifecycle`、`PATCH /api/account/integrations/{provider}/enabled`）并在后端执行停用门禁；全站联系人头像统一复用 `ContactAvatar`（`app/frontend/src/components/common/ChatAvatar.tsx`）与 `resolveContactAvatar`。
+- 后台任务与异步队列：统一复用 `getrich_core::contracts::job_queue::JobQueueStore` 契约与 `getrich_db::jobs::BackgroundJobQueue`（PostgreSQL 持久化 + `LISTEN / NOTIFY` 唤醒与补偿扫描），禁止自建独立队列或提前引入 Redis，详见 [后台任务](background-jobs.md)。
 - 桌面端隔离边界：未来 Tauri / SQLite 桌面端只复用纯规则或客户端接口，不直连 PostgreSQL，也不持有服务端主密钥或第三方 API 密钥。
+
+## Rust Crate 依赖方向与前端数据层
+
+- **后端 Crate 依赖方向**：`getrich-core` 不依赖数据库、HTTP 服务或厂商适配器；`getrich-db` 仅依赖 `getrich-core`（不依赖 `server` 或 `integrations`）；`getrich-integrations` 不依赖 `server`、UI 或具体持久化实现；`getrich-server` 负责应用组装、权限校验、路由编排与后台调度。严禁循环依赖与跨层访问内部实现。
+- **前端数据层边界**：服务端权威状态逐步统一至 TanStack Query（Phase 2 接入），按账号/工作区隔离 Query Key、精确失效并支持乐观回滚；弹窗开关、表单草稿等纯 UI 状态保留在 React 原生状态；严禁在业务组件直接访问第三方 API 或绕过 `services/http-client.ts`。
+
+## 全局业务实体与跨平台身份关联
+
+- **核心领域实体**：`Account`（系统登录账号）、`Workspace`（工作区归属）、`Member`（工作区成员）、`Contact`（自然人身份）、`Customer`（客户业务关系）、`Company`（组织主体）、`Integration` / `IntegrationAccount`（集成与授权账号）、`Channel` / `Conversation` / `Message`（通讯渠道与消息）、`Order` / `OrderItem` / `Product` / `SKU` / `Inventory` / `Transaction`（商流与财务，待接入）、`File`（文件资源）、`Job` / `Workflow`（后台任务与自动化）、`AuditEvent`（业务审计）。禁止不同模块定义互相冲突的实体，也不将异构业务塞入单一万能 JSON 表。
+- **统一 ID 与外部身份关联**：保留内部 UUID、HMAC 稳定 ID、临时句柄（`HandleStore`）与外部平台 ID 的作用域边界；外部实体唯一性必须由 `workspace + provider + integrationAccount + externalId` 共同限定。跨平台联系人合并仅限已验证邮箱、标准化电话、平台用户 ID 或显式人工关联，严禁仅凭姓名、相似用户名或相同头像自动合并；联系人身份与客户业务关系保持分离且支持可审计的解除关联。
+
+## 架构决策记录（ADR 摘要）与依赖治理
+
+| 决策项 | 当前选择 | 依据与重新评估条件 |
+| --- | --- | --- |
+| 运行架构 | 模块化单体（`app` + `postgres` + 一次性 `migrate`） | 低部署成本与强事务一致性；仅当单机资源与业务隔离确有实测瓶颈时再评估拆分 |
+| 异步队列 | PostgreSQL `BackgroundJobQueue` + `LISTEN/NOTIFY` | 复用现有数据库事务与租约；仅当实测吞吐与 DB 负载成为瓶颈时再评估 Redis |
+| 契约体系 | Rust `utoipa` → OpenAPI → Hey API（TS/SDK/Zod） | 单一权威源消除三份手写契约漂移 |
+| 全站搜索 | 优先 PostgreSQL 索引 / FTS / `pg_trgm` | 满足权限过滤与中小规模检索；仅当实测不足时再评估独立搜索引擎 |
+| 依赖管理 | 单一 `package-lock.json` 与 `Cargo.lock` | 严禁提前安装无实际使用者的依赖或引入竞争框架 |
+
+## 新业务模块接入检查清单（20 项）
+
+新增模块前须逐项核对：1) 是否已有相同能力；2) 复用已有实体；3) 明确数据所有权；4) 明确权威来源；5) 走统一 Rust/OpenAPI 契约；6) 复用统一前端数据层；7) 遵守业务状态机；8) 按需使用后台任务；9) 复用 `JobQueueStore`；10) 明确第三方同步策略；11) 接入统一集成生命周期；12) 服务端权限与作用域边界；13) 精确金额与 UTC/业务时区；14) 文件元数据与权限隔离；15) 有界缓存与失效策略；16) 错误处理与待对账路径；17) 关键变更审计；18) 数据保留与删除规则；19) 性能与资源预算；20) 隔离回归测试。

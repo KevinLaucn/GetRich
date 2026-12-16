@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { Modal } from '@/components/common/Modal';
 import { cleanMailHtml } from './clean-mail-html';
 import { sendNylasMessage } from '@/services/integrations/nylas';
@@ -48,9 +49,9 @@ export interface LiveMailComposerProps {
   accounts: MailComposeSenderOption[];
   composer: LiveMailComposerSpec;
   onClose: () => void;
-  onSaveLocalDraft: (composer: LiveMailComposerSpec) => Promise<void>;
-  onPersistDraftAttempt: (composer: LiveMailComposerSpec) => Promise<void>;
-  onSent: (result: { accountId: string; kind: 'new' | 'reply' | 'forward'; thread?: string }) => void;
+  draftMailbox: string;
+  onPersistDraft: (composer: LiveMailComposerSpec) => Promise<void>;
+  onSent: (result: { accountId: string; kind: 'new' | 'reply' | 'forward'; thread?: string }, composer: LiveMailComposerSpec) => void;
   onScheduleSend?: (args: {
     accountId: string;
     payload: MailSendRequest;
@@ -167,8 +168,8 @@ export function LiveMailComposer({
   accounts,
   composer,
   onClose,
-  onSaveLocalDraft,
-  onPersistDraftAttempt,
+  draftMailbox,
+  onPersistDraft,
   onSent,
   onScheduleSend,
   trackingRequested,
@@ -182,6 +183,13 @@ export function LiveMailComposer({
   const [draft, setDraft] = useState<MailComposeDraft>(
     () => composer.draft ?? composeDraft(kind, original, account, replyMode),
   );
+  const initialDraft = useRef(draft);
+  const currentDraft = useRef(draft);
+  const currentSender = useRef(sendAccountId);
+  const localDraftId = useRef(composer.localDraftId);
+  const queuedDraft = useRef<LiveMailComposerSpec | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const writeTail = useRef(Promise.resolve());
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(Boolean(composer.retryPayload));
   const [error, setError] = useState(composer.sendError ?? '');
@@ -190,6 +198,57 @@ export function LiveMailComposer({
   const signature = Object.hasOwn(draft, 'signature')
     ? (draft.signature ?? null)
     : defaultMailSignature(sender, kind);
+
+  const writeDraft = useCallback((spec: LiveMailComposerSpec) => {
+    const write = writeTail.current.then(() => onPersistDraft(spec));
+    // A failed write must not prevent the next edit or an explicit send checkpoint.
+    writeTail.current = write.catch(() => {});
+    return write;
+  }, [onPersistDraft]);
+
+  const flushDraft = useCallback(() => {
+    clearTimeout(saveTimer.current);
+    const spec = queuedDraft.current;
+    queuedDraft.current = null;
+    if (!spec) return;
+    void writeDraft(spec).catch(() => {
+      toast.error('无法自动保存本地草稿', { id: `mail-autosave:${spec.localDraftId}` });
+    });
+  }, [writeDraft]);
+
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') flushDraft();
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      flushDraft();
+    };
+  }, [flushDraft]);
+
+  function draftSpec(next: MailComposeDraft, accountId: string): LiveMailComposerSpec {
+    return {
+      ...composer,
+      accountId,
+      localDraftId: localDraftId.current,
+      localDraftMailbox: composer.localDraftMailbox ?? draftMailbox,
+      draft: { ...next, imagePending: false },
+    };
+  }
+
+  function queueDraft(next: MailComposeDraft, accountId: string) {
+    const initial = initialDraft.current;
+    const hasChanges =
+      Boolean(next.body.trim() || next.files.length || next.editorState?.includes('"type":"mail-image"')) ||
+      (['name', 'to', 'cc', 'bcc'] as const).some((field) => next[field].trim() !== initial[field].trim()) ||
+      next.signature !== initial.signature;
+    if (!localDraftId.current && !hasChanges) return;
+    localDraftId.current ??= crypto.randomUUID();
+    queuedDraft.current = draftSpec(next, accountId);
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(flushDraft, 450);
+  }
 
   function selectSender(id: string): void {
     if (
@@ -202,31 +261,24 @@ export function LiveMailComposer({
     }
     previous.current = null;
     setError('');
+    currentSender.current = id;
     setSendAccountId(id);
+    queueDraft(currentDraft.current, id);
   }
 
   const change = (patch: Partial<MailComposeDraft>): void => {
     if (inFlight.current || uncertain) return;
     previous.current = null;
     setError('');
-    setDraft((current) => ({ ...current, ...patch }));
+    const next = { ...currentDraft.current, ...patch };
+    currentDraft.current = next;
+    setDraft(next);
+    if (Object.keys(patch).some((key) => key !== 'imagePending')) {
+      queueDraft(next, currentSender.current);
+    }
   };
 
   async function deliver(mode: 'send' | 'draft' | 'schedule'): Promise<void> {
-    if (mode === 'draft' && !uncertain && !inFlight.current) {
-      inFlight.current = true;
-      setPending(true);
-      setError('');
-      try {
-        await onSaveLocalDraft({ ...composer, accountId: sender?.id ?? sendAccountId, draft: { ...draft, signature } });
-      } catch {
-        setError('无法保存本地草稿，内容仍保留在编辑窗口。');
-      } finally {
-        inFlight.current = false;
-        setPending(false);
-      }
-      return;
-    }
     if (mode !== 'send' || inFlight.current || !sender || sender.canWrite !== true) return;
     inFlight.current = true;
     setPending(true);
@@ -285,18 +337,21 @@ export function LiveMailComposer({
         }
         previous.current = payload;
       }
-      if (composer.localDraftId) {
+      const spec = draftSpec(draft, sender.id);
+      if (spec.localDraftId) {
         // Keep the request key before network I/O so opening this draft again
         // cannot silently turn an uncertain delivery into a fresh send.
         try {
-          await onPersistDraftAttempt({
-            ...composer,
-            accountId: sender.id,
+          clearTimeout(saveTimer.current);
+          queuedDraft.current = null;
+          await writeDraft({
+            ...spec,
             draft: { ...draft, signature },
             retryPayload: previous.current,
             sendError: '请先查看「已发送」；再次发送会使用同一发送编号。',
           });
         } catch {
+          queuedDraft.current = spec;
           throw new Error('无法保存本地发送状态，邮件尚未发送。');
         }
       }
@@ -305,14 +360,14 @@ export function LiveMailComposer({
           accountId: sender.id,
           payload: previous.current,
           draft,
-          composer,
+          composer: spec,
           seconds: undoSendSeconds,
         });
         return;
       }
       const result = (await sendNylasMessage(sender.id, previous.current)) as { sent?: boolean } | null;
       if (result?.sent !== true) throw Object.assign(new Error(), { code: 'invalid_response' });
-      onSent({ accountId: sender.id, kind, thread });
+      onSent({ accountId: sender.id, kind, thread }, spec);
     } catch (cause: unknown) {
       const code =
         typeof cause === 'object' && cause !== null && 'code' in cause
@@ -346,7 +401,10 @@ export function LiveMailComposer({
     <Modal
       title={titles[kind]}
       close={() => {
-        if (!inFlight.current) onClose();
+        if (!inFlight.current) {
+          flushDraft();
+          onClose();
+        }
       }}
       width="wide"
       headerVariant="gradient"
@@ -355,13 +413,12 @@ export function LiveMailComposer({
     >
       <MailComposeForm
         live
-        localDraftEnabled
         readOnlyFields={uncertain}
         draft={{
           ...draft,
           signature,
           saving: pending,
-          saveError: error || (sender?.canWrite ? '' : '此邮箱不可发信，可保存为本地草稿。'),
+          saveError: error || (sender?.canWrite ? '' : '此邮箱不可发信，草稿会自动保存在此浏览器。'),
         }}
         sendDisabled={sender?.canWrite !== true}
         accounts={writableAccounts}

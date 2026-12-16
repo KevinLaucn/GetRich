@@ -86,6 +86,7 @@ audit: try {
   await call('Network.enable');
   await call('Runtime.enable');
   const mailListInsetsAudit = process.argv.includes('--mail-list-insets');
+  const chatLoadingAudit = process.argv.includes('--chat-loading-only');
   const rawMimeAudit = process.argv.includes('--mail-raw-mime');
   const blockSenderAudit = process.argv.includes('--mail-block-sender');
   const sendAudit = process.argv.includes('--mail-send-queue');
@@ -110,7 +111,37 @@ audit: try {
   };
   let releaseInbox, releaseDetail, releaseSend;
   const sentPayloads = [];
-  if (localRefreshAudit) {
+  if (chatLoadingAudit) {
+    await call('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const pending = { inbox: [], messages: [] };
+        const account = { id: 'fixture', channel: 'instagram', label: '测试账号' };
+        const preview = { id: 'thread', accountId: account.id, channel: account.channel,
+          name: '测试访客', preview: '测试摘要', updatedAt: '2026-12-16T07:00:00Z',
+          archived: false, unread: false };
+        const data = {
+          inbox: { accounts: [account], conversations: [preview], failedAccountIds: [], truncated: false },
+          messages: { messages: [{ id: 'message', text: '测试历史消息', outgoing: false, sentAt: preview.updatedAt }] }
+        };
+        localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"live"}');
+        window.chatFixture = {
+          pending, release(kind, result) {
+            const payload = result === 'failed' ? { error: 'provider_limit' }
+              : result === 'empty' ? { ...data[kind], conversations: [] } : data[kind];
+            pending[kind].shift()(Response.json(payload, { status: result === 'failed' ? 429 : 200 }));
+          }
+        };
+        const browserFetch = window.fetch;
+        window.fetch = (input, options) => {
+          const path = new URL(input instanceof Request ? input.url : input, location.origin).pathname;
+          if (path === '/api/account/session') return Promise.resolve(Response.json({ email: 'dialog-test@example.test', isSuperAdmin: true }));
+          const kind = path === '/api/account/chat/inbox' ? 'inbox'
+            : path === '/api/account/chat/inbox/messages' ? 'messages' : null;
+          return kind ? new Promise((resolve) => pending[kind].push(resolve)) : browserFetch(input, options);
+        };
+      })();`,
+    });
+  } else if (localRefreshAudit) {
     await call('Fetch.enable', { patterns: [{ urlPattern: '*://localhost:*/api/*' }] });
     const mailbox = 'a'.repeat(64);
     const thread = '709e1111-0000-4000-8000-000000000001';
@@ -216,7 +247,7 @@ audit: try {
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await call('Page.navigate', { url: new URL('/app/mail', origin).href });
+  await call('Page.navigate', { url: new URL(chatLoadingAudit ? '/app/chat' : '/app/mail', origin).href });
   const check = async (expression) => {
     for (let n = 0; n < 75; n++) {
       if (await evaluate(expression).catch(() => false)) return;
@@ -251,6 +282,38 @@ audit: try {
     await check('!!document.querySelector(' + JSON.stringify(selector) + ')');
     await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   };
+
+  if (chatLoadingAudit) {
+    const listBusy = "document.querySelector('.cx-entries')?.getAttribute('aria-busy')";
+    const detailBusy = "document.querySelector('.cx-detail')?.getAttribute('aria-busy')";
+    await check(`${listBusy} === 'true' && ${detailBusy} === 'true' && window.chatFixture.pending.inbox.length === 1`);
+    await check("document.querySelectorAll('.cx-entries .cx-entry[aria-hidden=true]').length > 1");
+    assert.equal(await evaluate("!!document.querySelector('.cx-detail-empty, .cx-empty')"), false);
+    await evaluate("window.chatFixture.release('inbox')");
+    await check(`${listBusy} === 'false' && ${detailBusy} === 'true' && window.chatFixture.pending.messages.length === 1`);
+    await check("document.querySelector('.cx-detail-head')?.textContent.includes('测试访客') && document.querySelectorAll('.cx-thread [data-slot=skeleton]').length > 1");
+    await evaluate("window.chatFixture.release('messages')");
+    await check(`${detailBusy} === 'false' && document.querySelector('.cx-thread').textContent.includes('测试历史消息')`);
+    await click('[aria-label="刷新会话"]');
+    await check('window.chatFixture.pending.inbox.length === 1 && window.chatFixture.pending.messages.length === 1');
+    await check(`${listBusy} === 'false' && ${detailBusy} === 'false' && document.querySelector('.cx-thread').textContent.includes('测试历史消息')`);
+    await evaluate("window.chatFixture.release('inbox', 'failed'); window.chatFixture.release('messages', 'failed')");
+    await check("document.querySelector('.cx-entries [role=alert]') && document.querySelector('.cx-detail [role=alert]') && document.querySelector('.cx-thread').textContent.includes('测试历史消息')");
+    await call('Emulation.setDeviceMetricsOverride', { width: 720, height: 900, deviceScaleFactor: 1, mobile: false });
+    await openPath('/app/chat');
+    await check(`${listBusy} === 'true' && window.chatFixture.pending.inbox.length === 1`);
+    assert.equal(await evaluate("document.querySelector('.cx-list').scrollWidth <= document.querySelector('.cx-list').clientWidth"), true);
+    await evaluate("window.chatFixture.release('inbox', 'empty')");
+    await check(`${listBusy} === 'false' && document.querySelector('.cx-empty')?.textContent.includes('暂无匹配会话')`);
+    assert.equal(await evaluate("!!document.querySelector('.cx-entries [data-slot=skeleton], .cx-detail [data-slot=skeleton]')"), false);
+    await openPath('/app/chat');
+    await check(`${listBusy} === 'true' && window.chatFixture.pending.inbox.length === 1`);
+    await evaluate("window.chatFixture.release('inbox', 'failed')");
+    await check(`${listBusy} === 'false' && !!document.querySelector('.cx-entries [role=alert]')`);
+    assert.equal(await evaluate("!!document.querySelector('.cx-entries [data-slot=skeleton], .cx-detail [data-slot=skeleton]')"), false);
+    console.log('Chat loading: conversation and history placeholders, retained rows on failed refresh, and narrow empty state.');
+    break audit;
+  }
 
   const focus = () =>
     evaluate(`(() => {

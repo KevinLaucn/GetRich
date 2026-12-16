@@ -369,7 +369,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         op_lock: Mutex::default(),
         handles: Default::default(),
         handle_secret: [0; 32],
-        picture_cache: Mutex::default(),
+        picture_cache: Default::default(),
     });
     let app = build_router(Arc::new(AppState {
         config,

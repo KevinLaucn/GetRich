@@ -71,6 +71,13 @@ const integrationStatusMeta: Record<string, IntegrationStatusMeta> = {
     textClass: 'text-muted-foreground',
     description: '尚未建立服务连接',
   },
+  unimplemented: {
+    label: '未接入',
+    variant: 'outline',
+    dotClass: 'bg-muted-foreground',
+    textClass: 'text-muted-foreground',
+    description: '该集成能力尚未接入',
+  },
 };
 
 export function IntegrationCard({ app, statusDetail, statusLabel, connectionControls }: IntegrationCardProps) {

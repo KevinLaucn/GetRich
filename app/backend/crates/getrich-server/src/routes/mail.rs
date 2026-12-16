@@ -287,6 +287,13 @@ async fn load_tracking_map(
         .collect()
 }
 
+fn require_nylas_enabled(cfg: &LoadedNylasConfig) -> Result<(), Response> {
+    if !cfg.enabled {
+        return Err(json_error(StatusCode::CONFLICT, "integration_disabled"));
+    }
+    Ok(())
+}
+
 async fn resolve_thread_ref(
     nylas: &NylasRuntime,
     cfg: &LoadedNylasConfig,
@@ -306,17 +313,15 @@ async fn resolve_thread_ref(
         }
         return Err(NylasError::new("provider_not_found", None));
     }
-    let handles = nylas.handles.read().await;
     let now = chrono::Utc::now().timestamp_millis();
     if let Some(HandleEntry::Thread {
         scope: h_scope,
         provider_id,
-        expires_ms,
-    }) = handles.get(thread_id)
+        ..
+    }) = nylas.handles.get(thread_id, now)
         && h_scope == scope
-        && *expires_ms >= now
     {
-        return Ok(provider_id.clone());
+        return Ok(provider_id);
     }
     Err(NylasError::new("mail_cursor_expired", None))
 }
@@ -330,19 +335,17 @@ async fn resolve_message_ref(
     thread_id: &str,
 ) -> Result<(String, String), NylasError> {
     let provider_thread = resolve_thread_ref(nylas, cfg, scope, account_grant, thread_id).await?;
-    let handles = nylas.handles.read().await;
     let now = chrono::Utc::now().timestamp_millis();
     if let Some(HandleEntry::Message {
         scope: h_scope,
         provider_id,
         provider_thread: h_thread,
-        expires_ms,
-    }) = handles.get(message_id)
+        ..
+    }) = nylas.handles.get(message_id, now)
         && h_scope == scope
-        && h_thread == &provider_thread
-        && *expires_ms >= now
+        && h_thread == provider_thread
     {
-        return Ok((provider_id.clone(), h_thread.clone()));
+        return Ok((provider_id, h_thread));
     }
     Err(NylasError::new("mail_cursor_expired", None))
 }
@@ -662,75 +665,115 @@ pub async fn get_contact_picture(
         Err(r) => return r,
     };
     let target_email = q.email.trim().to_lowercase();
+    let cache_key = crate::state::PictureCacheKey {
+        provider: "nylas",
+        config_scope: format!(
+            "{}:{}",
+            cfg.settings.application_id,
+            cfg.settings.region_str()
+        ),
+        account_id: acc.id.clone(),
+        email: target_email.clone(),
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if !cfg.enabled {
+        let cached = nylas.picture_cache.get_fresh(&cache_key, now_ms).flatten();
+        return json_ok(
+            StatusCode::OK,
+            &MailContactPictureResponse {
+                source: cached.as_ref().map(|_| "contact".to_string()),
+                url: cached,
+            },
+        );
+    }
 
-    for source in ["address_book", "inbox"] {
-        let mut page_token: Option<String> = None;
-        for _ in 0..3 {
-            let page = match nylas
-                .client
-                .contacts(
-                    &cfg.settings,
-                    &acc.id,
-                    &target_email,
-                    source,
-                    page_token.as_deref(),
-                )
-                .await
-            {
-                Ok(p) => p,
-                Err(_) => break,
-            };
-            if let Some(contacts) = page.get("data").and_then(|v| v.as_array()) {
-                for contact in contacts {
-                    let Some(cid) = contact.get("id").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    let email_match = contact
-                        .get("emails")
-                        .and_then(|v| v.as_array())
-                        .is_some_and(|arr| {
-                            arr.iter().any(|item| {
-                                item.get("email")
-                                    .and_then(|e| e.as_str())
-                                    .is_some_and(|e| e.eq_ignore_ascii_case(&target_email))
-                            })
-                        });
-                    if !email_match {
-                        continue;
-                    }
-                    if let Ok(pic) = nylas
+    let url = nylas
+        .picture_cache
+        .lookup_or_fetch(cache_key, now_ms, || async {
+            let mut had_upstream_error = false;
+            for source in ["address_book", "inbox"] {
+                let mut page_token: Option<String> = None;
+                for _ in 0..3 {
+                    let page = match nylas
                         .client
-                        .contact_picture(&cfg.settings, &acc.id, cid)
+                        .contacts(
+                            &cfg.settings,
+                            &acc.id,
+                            &target_email,
+                            source,
+                            page_token.as_deref(),
+                        )
                         .await
-                        && let Some(raw_url) = pic.pointer("/data/picture").and_then(|v| v.as_str())
-                        && !raw_url.is_empty()
                     {
-                        return json_ok(
-                            StatusCode::OK,
-                            &MailContactPictureResponse {
-                                url: Some(raw_url.to_string()),
-                                source: Some("contact".to_string()),
-                            },
-                        );
+                        Ok(p) => p,
+                        Err(_) => {
+                            had_upstream_error = true;
+                            break;
+                        }
+                    };
+                    if let Some(contacts) = page.get("data").and_then(|v| v.as_array()) {
+                        for contact in contacts {
+                            let Some(cid) = contact.get("id").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let email_match = contact
+                                .get("emails")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|arr| {
+                                    arr.iter().any(|item| {
+                                        item.get("email")
+                                            .and_then(|e| e.as_str())
+                                            .is_some_and(|e| e.eq_ignore_ascii_case(&target_email))
+                                    })
+                                });
+                            if !email_match {
+                                continue;
+                            }
+                            match nylas
+                                .client
+                                .contact_picture(&cfg.settings, &acc.id, cid)
+                                .await
+                            {
+                                Ok(pic) => {
+                                    if let Some(raw_url) =
+                                        pic.pointer("/data/picture").and_then(|v| v.as_str())
+                                        && !raw_url.is_empty()
+                                    {
+                                        return Ok(Some(raw_url.to_string()));
+                                    }
+                                }
+                                Err(err) if err.code != "provider_not_found" => {
+                                    had_upstream_error = true;
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                    page_token = page
+                        .get("next_cursor")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    if page_token.is_none() {
+                        break;
                     }
                 }
             }
-            page_token = page
-                .get("next_cursor")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            if page_token.is_none() {
-                break;
+            if had_upstream_error {
+                Err(())
+            } else {
+                Ok(None)
             }
-        }
-    }
+        })
+        .await
+        .ok()
+        .flatten();
 
     json_ok(
         StatusCode::OK,
         &MailContactPictureResponse {
-            url: None,
-            source: None,
+            source: url.as_ref().map(|_| "contact".to_string()),
+            url,
         },
     )
 }
@@ -768,9 +811,8 @@ pub async fn get_inbox(
     let mut prev_before: Option<(Option<i64>, Option<String>)> = None;
 
     if let Some(ref cur_id) = q.cursor {
-        let handles = nylas.handles.read().await;
         let now = chrono::Utc::now().timestamp_millis();
-        match handles.get(cur_id) {
+        match nylas.handles.get(cur_id, now) {
             Some(HandleEntry::Page {
                 kind,
                 scope: h_scope,
@@ -778,13 +820,12 @@ pub async fn get_inbox(
                 page_token,
                 before_sort_at,
                 before_local_id,
-                expires_ms,
                 ..
-            }) if kind == view_str && h_scope == &scope && *expires_ms >= now => {
-                prev_folder = folder.clone();
-                prev_page_token = page_token.clone();
+            }) if kind == view_str && h_scope == scope => {
+                prev_folder = folder;
+                prev_page_token = page_token;
                 if before_sort_at.is_some() || before_local_id.is_some() {
-                    prev_before = Some((*before_sort_at, before_local_id.clone()));
+                    prev_before = Some((before_sort_at, before_local_id));
                 }
             }
             _ => return json_error(StatusCode::CONFLICT, "mail_cursor_expired"),
@@ -910,6 +951,10 @@ pub async fn get_inbox(
         MailView::Junk => (Some("junk"), vec![]),
         MailView::Trash => (Some("trash"), vec![]),
     };
+
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
 
     let folder = if let Some(a) = attr {
         if let Some(pf) = prev_folder {
@@ -1073,9 +1118,8 @@ pub async fn get_thread(
     let mut prev_page_token: Option<String> = None;
     let mut prev_before: Option<(Option<i64>, Option<String>)> = None;
     if let Some(ref cur_id) = q.cursor {
-        let handles = nylas.handles.read().await;
         let now = chrono::Utc::now().timestamp_millis();
-        match handles.get(cur_id) {
+        match nylas.handles.get(cur_id, now) {
             Some(HandleEntry::Page {
                 kind,
                 scope: h_scope,
@@ -1083,16 +1127,14 @@ pub async fn get_thread(
                 page_token,
                 before_sort_at,
                 before_local_id,
-                expires_ms,
                 ..
             }) if kind == "detail"
-                && h_scope == &scope
-                && h_thread.as_deref() == Some(q.thread.as_str())
-                && *expires_ms >= now =>
+                && h_scope == scope
+                && h_thread.as_deref() == Some(q.thread.as_str()) =>
             {
-                prev_page_token = page_token.clone();
+                prev_page_token = page_token;
                 if before_sort_at.is_some() || before_local_id.is_some() {
-                    prev_before = Some((*before_sort_at, before_local_id.clone()));
+                    prev_before = Some((before_sort_at, before_local_id));
                 }
             }
             _ => return json_error(StatusCode::CONFLICT, "mail_cursor_expired"),
@@ -1180,6 +1222,10 @@ pub async fn get_thread(
         if prev_before.is_some() {
             return json_error(StatusCode::CONFLICT, "mail_cursor_expired");
         }
+    }
+
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
     }
 
     let page = match nylas
@@ -3116,6 +3162,7 @@ pub async fn post_disconnect(
     if tx.commit().await.is_err() {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
     }
+    nylas.picture_cache.invalidate_account("nylas", &acc.id);
     json_ok(
         StatusCode::OK,
         &MailDisconnectedResponse { disconnected: true },

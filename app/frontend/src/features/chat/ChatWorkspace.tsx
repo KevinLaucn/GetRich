@@ -8,6 +8,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Message, MessageAvatar, MessageContent } from '@/components/ui/message';
 import React, { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { ArrowLeft, Check, Inbox, MessageCircle, RefreshCw, Star } from 'lucide-react';
 import {
@@ -107,6 +108,8 @@ export function ChatWorkspace({
   const current = visible.find((x) => x.id === selection) ?? visible[0];
   const liveRow = example ? undefined : liveItems.find((item) => item.id === current?.id)?.row;
   const history = useSocialInboxMessages(liveRow?.accountId, liveRow?.id, inbox?.revision ?? 0);
+  const loadingConversations = !example && Boolean(inbox?.loading && !inbox.data);
+  const loadingHistory = Boolean(liveRow && history.initialLoading);
   const messages = example ? chatMessages(current, exampleChatHistory(current)) : history.messages.map((message) => ({
     id: message.id,
     text: message.text,
@@ -322,6 +325,20 @@ export function ChatWorkspace({
     setMobileThread(false);
     setNotice('');
   }, [channel]);
+  const messagePlaceholder = (loadingConversations || loadingHistory) && (
+    <div aria-hidden="true">
+      {(['start', 'end', 'start'] as const).map((align, index) => (
+        <Message key={index} align={align} className="cx-turn cx-turn-row">
+          <MessageAvatar className="bg-transparent">
+            <Skeleton className="size-6 rounded-full motion-reduce:animate-none" />
+          </MessageAvatar>
+          <MessageContent className="cx-turn-body">
+            <Skeleton className={`h-10 max-w-full motion-reduce:animate-none ${align === 'start' ? 'w-56' : 'w-40'}`} />
+          </MessageContent>
+        </Message>
+      ))}
+    </div>
+  );
   return (
     <WorkspaceSplit
       className="cx"
@@ -364,9 +381,24 @@ export function ChatWorkspace({
         </div>
         <div
           className="cx-entries workspace-split-scroll workspace-scroll-no-gutter glide-list"
+          aria-busy={loadingConversations}
           {...bindings}
         >
           <ListGlide hover={hover} />
+          {loadingConversations && <span className="sr-only" role="status">正在加载会话</span>}
+          {loadingConversations && Array.from({ length: 6 }, (_, index) => (
+            <div className="cx-entry" aria-hidden="true" key={index}>
+              <Skeleton className="size-8 shrink-0 rounded-full motion-reduce:animate-none" />
+              <div className="cx-entry-main">
+                <div className="cx-entry-head">
+                  <Skeleton className="h-3.5 w-1/3 motion-reduce:animate-none" />
+                  <Skeleton className="ml-auto h-3 w-7 motion-reduce:animate-none" />
+                </div>
+                <Skeleton className="h-3.5 w-1/4 motion-reduce:animate-none" />
+                <Skeleton className="h-3 w-3/4 motion-reduce:animate-none" />
+              </div>
+            </div>
+          ))}
           {visible.map((x) => {
             const latest = example ? chatMessages(x, exampleChatHistory(x), undefined, false).at(-1) : undefined;
             return (
@@ -398,15 +430,12 @@ export function ChatWorkspace({
               </WorkspaceAction>
             );
           })}
-          {inbox?.error && <p className="cx-empty" role="alert">{inbox.error}</p>}
+          {!loadingConversations && inbox?.error && <p className="cx-empty" role="alert">{inbox.error}</p>}
           {Boolean(inbox?.data?.failedAccountIds.length) && (
             <p className="cx-empty" role="status">有账号的会话未能读取，请检查 Zernio 私信权限后刷新。</p>
           )}
           {inbox?.data?.truncated && <p className="cx-empty">仅显示每个账号各状态的最新 50 个会话</p>}
-          {!visible.length && inbox?.loading && !inbox.data && (
-            <Skeleton className="h-16" aria-label="正在加载会话" />
-          )}
-          {!visible.length && !inbox?.loading && !inbox?.error && (
+          {!visible.length && !loadingConversations && !inbox?.error && (
             <p className="cx-empty">
               <Inbox className="size-5.25" />
               {inbox?.data?.accounts.length === 0 ? (
@@ -418,7 +447,11 @@ export function ChatWorkspace({
           )}
         </div>
       </WorkspaceSplitSidebar>
-      <WorkspaceSplitMain className="cx-detail workspace-pane-inset" aria-label="会话详情">
+      <WorkspaceSplitMain
+        className="cx-detail workspace-pane-inset"
+        aria-label="会话详情"
+        aria-busy={loadingConversations || loadingHistory}
+      >
         {current ? (
           <>
             <header className="cx-detail-head workspace-split-toolbar">
@@ -484,11 +517,14 @@ export function ChatWorkspace({
                           {history.more && (
                             <Button type="button" size="sm" variant="outline" disabled={history.loading} onClick={history.loadMore}>加载更早消息</Button>
                           )}
-                          {liveRow && history.loading && !messages.length && <Skeleton className="h-12" aria-label="正在读取消息" />}
-                          {liveRow && history.error && (
+                          {loadingHistory && <>
+                            <span className="sr-only" role="status">正在读取消息</span>
+                            {messagePlaceholder}
+                          </>}
+                          {liveRow && !loadingHistory && history.error && (
                             <div role="alert"><span>{history.error}</span><Button size="sm" variant="ghost" onClick={history.retry}>重试</Button></div>
                           )}
-                          {liveRow && !history.loading && !history.error && !messages.length && <p>暂无可读取的消息</p>}
+                          {liveRow && !loadingHistory && !history.error && !messages.length && <p>暂无可读取的消息</p>}
                           <ChatMessageHistory
                             messages={messages}
                             contact={current.from}
@@ -553,6 +589,17 @@ export function ChatWorkspace({
                 </div>
               </ResizablePanel></>}
             </ResizablePanelGroup>
+          </>
+        ) : loadingConversations ? (
+          <>
+            <header className="cx-detail-head workspace-split-toolbar" aria-hidden="true">
+              <Skeleton className="size-8 shrink-0 rounded-full motion-reduce:animate-none" />
+              <div className="cx-visitor">
+                <Skeleton className="h-3.5 w-28 max-w-full motion-reduce:animate-none" />
+                <Skeleton className="h-3 w-16 max-w-full motion-reduce:animate-none" />
+              </div>
+            </header>
+            <div className="cx-thread">{messagePlaceholder}</div>
           </>
         ) : (
           <div className="cx-detail-empty">

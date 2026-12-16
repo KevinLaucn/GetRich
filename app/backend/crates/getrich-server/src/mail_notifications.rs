@@ -8,7 +8,7 @@ use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use getrich_core::navigation::mail_thread_path;
 use getrich_db::pool::DbError;
 use getrich_db::push::{ClaimedPushDelivery, MailPushStore};
-use getrich_integrations::web_push::send_web_push;
+use getrich_integrations::web_push::send_web_push_with_client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -70,7 +70,10 @@ pub fn start(state: &AppState) -> Option<JoinHandle<()>> {
             tick.tick().await;
             let send = |sub, payload, topic: String| {
                 let vapid = &push.vapid;
-                async move { send_web_push(vapid, &sub, &payload, Some(&topic)).await }
+                let client = &push.http_client;
+                async move {
+                    send_web_push_with_client(client, vapid, &sub, &payload, Some(&topic)).await
+                }
             };
             if scan_accounts(&push, &nylas, &crypto, &mut scan, &send)
                 .await

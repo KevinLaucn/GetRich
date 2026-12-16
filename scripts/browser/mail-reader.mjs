@@ -139,6 +139,9 @@ regression: try {
      return Promise.resolve(Response.json({sent:true}));
    }
    if(u.pathname.endsWith('/mail/inbox')) {
+     if (${process.argv.includes('--list-skeleton-only')} && !window.releaseMailList) {
+       await new Promise((resolve) => { window.releaseMailList = resolve; });
+     }
      const row={id:thread,subject:'Fixture',unread:true,starred:false,hasAttachments:true,snippet:'One thread only',timestamp:1800000000,participants:[{name:'Fixture',email:'fixture@example.test'}],count:1};
      const today = new Date();
      today.setHours(9, 7, 0, 0);
@@ -205,6 +208,35 @@ regression: try {
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
 
+  if (process.argv.includes('--list-skeleton-only')) {
+    await openPath('/app/mail');
+    const loading = 'document.querySelector(\'[aria-label="正在读取邮件列表"]\')';
+    await check('typeof window.releaseMailList === "function"');
+    await check(`${loading}?.querySelectorAll('.mx-list-loading-row').length === 8`);
+    for (const width of [2300, 720]) {
+      await call('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await check(`(() => {
+        const list = ${loading};
+        const rows = [...list.querySelectorAll('.mx-list-loading-row')];
+        const widths = new Set(rows.map(row => row.lastElementChild.getBoundingClientRect().width));
+        return list.getAttribute('aria-busy') === 'true' &&
+          widths.size > 1 && rows.every(row =>
+            row.childElementCount === 2 &&
+            row.lastElementChild.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1
+          );
+      })()`);
+    }
+    await evaluate('window.releaseMailList()');
+    await check(`!${loading} && !!document.querySelector('.mx-row')`);
+    console.log('Mail list: eight simple responsive placeholders until the first response, then real rows.');
+    break regression;
+  }
+
   if (process.argv.includes('--toolbar-only')) {
     await openPath('/app/mail');
     await click('.mx-row');
@@ -212,13 +244,35 @@ regression: try {
       await check(`document.querySelector('[data-mail-action="${action}"]')?.disabled === false`);
     }
     await check(`document.querySelector('[data-mail-action="snooze"]')?.disabled === true`);
+    const toolbar = await evaluate(`Array.from(document.querySelectorAll(
+      '.mx-detail-actions [data-mail-action]'
+    )).map((button) => ({
+      action: button.dataset.mailAction,
+      label: button.getAttribute('aria-label'),
+    }))`);
+    const expectedHintKeys = { archive: 'E', reply: 'R', forward: 'F' };
+    // Reply and forward transition from disabled to enabled after the thread loads.
+    for (const { action, label } of toolbar) {
+      const selector = `[data-mail-action="${action}"]`;
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+      const point = await evaluate(`(() => {
+        const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      })()`);
+      await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      const key = expectedHintKeys[action];
+      await check(`Array.from(document.querySelectorAll('.mx-action-tip[data-open]')).some(
+        (tip) => tip.firstChild?.textContent === ${JSON.stringify(label)}
+          ${key ? `&& tip.querySelector('kbd')?.textContent === ${JSON.stringify(key)}` : ''}
+      )`);
+    }
     assert.equal(await evaluate("document.body.innerText.includes('真实邮箱 · 只读')"), false);
     await click('[data-mail-action="unread"]');
     await check("window.threadActions.join(',')==='unread'");
     await click('[data-mail-action="archive"]');
     await check("window.threadActions.join(',')==='unread,archive' && !document.querySelector('.mx-thread-letter')");
     assert.equal(await evaluate('window.signatureSends.length'), 0);
-    console.log('Mailbox toolbar: authenticated capabilities, mark read and archive via mocked API; no mail sent.');
+    console.log('Mailbox toolbar: hover hints, authenticated capabilities, and mocked mark read and archive; no mail sent.');
     break regression;
   }
 
@@ -504,6 +558,21 @@ regression: try {
       assert.equal((payload.body.match(/Signature fixture/g) ?? []).length, signatureCount);
       if (signatureCount) assert.match(payload.body, /<strong>Signature fixture<\/strong>/);
       await check(`!document.querySelector('${modal}')`);
+      await check(`new Promise((resolve, reject) => {
+        const db = indexedDB.open('getrich-mail-drafts');
+        db.onerror = () => reject(db.error);
+        db.onsuccess = () => {
+          const connection = db.result;
+          if (!connection.objectStoreNames.contains('drafts')) {
+            connection.close();
+            resolve(false);
+            return;
+          }
+          const count = connection.transaction('drafts').objectStore('drafts').count();
+          count.onsuccess = () => { connection.close(); resolve(count.result === 0); };
+          count.onerror = () => { connection.close(); reject(count.error); };
+        };
+      })`);
       return payload;
     };
     await openPath('/app/mail');

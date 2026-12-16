@@ -6,9 +6,15 @@ use getrich_integrations::nylas::{NylasSettings, resolve_isolated_test_nylas_ori
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 
+fn default_true() -> bool {
+    true
+}
+
 // Secret-bearing types deliberately do not implement Debug.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedNylasSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     pub application_id: String,
     pub region: NylasRegion,
     pub api_key: String,
@@ -24,7 +30,7 @@ pub struct SavedNylasSettings {
 
 impl SavedNylasSettings {
     pub fn webhook_state(&self) -> IntegrationWebhookState {
-        if !self.webhook_enabled {
+        if !self.enabled || !self.webhook_enabled {
             IntegrationWebhookState::Disabled
         } else if self.webhook_secret.is_some() {
             IntegrationWebhookState::Enabled
@@ -57,6 +63,8 @@ impl SavedNylasSettings {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedZernioSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     pub api_key: String,
     #[serde(default)]
     pub webhook_secret: Option<String>,
@@ -176,6 +184,7 @@ pub async fn import_legacy_environment(
             return Err("Invalid legacy Nylas webhook destination.");
         }
         let config = SavedNylasSettings {
+            enabled: true,
             application_id: settings.application_id,
             region: settings.region,
             api_key: settings.api_key,
@@ -211,6 +220,7 @@ pub async fn import_legacy_environment(
                 Provider::Zernio,
                 None,
                 &SavedZernioSettings {
+                    enabled: true,
                     api_key,
                     webhook_secret: None,
                     webhook_generation: None,
@@ -261,6 +271,7 @@ mod tests {
     #[test]
     fn readiness_is_scoped_to_the_checked_callback() {
         let config = SavedNylasSettings {
+            enabled: true,
             application_id: "fixture".into(),
             region: NylasRegion::Us,
             api_key: "fixture".into(),

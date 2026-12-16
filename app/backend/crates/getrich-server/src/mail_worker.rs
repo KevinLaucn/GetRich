@@ -73,7 +73,7 @@ pub async fn supervise_persisted(
             return;
         }
         let snapshot = settings.borrow_and_update().clone();
-        let Some(snapshot) = snapshot.filter(|config| config.sync_enabled) else {
+        let Some(snapshot) = snapshot.filter(|config| config.enabled && config.sync_enabled) else {
             tokio::select! {
                 _ = stop_requested(&mut stopping) => return,
                 changed = settings.changed() => if changed.is_err() { return; },
