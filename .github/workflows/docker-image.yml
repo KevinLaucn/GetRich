@@ -4,7 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       publish_image:
@@ -17,7 +16,7 @@ permissions:
 
 concurrency:
   group: image-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   validate:
@@ -79,8 +78,7 @@ jobs:
     name: Build ${{ matrix.platform }}
     needs: validate
     if: >-
-      (github.event_name == 'push' &&
-       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_image)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -147,26 +145,26 @@ jobs:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: VERSION
+          persist-credentials: false
       - name: Prepare image tags
         id: image
         shell: bash
         env:
           REPOSITORY: ${{ github.repository }}
-          REF: ${{ github.ref }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           image="ghcr.io/${REPOSITORY,,}"
-          if [[ "$REF" == refs/tags/* ]]; then
-            version="${REF_NAME#v}"
-            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Expected vX.Y.Z or vX.Y.Z-prerelease'; exit 1; }
-            tag="$version"
-          else
-            tag=main
-          fi
+          version="$(tr -d '[:space:]' < VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Expected SemVer in VERSION, got: $version"; exit 1; }
           {
             echo 'tags<<EOF'
-            echo "$image:$tag"
+            echo "$image:$version"
+            if [[ "$version" != *-* ]]; then
+              echo "$image:main"
+            fi
             echo "$image:sha-$GITHUB_SHA"
             echo EOF
           } >> "$GITHUB_OUTPUT"

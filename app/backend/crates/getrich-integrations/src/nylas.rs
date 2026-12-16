@@ -1133,7 +1133,7 @@ impl NylasClient {
             params.push(("in", f));
         }
         params.extend_from_slice(filters);
-        params.push(("limit", "15"));
+        params.push(("limit", "50"));
         params.push((
             "select",
             "id,subject,snippet,unread,starred,has_attachments,latest_message_received_date,latest_message_sent_date,participants,message_ids,latest_draft_or_message",

@@ -855,8 +855,10 @@ export function ChatWorkspace({
                 <ListError message={inbox.error} onRetry={inbox.refresh} />
               ) : !visible.length ? (
                 <ListEmpty
+                  centered={!q.trim()}
                   isSearchResult={Boolean(q.trim())}
-                  title={q.trim() ? '当前已加载会话没有匹配项' : '暂无匹配会话'}
+                  title={q.trim() ? '当前已加载会话没有匹配项' : '暂无会话'}
+                  description={!q.trim() ? '已连接渠道的新入站私信与客户对话将显示在此处。' : undefined}
                   action={
                     inbox?.data?.accounts.length === 0 ? (
                       <Button

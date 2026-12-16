@@ -12,7 +12,11 @@ import {
 } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
-import { VirtualList } from '@/components/list';
+import {
+  EmptyTrayIllustration,
+  ListEmpty,
+  VirtualList,
+} from '@/components/list';
 import { useListScrollRestoration, useListVirtualizer } from '@/hooks/list';
 import {
   LIST_DEFAULTS,
@@ -188,23 +192,49 @@ function getErrorInfo(err: unknown): { message: string; retryAfter?: number; cod
   return { message: '请求失败，请稍后重试。' };
 }
 
+const folderEmptyCopy: Record<string, { title: string; description: string }> = {
+  收件箱: { title: '收件箱暂无邮件', description: '新收到的邮件与跟进会话将显示在此处。' },
+  未读: { title: '暂无未读邮件', description: '当前已加载的未读邮件已全部处理。' },
+  收藏: { title: '暂无收藏邮件', description: '标记星标或收藏的重要邮件将显示在此处。' },
+  草稿: {
+    title: '暂无草稿',
+    description: '您已开始撰写但尚未发送的邮件将显示在此处（仅保存在当前浏览器，不同步至邮箱服务）。',
+  },
+  已发送: { title: '暂无已发送邮件', description: '您通过此工作台发送的邮件将显示在此处。' },
+  定时发送: { title: '暂无定时邮件', description: '您预约稍后发送的邮件将显示在此处。' },
+  提醒: { title: '暂无提醒邮件', description: '设置的待提醒跟进邮件将显示在此处。' },
+  垃圾邮件: {
+    title: '暂无垃圾邮件',
+    description: '已连接收件箱中标记为垃圾或广告的邮件将显示在此处。',
+  },
+  废纸篓: { title: '废纸篓为空', description: '已删除的邮件将暂存在此处。' },
+  所有邮件: { title: '暂无邮件', description: '已授权邮箱中的所有历史邮件将显示在此处。' },
+};
+
 function MailState({
   title,
   description,
+  media,
   action,
+  centered = false,
+  isSearchResult = false,
 }: {
   title: string;
   description?: string;
+  media?: ReactNode;
   action?: ReactNode;
+  centered?: boolean;
+  isSearchResult?: boolean;
 }) {
   return (
-    <Empty>
-      <EmptyHeader>
-        <EmptyTitle>{title}</EmptyTitle>
-        {description && <EmptyDescription>{description}</EmptyDescription>}
-      </EmptyHeader>
-      {action && <EmptyContent>{action}</EmptyContent>}
-    </Empty>
+    <ListEmpty
+      title={title}
+      description={description}
+      media={media}
+      centered={centered}
+      isSearchResult={isSearchResult}
+      action={action}
+    />
   );
 }
 
@@ -1130,7 +1160,16 @@ function LiveInbox({
           )}
           {page.pending && !page.error && !page.entries.length && <MailLoading fillList />}
           {!page.pending && !page.error && !sorted.length && (term || !page.cursor) && (
-            <MailState title={term ? '当前已加载邮件没有匹配项' : '此视图没有邮件'} />
+            term ? (
+              <MailState isSearchResult title="当前已加载邮件没有匹配项" />
+            ) : (
+              <MailState
+                centered
+                media={<EmptyTrayIllustration />}
+                title={folderEmptyCopy[folder]?.title ?? '此视图没有邮件'}
+                description={folderEmptyCopy[folder]?.description}
+              />
+            )
           )}
           <VirtualList
             rows={virtualRows}
@@ -1719,7 +1758,12 @@ function LocalInbox({
       ) : workflow ? (
         <WorkspaceSplitMain className="mx-main" aria-label={view}>
           <div className="mx-scroll workspace-split-scroll mx-message-list workspace-pane-inset">
-            <MailState title={`暂无${view}邮件`} description="真实邮箱暂未接入此工作流。" />
+            <MailState
+              centered
+              media={<EmptyTrayIllustration />}
+              title={`暂无${view}邮件`}
+              description="真实邮箱暂未接入此工作流。"
+            />
           </div>
         </WorkspaceSplitMain>
       ) : inDrafts ? (
@@ -1759,7 +1803,14 @@ function LocalInbox({
                 })}
                 {!visibleDrafts.length && <MailState title="没有匹配的本地草稿" />}
               </>
-            ) : <MailState title="暂无本地草稿" description="草稿仅保存在当前浏览器，不同步到 Gmail 或其他邮箱。" />}
+            ) : (
+              <MailState
+                centered
+                media={<EmptyTrayIllustration />}
+                title={folderEmptyCopy.草稿.title}
+                description={folderEmptyCopy.草稿.description}
+              />
+            )}
           </div>
         </WorkspaceSplitMain>
       ) : (

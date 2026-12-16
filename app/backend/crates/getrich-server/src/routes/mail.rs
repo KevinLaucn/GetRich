@@ -39,6 +39,7 @@ use crate::state::{AppState, HandleEntry, NylasRuntime};
 const MAX_MAIL_SEND_BYTES: usize = 2_900_000;
 const MAX_BODY_BYTES: usize = 8192;
 const HANDLE_TTL_MS: i64 = 15 * 60_000;
+const INBOX_PAGE_SIZE: usize = 50;
 
 static REQUEST_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\d{13})\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$").unwrap()
@@ -901,10 +902,10 @@ pub async fn get_inbox(
                     .or_else(|| local_val.get("threads").and_then(|v| v.as_array()))
                     .cloned()
                     .unwrap_or_default();
-                let next_cursor = if items.len() > 15 {
+                let next_cursor = if items.len() > INBOX_PAGE_SIZE {
                     let c_id = NylasRuntime::new_random_id();
-                    let sort_at = parse_sort_at_ms(items[14].get("sortAt"));
-                    let local_id = items[14]
+                    let sort_at = parse_sort_at_ms(items[INBOX_PAGE_SIZE - 1].get("sortAt"));
+                    let local_id = items[INBOX_PAGE_SIZE - 1]
                         .get("localId")
                         .and_then(|v| v.as_str())
                         .map(ToString::to_string);
@@ -928,7 +929,7 @@ pub async fn get_inbox(
                     None
                 };
 
-                let page_items: Vec<Value> = items.into_iter().take(15).collect();
+                let page_items: Vec<Value> = items.into_iter().take(INBOX_PAGE_SIZE).collect();
                 let thread_refs: Vec<String> = page_items
                     .iter()
                     .filter_map(|item| {
@@ -1049,7 +1050,7 @@ pub async fn get_inbox(
         .unwrap_or_default();
     let provider_ids: Vec<String> = items
         .iter()
-        .take(15)
+        .take(INBOX_PAGE_SIZE)
         .filter_map(|t| {
             t.get("id")
                 .and_then(|v| v.as_str())
@@ -1069,7 +1070,7 @@ pub async fn get_inbox(
 
     let mut threads = Vec::new();
     let now = chrono::Utc::now().timestamp_millis();
-    for t in items.into_iter().take(15) {
+    for t in items.into_iter().take(INBOX_PAGE_SIZE) {
         let Some(pid) = t.get("id").and_then(|v| v.as_str()) else {
             continue;
         };

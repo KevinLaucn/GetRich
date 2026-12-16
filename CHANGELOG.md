@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-17
+
+### Added
+- 新增数据库迁移 `0038_mail_list_page_size_50.sql`，将本地归档邮件列表分页条数由 15 提升至 50。
+
+### Changed
+- 统一邮件与 Chat 列表空状态展示（`ListEmpty`、`LiveMailWorkspace`、`ChatWorkspace`），接入居中托盘插画与语义化空态文案。
+- 同步将邮件后端分页路由与 Nylas 线程列表请求的默认单页条数调整为 50，减少首屏二次加载。
+- 调整 GitHub Actions 工作流（`docker-image.yml`、`desktop-windows.yml`）仅监听 `main` 分支，开启新推送自动取消旧构建，并在构建通过后按 `VERSION` 自动打标签与发布。
+
 ## [0.1.2] - 2026-12-17
 
 ### Added
