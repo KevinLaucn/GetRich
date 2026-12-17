@@ -91,10 +91,11 @@ export function ContactsPage({
       onFocusHandled?.((current) => (current === focusId ? null : current));
     }
   }, [focusId, crm.companies, crm.contacts, onFocusHandled]);
+  const inCategory = useMemo(() => crmRows(crm, category), [crm, category]);
   const selectedContact = useMemo(() => {
-    const row = crmRows(crm, category).find(({ id }) => id === detailId);
+    const row = inCategory.find(({ id }) => id === detailId);
     return row ? { ...row, crmSource: example ? 'example' : 'browser' } : null;
-  }, [crm, category, detailId, example]);
+  }, [inCategory, detailId, example]);
   useEffect(() => {
     onContactChange?.(selectedContact);
   }, [onContactChange, selectedContact]);
@@ -102,7 +103,6 @@ export function ContactsPage({
     if (channel !== 'all' && !crm.sources.some((source) => source.id === channel))
       setChannel('all');
   }, [crm.sources, channel]);
-  const inCategory = crmRows(crm, category);
   const rows = inCategory.filter(
     (item) =>
       (channel === 'all' || channel === item.sourceId) &&

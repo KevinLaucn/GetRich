@@ -100,6 +100,22 @@ test('source rename and reorder preserve customer associations and unknown comme
   assert.equal(sourceName(crm, 'missing'), '未设置');
 });
 
+test('CRM joins preserve row order and recompute missing, shared and reassigned links', () => {
+  const crm = {
+    sources: [], levels: [],
+    contacts: [
+      { id: '1', companyId: 'b' }, { id: '2', companyId: null },
+      { id: '3', companyId: 'b' }, { id: '4', companyId: 'missing' },
+    ],
+    companies: [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }],
+  };
+  assert.deepEqual(crmRows(crm, 'contact').map((row) => row.company), ['乙', undefined, '乙', undefined]);
+  assert.deepEqual(crmRows(crm, 'company').map((row) => row.contactCount), [0, 2]);
+  const reassigned = { ...crm, contacts: [{ id: '1', companyId: 'a' }, ...crm.contacts.slice(1)] };
+  assert.deepEqual(crmRows(reassigned, 'company').map((row) => row.contactCount), [1, 1]);
+  assert.equal(crmRows(reassigned, 'contact')[0].company, '甲');
+});
+
 test('failed browser writes do not mutate the observable CRM snapshot', () => {
   const before = readCRM();
   globalThis.localStorage = {

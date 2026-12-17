@@ -226,6 +226,17 @@ export function patchCRMRecords(
   };
 }
 export function crmRows(crm: CrmDataSnapshot, type: 'contact' | 'company'): CrmRecord[] {
+  const companyNames = new Map<string, string>();
+  const contactCounts = new Map<string, number>();
+  if (type === 'contact') {
+    for (const { id, name } of crm.companies) {
+      if (!companyNames.has(id)) companyNames.set(id, name);
+    }
+  } else {
+    for (const { companyId } of crm.contacts) {
+      if (companyId != null) contactCounts.set(companyId, (contactCounts.get(companyId) ?? 0) + 1);
+    }
+  }
   return (type === 'company' ? crm.companies : crm.contacts).map((record) => ({
     ...record,
     channel: sourceName(crm, record.sourceId),
@@ -237,10 +248,7 @@ export function crmRows(crm: CrmDataSnapshot, type: 'contact' | 'company'): CrmR
     company:
       type === 'company'
         ? record.name
-        : crm.companies.find((company) => company.id === record.companyId)?.name,
-    contactCount:
-      type === 'company'
-        ? crm.contacts.filter((contact) => contact.companyId === record.id).length
-        : undefined,
+        : record.companyId == null ? undefined : companyNames.get(record.companyId),
+    contactCount: type === 'company' ? (contactCounts.get(record.id) ?? 0) : undefined,
   }));
 }

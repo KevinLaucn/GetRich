@@ -160,10 +160,10 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   useWatchMailSyncAccounts(usesLiveData(profile) ? undefined : noLiveMailboxes);
   const example = usesExampleData(profile);
   const crm = useCRM(crmStorageKey(profile, accountEmail));
-  const customers: WorkspaceRecord[] = [
+  const customers = useMemo<WorkspaceRecord[]>(() => [
     ...(crmRows(crm, 'contact') as WorkspaceRecord[]),
     ...(crmRows(crm, 'company') as WorkspaceRecord[]),
-  ];
+  ], [crm]);
   const visibleQuotes: WorkspaceRecord[] = example ? (quotes as unknown as WorkspaceRecord[]) : [];
   const suppressUnreadHints = useQuietHours(profile);
   const lastProfile = useRef<LocalProfile>(localProfile);
