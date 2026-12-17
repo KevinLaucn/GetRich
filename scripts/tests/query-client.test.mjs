@@ -10,12 +10,14 @@ import {
   disposeQuerySyncChannel,
   formatCacheScopeKey,
   getCacheSessionGeneration,
+  getUiViewState,
   invalidateMailAfterSend,
   persistentCacheStorageKey,
   queryKeys,
   readPersistentCache,
   resetPersistentCacheScopeForTests,
   setActiveCacheScope,
+  setUiViewState,
   writePersistentCache,
 } from '../../app/frontend/src/lib/query-client.ts';
 
@@ -125,6 +127,44 @@ test('clearSessionQueryCache clears cached data and broadcasts only non-sensitiv
     disposeQuerySyncChannel();
     globalThis.BroadcastChannel = originalBroadcast;
   }
+});
+
+test('a peer logout rejects late cache writes and forgets view state without rebroadcasting', (t) => {
+  const originalBroadcast = globalThis.BroadcastChannel;
+  const originalStorage = globalThis.localStorage;
+  const peer = new EventTarget();
+  const posted = [];
+  const writes = [];
+  disposeQuerySyncChannel();
+  globalThis.BroadcastChannel = class {
+    addEventListener = peer.addEventListener.bind(peer);
+    postMessage(message) { posted.push(message); }
+    close() {}
+  };
+  globalThis.localStorage = { setItem: (key) => writes.push(key) };
+  t.after(() => {
+    disposeQuerySyncChannel();
+    globalThis.BroadcastChannel = originalBroadcast;
+    globalThis.localStorage = originalStorage;
+    resetPersistentCacheScopeForTests();
+    appQueryClient.clear();
+  });
+
+  const scope = { accountEmail: 'test@example.com', dataSource: 'live' };
+  setActiveCacheScope(scope);
+  const key = formatCacheScopeKey(scope);
+  const before = getCacheSessionGeneration();
+  setUiViewState('chat:query', 'old search');
+  appQueryClient.setQueryData(queryKeys.account.session(), scope);
+  broadcastQueryInvalidation(queryKeys.social.all);
+  peer.dispatchEvent(new MessageEvent('message', { data: { type: 'clear' } }));
+
+  assert.equal(writePersistentCache('integrationStatuses', key, {}, before), false);
+  assert.deepEqual(writes, []);
+  assert.equal(getUiViewState('chat:query', ''), '');
+  assert.equal(appQueryClient.getQueryData(queryKeys.account.session()), undefined);
+  assert.deepEqual(posted, [{ type: 'invalidate', key: queryKeys.social.all }]);
+  assert.equal(writePersistentCache('integrationStatuses', key, {}, getCacheSessionGeneration()), true);
 });
 
 test('persistent cache isolates scopes, expires diskTtl, blocks late writes, and preserves CRM data', (t) => {
