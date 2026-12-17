@@ -6,6 +6,18 @@ const formatting =
   /^(?:color|opacity|background-color|display|visibility|direction|float|clear|white-space|word-break|overflow-wrap|vertical-align|line-height|letter-spacing|word-spacing|box-sizing|width|min-width|max-width|height|min-height|max-height|table-layout|border-collapse|border-spacing|(?:margin|padding)(?:-(?:top|bottom|left|right|inline|block))?|border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?|border-radius|font(?:-(?:family|weight|size|style|variant))?|text-(?:align|decoration(?:-line|-color|-style)?|indent|transform)|list-style-(?:position|type)|mso-hide)$/;
 const valueFunctions = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'calc', 'clamp', 'min', 'max']);
 const inlineImage = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/]+=*$/i;
+function isInlineMailImage(src: string): boolean {
+  return src.length <= 2_800_000 && inlineImage.test(src);
+}
+
+export function mailImageUnavailable(image: Element): HTMLSpanElement {
+  const placeholder = document.createElement('span');
+  placeholder.setAttribute('data-mail-image-unavailable', '');
+  const label = image.getAttribute('alt')?.trim().slice(0, 100);
+  placeholder.textContent = label ? `图片加载失败（${label}）` : '图片加载失败';
+  return placeholder;
+}
+
 const cssBudget = 96_000;
 const maxRules = 900;
 
@@ -61,18 +73,11 @@ function safeRules(source: string): string {
   return rules(sheet.cssRules, 0);
 }
 
-function resolveImage(
-  src: string,
-  remoteImages: boolean,
-  inlineImages?: Record<string, string | null | undefined>,
-): string | null {
-  if (/^cid:/i.test(src)) {
-    const key = src.slice(4).trim().replace(/^<|>$/g, '');
-    const url = inlineImages && Object.hasOwn(inlineImages, key) ? inlineImages[key] : null;
-    return typeof url === 'string' && url.length <= 2_800_000 && inlineImage.test(url) ? url : null;
-  }
-  if (src.length <= 2_800_000 && inlineImage.test(src)) return src;
-  if (!remoteImages) return null;
+function inlineKey(src: string): string {
+  return src.slice(4).trim().replace(/^<|>$/g, '');
+}
+
+function safeExternalImage(src: string): string | null {
   try {
     const url = new URL(src);
     const host = url.hostname.toLowerCase().replace(/\.$/, '');
@@ -197,29 +202,51 @@ export interface PrepareMailReaderOptions {
   remoteImages?: boolean;
   inlineImages?: Record<string, string | null | undefined>;
   blockTrackers?: boolean;
+  pendingInlineIds?: readonly string[];
 }
 
 export interface PreparedMailReaderDocument {
   content: HTMLElement;
   history: HTMLElement | null;
   css: string;
-  omittedImage: boolean;
-  blockedTrackers: number;
+  withheldExternalImages: boolean;
 }
 
 export function prepareMailReaderDocument(
   body: string | null | undefined,
-  { remoteImages = false, inlineImages, blockTrackers = true }: PrepareMailReaderOptions = {},
+  { remoteImages = false, inlineImages, blockTrackers = true, pendingInlineIds = [] }: PrepareMailReaderOptions = {},
 ): PreparedMailReaderDocument {
   const candidates: Array<[HTMLElement, QuoteKind]> = [];
-  const { clean, source, omittedImage, blockedTrackers } = cleanMailHtml(body || '', {
+  let withheldExternalImages = false;
+  const { clean, source } = cleanMailHtml(body || '', {
     blockTrackers,
     decorateMailElement: (sourceElement, target, imageUrl) => {
       decorate(sourceElement, target, imageUrl);
       const kind = historyQuoteKind(sourceElement);
       if (kind) candidates.push([target, kind]);
     },
-    imageSource: (value) => resolveImage(value.trim(), remoteImages, inlineImages),
+    imageSource: (value) => {
+      const src = value.trim();
+      if (/^cid:/i.test(src)) {
+        const key = inlineKey(src);
+        const data = inlineImages && Object.hasOwn(inlineImages, key) ? inlineImages[key] : null;
+        return typeof data === 'string' && isInlineMailImage(data) ? data : null;
+      }
+      if (isInlineMailImage(src)) return src;
+      const external = safeExternalImage(src);
+      if (external && !remoteImages) withheldExternalImages = true;
+      return remoteImages ? external : null;
+    },
+    unavailableImage: (element) => {
+      const src = (element.getAttribute('src') ?? '').trim();
+      if (/^cid:/i.test(src)) {
+        const key = inlineKey(src);
+        if (pendingInlineIds.includes(key) && !Object.hasOwn(inlineImages ?? {}, key)) return null;
+        return mailImageUnavailable(element);
+      }
+      // Privacy-blocked and invalid sources are not failed network requests.
+      return null;
+    },
   });
   let authoredCss = '';
   for (const element of source.querySelectorAll('style')) {
@@ -231,7 +258,6 @@ export function prepareMailReaderDocument(
     content: clean.body,
     history,
     css: safeRules(authoredCss),
-    omittedImage,
-    blockedTrackers,
+    withheldExternalImages,
   };
 }

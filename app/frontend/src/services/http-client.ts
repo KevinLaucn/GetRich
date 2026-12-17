@@ -121,6 +121,8 @@ export async function requestApi<T = unknown>(
   const transport = {
     signal,
     keepalive,
+    // Older desktop bundles validate strict response shapes; opt in to new mail metadata.
+    headers: id === 'mailThread' || id === 'mailMessage' ? { 'x-getrich-mail-sent': '1' } : undefined,
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',

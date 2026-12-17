@@ -25,3 +25,11 @@ img {
 pre {
   white-space: pre-wrap;
 }
+
+img[data-mail-image-failed] {
+  display: none !important;
+}
+
+[data-mail-image-unavailable] {
+  color: var(--muted-foreground);
+}

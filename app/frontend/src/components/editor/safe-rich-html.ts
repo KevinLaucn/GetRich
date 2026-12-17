@@ -3,6 +3,7 @@ export type RichHtmlImageSource = (src: string) => string | null | undefined;
 export interface RichHtmlLayout {
   allowedTags: ReadonlySet<string>;
   skipImage: (source: Element) => boolean;
+  unavailableImage?: (source: Element) => HTMLElement | null;
   decorateImage: (source: Element, image: HTMLImageElement, src: string) => void;
   mapTag: (tagName: string) => string;
   decorateElement: (source: Element, element: HTMLElement) => void;
@@ -85,7 +86,11 @@ export function cleanRichHtml(
           image.setAttribute('src', src);
         }
         parent.append(image);
-      } else omittedImage = true;
+      } else {
+        omittedImage = true;
+        const replacement = layout?.unavailableImage?.(sourceEl);
+        if (replacement) parent.append(replacement);
+      }
       return;
     }
     const link = sourceEl.tagName === 'A' ? safeRichLink(sourceEl.getAttribute('href') || '') : null;

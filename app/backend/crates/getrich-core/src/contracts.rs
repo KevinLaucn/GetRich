@@ -1324,6 +1324,9 @@ pub struct MailMessageDetail {
     pub body: String,
     #[serde(rename = "bodyMissing")]
     pub body_missing: bool,
+    /// Confirmed membership in this mailbox's Sent folder, not inferred from From.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<bool>,
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<MailTrackingState>,

@@ -1831,6 +1831,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-GetRich-Mail-Sent",
+            "in": "header",
+            "description": "Send 1 to receive message-level Sent membership",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -2278,6 +2290,18 @@
           {
             "name": "cursor",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "X-GetRich-Mail-Sent",
+            "in": "header",
+            "description": "Send 1 to receive message-level Sent membership",
             "required": false,
             "schema": {
               "type": [
@@ -3925,6 +3949,13 @@
             "items": {
               "$ref": "#/components/schemas/MailContact"
             }
+          },
+          "sent": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Confirmed membership in this mailbox's Sent folder, not inferred from From."
           },
           "snippet": {
             "type": "string"

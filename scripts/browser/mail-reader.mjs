@@ -88,7 +88,7 @@ regression: try {
  .hero td {background-image:url(https://cdn.getrich-check.com/css-probe.png)}
  :host {display:none}
  @media (max-width: 600px) {.hero td {font-size:18px}}
- </style></head><body><table width="100%"><tr><td align="center" style="display:block"><table class="letter" width="100%" style="max-width:600px" cellspacing="0" cellpadding="12"><tbody><tr class="hero"><td colspan="2" style="color:#1a73e8;text-align:center">Shine by design</td></tr></tbody></table></td></tr></table><img alt="hero" src="https://cdn.getrich-check.com/hero.png"><img src="cid:logo@example.test" width="144" alt="Logo"><img width="1" height="1" src="https://cdn.getrich-check.com/beacon.png"><hr><p>Full content</p>${replyFixture}</body></html>`;
+ </style></head><body><table width="100%"><tr><td align="center" style="display:block"><table class="letter" width="100%" style="max-width:600px" cellspacing="0" cellpadding="12"><tbody><tr class="hero"><td colspan="2" style="color:#1a73e8;text-align:center">Shine by design</td></tr></tbody></table></td></tr></table><img alt="hero" src="https://cdn.getrich-check.com/hero.png"><img src="cid:logo@example.test" width="144" alt="Logo"><img width="1" height="1" src="https://cdn.getrich-check.com/beacon.png"><img alt="own-pixel" src="https://app.getrich-check.com/mail-open/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"><hr><p>Full content</p>${replyFixture}</body></html>`;
   await call('Page.addScriptToEvaluateOnNewDocument', {
     source: `{
  const email='unread-qa@example.test';
@@ -112,13 +112,18 @@ regression: try {
  const native=window.fetch;
  window.fetch=async (uri,init) => {
    const method=init?.method ?? (uri instanceof Request ? uri.method : 'GET');
+   if (${process.argv.includes('--reader-image-policy')} && /\\/mail\\/(thread|message)$/.test(new URL(uri instanceof Request ? uri.url : uri,location.origin).pathname)) {
+     const headers = new Headers(init?.headers ?? (uri instanceof Request ? uri.headers : undefined));
+     if (headers.get('x-getrich-mail-sent') !== '1') throw Error('Reader did not opt in to Sent metadata');
+   }
+
    const readPayload=async () => init?.body ? JSON.parse(init.body) : uri.clone().json();
    const u=new URL(uri instanceof Request ? uri.url : uri,location.origin);
    if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:false}));
    if(u.pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
    if(u.pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({
      mailRemoteImagesEnabled: sessionStorage.getItem('reader-images')==='on',
-     mailRemoteImagesMode:sessionStorage.getItem('reader-images')==='on'?'always':'manual',mailOpenTrackingEnabled:false,mailBlockTrackersEnabled:true,
+     mailRemoteImagesMode:sessionStorage.getItem('reader-images')==='on'?'always':sessionStorage.getItem('reader-images')==='never'?'never':'manual',mailOpenTrackingEnabled:false,mailBlockTrackersEnabled:true,
      mailNotificationsEnabled:false,mailNotificationScope:'all',mailNotificationPreview:true,mailNotificationSound:false,
      quietHoursEnabled:false,quietHoursStart:'22:00',quietHoursEnd:'08:00',browserNotificationsEnabled:false,
      mailDefaultSendAccount:'primary',mailDefaultReplyMode:'reply',mailUndoSendSeconds:0,mailAutoArchiveOnSend:false,mailBlockedSenders:[]
@@ -159,11 +164,14 @@ regression: try {
      sessionStorage.getItem('avatar-fallback')!=='on' && ['sender@example.test','first@example.test'].includes(u.searchParams.get('email'))
        ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
        : null}));
-   const original={id:message,bodyMissing:false,truncated:false,from:[{email:'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test',name:''}],cc:[],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:['logo@example.test'],body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
+   const original={id:message,sent:sessionStorage.getItem('reader-sent')==='yes',bodyMissing:false,truncated:false,from:[{email:sessionStorage.getItem('reader-from-self')?'first@example.test':'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test',name:''}],cc:[],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:['logo@example.test'],body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
    if (attachmentAudit) original.attachments.push({id:picture,filename:'design.png',contentType:'image/png',byteSize:68});
    if(u.pathname.endsWith('/mail/thread-route'))return Promise.resolve(Response.json({account,thread:{id:thread,subject:'Fixture',unread:true,starred:false}}));
    if(u.pathname.endsWith('/mail/sync-status'))return Promise.resolve(Response.json({enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null}));
    if(u.pathname.endsWith('/mail/thread'))return Promise.resolve(Response.json({messages:[{...original,body:'',bodyMissing:true}],nextCursor:null}));
+   if(u.pathname.endsWith('/mail/inline-image') && sessionStorage.getItem('reader-cid-fail')) {
+     return Response.json({error:'provider_unavailable'},{status:502});
+   }
    if(u.pathname.endsWith('/mail/inline-image'))return Promise.resolve(Response.json({url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='}));
    if(u.pathname.endsWith('/mail/attachment')){
      const file=u.searchParams.get('attachment');
@@ -176,7 +184,12 @@ regression: try {
      }
      return Promise.resolve(new Response('test',{headers:{'content-type':'application/octet-stream'}}));
    }
-   if(u.pathname.endsWith('/mail/message'))return Promise.resolve(Response.json({message:original}));
+   if(u.pathname.endsWith('/mail/message')){
+     if (${process.argv.includes('--thread-motion-only')} && !window.releaseMessageBody) {
+       await new Promise((resolve) => { window.releaseMessageBody = resolve; });
+     }
+     return Response.json({message:original});
+   }
    return native(uri,init);
  };
  }`,
@@ -191,7 +204,8 @@ regression: try {
       'Not observed: ' +
         expression +
         '; actual route: ' +
-        (await evaluate('location.pathname+location.search')),
+        (await evaluate('location.pathname+location.search')) +
+        '; fixture view: ' + (await evaluate('document.body.innerText.slice(-800)')),
     );
   };
   const click = async (selector) => {
@@ -273,6 +287,89 @@ regression: try {
     await check("window.threadActions.join(',')==='unread,archive' && !document.querySelector('.mx-thread-letter')");
     assert.equal(await evaluate('window.signatureSends.length'), 0);
     console.log('Mailbox toolbar: hover hints, authenticated capabilities, and mocked mark read and archive; no mail sent.');
+    break regression;
+  }
+
+  if (process.argv.includes('--thread-motion-only')) {
+    await openPath('/app/mail');
+    await click('.mx-row');
+    await check("!!document.querySelector('.mx-thread-trigger')");
+    await evaluate(`(() => {
+      window.cardAnimations = [];
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function(frames, timing) {
+        if (this.matches('.mx-thread-card')) window.cardAnimations.push(timing.duration);
+        return animate.call(this, frames, timing);
+      };
+    })()`);
+    await click('.mx-thread-trigger');
+    await check("document.querySelector('.mx-thread-trigger').getAttribute('aria-expanded') === 'true'");
+    await check('typeof window.releaseMessageBody === "function"');
+    await check("!!document.querySelector('.mx-thread-content [aria-busy=true]')");
+    await check('window.cardAnimations.length === 1');
+    assert.deepEqual(await evaluate('window.cardAnimations'), [240]);
+    await wait(320);
+    await evaluate('window.releaseMessageBody()');
+    await check(select('img[alt=Logo]') + '?.naturalWidth===1');
+    await wait(300);
+    assert.deepEqual(await evaluate('window.cardAnimations'), [240], 'Body/CID completion must not replay the card motion');
+    await click('.mx-thread-trigger');
+    await check('window.cardAnimations.length === 2');
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await call('Emulation.setDeviceMetricsOverride', { width: 420, height: 800, deviceScaleFactor: 1, mobile: false });
+    await check("innerWidth === 420 && document.querySelector('.mx-thread-trigger').getAttribute('aria-expanded') === 'false'");
+    await evaluate("document.querySelector('.mx-thread-trigger').focus()");
+    await check("document.activeElement.matches('.mx-thread-trigger')");
+    for (const type of ['keyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', {
+        type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32,
+        ...(type === 'keyDown' ? { text: ' ' } : {}),
+      });
+    }
+    await check("document.querySelector('.mx-thread-trigger').getAttribute('aria-expanded') === 'true'");
+    await check(select('img[alt=Logo]') + '?.naturalWidth===1');
+    await wait(280);
+    assert.deepEqual(await evaluate('window.cardAnimations'), [240, 240], 'Reduced motion must not animate');
+    console.log('Thread disclosure: one 240ms motion, no replay for late content, keyboard and reduced motion at 420px.');
+    break regression;
+  }
+
+  if (process.argv.includes('--reader-image-policy')) {
+    const notice = "document.querySelector('.mx-thread-content').textContent";
+    const set = (pairs) => evaluate(`Object.entries(${JSON.stringify(pairs)}).forEach(([key,value]) => sessionStorage.setItem(key,value))`);
+    await openLetter();
+    await check(`${notice}.includes('已阻止加载外链图片')`);
+    assert.equal(await evaluate('!!' + select('img[alt=hero]')), false);
+    await evaluate("Array.from(document.querySelectorAll('.mx-thread-content button')).find(b=>b.textContent.trim()==='显示图片').click()");
+    await check(select('img[alt=hero]') + '?.referrerPolicy==="no-referrer"');
+    await check(`${select('[data-mail-image-unavailable]')}?.textContent.includes('hero')`);
+    assert.equal(await evaluate(`${notice}.includes('已阻止加载外链图片')`), false);
+    assert.equal(await evaluate(`${notice}.includes('已拦截')`), false);
+
+    await set({'reader-from-self':'yes'});
+    await openLetter();
+    await check(`${notice}.includes('已阻止加载外链图片')`);
+    assert.equal(await evaluate('!!' + select('img[alt=hero]')), false, 'From is not proof of a sent copy');
+
+    await set({'reader-sent':'yes','reader-images':'never'});
+    await openLetter();
+    await check(select('img[alt=hero]') + '?.referrerPolicy==="no-referrer"');
+    assert.equal(await evaluate(`${notice}.includes('已阻止加载外链图片') || ${notice}.includes('已拦截')`), false);
+    assert.equal(await evaluate('!!' + select('img[alt=own-pixel]')), false, 'Sent copy must never request its own tracking URL');
+
+    await set({'reader-sent':'no','reader-from-self':'','reader-images':'never'});
+    await openLetter();
+    assert.equal(await evaluate('!!' + select('img[alt=hero]')), false);
+    assert.equal(await evaluate(`${notice}.includes('显示图片')`), false);
+
+    await set({'reader-images':'on','reader-cid-fail':'1'});
+    await openPath('/app/mail');
+    await click('.mx-row');
+    await click('.mx-thread-trigger');
+    await check(select('img[alt=hero]') + '?.referrerPolicy==="no-referrer"');
+    await check(`${select('body')}?.textContent.includes('图片加载失败（Logo）')`);
+    assert.equal(await evaluate(`${notice}.includes('已阻止加载外链图片') || ${notice}.includes('已拦截')`), false);
+    console.log('Reader image policy: manual consent, actual failure, CID failure, sent copy, no own pixel, spoofed From and always/never.');
     break regression;
   }
 
@@ -500,6 +597,10 @@ regression: try {
     await check(
       `document.querySelector(${JSON.stringify(toggle)})?.getAttribute('aria-expanded')==='false'`,
     );
+    if (process.argv.includes('--render-only')) {
+      console.log('Verified quoted history disclosure, keyboard and pointer toggles, and safe rendered body.');
+      break regression;
+    }
     const cases = await evaluate(`(async () => {
       const {prepareMailReaderDocument} = await import('/src/features/mail/mail-reader-document.js');
       const split = (html) => {const {content,history}=prepareMailReaderDocument(html);return [content.textContent, history?.textContent??null]};

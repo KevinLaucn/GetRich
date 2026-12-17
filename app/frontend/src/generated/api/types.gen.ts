@@ -324,6 +324,10 @@ export type MailMessageDetail = {
     id: string;
     inlineIds: Array<string>;
     replyTo: Array<MailContact>;
+    /**
+     * Confirmed membership in this mailbox's Sent folder, not inferred from From.
+     */
+    sent?: boolean | null;
     snippet: string;
     subject: string;
     timestamp?: number | null;
@@ -2043,6 +2047,12 @@ export type MailInlineImageResponse2 = MailInlineImageResponses[keyof MailInline
 
 export type MailMessageData = {
     body?: never;
+    headers?: {
+        /**
+         * Send 1 to receive message-level Sent membership
+         */
+        'X-GetRich-Mail-Sent'?: string | null;
+    };
     path?: never;
     query: {
         account: string;
@@ -2285,6 +2295,12 @@ export type MailSyncResponse = MailSyncResponses[keyof MailSyncResponses];
 
 export type MailThreadData = {
     body?: never;
+    headers?: {
+        /**
+         * Send 1 to receive message-level Sent membership
+         */
+        'X-GetRich-Mail-Sent'?: string | null;
+    };
     path?: never;
     query: {
         account: string;

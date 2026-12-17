@@ -115,6 +115,7 @@ const message = z.strictObject({
   bodyMissing: b,
   truncated: b,
   tracking: tracking.optional(),
+  sent: optBool,
   inlineIds: z.array(s),
   attachments: z.array(
     z.strictObject({ id: opaqueId, filename: s, contentType: s, byteSize: count }),

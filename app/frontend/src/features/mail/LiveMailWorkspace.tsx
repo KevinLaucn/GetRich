@@ -289,6 +289,7 @@ function MailReadError({ error, retry }: { error: unknown; retry: () => void }) 
 }
 
 interface LiveReaderMessageExtra extends MailThreadReaderMessage {
+  sent?: boolean | null;
   bodyMissing?: boolean;
   inlineIds?: string[];
   attachments?: MailAttachmentMeta[];
@@ -312,15 +313,16 @@ function LiveProviderBody({
     error?: unknown;
   } | null>(null);
   const [retry, setRetry] = useState(0);
-  const [inline, setInline] = useState<Record<string, string>>({});
+  const [inline, setInline] = useState<Record<string, string | null>>({});
   const html = detail?.loaded?.body ?? message.html ?? '';
   const cidContents = JSON.stringify(
     (detail?.loaded?.inlineIds ?? message.inlineIds ?? [])
       .filter((id) => html.includes('cid:' + id) || html.includes('cid:<' + id + '>'))
       .slice(0, 6),
   );
+  const pendingInlineIds = useMemo(() => JSON.parse(cidContents) as string[], [cidContents]);
   useEffect(() => {
-    const cids = JSON.parse(cidContents) as string[];
+    const cids = pendingInlineIds;
     if (!cids.length) return;
     const controller = new AbortController();
     void (async () => {
@@ -336,12 +338,12 @@ function LiveProviderBody({
           )) as { url: string };
           if (!controller.signal.aborted) setInline((current) => ({ ...current, [cid]: url }));
         } catch {
-          /* keep the rest of the message readable */
+          if (!controller.signal.aborted) setInline((current) => ({ ...current, [cid]: null }));
         }
       }
     })();
     return () => controller.abort();
-  }, [account, thread, message.id, cidContents]);
+  }, [account, thread, message.id, pendingInlineIds]);
 
   useEffect(() => {
     if (!message.bodyMissing) return;
@@ -358,7 +360,7 @@ function LiveProviderBody({
     return () => controller.abort();
   }, [account, thread, message.id, message.bodyMissing, retry]);
 
-  if (message.bodyMissing && !detail) return null;
+  if (message.bodyMissing && !detail) return <MailLoading />;
   if (detail?.error) {
     return (
       <MailReadError
@@ -378,8 +380,6 @@ function LiveProviderBody({
       />
     );
   }
-  const activeMode =
-    remoteImages === 'always' || remoteImages === true ? true : false;
   return (
     <>
       <MailReaderDocument
@@ -387,7 +387,9 @@ function LiveProviderBody({
         inlineImages={inline}
         snippet={detail?.loaded?.snippet || message.body}
         truncated={detail?.loaded?.truncated ?? message.truncated}
-        remoteImages={remoteImages ?? activeMode}
+        remoteImages={remoteImages}
+        sent={(detail?.loaded?.sent ?? message.sent) === true}
+        pendingInlineIds={pendingInlineIds}
         blockTrackers={blockTrackers}
       />
       <MailFiles
@@ -688,6 +690,7 @@ function LiveThread({
                   : 'incoming',
               body: message.snippet,
               html: message.body,
+              sent: message.sent,
               tracking: message.tracking,
               bodyMissing: message.bodyMissing,
               inlineIds: message.inlineIds,

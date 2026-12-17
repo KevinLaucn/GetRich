@@ -27,6 +27,7 @@ import { navigateTo } from '@/lib/browser-navigation';
 import { AccountChoice } from '../components/AccountChoice';
 import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
 import {
+  resolveMailRemoteImagesMode,
   useCachedNylasConnection,
   useCachedNylasMailAccounts,
 } from '@/features/mail/useAccountMailPreferences';
@@ -45,8 +46,9 @@ import {
 } from '@/services/integrations/nylas';
 
 const remoteImageModeOptions = [
-  { value: 'never', label: '始终阻止' },
+  { value: 'manual', label: '询问后加载' },
   { value: 'always', label: '自动加载' },
+  { value: 'never', label: '始终阻止' },
 ];
 const replyModeOptions = [
   { value: 'reply', label: '回复' },
@@ -521,12 +523,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
           <AccountChoice
             label="加载外链图片"
             options={remoteImageModeOptions}
-            value={
-              preferences.mailRemoteImagesMode === 'always' ||
-              preferences.mailRemoteImagesEnabled === true
-                ? 'always'
-                : 'never'
-            }
+            value={resolveMailRemoteImagesMode(preferences)}
             disabled={!ready || pending}
             onChange={(mailRemoteImagesMode) => savePreference({ mailRemoteImagesMode })}
           />

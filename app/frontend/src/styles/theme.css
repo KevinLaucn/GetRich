@@ -188,6 +188,7 @@
 
   /* Named timings are shared by list, menu, and assistant interactions. */
   --motion-glide-duration: 280ms;
+  --motion-mail-disclosure-duration: 240ms;
   --motion-glide-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-glide-fade-duration: 160ms;
   --motion-image-duration: 300ms;

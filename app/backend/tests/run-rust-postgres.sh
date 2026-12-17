@@ -70,6 +70,8 @@ start_fixture provider_settings_fixture
 provider_address="$fixture_address"
 start_fixture reconciliation_fixture
 reconciliation_address="$fixture_address"
+docker exec -i "$name-reconciliation_fixture" psql -X -U facai_owner \
+  -d reconciliation_fixture -v ON_ERROR_STOP=1 < app/backend/tests/mail-archive-repair-smoke.sql
 start_fixture getrich_push_test
 push_address="$fixture_address"
 

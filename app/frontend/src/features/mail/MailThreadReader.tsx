@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -71,84 +72,60 @@ export interface MailThreadReaderMessage extends MailThreadItem {
   clock?: string;
 }
 
-function useCardResizeMotion() {
+function useCardDisclosureMotion(open: boolean, metadataOpen: boolean) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
   const animRef = useRef<Animation | null>(null);
+  const fromRef = useRef<number | null>(null);
 
-  useEffect(() => {
+  function captureHeight() {
     const card = cardRef.current;
-    const content = contentRef.current;
-    if (!card || !content || typeof ResizeObserver === 'undefined') return;
+    if (!card?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // In an interruption start at the current on-screen height, not the old destination.
+    fromRef.current = card.getBoundingClientRect().height;
+  }
 
-    let previousHeight = content.getBoundingClientRect().height;
-    let previousWidth = content.getBoundingClientRect().width;
-    let animating = false;
+  useLayoutEffect(() => {
+    const from = fromRef.current;
+    fromRef.current = null;
+    if (from === null) return;
+    animRef.current?.cancel();
+    animRef.current = null;
 
-    const cancel = () => {
-      if (animRef.current) {
-        animRef.current.cancel();
-        animRef.current = null;
-      }
-      animating = false;
+    const card = cardRef.current;
+    const content = open ? contentRef.current : headerRef.current;
+    if (!card || !content || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const style = getComputedStyle(card);
+    const chrome =
+      Number.parseFloat(style.paddingBlockStart) +
+      Number.parseFloat(style.paddingBlockEnd) +
+      Number.parseFloat(style.borderBlockStartWidth) +
+      Number.parseFloat(style.borderBlockEndWidth);
+    const to = content.getBoundingClientRect().height + chrome;
+    if (Math.abs(to - from) < 1) return;
+
+    // Match Macro's in-flow card disclosure; async body/image resizes never start it.
+    const durationValue = style.getPropertyValue('--motion-mail-disclosure-duration').trim();
+    const duration = Number.parseFloat(durationValue) * (durationValue.endsWith('ms') ? 1 : 1000);
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const animation = card.animate(
+      [
+        { height: `${from}px`, overflow: 'clip', boxSizing: 'border-box' },
+        { height: `${to}px`, overflow: 'clip', boxSizing: 'border-box' },
+      ],
+      { duration, easing: style.getPropertyValue('--motion-glide-ease').trim(), fill: 'both' },
+    );
+    animRef.current = animation;
+    animation.onfinish = () => {
+      if (animRef.current === animation) animRef.current = null;
+      animation.cancel();
     };
+  }, [open, metadataOpen]);
 
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      const height = entry.contentRect.height;
-      const width = entry.contentRect.width;
-      const fromHeight = previousHeight;
-      const widthChanged = Math.abs(width - previousWidth) > 1;
-      previousHeight = height;
-      previousWidth = width;
+  useEffect(() => () => animRef.current?.cancel(), []);
 
-      if (widthChanged) {
-        cancel();
-        return;
-      }
-      if (Math.abs(height - fromHeight) < 1) return;
-
-      const style = getComputedStyle(card);
-      const chrome =
-        Number.parseFloat(style.paddingTop) +
-        Number.parseFloat(style.paddingBottom) +
-        Number.parseFloat(style.borderTopWidth) +
-        Number.parseFloat(style.borderBottomWidth);
-      const from = animating ? card.getBoundingClientRect().height : fromHeight + chrome;
-      cancel();
-
-      if (!card.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        return;
-      }
-
-      animating = true;
-      const animation = card.animate(
-        [
-          { height: `${from}px`, overflow: 'clip', boxSizing: 'border-box' },
-          { height: `${height + chrome}px`, overflow: 'clip', boxSizing: 'border-box' },
-        ],
-        { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' },
-      );
-      animRef.current = animation;
-      const cleanup = () => {
-        if (animRef.current === animation) {
-          animRef.current = null;
-          animating = false;
-        }
-        animation.cancel();
-      };
-      animation.onfinish = cleanup;
-    });
-
-    observer.observe(content);
-    return () => {
-      observer.disconnect();
-      cancel();
-    };
-  }, []);
-
-  return { cardRef, contentRef };
+  return { cardRef, contentRef, headerRef, captureHeight };
 }
 
 interface MailThreadCardProps {
@@ -179,7 +156,8 @@ function MailThreadCard({
   const metadataId = useId();
   const disclosureRef = useRef<HTMLButtonElement | null>(null);
   const [metadataOpen, setMetadataOpen] = useState(false);
-  const { cardRef, contentRef } = useCardResizeMotion();
+  const [open, setOpen] = useState(openInitially);
+  const { cardRef, contentRef, headerRef, captureHeight } = useCardDisclosureMotion(open, metadataOpen);
   const isOwn = message.direction === 'outgoing';
   const display = isOwn ? '我' : message.from;
   const toStr = typeof message.to === 'string' ? message.to : '';
@@ -236,26 +214,28 @@ function MailThreadCard({
       !(event.target instanceof Element) ||
       !event.currentTarget.contains(event.target) ||
       event.target.closest('button, a, [role="button"]') ||
-      disclosureRef.current?.getAttribute('aria-expanded') !== 'true'
+      !open
     ) {
       return;
     }
-    disclosureRef.current.click();
+    disclosureRef.current?.click();
   }
 
   return (
     <Collapsible
       ref={cardRef}
       className="mx-thread-card"
-      defaultOpen={openInitially}
-      onOpenChange={(open: boolean) => {
-        if (open) onOpened(message);
+      open={open}
+      onOpenChange={(nextOpen: boolean) => {
+        captureHeight();
+        setOpen(nextOpen);
+        if (nextOpen) onOpened(message);
         else setMetadataOpen(false);
       }}
       onKeyDown={onMessageKey}
     >
       <div ref={contentRef} className="flow-root">
-        <div className="mx-thread-header workspace-card-surface" data-workspace-row={message.id} onClick={onHeaderClick}>
+        <div ref={headerRef} className="mx-thread-header workspace-card-surface" data-workspace-row={message.id} onClick={onHeaderClick}>
           <div className="mx-thread-heading">
             <CollapsibleTrigger
               ref={disclosureRef}
@@ -287,7 +267,10 @@ function MailThreadCard({
               aria-label={metadataOpen ? '收起邮件详情' : '展开邮件详情'}
               aria-expanded={metadataOpen}
               aria-controls={metadataId}
-              onClick={() => setMetadataOpen((open) => !open)}
+              onClick={() => {
+                captureHeight();
+                setMetadataOpen((visible) => !visible);
+              }}
             >
               <ChevronRight className="size-3.5" aria-hidden="true" />
             </WorkspaceAction>

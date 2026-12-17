@@ -28,6 +28,15 @@ import {
 } from '@/services/http-client';
 export type { MailPreferences, MailPreferencesPatch };
 
+export function resolveMailRemoteImagesMode(
+  preferences?: { mailRemoteImagesMode?: unknown; mailRemoteImagesEnabled?: unknown },
+): 'always' | 'manual' | 'never' {
+  const mode = preferences?.mailRemoteImagesMode;
+  return mode === 'always' || mode === 'manual' || mode === 'never'
+    ? mode
+    : preferences?.mailRemoteImagesEnabled === true ? 'always' : 'manual';
+}
+
 const defaults: MailPreferences = {
   mailRemoteImagesEnabled: false,
   mailRemoteImagesMode: 'manual',

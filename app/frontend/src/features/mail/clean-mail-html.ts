@@ -48,6 +48,7 @@ const ownOpenPixel = /\/mail-open\/[A-Za-z0-9_-]{43}\.png(?:[?#]|$)/;
 export interface CleanMailHtmlOptions {
   imageSource?: (src: string) => string | null | undefined;
   blockTrackers?: boolean;
+  unavailableImage?: (source: Element) => HTMLElement | null;
   decorateMailElement?: (source: Element, target: HTMLElement, src?: string) => void;
 }
 
@@ -57,7 +58,7 @@ export interface CleanMailHtmlResult extends CleanRichHtmlResult {
 
 export function cleanMailHtml(
   html: string,
-  { imageSource, blockTrackers = true, decorateMailElement }: CleanMailHtmlOptions = {},
+  { imageSource, blockTrackers = true, decorateMailElement, unavailableImage }: CleanMailHtmlOptions = {},
 ): CleanMailHtmlResult {
   const preserveAlignment = Boolean(decorateMailElement);
   let blockedTrackers = 0;
@@ -73,6 +74,7 @@ export function cleanMailHtml(
         blockedTrackers += 1;
         return true;
       },
+      unavailableImage,
       decorateImage(source: Element, image: HTMLImageElement, src: string) {
         image.setAttribute('alt', (source.getAttribute('alt') ?? '').slice(0, 300));
         if (decorateMailElement) decorateMailElement(source, image, src);

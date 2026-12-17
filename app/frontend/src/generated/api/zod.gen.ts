@@ -471,6 +471,7 @@ export const zMailMessageDetail = z.object({
     id: z.string(),
     inlineIds: z.array(z.string()),
     replyTo: z.array(zMailContact),
+    sent: z.boolean().nullish(),
     snippet: z.string(),
     subject: z.string(),
     timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
@@ -1370,6 +1371,10 @@ export const zMailInlineImageQuery2 = z.object({
  */
 export const zMailInlineImageResponse2 = zMailInlineImageResponse;
 
+export const zMailMessageHeaders = z.object({
+    'X-GetRich-Mail-Sent': z.string().nullish()
+});
+
 export const zMailMessageQuery2 = z.object({
     account: z.string(),
     thread: z.string(),
@@ -1499,6 +1504,10 @@ export const zMailSyncQuery = z.object({
  * mailSync
  */
 export const zMailSyncResponse = zMailSyncStatus;
+
+export const zMailThreadHeaders = z.object({
+    'X-GetRich-Mail-Sent': z.string().nullish()
+});
 
 export const zMailThreadQuery2 = z.object({
     account: z.string(),

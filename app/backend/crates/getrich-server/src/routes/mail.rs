@@ -410,6 +410,7 @@ async fn project_message(
     row: &Value,
     provider_thread: &str,
     tracking: Option<MailTrackingState>,
+    gmail: bool,
 ) -> MailMessageDetail {
     let msg_provider_id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let opaque_msg_id = nylas.opaque_handle(&["message", scope, provider_thread, msg_provider_id]);
@@ -489,6 +490,15 @@ async fn project_message(
         body,
         body_missing,
         truncated,
+        sent: row.get("sent").and_then(Value::as_bool).or_else(|| {
+            gmail.then(|| {
+                row.get("folders")
+                    .and_then(Value::as_array)
+                    .is_some_and(|folders| {
+                        folders.iter().any(|folder| folder.as_str() == Some("SENT"))
+                    })
+            })
+        }),
         tracking,
         inline_ids,
         attachments,
@@ -524,12 +534,22 @@ async fn projects_message_with_inline_content_ids_and_regular_attachment() {
             {"id": "regular", "filename": "fixture.pdf", "content_type": "application/pdf"},
         ],
     });
-    let projected = project_message(&nylas, "scope", &row, "fixture-thread", None).await;
+    let projected = project_message(&nylas, "scope", &row, "fixture-thread", None, true).await;
     assert!(!projected.body_missing);
     assert_eq!(projected.body, row["body"].as_str().unwrap());
     assert_eq!(projected.inline_ids, ["image.1@example.test"]);
     assert_eq!(projected.attachments.len(), 1);
     assert_eq!(projected.attachments[0].filename, "fixture.pdf");
+    assert_eq!(projected.sent, Some(false));
+    let mut sent = row;
+    sent["folders"] = serde_json::json!(["SENT", "INBOX"]);
+    let gmail = project_message(&nylas, "scope", &sent, "fixture-thread", None, true).await;
+    assert_eq!(gmail.sent, Some(true));
+    let unknown = project_message(&nylas, "scope", &sent, "fixture-thread", None, false).await;
+    assert_eq!(unknown.sent, None);
+    sent["sent"] = serde_json::json!(true);
+    let normalized = project_message(&nylas, "scope", &sent, "fixture-thread", None, false).await;
+    assert_eq!(normalized.sent, Some(true));
 }
 
 pub(crate) async fn find_folder_id(
@@ -1182,7 +1202,7 @@ pub async fn get_inbox(
     get,
     path = "/api/integrations/nylas/mail/thread",
     operation_id = "mailThread",
-    params(MailThreadQuery),
+    params(MailThreadQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership")),
     responses((status = 200, description = "mailThread", body = MailThreadResponse))
 )]
 pub async fn get_thread(
@@ -1191,6 +1211,9 @@ pub async fn get_thread(
     uri: Uri,
     Query(q): Query<MailThreadQuery>,
 ) -> Response {
+    let include_sent = headers
+        .get("x-getrich-mail-sent")
+        .is_some_and(|value| value == "1");
     let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -1299,9 +1322,19 @@ pub async fn get_thread(
                             .get("id")
                             .and_then(|v| v.as_str())
                             .and_then(|id| tracking_map.get(id).copied());
-                        messages.push(
-                            project_message(&nylas, &scope, row, &provider_thread, tracking).await,
-                        );
+                        let mut message = project_message(
+                            &nylas,
+                            &scope,
+                            row,
+                            &provider_thread,
+                            tracking,
+                            is_gmail_account(&acc),
+                        )
+                        .await;
+                        if !include_sent {
+                            message.sent = None;
+                        }
+                        messages.push(message);
                     }
                     return json_ok(
                         StatusCode::OK,
@@ -1375,7 +1408,19 @@ pub async fn get_thread(
             .get("id")
             .and_then(|v| v.as_str())
             .and_then(|id| tracking_map.get(id).copied());
-        messages.push(project_message(&nylas, &scope, row, &provider_thread, tracking).await);
+        let mut message = project_message(
+            &nylas,
+            &scope,
+            row,
+            &provider_thread,
+            tracking,
+            is_gmail_account(&acc),
+        )
+        .await;
+        if !include_sent {
+            message.sent = None;
+        }
+        messages.push(message);
     }
 
     let next_token = page
@@ -1535,7 +1580,7 @@ async fn load_scoped_message(
     get,
     path = "/api/integrations/nylas/mail/message",
     operation_id = "mailMessage",
-    params(MailMessageQuery),
+    params(MailMessageQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership")),
     responses((status = 200, description = "mailMessage", body = MailMessageResponse))
 )]
 pub async fn get_message(
@@ -1544,6 +1589,9 @@ pub async fn get_message(
     uri: Uri,
     Query(q): Query<MailMessageQuery>,
 ) -> Response {
+    let include_sent = headers
+        .get("x-getrich-mail-sent")
+        .is_some_and(|value| value == "1");
     let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -1568,7 +1616,18 @@ pub async fn get_message(
         .await
         .get(&pid)
         .copied();
-    let msg = project_message(&nylas, &scope, &data, &pthread, tracking).await;
+    let mut msg = project_message(
+        &nylas,
+        &scope,
+        &data,
+        &pthread,
+        tracking,
+        is_gmail_account(&acc),
+    )
+    .await;
+    if !include_sent {
+        msg.sent = None;
+    }
     json_ok(StatusCode::OK, &MailMessageResponse { message: msg })
 }
 

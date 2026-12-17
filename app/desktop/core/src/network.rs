@@ -202,6 +202,8 @@ impl DesktopHttpClient {
         for (k, v) in &req.headers {
             if k.eq_ignore_ascii_case("content-type") {
                 builder = builder.header(header::CONTENT_TYPE, v);
+            } else if k.eq_ignore_ascii_case("x-getrich-mail-sent") && v == "1" {
+                builder = builder.header("x-getrich-mail-sent", "1");
             }
         }
         if let Some(body) = req.body {

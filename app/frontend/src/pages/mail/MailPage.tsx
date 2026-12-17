@@ -2,6 +2,7 @@ import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from 
 import { MailWorkspace } from '@/features/mail/MailWorkspace';
 import { Modal } from '@/components/common/Modal';
 import { usesEmptyData, usesExampleData, usesLiveData } from '@/config/data-source';
+import { resolveMailRemoteImagesMode } from '@/features/mail/useAccountMailPreferences';
 import { LiveMailWorkspace } from '@/features/mail/LiveMailWorkspace';
 import { canUseNylasEndpoint } from '@/services/integrations/nylas';
 import { navigateTo } from '@/lib/browser-navigation';
@@ -44,14 +45,7 @@ export function MailPage({
     />
   );
   const prefs = accountMailPreferences?.preferences;
-  const remoteImages =
-    prefs?.mailRemoteImagesMode === 'always' ||
-    prefs?.mailRemoteImagesMode === 'never' ||
-    prefs?.mailRemoteImagesMode === 'manual'
-      ? prefs.mailRemoteImagesMode
-      : prefs?.mailRemoteImagesEnabled === true
-        ? 'always'
-        : 'manual';
+  const remoteImages = resolveMailRemoteImagesMode(prefs);
   const defaultSendAccount =
     typeof prefs?.mailDefaultSendAccount === 'string' ? prefs.mailDefaultSendAccount : 'primary';
   const defaultReplyMode = prefs?.mailDefaultReplyMode === 'replyAll' ? 'replyAll' : 'reply';

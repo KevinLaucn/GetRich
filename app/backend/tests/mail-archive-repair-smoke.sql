@@ -57,4 +57,22 @@ BEGIN
   IF facai.read_local_mail_archive('fixture-mail-repair-app','us','fixture-mail-repair-a','thread','same-id')->>'body' <> 'repaired again'
     THEN RAISE EXCEPTION 'Missing body was not repaired'; END IF;
 END $$;
+-- A received sibling with a similar From must not inherit the sent marker.
+SELECT facai.write_local_mail_archive('fixture-mail-repair-app','us','fixture-mail-repair-a',
+ '{"id":"fixture-sent","thread_id":"fixture-mixed","from":[{"email":"a@repair.example.test"}],"body":"sent body","folders":["SENT","INBOX"]}', now());
+SELECT facai.write_local_mail_archive('fixture-mail-repair-app','us','fixture-mail-repair-a',
+ '{"id":"fixture-incoming","thread_id":"fixture-mixed","from":[{"email":"a@repair.example.test"}],"body":"incoming body","folders":["INBOX"]}', now());
+SET LOCAL ROLE getrich_mail_app;
+DO $$
+BEGIN
+  IF facai.read_local_mail_archive('fixture-mail-repair-app','us','fixture-mail-repair-a',
+    'fixture-mixed','fixture-sent')->'sent' IS DISTINCT FROM 'true'::jsonb
+  OR facai.read_local_mail_archive('fixture-mail-repair-app','us','fixture-mail-repair-a',
+    'fixture-mixed','fixture-incoming')->'sent' IS DISTINCT FROM 'false'::jsonb
+  OR facai.read_local_mail_archive('fixture-mail-repair-app','us','fixture-mail-repair-b',
+    'fixture-mixed','fixture-sent') IS NOT NULL THEN
+    RAISE EXCEPTION 'Sent membership is message-specific and mailbox-scoped';
+  END IF;
+END $$;
+RESET ROLE;
 ROLLBACK;
