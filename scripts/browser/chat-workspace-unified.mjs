@@ -103,6 +103,8 @@ try {
   };
 
   const inboxPageRequests = [];
+  let changeToken = '1:0';
+  let statusReads = 0;
   const messageHistoryRequests = [];
   const bulk1000 = Array.from({ length: 1000 }, (_, i) => ({
     id: `conv-${i}`,
@@ -169,7 +171,7 @@ try {
           ],
           failedAccountIds: [],
           truncated: false,
-          webhookChangeToken: '1:0',
+          webhookChangeToken: changeToken,
         });
       }
       return reply(200, {
@@ -177,7 +179,7 @@ try {
         conversations: bulk1000,
         failedAccountIds: [],
         truncated: true,
-        webhookChangeToken: '1:0',
+        webhookChangeToken: changeToken,
         nextCursor: 'page-2',
       });
     }
@@ -197,7 +199,8 @@ try {
       });
     }
     if (path === '/api/account/chat/inbox/webhook-status') {
-      return reply(200, { changeToken: '1:0' });
+      statusReads += 1;
+      return reply(200, { configured: true, changeToken });
     }
     return reply(200, {});
   });
@@ -206,7 +209,7 @@ try {
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 15000;
     const tick = () => {
-      if (document.body.innerText.includes('Customer 0')) return resolve(true);
+      if (document.body?.innerText.includes('Customer 0')) return resolve(true);
       if (Date.now() > deadline) return reject(new Error('Chat list did not load: ' + document.body.innerText.slice(0, 300)));
       setTimeout(tick, 50);
     };
@@ -330,6 +333,21 @@ try {
     };
     tick();
   })`);
+
+  // Keep navigating within one inbox across the eight-second polling interval.
+  const beforeStatus = statusReads;
+  const beforePages = inboxPageRequests.length;
+  changeToken = '2:0';
+  bulk1000[0].preview = 'New webhook preview';
+  for (let i = 0; i < 3; i++) {
+    await evaluate(`document.querySelector('[data-chat-row-key="acc-ig-1:conv-0"]').click()`);
+    await wait(1700);
+    await evaluate(`document.querySelector('[data-chat-back]').click()`);
+    await wait(1700);
+  }
+  assert.ok(statusReads > beforeStatus, 'Opening conversations must not postpone webhook polling');
+  assert.equal(inboxPageRequests.length, beforePages + 1, 'A changed token should refresh the inbox once');
+  assert.ok(await evaluate(`document.body.innerText.includes('New webhook preview')`));
 
   // Test mobile viewport (390x844) & dark theme no overflow
   await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
