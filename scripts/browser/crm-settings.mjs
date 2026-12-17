@@ -191,14 +191,45 @@ try {
     mobile: false,
   });
   await evaluate('document.documentElement.classList.add("dark")');
-  await evaluate(
-    "window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',code:'KeyK',bubbles:true,ctrlKey:true,metaKey:true}))",
-  );
-  await check('!!document.querySelector(\'[aria-label="搜索工作台"]\')');
-  await input('[aria-label="搜索工作台"]', 'CRM验证客户');
-  await check('!!document.querySelector(".search-results button")');
-  await evaluate('document.querySelector(".search-results button").click()');
-  await check('!!document.querySelector(\'[aria-label="关闭客户详情"]\')');
+  async function openContactEditor() {
+    await evaluate(
+      "window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',code:'KeyK',bubbles:true,ctrlKey:true,metaKey:true}))",
+    );
+    await check('!!document.querySelector(\'[aria-label="搜索工作台"]\')');
+    await input('[aria-label="搜索工作台"]', 'CRM验证客户');
+    await check('!!document.querySelector(".search-results button")');
+    await evaluate('document.querySelector(".search-results button").click()');
+    await check('!!document.querySelector(\'[aria-label="关闭客户详情"]\')');
+    await evaluate(button('编辑资料') + '.click()');
+    await check('!!document.querySelector("#customer-name")');
+  }
+  await openContactEditor();
+  await input('#customer-name', '本页未保存的名称');
+  // Simulate the storage event delivered after another tab saves the same contact.
+  const key = 'fcj-crm-live-v1:' + encodeURIComponent('crm@example.test');
+  await evaluate(`(() => {
+    const key = ${JSON.stringify(key)};
+    const oldValue = localStorage.getItem(key);
+    const crm = JSON.parse(oldValue);
+    crm.contacts[0].note = '来自另一页的备注';
+    const newValue = JSON.stringify(crm);
+    localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+  })()`);
+  await evaluate(button('保存联系人') + '.click()');
+  const contact = `JSON.parse(localStorage.getItem(${JSON.stringify(key)})).contacts[0]`;
+  assert.equal(await evaluate(contact + '.note'), '来自另一页的备注');
+  await check('document.body.innerText.includes("客户资料已更新")');
+  assert.equal(await evaluate('document.querySelector("#customer-name").value'), '本页未保存的名称');
+  await evaluate(button('取消', 'document.querySelector("form:has(#customer-name)")') + '.click()');
+  await check('!document.querySelector("#customer-name")');
+  await openContactEditor();
+  assert.equal(await evaluate('document.querySelector("#customer-note").value'), '来自另一页的备注');
+  await input('#customer-name', '重新打开后修改');
+  await evaluate(button('保存联系人') + '.click()');
+  await check('!document.querySelector("#customer-name")');
+  assert.equal(await evaluate(contact + '.name'), '重新打开后修改');
+  assert.equal(await evaluate(contact + '.note'), '来自另一页的备注');
   console.log(
     'CRM fixture: source renaming persists across refresh, referenced deletion is disabled, contact search opens editable live-data sheet on desktop and narrow repeat selection.',
   );
