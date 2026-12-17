@@ -175,10 +175,15 @@ try {
     ),
   );
   assert.ok(await evaluate('!!' + button('编辑资料')));
-  await wait(200);
-  const point = await evaluate(`(() => {
-    const box = document.querySelector('[aria-label="关闭客户详情"]').getBoundingClientRect();
-    return { x: box.x + box.width / 2, y: box.y + 0.7 };
+  const point = await evaluate(`(async () => {
+    const close = document.querySelector('[aria-label="关闭客户详情"]');
+    const sheet = close.closest('[role=dialog]');
+    await Promise.all(sheet.getAnimations().map((animation) => animation.finished));
+    const box = close.getBoundingClientRect();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    if (!close.contains(document.elementFromPoint(x, y))) throw Error('Close button is not clickable');
+    return { x, y };
   })()`);
   await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
   await wait(160);
