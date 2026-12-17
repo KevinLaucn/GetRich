@@ -359,9 +359,8 @@ function ensureSyncChannel(): BroadcastChannel | null {
     syncChannel = new BroadcastChannel(QUERY_SYNC_CHANNEL);
     syncChannel.addEventListener('message', (event: MessageEvent<{ type?: string; key?: unknown }>) => {
       if (event.data?.type === 'clear') {
-        void appQueryClient.cancelQueries();
-        appQueryClient.clear();
-        globalListScrollStore.clear();
+        // The sender already handled shared storage. Retire this tab's in-flight writes too.
+        clearSessionQueryCache(false, false);
       } else if (event.data?.type === 'invalidate' && isSafeQueryKey(event.data.key)) {
         void appQueryClient.invalidateQueries({ queryKey: event.data.key });
       }
