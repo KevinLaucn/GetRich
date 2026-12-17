@@ -111,7 +111,7 @@ export function socialReplyFailure(error: unknown): { message: string; definitel
 
 export function useSocialInbox(scope: string | null) {
   const [revision, setRevision] = useState(0);
-  const queryKey = queryKeys.social.inbox(scope ?? '');
+  const queryKey = useMemo(() => queryKeys.social.inbox(scope ?? ''), [scope]);
   const integrationSnapshot = useSyncExternalStore(
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,
@@ -155,12 +155,13 @@ export function useSocialInbox(scope: string | null) {
     enabled: Boolean(scope),
   });
 
+  const { invalidate } = list;
   const refresh = useCallback(() => {
     setRevision((value) => value + 1);
     if (scope) {
-      void list.invalidate();
+      void invalidate();
     }
-  }, [list, scope]);
+  }, [invalidate, scope]);
 
   const data = useMemo<SocialInboxList | undefined>(() => {
     if (!scope || !list.pages.length) return undefined;
