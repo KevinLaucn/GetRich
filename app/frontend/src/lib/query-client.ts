@@ -353,6 +353,12 @@ export async function invalidateMailAfterSend(accountId: string, threadId?: stri
 
 const QUERY_SYNC_CHANNEL = 'getrich-query-sync';
 let syncChannel: BroadcastChannel | null = null;
+const peerClearListeners = new Set<() => void>();
+
+export function subscribePeerSessionClear(listener: () => void): () => void {
+  peerClearListeners.add(listener);
+  return () => { peerClearListeners.delete(listener); };
+}
 
 function isSafeQueryKey(key: unknown): key is readonly (string | number | boolean)[] {
   return (
@@ -374,6 +380,7 @@ function ensureSyncChannel(): BroadcastChannel | null {
       if (event.data?.type === 'clear') {
         // The sender already handled shared storage. Retire this tab's in-flight writes too.
         clearSessionQueryCache(false, false);
+        for (const listener of peerClearListeners) listener();
       } else if (event.data?.type === 'invalidate' && isSafeQueryKey(event.data.key)) {
         void appQueryClient.invalidateQueries({ queryKey: event.data.key });
       }

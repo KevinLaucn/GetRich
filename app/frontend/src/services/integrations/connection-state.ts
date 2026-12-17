@@ -59,7 +59,7 @@ export interface IntegrationStatusStore<TMap extends Record<string, unknown>> {
     id: K,
     options?: { force?: boolean },
   ) => Promise<IntegrationStatusEntry<TMap[K]> | undefined>;
-  reset: () => void;
+  reset: (options?: { clearPersisted?: boolean }) => void;
 }
 
 export interface IntegrationAppSummaryInput {
@@ -261,13 +261,13 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
       });
       return current.promise;
     },
-    reset() {
+    reset({ clearPersisted = true } = {}) {
       generation++;
       for (const { controller } of requests.values()) controller.abort();
       requests.clear();
       hydratedScopeKey = '';
       snapshot = {};
-      if (persistPolicyId) {
+      if (persistPolicyId && clearPersisted) {
         removePersistentCacheEntries(getActiveCacheScopeKey() || undefined);
       }
       for (const listener of listeners) listener();

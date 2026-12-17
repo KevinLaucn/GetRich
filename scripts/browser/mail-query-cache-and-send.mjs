@@ -115,6 +115,7 @@ regression: try {
   const replyOptionsAudit = process.argv.includes('--reply-send-options');
   const preferencesAudit = process.argv.includes('--mail-preferences');
   let failDirectory = process.argv.includes('--directory-error');
+  let directoryReads = 0;
   let savedSendArchive = true;
   let preferenceWrites = 0;
   let preferenceReads = 0;
@@ -209,6 +210,7 @@ regression: try {
       });
     }
     if (path === '/api/integrations/nylas/mail/accounts') {
+      directoryReads++;
       if (failDirectory) return reply(500, { error: 'storage_error' });
       return reply(200, {
         accounts: [
@@ -394,6 +396,41 @@ regression: try {
     };
     tick();
   })`);
+  if (process.argv.includes('--peer-clear')) {
+    await evaluate(`(async () => {
+      const mail = await import('/src/services/integrations/nylas.ts');
+      const { integrationStatuses } = await import('/src/services/integrations/connection-state.ts');
+      mail.invalidateMailAccountDirectory();
+      await mail.readNylasMailAccounts();
+      integrationStatuses.set('lifecycle', { integrations: [] });
+    })()`);
+    const before = directoryReads;
+    const result = await evaluate(`(async () => {
+      const mail = await import('/src/services/integrations/nylas.ts');
+      const { integrationStatuses } = await import('/src/services/integrations/connection-state.ts');
+      const cache = await import('/src/lib/query-client.ts');
+      const previous = cache.getCacheSessionGeneration();
+      const generation = integrationStatuses.getGeneration();
+      cache.removePersistentCacheEntries();
+      const peer = new BroadcastChannel('getrich-query-sync');
+      peer.postMessage({ type: 'clear' });
+      peer.close();
+      const deadline = Date.now() + 2000;
+      while (cache.getCacheSessionGeneration() === previous) {
+        if (Date.now() > deadline) throw Error('Peer clear was not received');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      integrationStatuses.set('lifecycle', { integrations: [] }, generation);
+      await mail.readNylasMailAccounts();
+      return {
+        retained: Boolean(integrationStatuses.getSnapshot().lifecycle),
+        restored: Object.keys(localStorage).some(key => key.startsWith('fcj-cache:integrationStatuses:')),
+      };
+    })()`);
+    assert.deepEqual({ ...result, reads: directoryReads - before }, { retained: false, restored: false, reads: 1 });
+    console.log('Verified peer logout clears service caches and rejects stale integration updates.');
+    break regression;
+  }
   if (process.argv.includes('--directory-error')) {
     assert.ok(await evaluate(`Object.keys(localStorage).some(k => k.startsWith('fcj-cache:nylasAccounts:') &&
       JSON.parse(localStorage.getItem(k)).payload.length === 2)`));
