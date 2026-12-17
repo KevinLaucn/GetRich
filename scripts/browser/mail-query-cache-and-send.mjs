@@ -116,6 +116,7 @@ regression: try {
   const preferencesAudit = process.argv.includes('--mail-preferences');
   let savedSendArchive = true;
   let preferenceWrites = 0;
+  let preferenceReads = 0;
   let sendPollCount = 0;
   let retryConfirmed = false;
   let bulkInbox = false;
@@ -145,6 +146,12 @@ regression: try {
           { name: 'cache-control', value: 'no-store' },
         ],
         body: Buffer.from(json).toString('base64'),
+      }).catch((error) => {
+        // Reloading settings cancels background notification previews from the old page.
+        if (preferencesAudit && request.method === 'GET' &&
+            path === '/api/integrations/nylas/mail/notification-preview' &&
+            error.code === -32602 && error.message === 'Invalid InterceptionId.') return;
+        throw error;
       });
     };
 
@@ -164,6 +171,7 @@ regression: try {
       });
     }
     if (path === '/api/account/mail-preferences') {
+      if (request.method === 'GET') preferenceReads++;
       if (preferencesAudit && request.method === 'PATCH') {
         const patch = JSON.parse(request.postData || '{}');
         assert.equal(typeof patch.mailAutoArchiveOnSend, 'boolean');
@@ -353,8 +361,11 @@ regression: try {
     await until(`Boolean(${findTrigger('发送')})`);
     assert.equal(preferenceWrites, 1);
     assert.equal(savedSendArchive, false);
+    const readsBeforeReload = preferenceReads;
     await call('Page.navigate', { url: `${BASE_URL}/app/settings/mail?verifyPreference=1` });
-    await until(`Boolean(${findTrigger('发送')})`);
+    await until(`location.search === '?verifyPreference=1' && Boolean(${findTrigger('发送')})`);
+    assert.ok(preferenceReads > readsBeforeReload, 'Reload must read the saved preference again');
+    assert.equal(preferenceWrites, 1, 'Reload must not write the preference again');
     console.log('Browser: strict preference read, save, and retained selection verified.');
     break regression;
   }
