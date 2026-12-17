@@ -114,6 +114,7 @@ regression: try {
   const cancelRequests = [];
   const replyOptionsAudit = process.argv.includes('--reply-send-options');
   const preferencesAudit = process.argv.includes('--mail-preferences');
+  let failDirectory = process.argv.includes('--directory-error');
   let savedSendArchive = true;
   let preferenceWrites = 0;
   let sendPollCount = 0;
@@ -194,17 +195,13 @@ regression: try {
     }
     if (path === '/api/integrations/nylas/status') {
       return reply(200, {
-        configured: true,
-        enabled: true,
-        syncEnabled: false,
-        trackingEnabled: false,
-        webhookEnabled: false,
-        connected: true,
-        accountCount: 2,
-        health: 'healthy',
+        configured: { name: 'Fixture', applicationId: 'fixture', region: 'us', accounts: [] },
+        callbackUrl: '',
+        trackingAvailable: false,
       });
     }
     if (path === '/api/integrations/nylas/mail/accounts') {
+      if (failDirectory) return reply(500, { error: 'storage_error' });
       return reply(200, {
         accounts: [
           { id: ACC_1, email: 'alice@example.com', provider: 'google', canWrite: true, canTrack: false, aliases: [] },
@@ -359,6 +356,23 @@ regression: try {
     break regression;
   }
   await call('Page.navigate', { url: `${BASE_URL}/app/mail` });
+  if (failDirectory) {
+    await evaluate(`new Promise((resolve, reject) => {
+      const deadline = Date.now() + 10000;
+      const tick = () => {
+        const text = document.body?.innerText ?? '';
+        if (text.includes('未能读取邮件')) return resolve(true);
+        if (text.includes('还没有连接邮箱') || Date.now() > deadline) {
+          return reject(new Error('Directory failure must offer a retry, not an empty mailbox'));
+        }
+        setTimeout(tick, 50);
+      };
+      tick();
+    })`);
+    assert.equal(await evaluate(`Object.keys(localStorage).some(k => k.startsWith('fcj-cache:nylasAccounts:'))`), false);
+    failDirectory = false;
+    await evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '重试').click()`);
+  }
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 15000;
     const tick = () => {
@@ -369,6 +383,12 @@ regression: try {
     };
     tick();
   })`);
+  if (process.argv.includes('--directory-error')) {
+    assert.ok(await evaluate(`Object.keys(localStorage).some(k => k.startsWith('fcj-cache:nylasAccounts:') &&
+      JSON.parse(localStorage.getItem(k)).payload.length === 2)`));
+    console.log('Verified mailbox directory failure, retry and successful cache update.');
+    break regression;
+  }
   if (replyOptionsAudit) {
     const until = async (expression) => {
       for (let i = 0; i < 130; i++) {

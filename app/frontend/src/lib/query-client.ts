@@ -205,6 +205,19 @@ export function writePersistentCache<T>(
   }
 }
 
+export function removePersistentCacheEntry(
+  policyId: PersistentCachePolicyId,
+  scopeKey: string,
+  expectedGeneration: number,
+): void {
+  if (!scopeKey || expectedGeneration !== cacheSessionGeneration) return;
+  try {
+    globalThis.localStorage?.removeItem(persistentCacheStorageKey(policyId, scopeKey));
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
 export function removePersistentCacheEntries(scopeKey?: string): void {
   try {
     const storage = globalThis.localStorage;

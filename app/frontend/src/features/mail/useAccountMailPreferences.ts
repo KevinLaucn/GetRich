@@ -7,11 +7,13 @@ import {
   getCacheSessionGeneration,
   queryKeys,
   readPersistentCache,
+  removePersistentCacheEntry,
   writePersistentCache,
 } from '@/lib/query-client';
 import {
   readNylasConnection,
   readNylasMailAccounts,
+  type NylasRequestError,
 } from '@/services/integrations/nylas';
 import {
   readAccountMailPreferences,
@@ -142,6 +144,12 @@ function isValidNylasConnection<T>(payload: unknown): payload is T {
   return isValidNylasStatusResponse(payload);
 }
 
+function directoryAccessDenied(error: unknown): boolean {
+  return ['login_required', 'forbidden', 'integration_disabled'].includes(
+    (error as NylasRequestError | null)?.code ?? '',
+  );
+}
+
 export function useCachedNylasMailAccounts<T>(enabled: boolean) {
   const queryClient = useQueryClient();
   const scopeKey = getActiveCacheScopeKey() || 'default';
@@ -156,6 +164,8 @@ export function useCachedNylasMailAccounts<T>(enabled: boolean) {
   const query = useQuery<T[]>({
     queryKey,
     enabled,
+    // The directory service already handles provider rate limits and Retry-After.
+    retry: false,
     staleTime: cachePolicies.integrationLifecycle.staleTime,
     gcTime: cachePolicies.integrationLifecycle.gcTime,
     refetchOnWindowFocus: false,
@@ -163,10 +173,14 @@ export function useCachedNylasMailAccounts<T>(enabled: boolean) {
     initialDataUpdatedAt: cachedEntry?.updatedAt,
     queryFn: async ({ signal }) => {
       const generation = getCacheSessionGeneration();
-      const result = (await readNylasMailAccounts(signal).catch(() => null)) as {
-        accounts?: T[];
-      } | null;
-      const accounts = Array.isArray(result?.accounts) ? result.accounts : [];
+      const result = await readNylasMailAccounts(signal).catch((error: unknown) => {
+        if (directoryAccessDenied(error)) {
+          removePersistentCacheEntry('nylasAccounts', scopeKey, generation);
+        }
+        if ((error as NylasRequestError | null)?.code === 'mail_not_connected') return { accounts: [] };
+        throw error;
+      });
+      const accounts = result.accounts as T[];
       writePersistentCache('nylasAccounts', scopeKey, accounts, generation);
       return accounts;
     },
@@ -182,7 +196,7 @@ export function useCachedNylasMailAccounts<T>(enabled: boolean) {
   );
 
   return {
-    accounts: enabled ? (query.data ?? []) : [],
+    accounts: enabled && !directoryAccessDenied(query.error) ? (query.data ?? []) : [],
     isPending: enabled && query.isPending && !query.data,
     error: enabled ? query.error : null,
     refetch: query.refetch,

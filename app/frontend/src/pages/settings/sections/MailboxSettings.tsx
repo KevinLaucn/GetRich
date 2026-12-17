@@ -208,12 +208,12 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
   );
   const state: MailboxSettingsState = local
     ? {
-        loading: connectionQuery.isPending,
+        loading: connectionQuery.isPending || accountsQuery.isPending,
         configured: connectionQuery.data?.configured ?? null,
         trackingAvailable: connectionQuery.data?.trackingAvailable,
         mailAccounts: accountsQuery.accounts,
         error: '',
-        loadFailed: !connectionQuery.data && Boolean(connectionQuery.error),
+        loadFailed: (!connectionQuery.data && Boolean(connectionQuery.error)) || Boolean(accountsQuery.error),
       }
     : sampleState;
   const setState = (
