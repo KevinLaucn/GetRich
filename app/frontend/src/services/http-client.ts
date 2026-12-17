@@ -318,6 +318,10 @@ export function isValidSocialInboxConfiguration(payload: unknown): boolean {
   return zodSchemas.zSocialInboxConfiguration.safeParse(payload).success;
 }
 
+export function isValidNylasMailAccounts(accounts: unknown): boolean {
+  return zodSchemas.zMailAccountsResponse.safeParse({ accounts }).success;
+}
+
 export function isValidNylasStatusResponse(payload: unknown): boolean {
   return zodSchemas.zNylasStatusResponse.safeParse(payload).success;
 }
