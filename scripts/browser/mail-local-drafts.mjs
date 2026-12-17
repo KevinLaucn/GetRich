@@ -7,7 +7,10 @@ import assert from 'node:assert/strict';
 
 const folder = await mkdtemp(join(tmpdir(), 'getrich-hmr-chrome-'));
 const chrome = spawn(
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  process.env.CHROME_BINARY ||
+    (process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : 'chromium'),
   [
     '--headless',
     '--no-first-run',
@@ -29,6 +32,7 @@ try {
       await wait(100);
     }
   }
+  assert.ok(dev, 'Chromium did not start. Check CHROME_BINARY.');
   const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((ok, fail) => {
@@ -119,9 +123,15 @@ try {
   await call('Page.navigate', { url: new URL('/app/mail', origin).href });
   const nav = (label) =>
     `[...document.querySelectorAll('nav[aria-label=邮箱导航] button')].find(el=>el.querySelector('.workspace-nav-label')?.textContent===${JSON.stringify(label)})`;
-  await check('!!(' + nav('收件箱') + ')');
+  await check('!!(' + nav('所有邮件') + ')');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('nav[aria-label=邮箱导航] .workspace-nav-label')]
+    .map(el => el.textContent)`), [
+    '重要', '其他', '收藏', '草稿', '已发送', '定时发送', '提醒',
+    '所有邮件', '已归档', '垃圾邮件', '废纸篓',
+  ]);
   for (const label of [
-    '未读',
+    '重要',
+    '其他',
     '收藏',
     '草稿',
     '已发送',
@@ -176,6 +186,7 @@ try {
   await check(
     "location.search === '?tab=drafts' && document.body.innerText.includes('本地草稿回归')",
   );
+  assert.deepEqual(await evaluate('window.mailFixtureWrites'), []);
   await call('Page.reload');
   await check(
     "location.search === '?tab=drafts' && document.body.innerText.includes('本地草稿回归')",
@@ -189,16 +200,19 @@ try {
     "sessionStorage.setItem('mail-draft-fixture-owner','different-owner@example.test')",
   );
   await call('Page.reload');
-  await check(
-    "document.body.innerText.includes('暂无本地草稿') && !document.body.innerText.includes('本地草稿回归')",
-  );
+  const isolatedDrafts = `location.search === '?tab=drafts' &&
+    document.querySelector('[aria-label="本地草稿"]')?.innerText.includes('暂无草稿') &&
+    !document.body.innerText.includes('本地草稿回归')`;
+  await check(isolatedDrafts);
+  assert.deepEqual(await evaluate(localSubjects), ['本地草稿回归']);
   await call('Emulation.setDeviceMetricsOverride', {
     width: 390,
     height: 800,
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await check("document.body.innerText.includes('暂无本地草稿')");
+  await check(isolatedDrafts);
+  assert.deepEqual(await evaluate('window.mailFixtureWrites'), []);
   await call('Emulation.setDeviceMetricsOverride', {
     width: 1440,
     height: 900,
