@@ -298,6 +298,22 @@ impl DesktopPaths {
 }
 
 pub fn default_windows_install_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+
+        let drive = [68_u16, 58, 92, 0]; // NUL-terminated D:\
+        // SAFETY: drive lives for the call and contains a terminated UTF-16 path.
+        let fixed = unsafe { GetDriveTypeW(drive.as_ptr()) } == 3;
+        let preferred = PathBuf::from(r"D:\Program Files (x86)\GetRich");
+        if fixed
+            && !is_protected_or_root_path(&preferred)
+            && let Some(parent) = preferred.ancestors().find(|p| p.is_dir())
+            && verify_directory_rw_rename_delete(parent).is_ok()
+        {
+            return preferred;
+        }
+    }
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         let trimmed = local_app_data.trim();
         if !trimmed.is_empty() {
@@ -515,6 +531,19 @@ fn is_protected_or_root_path(path: &Path) -> bool {
         .to_ascii_lowercase();
     if lower.len() <= 3 && lower.ends_with(":\\") {
         return true;
+    }
+    // A secondary D: volume can have a regular writable Program Files tree.
+    // Keep actual Windows Program Files directories and their children protected.
+    #[cfg(windows)]
+    if lower.starts_with(r"d:\program files (x86)\") {
+        let system_tree = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+            .iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .any(|root| {
+                root.trim_end_matches('\\')
+                    .eq_ignore_ascii_case(r"D:\Program Files (x86)")
+            });
+        return system_tree;
     }
     let protected_prefixes = [
         "\\windows",

@@ -23,7 +23,7 @@ concurrency:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -39,6 +39,9 @@ jobs:
           components: rustfmt, clippy
       - run: npm install --global npm@11.12.1
       - run: npm ci
+      - name: Verify native installer compiler and plug-in exports
+        shell: pwsh
+        run: npm run desktop:prepare-installer
       - name: Check version consistency
         id: version
         shell: bash
@@ -51,6 +54,32 @@ jobs:
       - run: npm run build
       - run: cargo test --locked -p getrich-desktop-core -p getrich-desktop-updates
       - run: cargo clippy --locked -p getrich-desktop-core -p getrich-desktop-updates -p getrich-desktop-windows --all-targets -- -D warnings
+      - name: Compile real unsigned NSIS installer (PR only)
+        if: github.event_name == 'pull_request'
+        working-directory: app/desktop/windows/src-tauri
+        shell: pwsh
+        run: |
+          $config = Join-Path $env:RUNNER_TEMP "getrich-pr-bundle.json"
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8
+          npm exec -- tauri build --bundles nsis --config $config
+      - name: Launch installer and check collapsed and expanded windows
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: ./scripts/release/check-installer-window.ps1
+      - name: Upload installer window captures
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: getrich-installer-screenshots
+          path: target/installer-captures/*.png
+          if-no-files-found: warn
+      - name: Upload PR installer for Windows UI acceptance
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: getrich-windows-pr-installer
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
 
   release-windows:
     needs: verify

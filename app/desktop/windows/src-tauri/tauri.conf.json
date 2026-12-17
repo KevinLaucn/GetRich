@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "GetRich",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "identifier": "cn.getrich.desktop",
   "build": {
     "beforeDevCommand": "",
     "devUrl": "http://127.0.0.1:4178",
-    "beforeBuildCommand": "npm run build --workspace @getrich/frontend",
+    "beforeBuildCommand": "npm run desktop:prepare-installer && npm run build --workspace @getrich/frontend",
     "frontendDist": "../../../../dist"
   },
   "app": {

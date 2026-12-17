@@ -1,0 +1,40 @@
+// NSIS ChangeUI resource. Keep the stock ABI control IDs even when hidden.
+// Dialog units (not pixels) preserve scaling with Windows fonts and DPI.
+LANGUAGE 9, 1
+
+// IDD_INST. The full child rectangle is 300 x 188 DLU.
+105 DIALOGEX 0, 0, 300, 222
+STYLE 0x90CA00C0
+EXSTYLE 0x00040000
+CAPTION ""
+FONT 9, "Microsoft YaHei UI", 400, 0, 1
+BEGIN
+    CONTROL "", 1018, "Static", 0x50000000, 0, 0, 300, 188
+    DEFPUSHBUTTON "", 1, 99, 193, 102, 22
+    PUSHBUTTON "", 2, 210, 193, 74, 22
+    CONTROL "", 3, "Button", 0x40010000, 16, 193, 74, 22
+    CONTROL "", 1028, "Static", 0x40000000, 0, 0, 1, 1
+    // MUI2 header/footer controls retained for its callbacks, without chrome.
+    CONTROL "", 1034, "Static", 0x40000000, 0, 0, 1, 1
+    CONTROL "", 1035, "Static", 0x40000000, 0, 0, 1, 1
+    CONTROL "", 1036, "Static", 0x40000000, 0, 0, 1, 1
+    CONTROL "", 1037, "Static", 0x40000000, 0, 0, 1, 1
+    CONTROL "", 1038, "Static", 0x40000000, 0, 0, 1, 1
+    CONTROL "", 1039, "Static", 0x40000000, 0, 0, 1, 1
+    CONTROL "", 1044, "Static", 0x40000000, 0, 0, 1, 1
+    CONTROL "", 1045, "Static", 0x40000000, 0, 0, 1, 1
+    CONTROL "", 1256, "Static", 0x40000000, 0, 0, 1, 1
+END
+
+// IDD_INSTFILES. The original NSIS engine drives the progress and status.
+106 DIALOGEX 0, 0, 300, 188
+STYLE 0x44000440
+FONT 9, "Microsoft YaHei UI", 400, 0, 1
+BEGIN
+    CONTROL "", 1201, "Static", 0x50000001, 0, 57, 300, 20
+    CONTROL "", 1202, "Static", 0x50000001, 0, 80, 300, 14
+    CONTROL "", 1006, "Static", 0x50000001, 20, 109, 260, 18
+    CONTROL "", 1004, "msctls_progress32", 0x50000001, 30, 133, 240, 9
+    CONTROL "", 1027, "Button", 0x40010000, 16, 155, 80, 14
+    CONTROL "", 1016, "SysListView32", 0x4001000D, 16, 170, 268, 16
+END

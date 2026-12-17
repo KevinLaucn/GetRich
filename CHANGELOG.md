@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-17
+
+### Added
+- 合并 PR #8：引入 NSIS `ChangeUI` 原生品牌窗口资源（`brand-window.cpp`、`brand-ui.rc`、`prepare-installer-ui.mjs`、`directory-paths.nsh`），在安装程序构建阶段生成品牌图标与 `theme.css` 七色渐变背景，彻底去除传统 MUI 页眉页脚与内容裁切问题。
+- 新增安装目录校验测试与 Windows 安装窗口检查脚本（`scripts/tests/desktop-installer-ui.test.mjs`、`scripts/release/check-installer-window.ps1`）。
+
+### Fixed
+- 修复桌面端在关闭自动检查后仍按小时定时触发检查、并发检查/下载互相覆盖及候选版本变更未经确认的问题，并保留左下角更新按钮与设置页统一更新入口。
+
 ## [0.1.9] - 2026-12-17
 
 ### Fixed

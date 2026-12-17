@@ -11,12 +11,13 @@
 
 Windows 桌面端采用程序目录与数据目录分离的双目录存储模型，均使用 `currentUser` 用户级安装模式：
 
-- `InstallRoot`（默认 `%LOCALAPPDATA%\GetRich`）：仅存放程序可执行文件与安装资源（`GetRich.exe`、`uninstall.exe`、`resources/`），实际运行以可执行文件所在目录为准。
+- `InstallRoot`（首次安装首选 `D:\Program Files (x86)\GetRich`，D 盘不是本地固定磁盘、属于系统保护目录或写入探测失败时回退至 `%LOCALAPPDATA%\GetRich`）：仅存放程序可执行文件与安装资源（`GetRich.exe`、`uninstall.exe`、`resources/`），实际运行以可执行文件所在目录为准。
 - `DataRoot`（默认 `%LOCALAPPDATA%\GetRichData`）：存放客户端管理的持久化数据与运行文件：
   - `data/accounts/{scope}/cache.db`（WAL + FTS5）及 `attachments/`、`thumbnails/`、`snapshots/`
   - `data/metadata/`
   - `config/`（`servers.json`、`desktop-settings.json`、`window-state.json`）
   - `logs/`、`updates/`、`temp/`
+- 重装和更新优先恢复原有安装目录和数据目录。首次安装的默认值不覆盖历史选择，交互式安装可分别修改，显式命令行 `/D=` 仍优先。
 - **唯一持久化定位来源**：安装与客户端启动统一通过 `HKCU\Software\GetRich`（`InstallLocation`、`DataLocation`）读取和持久化双目录位置，禁止将数据目录定位记录保存在数据目录内部。
 - **权限与安全边界校验**：安装时与首次启动均通过真实创建/写入/读取/重命名/删除探针校验读写权限，拒绝系统保护目录、盘符根目录、非法相对路径及两目录相同或互相嵌套。
 - **旧版安全迁移、升级与卸载保护**：从早期“安装目录跟随式存储”升级时，客户端先完整复制并校验文件大小后再更新注册表与标记旧目录为 `*.migrated-backup`；自动更新与覆盖安装保留已配置的数据目录；卸载默认仅删除程序文件与快捷方式，完整保留 `DataRoot` 与 `DataLocation`，仅在交互式卸载中由用户主动勾选确认后才安全清理。迁移目录后可使用 `app/desktop/windows/installer/repair-install-location.ps1` 修复快捷方式与注册表。
@@ -38,3 +39,11 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 
 - 根目录 `VERSION` 为全局唯一产品版本来源，使用 `node scripts/release/sync-version.mjs <version>` 同步各端配置，使用 `node scripts/release/check-version-consistency.mjs` 校验一致性。
 - 推送 `main` 时，`.github/workflows/desktop-windows.yml` 自动执行校验、编译、签名并按 `VERSION` 自动打 `vX.Y.Z` 标签发布到 GitHub Releases。
+
+## Windows 安装器与在线更新界面验收
+
+- 安装器外层和安装进度使用 `installer/brand-ui.rc` 的 NSIS 原生窗口资源，保留 NSIS 的原生控制 ID、系统窗口管理和真实安装进度；不再依赖 MUI 的旧向导内容区。
+- `npm run desktop:prepare-installer` 在 Windows SDK / MSVC 环境从 `theme.css` 和共用品牌 PNG 生成位图、颜色宏和资源 PE；Tauri 构建前自动执行。生成目录不纳入 Git。跨平台可运行 `node scripts/release/prepare-installer-ui.mjs --assets-only` 验证品牌资源，无需 Windows SDK。
+- PR 的 Desktop / Windows Client 工作流会构建不发布、不需要正式签名密钥的 NSIS 安装包，并上传 `getrich-windows-pr-installer` 供验收。打包后运行真实安装器，对窗口、主按钮与两行目录进行检查，截图存放于 `getrich-installer-screenshots`。实际更新包仍走原有正式签名和版本发布流程。
+- 在 Windows 10/11 的 100%、125%、150% DPI 下验证：启动时在当前显示器工作区居中，以 500 × 480 逻辑像素显示品牌窗口，标题栏和底部共用渐变背景。点击“选择安装位置”展开两个 268 × 30 的目录框，浏览选择父目录时自动补齐 `GetRich` 和 `GetRichData`，同名末级目录不重复追加，手动输入按最终路径处理；可键入和浏览；空、相对、系统保护、无写入权限以及互相嵌套的目录错误显示在对应输入下方；安装进度由 NSIS 驱动；成功后可以打开客户端。运行卸载时保留默认数据保护行为。
+- 使用两个真实签名版本验证在线更新：应用内显示最新版本及实际发布说明；下载已知总量时仅展示实际字节百分比，未知总量或校验时展示处理中；被动更新安装器不询问目录、沿用注册表中的两处路径，更新完成由安装器重新启动客户端；检查数据库、配置和凭据未被移除。断网、签名不匹配以及版本发生变化时应停留在可恢复状态，不展示虚假成功。

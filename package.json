@@ -1,6 +1,6 @@
 {
   "name": "getrich",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "packageManager": "npm@11.12.1",
   "workspaces": [
@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "npm run dev --workspace @getrich/frontend",
     "dev:desktop": "node scripts/desktop-dev.mjs",
+    "desktop:prepare-installer": "node scripts/release/prepare-installer-ui.mjs",
     "build": "npm run build --workspace @getrich/frontend",
     "preview": "npm run preview --workspace @getrich/frontend",
     "check": "node scripts/check-architecture.mjs && node scripts/check-tokens.mjs && node scripts/check-api-contracts.mjs",

@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-core"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "chrono",
  "hex",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-updates"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "chrono",
  "semver",
@@ -1931,7 +1931,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-windows"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "getrich-desktop-core",
  "getrich-desktop-updates",
