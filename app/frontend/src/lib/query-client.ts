@@ -23,7 +23,7 @@ export const PERSISTENT_CACHE_POLICIES = {
   integrationStatuses: {
     owner: 'connections',
     storage: 'localStorage',
-    schemaVersion: 1,
+    schemaVersion: 2,
     staleTimeMs: 5 * 60_000,
     gcTimeMs: 15 * 60_000,
     diskTtlMs: 30 * 60_000,
