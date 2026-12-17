@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-17
+
+### Fixed
+- 合并 PR #10：跨标签页接收退出登录或会话清理广播时复用 `clearSessionQueryCache(false, false)`，作废旧会话代次并清理视图状态，阻止迟到请求写回缓存。
+- 合并 PR #11：在 `useSocialInbox` 中按账号作用域记忆查询键与刷新回调，避免反复切换会话时取消或推迟聊天收件箱轮询。
+- 合并 PR #12：邮箱目录读取失败时仅将 `mail_not_connected` 视为空列表，其余异常保留重试入口并避免错误缓存空列表；鉴权失效或停用时按作用域与代次清理对应持久化缓存。
+- 合并 PR #13：修复 `scripts/browser/mail-query-cache-and-send.mjs` 在 `--mail-preferences` 重载期间因已取消的 `notification-preview` 请求导致 CDP 拦截报错的问题。
+
 ## [0.1.10] - 2026-12-17
 
 ### Added
