@@ -61,6 +61,9 @@ const chrome = spawn(
 );
 
 const noUndo = process.argv.includes('--no-undo');
+const chatOnly = process.argv.includes('--chat-only');
+const receipts = [];
+let previewRequests = 0;
 let ws;
 regression: try {
   let dev;
@@ -184,7 +187,8 @@ regression: try {
         mailRemoteImagesMode: 'manual',
         mailOpenTrackingEnabled: false,
         mailBlockTrackersEnabled: true,
-        mailNotificationsEnabled: true,
+        mailNotificationsEnabled: !chatOnly,
+        ...(chatOnly ? { chatNotificationsEnabled: true } : {}),
         mailNotificationScope: 'all',
         mailNotificationPreview: true,
         mailNotificationSound: false,
@@ -200,6 +204,14 @@ regression: try {
         ...(preferencesAudit ? { chatNotificationsEnabled: false } : {}),
         mailBlockedSenders: [],
       });
+    }
+    if (chatOnly && path === '/api/account/mail-push/foreground/ack') {
+      receipts.push(JSON.parse(request.postData).receipt);
+      return reply(200, { accepted: true });
+    }
+    if (chatOnly && path === '/api/integrations/nylas/mail/notification-preview') {
+      previewRequests++;
+      return reply(200, { messages: [] });
     }
     if (path === '/api/integrations/nylas/status') {
       return reply(200, {
@@ -337,6 +349,40 @@ regression: try {
     return reply(200, {});
   });
 
+  if (chatOnly) {
+    await call('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await call('Page.addScriptToEvaluateOnNewDocument', { source: `
+      window.EventSource = class extends EventTarget {
+        constructor(url) { super(); this.url = url; window.stream = this; }
+        close() { if (window.stream === this) window.stream = null; }
+      };
+    ` });
+    await call('Page.navigate', { url: `${BASE_URL}/app/mail` });
+    for (let i = 0; i < 150; i++) {
+      if (await evaluate("document.body?.innerText.includes('Cold Inbox Thread') && !!window.stream")) break;
+      await wait(80);
+    }
+    assert.equal(await evaluate('window.stream?.url'), '/api/account/mail-push/foreground');
+    const receipt = '11111111-2222-4333-8444-555555555555';
+    await evaluate(`(async () => {
+      await navigator.serviceWorker.register('/mail-push-sw.js', { scope: '/app/' });
+      await navigator.serviceWorker.ready;
+      const event = {
+        id: 'a'.repeat(32), kind: 'chat_message', title: 'Chat alert', description: 'Fixture text',
+        createdAt: new Date().toISOString(), receipt: '${receipt}', previewRedacted: false,
+        path: '/app/chat', recipient: 'admin@example.com', workspaceScope: 'test',
+        channel: 'instagram', sourceAccountId: 'acc-ig-1',
+        target: { type: 'chat_conversation', channel: 'instagram', accountId: 'acc-ig-1', conversationId: 'conv-0' },
+      };
+      window.stream.dispatchEvent(new MessageEvent('notification', { data: JSON.stringify(event) }));
+    })()`);
+    for (let i = 0; i < 100 && !receipts.length; i++) await wait(50);
+    assert.deepEqual(receipts, [receipt]);
+    assert.ok(await evaluate("document.body.innerText.includes('Chat alert')"));
+    assert.equal(previewRequests, 0);
+    console.log('Verified chat-only foreground delivery and acknowledgement without mail polling.');
+    break regression;
+  }
   if (process.argv.includes('--row-layout')) {
     await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, deviceScaleFactor: 1, mobile: false });
   }
