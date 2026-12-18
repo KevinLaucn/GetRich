@@ -54,6 +54,14 @@ export function CustomerEditor({
       return;
     }
     const current = readCRM(storageKey);
+    const collection = type === 'company' ? 'companies' : 'contacts';
+    const latest = existing ? current[collection].find((item) => item.id === existing.id) : undefined;
+    // The form retains its opening values while other tabs can update the store.
+    const fields = ['name', 'contact', 'note', 'sourceId', 'levelId', 'companyId'];
+    if (existing && (!latest || fields.some((key) => latest[key] !== existing[key]))) {
+      setError('客户资料已更新，请保留本次修改内容，关闭后重新打开');
+      return;
+    }
     if (!current.sources.some((source) => source.id === sourceId)) {
       setError('请先在工作区 CRM 中添加来源');
       return;
@@ -63,7 +71,7 @@ export function CustomerEditor({
       return;
     }
     const record: CrmRecord = {
-      ...existing,
+      ...latest,
       id: existing?.id ?? createId(type),
       type,
       name,
@@ -72,9 +80,8 @@ export function CustomerEditor({
       sourceId,
       levelId: levelId === 'none' ? null : levelId,
       companyId: companyId === 'none' ? null : companyId,
-      status: existing?.status ?? '潜在客户',
+      status: latest?.status ?? '潜在客户',
     };
-    const collection = type === 'company' ? 'companies' : 'contacts';
     try {
       saveCRM(
         {
