@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod contracts;
 pub mod crm_contracts;
 pub mod crypto;

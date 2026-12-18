@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "app/backend/crates/getrich-core",
+  "app/backend/crates/getrich-agent",
   "app/backend/crates/getrich-db",
   "app/backend/crates/getrich-integrations",
   "app/backend/crates/getrich-server",
@@ -19,6 +20,7 @@ publish = false
 [workspace.dependencies]
 aes-gcm = "0.10"
 async-stream = "0.3"
+async-trait = "0.1"
 axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
 bytes = "1.10"
@@ -41,6 +43,7 @@ subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.45", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["fs", "trace"] }
 tracing = "0.1"

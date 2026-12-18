@@ -31,8 +31,8 @@ export interface IntegrationCategoryOption {
 const openaiCodex: IntegrationProvider = {
   id: 'openai-codex',
   category: 'ai',
-  name: 'ChatGPT',
-  purpose: 'OpenAI 生成式 AI 助手，支持对话与内容创作。',
+  name: 'OpenAI Codex',
+  purpose: '通过官方 OpenAI Codex 与 ChatGPT 订阅授权提供业务 AI 对话与流式回复。',
 };
 
 const customAiApi: IntegrationProvider = {

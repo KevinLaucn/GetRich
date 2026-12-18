@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod codex_provider;
 pub mod config;
 pub mod integration_settings;
 pub mod mail_notifications;

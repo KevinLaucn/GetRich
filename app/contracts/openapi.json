@@ -9,6 +9,347 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/account/agent/models": {
+      "get": {
+        "operationId": "agentModelsList",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "可用模型目录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/preferences": {
+      "get": {
+        "operationId": "agentPreferencesRead",
+        "responses": {
+          "200": {
+            "description": "Agent 偏好配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPreferences"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "agentPreferencesUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentPreferencesPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "更新 Agent 偏好配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPreferences"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/providers": {
+      "get": {
+        "operationId": "agentProvidersList",
+        "responses": {
+          "200": {
+            "description": "可用 AI 供应商列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentProvidersResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/runs": {
+      "post": {
+        "operationId": "agentRunsStream",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartAgentRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "SSE 流式执行",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "并发冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/runs/{runId}/cancel": {
+      "post": {
+        "operationId": "agentRunsCancel",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "description": "运行 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "取消正在生成的运行",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAgentRunResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/sessions": {
+      "get": {
+        "operationId": "agentSessionsList",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agent 会话列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionListResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "agentSessionsCreate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "创建新对话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/sessions/{sessionId}": {
+      "get": {
+        "operationId": "agentSessionsGet",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "description": "会话 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "会话详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "未找到",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "agentSessionsDelete",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "description": "会话 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAgentRunResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/sessions/{sessionId}/messages": {
+      "get": {
+        "operationId": "agentMessagesList",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "description": "会话 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "会话消息列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentMessageListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/usage": {
+      "get": {
+        "operationId": "agentUsageRead",
+        "responses": {
+          "200": {
+            "description": "Agent 用量统计",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentUsageSummaryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/chat/inbox": {
       "get": {
         "operationId": "socialInboxRead",
@@ -1399,6 +1740,165 @@
         }
       }
     },
+    "/api/account/integrations/codex/login": {
+      "post": {
+        "operationId": "codexLoginStart",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodexLoginStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "发起 ChatGPT 授权",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexLoginStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "环境不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/login/cancel": {
+      "post": {
+        "operationId": "codexLoginCancel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodexLoginCancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "取消授权",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/logout": {
+      "post": {
+        "operationId": "codexLogout",
+        "responses": {
+          "200": {
+            "description": "断开 ChatGPT 账号",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/models": {
+      "get": {
+        "operationId": "codexModels",
+        "responses": {
+          "200": {
+            "description": "Codex 可用模型列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/status": {
+      "get": {
+        "operationId": "codexStatus",
+        "responses": {
+          "200": {
+            "description": "Codex 集成状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/test": {
+      "post": {
+        "operationId": "codexTest",
+        "responses": {
+          "200": {
+            "description": "测试 Codex 运行时与授权状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/usage": {
+      "get": {
+        "operationId": "codexUsage",
+        "responses": {
+          "200": {
+            "description": "Codex 官方订阅额度",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexUsageResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/integrations/credentials/reveal": {
       "post": {
         "operationId": "integrationCredentialReveal",
@@ -2262,6 +2762,676 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks": {
+      "get": {
+        "operationId": "tasksList",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/TaskStatus"
+                }
+              ]
+            }
+          },
+          {
+            "name": "openOnly",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "dueToday",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "overdue",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "assignee",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "priority",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/TaskPriority"
+                }
+              ]
+            }
+          },
+          {
+            "name": "originType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/TaskOriginType"
+                }
+              ]
+            }
+          },
+          {
+            "name": "customerRef",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "mailThreadRef",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "chatConversationRef",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "tzOffsetMinutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "tasksCreate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "创建任务",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/links/lookup": {
+      "post": {
+        "operationId": "tasksBatchLookupLinks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchTaskLinksLookupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "批量查询关联任务",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchTaskLinksLookupResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/summary": {
+      "get": {
+        "operationId": "tasksSummary",
+        "parameters": [
+          {
+            "name": "tzOffsetMinutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务统计摘要",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSummaryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}": {
+      "get": {
+        "operationId": "tasksGet",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "未找到",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "tasksUpdate",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "更新任务",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/activities": {
+      "get": {
+        "operationId": "tasksListActivities",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务活动记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskActivityListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/links": {
+      "post": {
+        "operationId": "tasksAddLink",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTaskLinkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "新增业务关联",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/links/{linkId}": {
+      "delete": {
+        "operationId": "tasksRemoveLink",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "linkId",
+            "in": "path",
+            "description": "关联 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "解除业务关联",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/notes": {
+      "post": {
+        "operationId": "tasksAddNote",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTaskNoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "添加任务记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskActivityRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/reminder": {
+      "put": {
+        "operationId": "tasksUpsertReminder",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertTaskReminderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "设置任务提醒",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "tasksDeleteReminder",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "取消任务提醒",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/status": {
+      "patch": {
+        "operationId": "tasksUpdateStatus",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTaskStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "更新任务状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本冲突",
             "content": {
               "application/json": {
                 "schema": {
@@ -3626,6 +4796,789 @@
         },
         "additionalProperties": false
       },
+      "AddTaskNoteRequest": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "activityType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskActivityType"
+              }
+            ]
+          },
+          "content": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentErrorInfo": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "retryable"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AgentEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "started"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "label",
+              "type"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "processing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "text",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "text": {
+                "type": "string"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text_delta"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_started"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_completed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "usage",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "usage_updated"
+                ]
+              },
+              "usage": {
+                "$ref": "#/components/schemas/UsageInfo"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "completed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "cancelled"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "$ref": "#/components/schemas/AgentErrorInfo"
+              },
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AgentMessageListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentMessageRecord"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AgentMessageRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "sessionId",
+          "role",
+          "content",
+          "status",
+          "sequence",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/AgentMessageRole"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentRunStatus"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UsageInfo"
+              }
+            ]
+          }
+        }
+      },
+      "AgentMessageRole": {
+        "type": "string",
+        "enum": [
+          "system",
+          "user",
+          "assistant"
+        ]
+      },
+      "AgentModelsResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiModel"
+            }
+          }
+        }
+      },
+      "AgentPreferences": {
+        "type": "object",
+        "required": [
+          "updatedAt"
+        ],
+        "properties": {
+          "defaultModelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultProviderId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultReasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentPreferencesPatch": {
+        "type": "object",
+        "properties": {
+          "defaultModelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultProviderId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultReasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          }
+        }
+      },
+      "AgentProvidersResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderHealth"
+            }
+          }
+        }
+      },
+      "AgentRunStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "starting",
+          "running",
+          "streaming",
+          "completed",
+          "cancelled",
+          "failed",
+          "interrupted"
+        ]
+      },
+      "AgentSessionListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentSessionRecord"
+            }
+          }
+        }
+      },
+      "AgentSessionRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "purpose",
+          "providerId",
+          "modelId",
+          "messageCount",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "reasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          },
+          "routeContext": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentUsageSummaryResponse": {
+        "type": "object",
+        "required": [
+          "totalRuns",
+          "completedRuns",
+          "totalInputTokens",
+          "totalOutputTokens",
+          "totalCachedTokens"
+        ],
+        "properties": {
+          "codexUsage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodexUsageResponse"
+              }
+            ]
+          },
+          "completedRuns": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalCachedTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalInputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalOutputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalRuns": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AiModel": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "modelId",
+          "displayName",
+          "capabilities",
+          "isDefault",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/ModelCapabilities"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          }
+        }
+      },
       "ApiErrorResponse": {
         "type": "object",
         "required": [
@@ -3670,6 +5623,44 @@
         },
         "additionalProperties": false
       },
+      "BatchTaskLinksLookupRequest": {
+        "type": "object",
+        "required": [
+          "entityType",
+          "entityRefs"
+        ],
+        "properties": {
+          "entityRefs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "entityType": {
+            "$ref": "#/components/schemas/TaskLinkEntityType"
+          },
+          "sourceAccountRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "BatchTaskLinksLookupResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedTaskSummaryItem"
+            }
+          }
+        }
+      },
       "BlockedSender": {
         "type": "object",
         "required": [
@@ -3693,6 +5684,446 @@
           }
         },
         "additionalProperties": false
+      },
+      "CancelAgentRunResponse": {
+        "type": "object",
+        "required": [
+          "runId",
+          "status",
+          "cancelled"
+        ],
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "runId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentRunStatus"
+          }
+        }
+      },
+      "CodexAccountSummary": {
+        "type": "object",
+        "required": [
+          "authMode"
+        ],
+        "properties": {
+          "authMode": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexLoginCancelRequest": {
+        "type": "object",
+        "properties": {
+          "loginId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexLoginMode": {
+        "type": "string",
+        "enum": [
+          "chatgpt",
+          "chatgpt_device_code"
+        ]
+      },
+      "CodexLoginStartRequest": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodexLoginMode"
+              }
+            ]
+          }
+        }
+      },
+      "CodexLoginStartResponse": {
+        "type": "object",
+        "required": [
+          "loginId",
+          "mode"
+        ],
+        "properties": {
+          "authUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loginId": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/CodexLoginMode"
+          },
+          "userCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verificationUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexRateLimitWindow": {
+        "type": "object",
+        "required": [
+          "windowLabel",
+          "usedPercent"
+        ],
+        "properties": {
+          "resetsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "usedPercent": {
+            "type": "number",
+            "format": "double"
+          },
+          "windowLabel": {
+            "type": "string"
+          },
+          "windowMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "CodexStatusResponse": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "enabled",
+          "installed",
+          "compatible",
+          "state",
+          "preferences"
+        ],
+        "properties": {
+          "account": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodexAccountSummary"
+              }
+            ]
+          },
+          "compatible": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pendingLoginId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preferences": {
+            "$ref": "#/components/schemas/AgentPreferences"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderHealthState"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexTestResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "state",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderHealthState"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexUsageResponse": {
+        "type": "object",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CodexRateLimitWindow"
+            }
+          }
+        }
+      },
+      "CreateAgentSessionRequest": {
+        "type": "object",
+        "properties": {
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          },
+          "routeContext": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CreateTaskLinkInput": {
+        "type": "object",
+        "required": [
+          "entityType",
+          "entityRef"
+        ],
+        "properties": {
+          "entityRef": {
+            "type": "string"
+          },
+          "entityType": {
+            "$ref": "#/components/schemas/TaskLinkEntityType"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceAccountRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CreateTaskRequest": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "actionType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskActionType"
+              }
+            ]
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customerLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "dueHasTime": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateTaskLinkInput"
+            }
+          },
+          "orderRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskOriginType"
+              }
+            ]
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskPriority"
+              }
+            ]
+          },
+          "reminder": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UpsertTaskReminderInput"
+              }
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
       },
       "CrmBulkPatchRequest": {
         "type": "object",
@@ -5729,6 +8160,50 @@
         },
         "additionalProperties": false
       },
+      "LinkedTaskSummaryItem": {
+        "type": "object",
+        "required": [
+          "entityRef",
+          "openCount",
+          "totalCount"
+        ],
+        "properties": {
+          "entityRef": {
+            "type": "string"
+          },
+          "openCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "primaryTaskId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "primaryTaskStatus": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              }
+            ]
+          },
+          "primaryTaskTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totalCount": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -6329,6 +8804,9 @@
           },
           "quietHoursStart": {
             "type": "string"
+          },
+          "taskNotificationsEnabled": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -6453,6 +8931,12 @@
           "quietHoursStart": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "taskNotificationsEnabled": {
+            "type": [
+              "boolean",
               "null"
             ]
           }
@@ -7336,6 +9820,55 @@
         },
         "additionalProperties": false
       },
+      "ModelCapabilities": {
+        "type": "object",
+        "required": [
+          "streaming",
+          "vision",
+          "tools",
+          "structuredOutput",
+          "reasoning",
+          "nativeSessions",
+          "usageReporting"
+        ],
+        "properties": {
+          "maxContextTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "nativeSessions": {
+            "type": "boolean"
+          },
+          "reasoning": {
+            "type": "boolean"
+          },
+          "streaming": {
+            "type": "boolean"
+          },
+          "structuredOutput": {
+            "type": "boolean"
+          },
+          "supportedReasoningLevels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReasoningEffort"
+            }
+          },
+          "tools": {
+            "type": "boolean"
+          },
+          "usageReporting": {
+            "type": "boolean"
+          },
+          "vision": {
+            "type": "boolean"
+          }
+        }
+      },
       "NotificationKind": {
         "type": "string",
         "enum": [
@@ -7410,6 +9943,24 @@
                 "type": "string",
                 "enum": [
                   "chat_inbox"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "taskId",
+              "type"
+            ],
+            "properties": {
+              "taskId": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "task_detail"
                 ]
               }
             }
@@ -7728,6 +10279,68 @@
         },
         "additionalProperties": false
       },
+      "ProviderHealth": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "displayName",
+          "enabled",
+          "state",
+          "supportsAccountAuth",
+          "supportsUsage",
+          "checkedAt"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "runtimeVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderHealthState"
+          },
+          "supportsAccountAuth": {
+            "type": "boolean"
+          },
+          "supportsUsage": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProviderHealthState": {
+        "type": "string",
+        "enum": [
+          "not_installed",
+          "disconnected",
+          "authorizing",
+          "connected",
+          "disabled",
+          "auth_expired",
+          "quota_exhausted",
+          "model_unavailable",
+          "runtime_error"
+        ]
+      },
       "PushAckRequest": {
         "type": "object",
         "required": [
@@ -7850,6 +10463,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReasoningEffort": {
+        "type": "string",
+        "enum": [
+          "none",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
       },
       "RemoteImagesMode": {
         "type": "string",
@@ -8294,6 +10918,70 @@
           }
         }
       },
+      "StartAgentRunRequest": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "clientRequestId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pageContextSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          },
+          "routeContext": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "SystemCapabilitiesResponse": {
         "type": "object",
         "required": [
@@ -8332,6 +11020,609 @@
           }
         },
         "additionalProperties": false
+      },
+      "TaskActionType": {
+        "type": "string",
+        "enum": [
+          "reply_mail",
+          "continue_chat",
+          "check_order",
+          "internal"
+        ]
+      },
+      "TaskActivityListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskActivityRecord"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TaskActivityRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "taskId",
+          "actorSubject",
+          "activityType",
+          "summary",
+          "createdAt"
+        ],
+        "properties": {
+          "activityType": {
+            "$ref": "#/components/schemas/TaskActivityType"
+          },
+          "actorSubject": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "TaskActivityType": {
+        "type": "string",
+        "enum": [
+          "task_created",
+          "task_updated",
+          "status_changed",
+          "assignee_changed",
+          "due_changed",
+          "priority_changed",
+          "linked",
+          "unlinked",
+          "note_added",
+          "completed",
+          "reopened",
+          "cancelled",
+          "reminder_changed",
+          "reply_sent"
+        ]
+      },
+      "TaskLinkEntityType": {
+        "type": "string",
+        "enum": [
+          "customer",
+          "contact",
+          "mail_thread",
+          "mail_message",
+          "chat_conversation",
+          "order"
+        ]
+      },
+      "TaskLinkRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "entityType",
+          "entityRef",
+          "sourceAccountRef",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "entityRef": {
+            "type": "string"
+          },
+          "entityType": {
+            "$ref": "#/components/schemas/TaskLinkEntityType"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceAccountRef": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TaskListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskRecord"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TaskOriginType": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "mail",
+          "chat",
+          "customer",
+          "order",
+          "routine"
+        ]
+      },
+      "TaskPriority": {
+        "type": "string",
+        "enum": [
+          "low",
+          "normal",
+          "high",
+          "urgent"
+        ]
+      },
+      "TaskRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "createdBy",
+          "title",
+          "status",
+          "priority",
+          "actionType",
+          "originType",
+          "dueHasTime",
+          "createdAt",
+          "updatedAt",
+          "version",
+          "links"
+        ],
+        "properties": {
+          "actionType": {
+            "$ref": "#/components/schemas/TaskActionType"
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cancelledAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "customerLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "dueHasTime": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskLinkRecord"
+            }
+          },
+          "orderRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originType": {
+            "$ref": "#/components/schemas/TaskOriginType"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/TaskPriority"
+          },
+          "reminder": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskReminderRecord"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "workspaceId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "TaskReminderPreset": {
+        "type": "string",
+        "enum": [
+          "none",
+          "at_due",
+          "before10m",
+          "before30m",
+          "before1h",
+          "before1d",
+          "custom"
+        ]
+      },
+      "TaskReminderRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "preset",
+          "remindAt",
+          "revision",
+          "status",
+          "recipientSubject",
+          "updatedAt"
+        ],
+        "properties": {
+          "backgroundJobId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "preset": {
+            "$ref": "#/components/schemas/TaskReminderPreset"
+          },
+          "recipientSubject": {
+            "type": "string"
+          },
+          "remindAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskReminderStatus"
+          },
+          "triggeredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "TaskReminderStatus": {
+        "type": "string",
+        "enum": [
+          "scheduled",
+          "triggered",
+          "cancelled"
+        ]
+      },
+      "TaskStatus": {
+        "type": "string",
+        "enum": [
+          "not_started",
+          "in_progress",
+          "waiting",
+          "completed",
+          "cancelled"
+        ]
+      },
+      "TaskSummaryResponse": {
+        "type": "object",
+        "required": [
+          "total",
+          "openCount",
+          "dueTodayCount",
+          "overdueCount",
+          "notStartedCount",
+          "inProgressCount",
+          "waitingCount",
+          "completedCount",
+          "cancelledCount",
+          "homeTasks"
+        ],
+        "properties": {
+          "cancelledCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "completedCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dueTodayCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "homeTasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskRecord"
+            }
+          },
+          "inProgressCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "notStartedCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "openCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "overdueCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waitingCount": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "UpdateTaskRequest": {
+        "type": "object",
+        "required": [
+          "expectedVersion"
+        ],
+        "properties": {
+          "actionType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskActionType"
+              }
+            ]
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customerLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "dueHasTime": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "orderRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskPriority"
+              }
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateTaskStatusRequest": {
+        "type": "object",
+        "required": [
+          "expectedVersion",
+          "status"
+        ],
+        "properties": {
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          }
+        }
+      },
+      "UpsertTaskReminderInput": {
+        "type": "object",
+        "required": [
+          "preset"
+        ],
+        "properties": {
+          "preset": {
+            "$ref": "#/components/schemas/TaskReminderPreset"
+          },
+          "recipientSubject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remindAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "UsageInfo": {
+        "type": "object",
+        "properties": {
+          "cachedTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "inputTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
       },
       "WorkspaceNotificationEvent": {
         "type": "object",

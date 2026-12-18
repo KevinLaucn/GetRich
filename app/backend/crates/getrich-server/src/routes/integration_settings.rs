@@ -946,6 +946,39 @@ fn zernio_lifecycle_summary(
     }
 }
 
+fn codex_lifecycle_summary(
+    enabled: bool,
+    installed: bool,
+    revision: Option<Uuid>,
+) -> IntegrationLifecycleSummary {
+    let (health, runtime_state) = if !enabled {
+        ("disabled", "paused")
+    } else if !installed {
+        ("not_connected", "unconfigured")
+    } else {
+        ("unverified", "active")
+    };
+    IntegrationLifecycleSummary {
+        provider_id: "openai-codex".to_string(),
+        enabled,
+        configured: installed,
+        health: health.to_string(),
+        runtime_state: runtime_state.to_string(),
+        connected_accounts: None,
+        last_checked_at: None,
+        updated_at: None,
+        revision: revision.map(|r| r.to_string()),
+        capabilities: IntegrationCapabilities {
+            can_configure: true,
+            can_toggle: true,
+            can_authorize: true,
+            can_sync: false,
+            can_webhook: false,
+            can_health_check: true,
+        },
+    }
+}
+
 fn frankfurter_lifecycle_summary(
     cfg: &getrich_core::contracts::FrankfurterSettings,
     revision: Option<String>,
@@ -1035,6 +1068,21 @@ pub async fn get_lifecycle_list(
         };
         integrations.push(zernio_lifecycle_summary(
             zernio_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
+        let codex_row = admin
+            .store
+            .read::<crate::codex_provider::SavedCodexSettings>(Provider::OpenAiCodex)
+            .await
+            .ok()
+            .flatten();
+        let codex_rev = codex_row.as_ref().map(|(rev, _)| *rev);
+        let codex_enabled = state
+            .codex_enabled
+            .load(std::sync::atomic::Ordering::SeqCst);
+        integrations.push(codex_lifecycle_summary(
+            codex_enabled,
+            state.codex.binary_info().installed,
+            codex_rev,
         ));
     }
 
@@ -1202,6 +1250,58 @@ pub async fn patch_integration_enabled(
                         integration: zernio_lifecycle_summary(Some((new_rev, &updated))),
                     },
                 ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "openai-codex" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let existing = match admin
+                .store
+                .read::<crate::codex_provider::SavedCodexSettings>(Provider::OpenAiCodex)
+                .await
+            {
+                Ok(row) => row,
+                Err(_) => return unavailable(),
+            };
+            let current_rev = existing.as_ref().map(|(rev, _)| *rev);
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if current_rev != Some(parsed) {
+                    return changed();
+                }
+            }
+            let updated = crate::codex_provider::SavedCodexSettings {
+                enabled: req.enabled,
+            };
+            match admin
+                .store
+                .write(Provider::OpenAiCodex, current_rev, &updated)
+                .await
+            {
+                Ok(Some(new_rev)) => {
+                    state
+                        .codex_enabled
+                        .store(req.enabled, std::sync::atomic::Ordering::SeqCst);
+                    if !req.enabled {
+                        state.codex.shutdown_all().await;
+                    }
+                    json_ok(
+                        StatusCode::OK,
+                        &IntegrationToggleResponse {
+                            integration: codex_lifecycle_summary(
+                                req.enabled,
+                                state.codex.binary_info().installed,
+                                Some(new_rev),
+                            ),
+                        },
+                    )
+                }
                 Ok(None) => changed(),
                 Err(_) => unavailable(),
             }

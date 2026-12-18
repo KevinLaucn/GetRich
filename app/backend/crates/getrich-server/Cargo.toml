@@ -6,12 +6,14 @@ publish.workspace = true
 
 [dependencies]
 async-stream.workspace = true
+async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 flate2.workspace = true
 futures.workspace = true
+getrich-agent = { path = "../getrich-agent" }
 getrich-core = { path = "../getrich-core" }
 getrich-db = { path = "../getrich-db" }
 getrich-integrations = { path = "../getrich-integrations" }
@@ -30,6 +32,7 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+tokio-util.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true

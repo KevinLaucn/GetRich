@@ -371,6 +371,8 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         handle_secret: [0; 32],
         picture_cache: Default::default(),
     });
+    let (codex, codex_enabled, agent_runtime) =
+        getrich_server::state::build_agent_subsystems(&config.app_data_dir, true);
     let app = build_router(Arc::new(AppState {
         config,
         crypto: Some(
@@ -387,6 +389,10 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         notifications: None,
         tasks: None,
         integrations: Some(admin),
+        codex,
+        codex_enabled,
+        agent_runtime,
+        agent_store: None,
     }));
     let failed_origin = request(
         &app,

@@ -26,3 +26,4 @@ Frankfurter 用的是[按来源发布的参考汇率](https://frankfurter.dev/)�
 - **数据权威**：原始外部状态由对应第三方平台确认；本地投影与缓存不自动成为外部权威。禁止无条件用旧外部响应覆盖较新的本地状态，禁止每次打开页面无条件全量拉取第三方数据。
 - **同步与对账**：优先「本地优先读 + 增量游标同步 + Webhook 去重 + 租约定期对账」；遇到外部结果不明确时标记 `blocked` 交由对账流程恢复。
 - **外部请求边界**：所有第三方 HTTP 请求必须复用持久 `reqwest::Client`、设定显式超时与禁止不受控重定向，遵守供应商限流与有界重试（禁止多层叠加重试），并在集成停用时立即停止常规业务与附属头像查询。
+- **AI 供应商边界**：AI 能力统一经 `getrich-agent` 暴露给业务模块；OpenAI Codex（`openai-codex`）通过官方 `codex app-server --stdio` 与隔离 `CODEX_HOME` 运行（见 [Codex 集成说明](../integrations/codex.md) 与 [Agent 架构](../agent.md)），停用集成立即回收运行时子进程且不删除账号凭证。

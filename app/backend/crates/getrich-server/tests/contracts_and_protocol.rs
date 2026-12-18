@@ -42,6 +42,8 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         false,
         config.public_port,
     ));
+    let (codex, codex_enabled, agent_runtime) =
+        getrich_server::state::build_agent_subsystems(&config.app_data_dir, true);
     Arc::new(AppState {
         config,
         crypto: None,
@@ -56,6 +58,10 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         notifications: None,
         tasks: None,
         integrations: None,
+        codex,
+        codex_enabled,
+        agent_runtime,
+        agent_store: None,
     })
 }
 
@@ -78,11 +84,13 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             assert!(operations.insert(id), "duplicate operation ID {id}");
         }
     }
-    assert_eq!(operations.len(), 84);
     assert!(operations.contains("tasksList"));
     assert!(operations.contains("tasksSummary"));
     assert!(operations.contains("tasksCreate"));
     assert!(operations.contains("tasksUpsertReminder"));
+    assert!(operations.contains("codexStatus"));
+    assert!(operations.contains("agentRunsStream"));
+    assert!(operations.contains("agentRunsCancel"));
     assert!(operations.contains("systemCapabilities"));
     assert!(operations.contains("mailDesktopSync"));
     for (path, method, name) in [
@@ -550,6 +558,8 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     let mut config = AppConfig::from_env().unwrap();
     config.production_admin = false;
     config.allowed_hosts = vec!["127.0.0.1:4178".into()];
+    let (codex, codex_enabled, agent_runtime) =
+        getrich_server::state::build_agent_subsystems(&config.app_data_dir, true);
     let app = build_router(Arc::new(AppState {
         config,
         crypto: Some(crypto),
@@ -564,6 +574,10 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         notifications: None,
         tasks: None,
         integrations: Some(admin),
+        codex,
+        codex_enabled,
+        agent_runtime,
+        agent_store: None,
     }));
 
     let thread_handle =

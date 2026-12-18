@@ -6,6 +6,29 @@ export const zAccountQuery = z.object({
     account: z.string()
 });
 
+export const zAgentErrorInfo = z.object({
+    code: z.string(),
+    message: z.string(),
+    retryable: z.boolean()
+});
+
+export const zAgentMessageRole = z.enum([
+    'system',
+    'user',
+    'assistant'
+]);
+
+export const zAgentRunStatus = z.enum([
+    'queued',
+    'starting',
+    'running',
+    'streaming',
+    'completed',
+    'cancelled',
+    'failed',
+    'interrupted'
+]);
+
 export const zApiErrorResponse = z.object({
     error: z.string(),
     retryAfter: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
@@ -22,6 +45,59 @@ export const zBlockedSender = z.object({
     blockedAt: z.string().nullish(),
     email: z.string(),
     name: z.string().nullish()
+});
+
+export const zCancelAgentRunResponse = z.object({
+    cancelled: z.boolean(),
+    runId: z.uuid(),
+    status: zAgentRunStatus
+});
+
+export const zCodexAccountSummary = z.object({
+    authMode: z.string(),
+    email: z.string().nullish(),
+    planType: z.string().nullish()
+});
+
+export const zCodexLoginCancelRequest = z.object({
+    loginId: z.string().nullish()
+});
+
+export const zCodexLoginMode = z.enum(['chatgpt', 'chatgpt_device_code']);
+
+export const zCodexLoginStartRequest = z.object({
+    mode: zCodexLoginMode.nullish()
+});
+
+export const zCodexLoginStartResponse = z.object({
+    authUrl: z.string().nullish(),
+    loginId: z.string(),
+    mode: zCodexLoginMode,
+    userCode: z.string().nullish(),
+    verificationUrl: z.string().nullish()
+});
+
+export const zCodexRateLimitWindow = z.object({
+    resetsAt: z.iso.datetime().nullish(),
+    usedPercent: z.number(),
+    windowLabel: z.string(),
+    windowMinutes: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
+});
+
+export const zCodexUsageResponse = z.object({
+    available: z.boolean(),
+    message: z.string().nullish(),
+    planType: z.string().nullish(),
+    windows: z.array(zCodexRateLimitWindow).optional()
+});
+
+export const zAgentUsageSummaryResponse = z.object({
+    codexUsage: zCodexUsageResponse.nullish(),
+    completedRuns: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    totalCachedTokens: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    totalInputTokens: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    totalOutputTokens: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    totalRuns: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
 });
 
 export const zCrmBulkPatchRequest = z.object({
@@ -973,6 +1049,41 @@ export const zNylasTestResponse = z.object({
     testId: z.string()
 });
 
+export const zProviderHealthState = z.enum([
+    'not_installed',
+    'disconnected',
+    'authorizing',
+    'connected',
+    'disabled',
+    'auth_expired',
+    'quota_exhausted',
+    'model_unavailable',
+    'runtime_error'
+]);
+
+export const zCodexTestResponse = z.object({
+    message: z.string(),
+    ok: z.boolean(),
+    state: zProviderHealthState,
+    version: z.string().nullish()
+});
+
+export const zProviderHealth = z.object({
+    checkedAt: z.iso.datetime(),
+    displayName: z.string(),
+    enabled: z.boolean(),
+    message: z.string().nullish(),
+    providerId: z.string(),
+    runtimeVersion: z.string().nullish(),
+    state: zProviderHealthState,
+    supportsAccountAuth: z.boolean(),
+    supportsUsage: z.boolean()
+});
+
+export const zAgentProvidersResponse = z.object({
+    items: z.array(zProviderHealth)
+});
+
 export const zPushAckRequest = z.object({
     receipt: z.string()
 });
@@ -1008,6 +1119,93 @@ export const zPushTestRequest = z.object({
 
 export const zPushTestResponse = z.object({
     result: z.string()
+});
+
+export const zReasoningEffort = z.enum([
+    'none',
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh'
+]);
+
+export const zAgentPreferences = z.object({
+    defaultModelId: z.string().nullish(),
+    defaultProviderId: z.string().nullish(),
+    defaultReasoningEffort: zReasoningEffort.nullish(),
+    updatedAt: z.iso.datetime()
+});
+
+export const zAgentPreferencesPatch = z.object({
+    defaultModelId: z.string().nullish(),
+    defaultProviderId: z.string().nullish(),
+    defaultReasoningEffort: zReasoningEffort.nullish()
+});
+
+export const zAgentSessionRecord = z.object({
+    createdAt: z.iso.datetime(),
+    id: z.uuid(),
+    messageCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    modelId: z.string(),
+    providerId: z.string(),
+    purpose: z.string(),
+    reasoningEffort: zReasoningEffort.nullish(),
+    routeContext: z.string().nullish(),
+    title: z.string(),
+    updatedAt: z.iso.datetime()
+});
+
+export const zAgentSessionListResponse = z.object({
+    items: z.array(zAgentSessionRecord)
+});
+
+export const zCodexStatusResponse = z.object({
+    account: zCodexAccountSummary.nullish(),
+    compatible: z.boolean(),
+    enabled: z.boolean(),
+    installed: z.boolean(),
+    message: z.string().nullish(),
+    pendingLoginId: z.string().nullish(),
+    preferences: zAgentPreferences,
+    providerId: z.string(),
+    state: zProviderHealthState,
+    version: z.string().nullish()
+});
+
+export const zCreateAgentSessionRequest = z.object({
+    modelId: z.string().nullish(),
+    providerId: z.string().nullish(),
+    purpose: z.string().nullish(),
+    reasoningEffort: zReasoningEffort.nullish(),
+    routeContext: z.string().nullish(),
+    title: z.string().nullish()
+});
+
+export const zModelCapabilities = z.object({
+    maxContextTokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    nativeSessions: z.boolean(),
+    reasoning: z.boolean(),
+    streaming: z.boolean(),
+    structuredOutput: z.boolean(),
+    supportedReasoningLevels: z.array(zReasoningEffort).optional(),
+    tools: z.boolean(),
+    usageReporting: z.boolean(),
+    vision: z.boolean()
+});
+
+export const zAiModel = z.object({
+    available: z.boolean(),
+    capabilities: zModelCapabilities,
+    description: z.string().nullish(),
+    displayName: z.string(),
+    isDefault: z.boolean(),
+    modelId: z.string(),
+    providerId: z.string()
+});
+
+export const zAgentModelsResponse = z.object({
+    items: z.array(zAiModel)
 });
 
 export const zRemoteImagesMode = z.enum([
@@ -1194,6 +1392,18 @@ export const zSocialInboxWebhookStatus = z.object({
     configured: z.boolean(),
     lastEventAt: z.string().nullish(),
     lastTestAt: z.string().nullish()
+});
+
+export const zStartAgentRunRequest = z.object({
+    clientRequestId: z.string().nullish(),
+    modelId: z.string().nullish(),
+    pageContextSummary: z.string().nullish(),
+    prompt: z.string(),
+    providerId: z.string().nullish(),
+    purpose: z.string().nullish(),
+    reasoningEffort: zReasoningEffort.nullish(),
+    routeContext: z.string().nullish(),
+    sessionId: z.uuid().nullish()
 });
 
 export const zSystemCapabilitiesResponse = z.object({
@@ -1434,6 +1644,115 @@ export const zCreateTaskRequest = z.object({
     title: z.string()
 });
 
+export const zUsageInfo = z.object({
+    cachedTokens: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    inputTokens: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    outputTokens: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
+});
+
+export const zAgentEvent = z.union([
+    z.object({
+        messageId: z.uuid(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['started'])
+    }),
+    z.object({
+        label: z.string(),
+        messageId: z.uuid(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['processing'])
+    }),
+    z.object({
+        messageId: z.uuid(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        text: z.string(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['text_delta'])
+    }),
+    z.object({
+        messageId: z.uuid(),
+        name: z.string(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['tool_started'])
+    }),
+    z.object({
+        messageId: z.uuid(),
+        name: z.string(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['tool_completed'])
+    }),
+    z.object({
+        messageId: z.uuid(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['usage_updated']),
+        usage: zUsageInfo
+    }),
+    z.object({
+        messageId: z.uuid(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['completed'])
+    }),
+    z.object({
+        messageId: z.uuid(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['cancelled'])
+    }),
+    z.object({
+        error: zAgentErrorInfo,
+        messageId: z.uuid(),
+        runId: z.uuid(),
+        sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+        sessionId: z.uuid(),
+        timestamp: z.iso.datetime(),
+        type: z.enum(['failed'])
+    })
+]);
+
+export const zAgentMessageRecord = z.object({
+    content: z.string(),
+    createdAt: z.iso.datetime(),
+    errorCode: z.string().nullish(),
+    errorMessage: z.string().nullish(),
+    id: z.uuid(),
+    modelId: z.string().nullish(),
+    providerId: z.string().nullish(),
+    role: zAgentMessageRole,
+    sequence: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    sessionId: z.uuid(),
+    status: zAgentRunStatus,
+    updatedAt: z.iso.datetime(),
+    usage: zUsageInfo.nullish()
+});
+
+export const zAgentMessageListResponse = z.object({
+    hasMore: z.boolean(),
+    items: z.array(zAgentMessageRecord),
+    nextCursor: z.string().nullish()
+});
+
 export const zWorkspaceNotificationEvent = z.object({
     channel: zSocialInboxChannel.nullish(),
     createdAt: z.string(),
@@ -1534,6 +1853,100 @@ export const zIntegrationZernioUpdateRequestWritable = z.object({
     revision: z.string().nullable(),
     webhookSecret: z.string().nullish()
 });
+
+export const zAgentModelsListQuery = z.object({
+    providerId: z.string().nullish()
+});
+
+/**
+ * 可用模型目录
+ */
+export const zAgentModelsListResponse = zAgentModelsResponse;
+
+/**
+ * Agent 偏好配置
+ */
+export const zAgentPreferencesReadResponse = zAgentPreferences;
+
+export const zAgentPreferencesUpdateBody = zAgentPreferencesPatch;
+
+/**
+ * 更新 Agent 偏好配置
+ */
+export const zAgentPreferencesUpdateResponse = zAgentPreferences;
+
+/**
+ * 可用 AI 供应商列表
+ */
+export const zAgentProvidersListResponse = zAgentProvidersResponse;
+
+export const zAgentRunsStreamBody = zStartAgentRunRequest;
+
+/**
+ * SSE 流式执行
+ */
+export const zAgentRunsStreamResponse = zAgentEvent;
+
+export const zAgentRunsCancelPath = z.object({
+    runId: z.string()
+});
+
+/**
+ * 取消正在生成的运行
+ */
+export const zAgentRunsCancelResponse = zCancelAgentRunResponse;
+
+export const zAgentSessionsListQuery = z.object({
+    limit: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
+});
+
+/**
+ * Agent 会话列表
+ */
+export const zAgentSessionsListResponse = zAgentSessionListResponse;
+
+export const zAgentSessionsCreateBody = zCreateAgentSessionRequest;
+
+/**
+ * 创建新对话
+ */
+export const zAgentSessionsCreateResponse = zAgentSessionRecord;
+
+export const zAgentSessionsDeletePath = z.object({
+    sessionId: z.string()
+});
+
+/**
+ * 删除会话
+ */
+export const zAgentSessionsDeleteResponse = zCancelAgentRunResponse;
+
+export const zAgentSessionsGetPath = z.object({
+    sessionId: z.string()
+});
+
+/**
+ * 会话详情
+ */
+export const zAgentSessionsGetResponse = zAgentSessionRecord;
+
+export const zAgentMessagesListPath = z.object({
+    sessionId: z.string()
+});
+
+export const zAgentMessagesListQuery = z.object({
+    limit: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
+});
+
+/**
+ * 会话消息列表
+ */
+export const zAgentMessagesListResponse = zAgentMessageListResponse;
+
+/**
+ * Agent 用量统计
+ */
+export const zAgentUsageReadResponse = zAgentUsageSummaryResponse;
 
 /**
  * Latest conversations for bound accounts
@@ -1737,6 +2150,45 @@ export const zCrmPatchTaskPath = z.object({
 });
 
 export const zCrmPatchTaskResponse = zCrmTaskDto;
+
+export const zCodexLoginStartBody = zCodexLoginStartRequest;
+
+/**
+ * 发起 ChatGPT 授权
+ */
+export const zCodexLoginStartResponse2 = zCodexLoginStartResponse;
+
+export const zCodexLoginCancelBody = zCodexLoginCancelRequest;
+
+/**
+ * 取消授权
+ */
+export const zCodexLoginCancelResponse = zCodexTestResponse;
+
+/**
+ * 断开 ChatGPT 账号
+ */
+export const zCodexLogoutResponse = zCodexTestResponse;
+
+/**
+ * Codex 可用模型列表
+ */
+export const zCodexModelsResponse = zAgentModelsResponse;
+
+/**
+ * Codex 集成状态
+ */
+export const zCodexStatusResponse2 = zCodexStatusResponse;
+
+/**
+ * 测试 Codex 运行时与授权状态
+ */
+export const zCodexTestResponse2 = zCodexTestResponse;
+
+/**
+ * Codex 官方订阅额度
+ */
+export const zCodexUsageResponse2 = zCodexUsageResponse;
 
 export const zIntegrationCredentialRevealBody = zIntegrationCredentialRevealRequest;
 
