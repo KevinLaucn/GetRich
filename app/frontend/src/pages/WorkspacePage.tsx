@@ -1,9 +1,15 @@
-import { lazy, Suspense, type ComponentType, type Dispatch, type SetStateAction } from 'react';
+import { lazy, Suspense, useSyncExternalStore, type ComponentType, type Dispatch, type SetStateAction } from 'react';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { WorkspaceRoute } from '@/config/navigation';
 import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from '@/app/App';
 import { normalizeDataSource } from '@/config/data-source';
 import type { SocialInboxState } from '@/features/chat/useSocialInbox';
+import { readLocation, subscribeToPath } from '@/lib/browser-navigation';
+import {
+  contactDetailFromPath,
+  normalizeContactDetailTab,
+  type ContactDetailTab,
+} from '@/config/page-paths';
 
 export interface WorkspacePageProps {
   route: WorkspaceRoute;
@@ -39,14 +45,29 @@ const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
     import('./settings/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })),
   ),
 };
+const ContactDetailPage = lazy(() =>
+  import('./contacts/ContactDetailPage').then(({ ContactDetailPage }) => ({
+    default: ContactDetailPage,
+  })),
+);
 const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'quotes']);
 
 export function WorkspacePage(props: WorkspacePageProps) {
   const { route } = props;
+  const locationHref = useSyncExternalStore(subscribeToPath, readLocation);
+  const [pathname, rawSearch = ''] = locationHref.split('?');
+  const contactMatch =
+    route === 'contacts'
+      ? (contactDetailFromPath(pathname) as { kind: 'contact' | 'company'; id: string } | null)
+      : null;
+  const detailTab = normalizeContactDetailTab(
+    new URLSearchParams(rawSearch).get('tab'),
+  ) as ContactDetailTab;
+  const isSplit = splitRoutes.has(route) && !contactMatch;
   const Page = pages[route] ?? pages.home;
   return (
     <div
-      className={`business-content workspace-content-width ${splitRoutes.has(route) ? 'split-workspace-surface' : ''}`}
+      className={`business-content workspace-content-width ${isSplit ? 'split-workspace-surface' : ''}`}
       key={route + ':' + normalizeDataSource(props.profile?.dataSource)}
     >
       <Suspense
@@ -58,7 +79,18 @@ export function WorkspacePage(props: WorkspacePageProps) {
           />
         }
       >
-        <Page {...props} />
+        {contactMatch ? (
+          <ContactDetailPage
+            kind={contactMatch.kind}
+            id={contactMatch.id}
+            tab={detailTab}
+            accountEmail={props.accountEmail}
+            profile={props.profile}
+            onContactChange={props.onContactChange}
+          />
+        ) : (
+          <Page {...props} />
+        )}
       </Suspense>
     </div>
   );

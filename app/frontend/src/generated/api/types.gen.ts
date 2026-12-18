@@ -26,6 +26,281 @@ export type BlockedSender = {
     name?: string | null;
 };
 
+export type CrmBulkPatchRequest = {
+    ids: Array<string>;
+    kind: string;
+    levelId?: string | null;
+    owner?: string | null;
+    sourceId?: string | null;
+};
+
+export type CrmBulkPatchResponse = {
+    updatedCount: number;
+};
+
+export type CrmChannelIdentityDto = {
+    channel: string;
+    contactId: string;
+    createdAt: string;
+    displayName?: string | null;
+    externalValue: string;
+    id: string;
+    identityScope: string;
+    integrationAccountId: string;
+    isPrimary: boolean;
+    linkSource: string;
+    updatedAt: string;
+};
+
+export type CrmClassificationCreateRequest = {
+    kind: string;
+    name: string;
+};
+
+export type CrmClassificationDto = {
+    code: string;
+    id: string;
+    isPreset: boolean;
+    name: string;
+    sortOrder: number;
+};
+
+export type CrmClassificationReorderRequest = {
+    ids: Array<string>;
+    kind: string;
+};
+
+export type CrmClassificationUpdateRequest = {
+    name?: string | null;
+    sortOrder?: number | null;
+};
+
+export type CrmCommunicationItemDto = {
+    accountId?: string | null;
+    channel: string;
+    direction?: string | null;
+    id: string;
+    occurredAt: string;
+    snippet?: string | null;
+    subjectOrTitle: string;
+    targetId: string;
+    targetType: string;
+};
+
+export type CrmContactDetailResponse = {
+    companyContacts: Array<CrmRecordDto>;
+    fileCount: number;
+    mailCount: number;
+    pendingTaskCount: number;
+    recentCommunications: Array<CrmCommunicationItemDto>;
+    recentTasks: Array<CrmTaskDto>;
+    record: CrmRecordDto;
+};
+
+export type CrmFileDto = {
+    accountId?: string | null;
+    byteSize: number;
+    companyId?: string | null;
+    contactId?: string | null;
+    createdAt: string;
+    downloadUrl: string;
+    filename: string;
+    id: string;
+    messageId?: string | null;
+    mimeType: string;
+    previewSupported: boolean;
+    sourceChannel: string;
+    sourceRef?: string | null;
+    threadId?: string | null;
+};
+
+export type CrmFileListResponse = {
+    files: Array<CrmFileDto>;
+    totalCount: number;
+};
+
+export type CrmFileUploadRequest = {
+    companyId?: string | null;
+    contactId?: string | null;
+    contentBase64: string;
+    filename: string;
+    mimeType: string;
+};
+
+export type CrmIdentityAddResponse = {
+    conflicts: Array<CrmIdentityConflictCandidate>;
+    identity: CrmChannelIdentityDto;
+};
+
+export type CrmIdentityConflictCandidate = {
+    company?: string | null;
+    contactId: string;
+    name: string;
+    primaryContact?: string | null;
+};
+
+export type CrmIdentityInput = {
+    channel: string;
+    displayName?: string | null;
+    externalValue: string;
+    identityScope?: string | null;
+    integrationAccountId?: string | null;
+    isPrimary?: boolean | null;
+    linkSource?: string | null;
+};
+
+export type CrmIdentityLookupResponse = {
+    exactContactId?: string | null;
+    hasConflict: boolean;
+    matches: Array<CrmIdentityConflictCandidate>;
+};
+
+export type CrmImportClassificationItem = {
+    id: string;
+    name: string;
+};
+
+export type CrmImportRecordItem = {
+    companyId?: string | null;
+    contact?: string | null;
+    id: string;
+    levelId?: string | null;
+    name: string;
+    note?: string | null;
+    owner?: string | null;
+    sourceId?: string | null;
+    status?: string | null;
+    type: string;
+};
+
+export type CrmImportSnapshotRequest = {
+    companies?: Array<CrmImportRecordItem>;
+    contacts?: Array<CrmImportRecordItem>;
+    levels?: Array<CrmImportClassificationItem>;
+    sources?: Array<CrmImportClassificationItem>;
+};
+
+export type CrmImportSnapshotResponse = {
+    importedCompanies: number;
+    importedContacts: number;
+    importedLevels: number;
+    importedSources: number;
+};
+
+export type CrmMailListResponse = {
+    nextCursor?: string | null;
+    threads: Array<CrmMailThreadItem>;
+    totalCount: number;
+};
+
+export type CrmMailThreadItem = {
+    accountId: string;
+    thread: MailThread;
+};
+
+export type CrmRecordCreateRequest = {
+    companyId?: string | null;
+    contact?: string | null;
+    identities?: Array<CrmIdentityInput> | null;
+    levelId?: string | null;
+    name: string;
+    note?: string | null;
+    owner?: string | null;
+    regionLabel?: string | null;
+    sourceId?: string | null;
+    starred?: boolean | null;
+    status?: string | null;
+    type: string;
+};
+
+export type CrmRecordDto = {
+    company?: string | null;
+    companyId?: string | null;
+    contact?: string | null;
+    contactCount?: number | null;
+    createdAt: string;
+    externalRef?: string | null;
+    id: string;
+    identities?: Array<CrmChannelIdentityDto>;
+    lastContactAt?: string | null;
+    level?: string | null;
+    levelId?: string | null;
+    name: string;
+    note?: string | null;
+    orderCount?: number | null;
+    owner?: string | null;
+    regionLabel?: string | null;
+    salesAmount?: string | null;
+    salesCurrency?: string | null;
+    sourceId?: string | null;
+    sourceName?: string | null;
+    starred: boolean;
+    status: string;
+    type: string;
+    updatedAt: string;
+};
+
+export type CrmRecordPatchRequest = {
+    companyId?: string | null;
+    contact?: string | null;
+    expectedUpdatedAt?: string | null;
+    levelId?: string | null;
+    name?: string | null;
+    note?: string | null;
+    owner?: string | null;
+    regionLabel?: string | null;
+    sourceId?: string | null;
+    starred?: boolean | null;
+    status?: string | null;
+};
+
+export type CrmSnapshotResponse = {
+    companies: Array<CrmRecordDto>;
+    contacts: Array<CrmRecordDto>;
+    levels: Array<CrmClassificationDto>;
+    sources: Array<CrmClassificationDto>;
+};
+
+export type CrmTaskCreateRequest = {
+    assignee?: string | null;
+    companyId?: string | null;
+    contactId?: string | null;
+    description?: string | null;
+    dueAt?: string | null;
+    targetId?: string | null;
+    targetType?: string | null;
+    title: string;
+};
+
+export type CrmTaskDto = {
+    assignee?: string | null;
+    companyId?: string | null;
+    completedAt?: string | null;
+    contactId?: string | null;
+    createdAt: string;
+    description?: string | null;
+    dueAt?: string | null;
+    id: string;
+    targetId?: string | null;
+    targetType?: string | null;
+    title: string;
+    updatedAt: string;
+};
+
+export type CrmTaskListResponse = {
+    pendingCount: number;
+    tasks: Array<CrmTaskDto>;
+    totalCount: number;
+};
+
+export type CrmTaskPatchRequest = {
+    assignee?: string | null;
+    completed?: boolean | null;
+    description?: string | null;
+    dueAt?: string | null;
+    title?: string | null;
+};
+
 export type DesktopMailSyncItem = {
     attachments: Array<MailAttachmentMeta>;
     bcc: Array<MailContact>;
@@ -1189,6 +1464,499 @@ export type SocialInboxWebhookStatusReadResponses = {
 };
 
 export type SocialInboxWebhookStatusReadResponse = SocialInboxWebhookStatusReadResponses[keyof SocialInboxWebhookStatusReadResponses];
+
+export type CrmCreateClassificationData = {
+    body: CrmClassificationCreateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/classifications';
+};
+
+export type CrmCreateClassificationErrors = {
+    409: ApiErrorResponse;
+};
+
+export type CrmCreateClassificationError = CrmCreateClassificationErrors[keyof CrmCreateClassificationErrors];
+
+export type CrmCreateClassificationResponses = {
+    201: CrmClassificationDto;
+};
+
+export type CrmCreateClassificationResponse = CrmCreateClassificationResponses[keyof CrmCreateClassificationResponses];
+
+export type CrmReorderClassificationsData = {
+    body: CrmClassificationReorderRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/classifications/reorder';
+};
+
+export type CrmReorderClassificationsResponses = {
+    200: EmptyObject;
+};
+
+export type CrmReorderClassificationsResponse = CrmReorderClassificationsResponses[keyof CrmReorderClassificationsResponses];
+
+export type CrmDeleteClassificationData = {
+    body?: never;
+    path: {
+        /**
+         * source or level
+         */
+        kind: string;
+        /**
+         * Classification ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/classifications/{kind}/{id}';
+};
+
+export type CrmDeleteClassificationErrors = {
+    409: ApiErrorResponse;
+};
+
+export type CrmDeleteClassificationError = CrmDeleteClassificationErrors[keyof CrmDeleteClassificationErrors];
+
+export type CrmDeleteClassificationResponses = {
+    200: EmptyObject;
+};
+
+export type CrmDeleteClassificationResponse = CrmDeleteClassificationResponses[keyof CrmDeleteClassificationResponses];
+
+export type CrmUpdateClassificationData = {
+    body: CrmClassificationUpdateRequest;
+    path: {
+        /**
+         * source or level
+         */
+        kind: string;
+        /**
+         * Classification ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/classifications/{kind}/{id}';
+};
+
+export type CrmUpdateClassificationErrors = {
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+};
+
+export type CrmUpdateClassificationError = CrmUpdateClassificationErrors[keyof CrmUpdateClassificationErrors];
+
+export type CrmUpdateClassificationResponses = {
+    200: CrmClassificationDto;
+};
+
+export type CrmUpdateClassificationResponse = CrmUpdateClassificationResponses[keyof CrmUpdateClassificationResponses];
+
+export type CrmAddIdentityData = {
+    body: CrmIdentityInput;
+    path: {
+        /**
+         * Contact ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/contacts/{id}/identities';
+};
+
+export type CrmAddIdentityResponses = {
+    201: CrmIdentityAddResponse;
+};
+
+export type CrmAddIdentityResponse = CrmAddIdentityResponses[keyof CrmAddIdentityResponses];
+
+export type CrmRemoveIdentityData = {
+    body?: never;
+    path: {
+        /**
+         * Contact ID
+         */
+        id: string;
+        /**
+         * Identity ID
+         */
+        identityId: string;
+    };
+    query?: never;
+    url: '/api/account/crm/contacts/{id}/identities/{identityId}';
+};
+
+export type CrmRemoveIdentityResponses = {
+    200: EmptyObject;
+};
+
+export type CrmRemoveIdentityResponse = CrmRemoveIdentityResponses[keyof CrmRemoveIdentityResponses];
+
+export type CrmSetPrimaryIdentityData = {
+    body?: never;
+    path: {
+        /**
+         * Contact ID
+         */
+        id: string;
+        /**
+         * Identity ID
+         */
+        identityId: string;
+    };
+    query?: never;
+    url: '/api/account/crm/contacts/{id}/identities/{identityId}/primary';
+};
+
+export type CrmSetPrimaryIdentityResponses = {
+    200: EmptyObject;
+};
+
+export type CrmSetPrimaryIdentityResponse = CrmSetPrimaryIdentityResponses[keyof CrmSetPrimaryIdentityResponses];
+
+export type CrmUploadFileData = {
+    body: CrmFileUploadRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/files';
+};
+
+export type CrmUploadFileResponses = {
+    201: CrmFileDto;
+};
+
+export type CrmUploadFileResponse = CrmUploadFileResponses[keyof CrmUploadFileResponses];
+
+export type CrmDeleteFileData = {
+    body?: never;
+    path: {
+        /**
+         * File ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/files/{id}';
+};
+
+export type CrmDeleteFileResponses = {
+    200: EmptyObject;
+};
+
+export type CrmDeleteFileResponse = CrmDeleteFileResponses[keyof CrmDeleteFileResponses];
+
+export type CrmLookupIdentityData = {
+    body?: never;
+    path?: never;
+    query: {
+        channel: string;
+        value: string;
+    };
+    url: '/api/account/crm/identities/lookup';
+};
+
+export type CrmLookupIdentityResponses = {
+    200: CrmIdentityLookupResponse;
+};
+
+export type CrmLookupIdentityResponse = CrmLookupIdentityResponses[keyof CrmLookupIdentityResponses];
+
+export type CrmImportSnapshotData = {
+    body: CrmImportSnapshotRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/import';
+};
+
+export type CrmImportSnapshotErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+};
+
+export type CrmImportSnapshotError = CrmImportSnapshotErrors[keyof CrmImportSnapshotErrors];
+
+export type CrmImportSnapshotResponses = {
+    200: CrmImportSnapshotResponse;
+};
+
+export type CrmImportSnapshotResponse2 = CrmImportSnapshotResponses[keyof CrmImportSnapshotResponses];
+
+export type CrmCreateRecordData = {
+    body: CrmRecordCreateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/records';
+};
+
+export type CrmCreateRecordErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+};
+
+export type CrmCreateRecordError = CrmCreateRecordErrors[keyof CrmCreateRecordErrors];
+
+export type CrmCreateRecordResponses = {
+    201: CrmRecordDto;
+};
+
+export type CrmCreateRecordResponse = CrmCreateRecordResponses[keyof CrmCreateRecordResponses];
+
+export type CrmBulkPatchData = {
+    body: CrmBulkPatchRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/records/bulk';
+};
+
+export type CrmBulkPatchErrors = {
+    400: ApiErrorResponse;
+};
+
+export type CrmBulkPatchError = CrmBulkPatchErrors[keyof CrmBulkPatchErrors];
+
+export type CrmBulkPatchResponses = {
+    200: CrmBulkPatchResponse;
+};
+
+export type CrmBulkPatchResponse2 = CrmBulkPatchResponses[keyof CrmBulkPatchResponses];
+
+export type CrmDeleteRecordData = {
+    body?: never;
+    path: {
+        /**
+         * contact or company
+         */
+        kind: string;
+        /**
+         * Record ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/records/{kind}/{id}';
+};
+
+export type CrmDeleteRecordErrors = {
+    404: ApiErrorResponse;
+};
+
+export type CrmDeleteRecordError = CrmDeleteRecordErrors[keyof CrmDeleteRecordErrors];
+
+export type CrmDeleteRecordResponses = {
+    200: EmptyObject;
+};
+
+export type CrmDeleteRecordResponse = CrmDeleteRecordResponses[keyof CrmDeleteRecordResponses];
+
+export type CrmGetDetailData = {
+    body?: never;
+    path: {
+        /**
+         * contact or company
+         */
+        kind: string;
+        /**
+         * Record ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/records/{kind}/{id}';
+};
+
+export type CrmGetDetailErrors = {
+    404: ApiErrorResponse;
+};
+
+export type CrmGetDetailError = CrmGetDetailErrors[keyof CrmGetDetailErrors];
+
+export type CrmGetDetailResponses = {
+    200: CrmContactDetailResponse;
+};
+
+export type CrmGetDetailResponse = CrmGetDetailResponses[keyof CrmGetDetailResponses];
+
+export type CrmPatchRecordData = {
+    body: CrmRecordPatchRequest;
+    path: {
+        /**
+         * contact or company
+         */
+        kind: string;
+        /**
+         * Record ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/records/{kind}/{id}';
+};
+
+export type CrmPatchRecordErrors = {
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+};
+
+export type CrmPatchRecordError = CrmPatchRecordErrors[keyof CrmPatchRecordErrors];
+
+export type CrmPatchRecordResponses = {
+    200: CrmRecordDto;
+};
+
+export type CrmPatchRecordResponse = CrmPatchRecordResponses[keyof CrmPatchRecordResponses];
+
+export type CrmListFilesData = {
+    body?: never;
+    path: {
+        /**
+         * contact or company
+         */
+        kind: string;
+        /**
+         * Record ID
+         */
+        id: string;
+    };
+    query?: {
+        search?: string | null;
+        channel?: string | null;
+        fileType?: string | null;
+    };
+    url: '/api/account/crm/records/{kind}/{id}/files';
+};
+
+export type CrmListFilesErrors = {
+    404: ApiErrorResponse;
+};
+
+export type CrmListFilesError = CrmListFilesErrors[keyof CrmListFilesErrors];
+
+export type CrmListFilesResponses = {
+    200: CrmFileListResponse;
+};
+
+export type CrmListFilesResponse = CrmListFilesResponses[keyof CrmListFilesResponses];
+
+export type CrmListContactMailData = {
+    body?: never;
+    path: {
+        /**
+         * contact or company
+         */
+        kind: string;
+        /**
+         * Record ID
+         */
+        id: string;
+    };
+    query?: {
+        accountId?: string | null;
+        search?: string | null;
+        cursor?: string | null;
+        limit?: number | null;
+    };
+    url: '/api/account/crm/records/{kind}/{id}/mail';
+};
+
+export type CrmListContactMailErrors = {
+    404: ApiErrorResponse;
+};
+
+export type CrmListContactMailError = CrmListContactMailErrors[keyof CrmListContactMailErrors];
+
+export type CrmListContactMailResponses = {
+    200: CrmMailListResponse;
+};
+
+export type CrmListContactMailResponse = CrmListContactMailResponses[keyof CrmListContactMailResponses];
+
+export type CrmGetSnapshotData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/snapshot';
+};
+
+export type CrmGetSnapshotErrors = {
+    401: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmGetSnapshotError = CrmGetSnapshotErrors[keyof CrmGetSnapshotErrors];
+
+export type CrmGetSnapshotResponses = {
+    200: CrmSnapshotResponse;
+};
+
+export type CrmGetSnapshotResponse = CrmGetSnapshotResponses[keyof CrmGetSnapshotResponses];
+
+export type CrmListTasksData = {
+    body?: never;
+    path?: never;
+    query?: {
+        contactId?: string | null;
+        companyId?: string | null;
+        status?: string | null;
+    };
+    url: '/api/account/crm/tasks';
+};
+
+export type CrmListTasksResponses = {
+    200: CrmTaskListResponse;
+};
+
+export type CrmListTasksResponse = CrmListTasksResponses[keyof CrmListTasksResponses];
+
+export type CrmCreateTaskData = {
+    body: CrmTaskCreateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/crm/tasks';
+};
+
+export type CrmCreateTaskResponses = {
+    201: CrmTaskDto;
+};
+
+export type CrmCreateTaskResponse = CrmCreateTaskResponses[keyof CrmCreateTaskResponses];
+
+export type CrmDeleteTaskData = {
+    body?: never;
+    path: {
+        /**
+         * Task ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/tasks/{id}';
+};
+
+export type CrmDeleteTaskResponses = {
+    200: EmptyObject;
+};
+
+export type CrmDeleteTaskResponse = CrmDeleteTaskResponses[keyof CrmDeleteTaskResponses];
+
+export type CrmPatchTaskData = {
+    body: CrmTaskPatchRequest;
+    path: {
+        /**
+         * Task ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/account/crm/tasks/{id}';
+};
+
+export type CrmPatchTaskResponses = {
+    200: CrmTaskDto;
+};
+
+export type CrmPatchTaskResponse = CrmPatchTaskResponses[keyof CrmPatchTaskResponses];
 
 export type IntegrationCredentialRevealData = {
     body: IntegrationCredentialRevealRequest;

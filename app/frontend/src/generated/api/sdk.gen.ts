@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { AccountLoginData, AccountLoginErrors, AccountLoginResponses, AccountLogoutData, AccountLogoutResponses, AccountSessionData, AccountSessionErrors, AccountSessionResponses, FrankfurterReadData, FrankfurterReadResponses, FrankfurterTestData, FrankfurterTestResponses, FrankfurterUpdateData, FrankfurterUpdateResponses, IntegrationCredentialRevealData, IntegrationCredentialRevealErrors, IntegrationCredentialRevealResponses, IntegrationLifecycleListData, IntegrationLifecycleListErrors, IntegrationLifecycleListResponses, IntegrationSetEnabledData, IntegrationSetEnabledErrors, IntegrationSetEnabledResponses, MailAccountsData, MailAccountsResponses, MailAliasesData, MailAliasesResponses, MailArchiveData, MailArchiveResponses, MailAttachmentData, MailAttachmentResponses, MailConnectionCheckData, MailConnectionCheckResponses, MailConnectionDetailsData, MailConnectionDetailsResponses, MailConnectionTestData, MailConnectionTestResponses, MailContactPictureData, MailContactPictureResponses, MailDesktopSyncData, MailDesktopSyncResponses, MailDisconnectData, MailDisconnectResponses, MailInboxData, MailInboxResponses, MailInlineImageData, MailInlineImageResponses, MailMessageData, MailMessageResponses, MailNotificationPreviewData, MailNotificationPreviewResponses, MailRawMessageData, MailRawMessageResponses, MailResyncData, MailResyncResponses, MailSendCancelData, MailSendCancelResponses, MailSendData, MailSenderDefaultsData, MailSenderDefaultsResponses, MailSenderNameData, MailSenderNameResponses, MailSendResponses, MailSendStatusData, MailSendStatusResponses, MailSignatureData, MailSignatureResponses, MailSpamData, MailSpamResponses, MailSyncData, MailSyncResponses, MailSyncRetryData, MailSyncRetryResponses, MailThreadData, MailThreadResponses, MailThreadRouteData, MailThreadRouteResponses, MailTotalCountData, MailTotalCountResponses, MailTrashData, MailTrashResponses, MailUnreadCountData, MailUnreadCountResponses, MailUnreadData, MailUnreadResponses, MailWebhookStatusData, MailWebhookStatusResponses, NylasAuthorizeData, NylasAuthorizeResponses, NylasCallbackData, NylasConfigurationDisableData, NylasConfigurationDisableErrors, NylasConfigurationDisableResponses, NylasConfigurationReadData, NylasConfigurationReadErrors, NylasConfigurationReadResponses, NylasConfigurationTestData, NylasConfigurationTestErrors, NylasConfigurationTestResponses, NylasConfigurationUpdateData, NylasConfigurationUpdateErrors, NylasConfigurationUpdateResponses, NylasSaveData, NylasSaveResponses, NylasStatusData, NylasStatusResponses, NylasTestData, NylasTestResponses, PreferencesReadData, PreferencesReadResponses, PreferencesUpdateData, PreferencesUpdateResponses, PushAckData, PushAckErrors, PushAckResponses, PushDeleteData, PushDeleteResponses, PushForegroundData, PushForegroundResponse, PushForegroundResponses, PushStatusData, PushStatusResponses, PushSubscribeData, PushSubscribeResponses, PushTestData, PushTestErrors, PushTestResponses, SocialInboxChannelUpdateData, SocialInboxChannelUpdateErrors, SocialInboxChannelUpdateResponses, SocialInboxConfigurationReadData, SocialInboxConfigurationReadErrors, SocialInboxConfigurationReadResponses, SocialInboxConfigurationUpdateData, SocialInboxConfigurationUpdateErrors, SocialInboxConfigurationUpdateResponses, SocialInboxMessagesReadData, SocialInboxMessagesReadErrors, SocialInboxMessagesReadResponses, SocialInboxPageReadData, SocialInboxPageReadErrors, SocialInboxPageReadResponses, SocialInboxReadData, SocialInboxReadErrors, SocialInboxReadResponses, SocialInboxReplyData, SocialInboxReplyErrors, SocialInboxReplyResponses, SocialInboxWebhookStatusReadData, SocialInboxWebhookStatusReadErrors, SocialInboxWebhookStatusReadResponses, SystemCapabilitiesData, SystemCapabilitiesResponses, ZernioConfigurationReadData, ZernioConfigurationReadResponses, ZernioConfigurationTestData, ZernioConfigurationTestErrors, ZernioConfigurationTestResponses, ZernioConfigurationUpdateData, ZernioConfigurationUpdateErrors, ZernioConfigurationUpdateResponses, ZernioStatusData, ZernioStatusResponses } from './types.gen.ts';
+import type { AccountLoginData, AccountLoginErrors, AccountLoginResponses, AccountLogoutData, AccountLogoutResponses, AccountSessionData, AccountSessionErrors, AccountSessionResponses, CrmAddIdentityData, CrmAddIdentityResponses, CrmBulkPatchData, CrmBulkPatchErrors, CrmBulkPatchResponses, CrmCreateClassificationData, CrmCreateClassificationErrors, CrmCreateClassificationResponses, CrmCreateRecordData, CrmCreateRecordErrors, CrmCreateRecordResponses, CrmCreateTaskData, CrmCreateTaskResponses, CrmDeleteClassificationData, CrmDeleteClassificationErrors, CrmDeleteClassificationResponses, CrmDeleteFileData, CrmDeleteFileResponses, CrmDeleteRecordData, CrmDeleteRecordErrors, CrmDeleteRecordResponses, CrmDeleteTaskData, CrmDeleteTaskResponses, CrmGetDetailData, CrmGetDetailErrors, CrmGetDetailResponses, CrmGetSnapshotData, CrmGetSnapshotErrors, CrmGetSnapshotResponses, CrmImportSnapshotData, CrmImportSnapshotErrors, CrmImportSnapshotResponses, CrmListContactMailData, CrmListContactMailErrors, CrmListContactMailResponses, CrmListFilesData, CrmListFilesErrors, CrmListFilesResponses, CrmListTasksData, CrmListTasksResponses, CrmLookupIdentityData, CrmLookupIdentityResponses, CrmPatchRecordData, CrmPatchRecordErrors, CrmPatchRecordResponses, CrmPatchTaskData, CrmPatchTaskResponses, CrmRemoveIdentityData, CrmRemoveIdentityResponses, CrmReorderClassificationsData, CrmReorderClassificationsResponses, CrmSetPrimaryIdentityData, CrmSetPrimaryIdentityResponses, CrmUpdateClassificationData, CrmUpdateClassificationErrors, CrmUpdateClassificationResponses, CrmUploadFileData, CrmUploadFileResponses, FrankfurterReadData, FrankfurterReadResponses, FrankfurterTestData, FrankfurterTestResponses, FrankfurterUpdateData, FrankfurterUpdateResponses, IntegrationCredentialRevealData, IntegrationCredentialRevealErrors, IntegrationCredentialRevealResponses, IntegrationLifecycleListData, IntegrationLifecycleListErrors, IntegrationLifecycleListResponses, IntegrationSetEnabledData, IntegrationSetEnabledErrors, IntegrationSetEnabledResponses, MailAccountsData, MailAccountsResponses, MailAliasesData, MailAliasesResponses, MailArchiveData, MailArchiveResponses, MailAttachmentData, MailAttachmentResponses, MailConnectionCheckData, MailConnectionCheckResponses, MailConnectionDetailsData, MailConnectionDetailsResponses, MailConnectionTestData, MailConnectionTestResponses, MailContactPictureData, MailContactPictureResponses, MailDesktopSyncData, MailDesktopSyncResponses, MailDisconnectData, MailDisconnectResponses, MailInboxData, MailInboxResponses, MailInlineImageData, MailInlineImageResponses, MailMessageData, MailMessageResponses, MailNotificationPreviewData, MailNotificationPreviewResponses, MailRawMessageData, MailRawMessageResponses, MailResyncData, MailResyncResponses, MailSendCancelData, MailSendCancelResponses, MailSendData, MailSenderDefaultsData, MailSenderDefaultsResponses, MailSenderNameData, MailSenderNameResponses, MailSendResponses, MailSendStatusData, MailSendStatusResponses, MailSignatureData, MailSignatureResponses, MailSpamData, MailSpamResponses, MailSyncData, MailSyncResponses, MailSyncRetryData, MailSyncRetryResponses, MailThreadData, MailThreadResponses, MailThreadRouteData, MailThreadRouteResponses, MailTotalCountData, MailTotalCountResponses, MailTrashData, MailTrashResponses, MailUnreadCountData, MailUnreadCountResponses, MailUnreadData, MailUnreadResponses, MailWebhookStatusData, MailWebhookStatusResponses, NylasAuthorizeData, NylasAuthorizeResponses, NylasCallbackData, NylasConfigurationDisableData, NylasConfigurationDisableErrors, NylasConfigurationDisableResponses, NylasConfigurationReadData, NylasConfigurationReadErrors, NylasConfigurationReadResponses, NylasConfigurationTestData, NylasConfigurationTestErrors, NylasConfigurationTestResponses, NylasConfigurationUpdateData, NylasConfigurationUpdateErrors, NylasConfigurationUpdateResponses, NylasSaveData, NylasSaveResponses, NylasStatusData, NylasStatusResponses, NylasTestData, NylasTestResponses, PreferencesReadData, PreferencesReadResponses, PreferencesUpdateData, PreferencesUpdateResponses, PushAckData, PushAckErrors, PushAckResponses, PushDeleteData, PushDeleteResponses, PushForegroundData, PushForegroundResponse, PushForegroundResponses, PushStatusData, PushStatusResponses, PushSubscribeData, PushSubscribeResponses, PushTestData, PushTestErrors, PushTestResponses, SocialInboxChannelUpdateData, SocialInboxChannelUpdateErrors, SocialInboxChannelUpdateResponses, SocialInboxConfigurationReadData, SocialInboxConfigurationReadErrors, SocialInboxConfigurationReadResponses, SocialInboxConfigurationUpdateData, SocialInboxConfigurationUpdateErrors, SocialInboxConfigurationUpdateResponses, SocialInboxMessagesReadData, SocialInboxMessagesReadErrors, SocialInboxMessagesReadResponses, SocialInboxPageReadData, SocialInboxPageReadErrors, SocialInboxPageReadResponses, SocialInboxReadData, SocialInboxReadErrors, SocialInboxReadResponses, SocialInboxReplyData, SocialInboxReplyErrors, SocialInboxReplyResponses, SocialInboxWebhookStatusReadData, SocialInboxWebhookStatusReadErrors, SocialInboxWebhookStatusReadResponses, SystemCapabilitiesData, SystemCapabilitiesResponses, ZernioConfigurationReadData, ZernioConfigurationReadResponses, ZernioConfigurationTestData, ZernioConfigurationTestErrors, ZernioConfigurationTestResponses, ZernioConfigurationUpdateData, ZernioConfigurationUpdateErrors, ZernioConfigurationUpdateResponses, ZernioStatusData, ZernioStatusResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -68,6 +68,129 @@ export const socialInboxReply = <ThrowOnError extends boolean = false>(options: 
 });
 
 export const socialInboxWebhookStatusRead = <ThrowOnError extends boolean = false>(options?: Options<SocialInboxWebhookStatusReadData, ThrowOnError>): RequestResult<SocialInboxWebhookStatusReadResponses, SocialInboxWebhookStatusReadErrors, ThrowOnError> => (options?.client ?? client).get<SocialInboxWebhookStatusReadResponses, SocialInboxWebhookStatusReadErrors, ThrowOnError>({ url: '/api/account/chat/inbox/webhook-status', ...options });
+
+export const crmCreateClassification = <ThrowOnError extends boolean = false>(options: Options<CrmCreateClassificationData, ThrowOnError>): RequestResult<CrmCreateClassificationResponses, CrmCreateClassificationErrors, ThrowOnError> => (options.client ?? client).post<CrmCreateClassificationResponses, CrmCreateClassificationErrors, ThrowOnError>({
+    url: '/api/account/crm/classifications',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmReorderClassifications = <ThrowOnError extends boolean = false>(options: Options<CrmReorderClassificationsData, ThrowOnError>): RequestResult<CrmReorderClassificationsResponses, unknown, ThrowOnError> => (options.client ?? client).post<CrmReorderClassificationsResponses, unknown, ThrowOnError>({
+    url: '/api/account/crm/classifications/reorder',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmDeleteClassification = <ThrowOnError extends boolean = false>(options: Options<CrmDeleteClassificationData, ThrowOnError>): RequestResult<CrmDeleteClassificationResponses, CrmDeleteClassificationErrors, ThrowOnError> => (options.client ?? client).delete<CrmDeleteClassificationResponses, CrmDeleteClassificationErrors, ThrowOnError>({ url: '/api/account/crm/classifications/{kind}/{id}', ...options });
+
+export const crmUpdateClassification = <ThrowOnError extends boolean = false>(options: Options<CrmUpdateClassificationData, ThrowOnError>): RequestResult<CrmUpdateClassificationResponses, CrmUpdateClassificationErrors, ThrowOnError> => (options.client ?? client).patch<CrmUpdateClassificationResponses, CrmUpdateClassificationErrors, ThrowOnError>({
+    url: '/api/account/crm/classifications/{kind}/{id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmAddIdentity = <ThrowOnError extends boolean = false>(options: Options<CrmAddIdentityData, ThrowOnError>): RequestResult<CrmAddIdentityResponses, unknown, ThrowOnError> => (options.client ?? client).post<CrmAddIdentityResponses, unknown, ThrowOnError>({
+    url: '/api/account/crm/contacts/{id}/identities',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmRemoveIdentity = <ThrowOnError extends boolean = false>(options: Options<CrmRemoveIdentityData, ThrowOnError>): RequestResult<CrmRemoveIdentityResponses, unknown, ThrowOnError> => (options.client ?? client).delete<CrmRemoveIdentityResponses, unknown, ThrowOnError>({ url: '/api/account/crm/contacts/{id}/identities/{identityId}', ...options });
+
+export const crmSetPrimaryIdentity = <ThrowOnError extends boolean = false>(options: Options<CrmSetPrimaryIdentityData, ThrowOnError>): RequestResult<CrmSetPrimaryIdentityResponses, unknown, ThrowOnError> => (options.client ?? client).post<CrmSetPrimaryIdentityResponses, unknown, ThrowOnError>({ url: '/api/account/crm/contacts/{id}/identities/{identityId}/primary', ...options });
+
+export const crmUploadFile = <ThrowOnError extends boolean = false>(options: Options<CrmUploadFileData, ThrowOnError>): RequestResult<CrmUploadFileResponses, unknown, ThrowOnError> => (options.client ?? client).post<CrmUploadFileResponses, unknown, ThrowOnError>({
+    url: '/api/account/crm/files',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmDeleteFile = <ThrowOnError extends boolean = false>(options: Options<CrmDeleteFileData, ThrowOnError>): RequestResult<CrmDeleteFileResponses, unknown, ThrowOnError> => (options.client ?? client).delete<CrmDeleteFileResponses, unknown, ThrowOnError>({ url: '/api/account/crm/files/{id}', ...options });
+
+export const crmLookupIdentity = <ThrowOnError extends boolean = false>(options: Options<CrmLookupIdentityData, ThrowOnError>): RequestResult<CrmLookupIdentityResponses, unknown, ThrowOnError> => (options.client ?? client).get<CrmLookupIdentityResponses, unknown, ThrowOnError>({ url: '/api/account/crm/identities/lookup', ...options });
+
+export const crmImportSnapshot = <ThrowOnError extends boolean = false>(options: Options<CrmImportSnapshotData, ThrowOnError>): RequestResult<CrmImportSnapshotResponses, CrmImportSnapshotErrors, ThrowOnError> => (options.client ?? client).post<CrmImportSnapshotResponses, CrmImportSnapshotErrors, ThrowOnError>({
+    url: '/api/account/crm/import',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmCreateRecord = <ThrowOnError extends boolean = false>(options: Options<CrmCreateRecordData, ThrowOnError>): RequestResult<CrmCreateRecordResponses, CrmCreateRecordErrors, ThrowOnError> => (options.client ?? client).post<CrmCreateRecordResponses, CrmCreateRecordErrors, ThrowOnError>({
+    url: '/api/account/crm/records',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmBulkPatch = <ThrowOnError extends boolean = false>(options: Options<CrmBulkPatchData, ThrowOnError>): RequestResult<CrmBulkPatchResponses, CrmBulkPatchErrors, ThrowOnError> => (options.client ?? client).post<CrmBulkPatchResponses, CrmBulkPatchErrors, ThrowOnError>({
+    url: '/api/account/crm/records/bulk',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmDeleteRecord = <ThrowOnError extends boolean = false>(options: Options<CrmDeleteRecordData, ThrowOnError>): RequestResult<CrmDeleteRecordResponses, CrmDeleteRecordErrors, ThrowOnError> => (options.client ?? client).delete<CrmDeleteRecordResponses, CrmDeleteRecordErrors, ThrowOnError>({ url: '/api/account/crm/records/{kind}/{id}', ...options });
+
+export const crmGetDetail = <ThrowOnError extends boolean = false>(options: Options<CrmGetDetailData, ThrowOnError>): RequestResult<CrmGetDetailResponses, CrmGetDetailErrors, ThrowOnError> => (options.client ?? client).get<CrmGetDetailResponses, CrmGetDetailErrors, ThrowOnError>({ url: '/api/account/crm/records/{kind}/{id}', ...options });
+
+export const crmPatchRecord = <ThrowOnError extends boolean = false>(options: Options<CrmPatchRecordData, ThrowOnError>): RequestResult<CrmPatchRecordResponses, CrmPatchRecordErrors, ThrowOnError> => (options.client ?? client).patch<CrmPatchRecordResponses, CrmPatchRecordErrors, ThrowOnError>({
+    url: '/api/account/crm/records/{kind}/{id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmListFiles = <ThrowOnError extends boolean = false>(options: Options<CrmListFilesData, ThrowOnError>): RequestResult<CrmListFilesResponses, CrmListFilesErrors, ThrowOnError> => (options.client ?? client).get<CrmListFilesResponses, CrmListFilesErrors, ThrowOnError>({ url: '/api/account/crm/records/{kind}/{id}/files', ...options });
+
+export const crmListContactMail = <ThrowOnError extends boolean = false>(options: Options<CrmListContactMailData, ThrowOnError>): RequestResult<CrmListContactMailResponses, CrmListContactMailErrors, ThrowOnError> => (options.client ?? client).get<CrmListContactMailResponses, CrmListContactMailErrors, ThrowOnError>({ url: '/api/account/crm/records/{kind}/{id}/mail', ...options });
+
+export const crmGetSnapshot = <ThrowOnError extends boolean = false>(options?: Options<CrmGetSnapshotData, ThrowOnError>): RequestResult<CrmGetSnapshotResponses, CrmGetSnapshotErrors, ThrowOnError> => (options?.client ?? client).get<CrmGetSnapshotResponses, CrmGetSnapshotErrors, ThrowOnError>({ url: '/api/account/crm/snapshot', ...options });
+
+export const crmListTasks = <ThrowOnError extends boolean = false>(options?: Options<CrmListTasksData, ThrowOnError>): RequestResult<CrmListTasksResponses, unknown, ThrowOnError> => (options?.client ?? client).get<CrmListTasksResponses, unknown, ThrowOnError>({ url: '/api/account/crm/tasks', ...options });
+
+export const crmCreateTask = <ThrowOnError extends boolean = false>(options: Options<CrmCreateTaskData, ThrowOnError>): RequestResult<CrmCreateTaskResponses, unknown, ThrowOnError> => (options.client ?? client).post<CrmCreateTaskResponses, unknown, ThrowOnError>({
+    url: '/api/account/crm/tasks',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const crmDeleteTask = <ThrowOnError extends boolean = false>(options: Options<CrmDeleteTaskData, ThrowOnError>): RequestResult<CrmDeleteTaskResponses, unknown, ThrowOnError> => (options.client ?? client).delete<CrmDeleteTaskResponses, unknown, ThrowOnError>({ url: '/api/account/crm/tasks/{id}', ...options });
+
+export const crmPatchTask = <ThrowOnError extends boolean = false>(options: Options<CrmPatchTaskData, ThrowOnError>): RequestResult<CrmPatchTaskResponses, unknown, ThrowOnError> => (options.client ?? client).patch<CrmPatchTaskResponses, unknown, ThrowOnError>({
+    url: '/api/account/crm/tasks/{id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 export const integrationCredentialReveal = <ThrowOnError extends boolean = false>(options: Options<IntegrationCredentialRevealData, ThrowOnError>): RequestResult<IntegrationCredentialRevealResponses, IntegrationCredentialRevealErrors, ThrowOnError> => (options.client ?? client).post<IntegrationCredentialRevealResponses, IntegrationCredentialRevealErrors, ThrowOnError>({
     url: '/api/account/integrations/credentials/reveal',

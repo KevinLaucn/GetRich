@@ -11,7 +11,16 @@ import {
   validateLevelName,
   levelInUse,
   replaceCRMClassification,
+  normalizeChannelKey,
+  contactIdentitiesForRecord,
 } from '../../app/frontend/src/features/crm/crm-browser-store.ts';
+import {
+  contactDetailFromPath,
+  contactDetailPath,
+  isAppPagePath,
+  isCrmRecordId,
+  normalizeContactDetailTab,
+} from '../../app/contracts/navigation/page-paths.mjs';
 
 test('classification editing updates names by ID, preserves customer records, and refuses invalid changes', () => {
   const crm = {
@@ -134,4 +143,38 @@ test('failed browser writes do not mutate the observable CRM snapshot', () => {
   saveCRM({ ...before, sources: [...before.sources].reverse() });
   assert.deepEqual(readCRM().sources, stored.sources);
   delete globalThis.localStorage;
+});
+
+test('customer detail route helpers support contact/company IDs and TAB normalization', () => {
+  assert.equal(isCrmRecordId('r1'), true);
+  assert.equal(isCrmRecordId('550e8400-e29b-41d4-a716-446655440000'), true);
+  assert.equal(isCrmRecordId('company'), false);
+  assert.equal(isCrmRecordId('bad/id'), false);
+  assert.equal(contactDetailPath('r1'), '/app/contacts/r1');
+  assert.equal(contactDetailPath('r1', 'mail'), '/app/contacts/r1?tab=mail');
+  assert.equal(contactDetailPath('c1', 'tasks', 'company'), '/app/contacts/company/c1?tab=tasks');
+  assert.deepEqual(contactDetailFromPath('/app/contacts/r1'), { kind: 'contact', id: 'r1' });
+  assert.deepEqual(contactDetailFromPath('/app/contacts/company/c1'), { kind: 'company', id: 'c1' });
+  assert.equal(contactDetailFromPath('/app/contacts/company'), null);
+  assert.equal(isAppPagePath('/app/contacts/r1'), true);
+  assert.equal(isAppPagePath('/app/contacts/company/c1'), true);
+  assert.equal(normalizeContactDetailTab('files'), 'files');
+  assert.equal(normalizeContactDetailTab('unknown'), 'overview');
+});
+
+test('multi-channel identity normalization and derivation preserve primary contact semantics', () => {
+  assert.equal(normalizeChannelKey('邮件'), 'email');
+  assert.equal(normalizeChannelKey('INS'), 'instagram');
+  assert.equal(normalizeChannelKey('独立站'), 'web');
+  const derivedEmail = contactIdentitiesForRecord({
+    id: 'c1',
+    type: 'contact',
+    name: 'Alice',
+    status: '潜在客户',
+    sourceId: 's1',
+    contact: 'alice@example.test',
+  });
+  assert.equal(derivedEmail.length, 1);
+  assert.equal(derivedEmail[0].channel, 'email');
+  assert.equal(derivedEmail[0].externalValue, 'alice@example.test');
 });

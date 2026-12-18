@@ -1,0 +1,208 @@
+import { useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Plus, Trash2 } from 'lucide-react';
+import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Skeleton } from '@/components/ui/skeleton';
+import { SegmentedControl } from '@/components/common/SegmentedControl';
+import { WorkspaceInput, WorkspaceTextarea } from '@/components/common/WorkspaceField';
+import { DateTimeText } from '@/components/common/datetime/DateTimeText';
+import {
+  createCrmTaskApi,
+  crmScopeKey,
+  deleteCrmTaskApi,
+  fetchCrmTasksApi,
+  patchCrmTaskApi,
+  type CrmDataProfile,
+} from '@/services/crm';
+import { cachePolicies, queryKeys } from '@/lib/query-client';
+import type { CrmTaskDto } from '@/generated/api/types.gen';
+
+export interface ContactTasksTabProps {
+  kind: 'contact' | 'company';
+  recordId: string;
+  profile: CrmDataProfile;
+  defaultAssignee?: string;
+}
+
+export function ContactTasksTab({
+  kind,
+  recordId,
+  profile,
+  defaultAssignee,
+}: ContactTasksTabProps) {
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
+  const [showCreate, setShowCreate] = useState(false);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const scope = crmScopeKey();
+  const tasksQuery = useQuery({
+    queryKey: queryKeys.crm.tasks(scope, kind, recordId, statusFilter),
+    queryFn: ({ signal }) => fetchCrmTasksApi(kind, recordId, statusFilter, profile, signal),
+    staleTime: cachePolicies.mailDetail.staleTime,
+    gcTime: cachePolicies.mailDetail.gcTime,
+  });
+
+  async function handleCreate(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = title.trim();
+    if (!trimmed) {
+      setError('请输入任务标题');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      const dueAt = dueDate ? new Date(`${dueDate}T18:00:00`).toISOString() : undefined;
+      await createCrmTaskApi(
+        {
+          contactId: kind === 'contact' ? recordId : undefined,
+          companyId: kind === 'company' ? recordId : undefined,
+          title: trimmed,
+          description: description.trim() || undefined,
+          assignee: defaultAssignee,
+          dueAt,
+        },
+        profile,
+      );
+      setTitle('');
+      setDescription('');
+      setDueDate('');
+      setShowCreate(false);
+    } catch {
+      setError('创建任务失败，请重试');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function toggleTask(task: CrmTaskDto) {
+    await patchCrmTaskApi(task.id, { completed: !task.completedAt }, profile);
+  }
+
+  async function removeTask(task: CrmTaskDto) {
+    await deleteCrmTaskApi(task.id, profile);
+  }
+
+  const tasks = tasksQuery.data?.tasks ?? [];
+
+  return (
+    <Frame spacing="sm">
+      <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <FrameTitle>客户任务</FrameTitle>
+          <SegmentedControl
+            active={statusFilter}
+            select={(next) => setStatusFilter(next)}
+            items={[
+              { value: 'all', label: '全部' },
+              { value: 'pending', label: '待完成' },
+              { value: 'completed', label: '已完成' },
+            ]}
+          />
+        </div>
+        <Button type="button" size="sm" onClick={() => setShowCreate((prev) => !prev)}>
+          <Plus className="size-4" />
+          新建任务
+        </Button>
+      </FrameHeader>
+      <FramePanel className="flex flex-col gap-3">
+        {showCreate && (
+          <form
+            onSubmit={handleCreate}
+            className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/20 p-3"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_11rem]">
+              <WorkspaceInput
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="输入任务标题，例如：跟进打样报价…"
+                aria-label="任务标题"
+              />
+              <WorkspaceInput
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                aria-label="截止日期"
+              />
+            </div>
+            <WorkspaceTextarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="补充说明（可选）"
+              rows={2}
+            />
+            {error && <p className="text-xs text-destructive">{error}</p>}
+            <div className="flex justify-end gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setShowCreate(false)}>
+                取消
+              </Button>
+              <Button type="submit" size="sm" disabled={submitting}>
+                {submitting ? '保存中…' : '保存任务'}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {tasksQuery.isLoading ? (
+          <div className="flex flex-col gap-2">
+            <Skeleton className="h-11 w-full" />
+            <Skeleton className="h-11 w-full" />
+          </div>
+        ) : tasks.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">暂无符合条件的任务。</p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {tasks.map((task) => (
+              <div
+                key={task.id}
+                className="flex items-start justify-between gap-3 rounded-lg border border-border/60 px-3 py-2.5"
+              >
+                <label className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={Boolean(task.completedAt)}
+                    onCheckedChange={() => void toggleTask(task)}
+                  />
+                  <div className="min-w-0">
+                    <p
+                      className={`text-sm font-medium ${
+                        task.completedAt ? 'line-through text-muted-foreground' : ''
+                      }`}
+                    >
+                      {task.title}
+                    </p>
+                    {task.description && (
+                      <p className="mt-0.5 text-xs text-muted-foreground">{task.description}</p>
+                    )}
+                  </div>
+                </label>
+                <div className="flex shrink-0 items-center gap-2">
+                  {task.dueAt && (
+                    <span className="text-xs text-muted-foreground">
+                      <DateTimeText value={task.dueAt} mode="compact" />
+                    </span>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="删除任务"
+                    onClick={() => void removeTask(task)}
+                  >
+                    <Trash2 className="size-3.5 text-destructive" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </FramePanel>
+    </Frame>
+  );
+}

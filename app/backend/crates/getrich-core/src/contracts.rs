@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+pub use crate::crm_contracts::*;
+
 use crate::validation::{
     CONTACT_EMAIL_RE, NYLAS_API_KEY_RE, is_opaque_id, is_preference_text, is_thread_id, is_uuid,
     is_valid_content_id, is_valid_currency_code, is_valid_time, normalize_login_email,

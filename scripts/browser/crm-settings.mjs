@@ -163,33 +163,11 @@ try {
     '[...document.querySelectorAll(".search-results button")].find(x=>x.textContent.includes("CRM验证客户")).click()',
   );
   await check(
-    'location.pathname==="/app/contacts" && !!document.querySelector(\'[aria-label="关闭客户详情"]\')',
-  );
-  assert.ok(
-    await evaluate(
-      'document.querySelector("[role=dialog][data-open]").textContent.includes("CRM修订来源")',
-    ),
-  );
-  assert.ok(
-    await evaluate(
-      'document.querySelector("[role=dialog][data-open]").textContent.includes("客户资料仅保存在当前浏览器")',
-    ),
+    'location.pathname==="/app/contacts/r1" && document.body.innerText.includes("CRM修订来源")',
   );
   assert.ok(await evaluate('!!' + button('编辑资料')));
-  const point = await evaluate(`(async () => {
-    const close = document.querySelector('[aria-label="关闭客户详情"]');
-    const sheet = close.closest('[role=dialog]');
-    await Promise.all(sheet.getAnimations().map((animation) => animation.finished));
-    const box = close.getBoundingClientRect();
-    const x = box.x + box.width / 2;
-    const y = box.y + box.height / 2;
-    if (!close.contains(document.elementFromPoint(x, y))) throw Error('Close button is not clickable');
-    return { x, y };
-  })()`);
-  await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
-  await wait(160);
-  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
-  await check('!document.querySelector("[role=dialog][data-open]")');
+  await evaluate(button('返回客户列表') + '.click()');
+  await check('location.pathname==="/app/contacts"');
   await call('Emulation.setDeviceMetricsOverride', {
     width: 390,
     height: 844,
@@ -205,7 +183,7 @@ try {
     await input('[aria-label="搜索工作台"]', 'CRM验证客户');
     await check('!!document.querySelector(".search-results button")');
     await evaluate('document.querySelector(".search-results button").click()');
-    await check('!!document.querySelector(\'[aria-label="关闭客户详情"]\')');
+    await check('location.pathname==="/app/contacts/r1" && !!' + button('编辑资料'));
     await evaluate(button('编辑资料') + '.click()');
     await check('!!document.querySelector("#customer-name")');
   }

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getUiViewState, setUiViewState } from '@/lib/query-client';
 import {
   useTable,
   type ColumnDef,
@@ -63,6 +64,8 @@ export interface CrmDirectoryGridProps<TData extends { id: string }> {
   fields: CrmFilterField[];
   title: string;
   description: string;
+  stateKey?: string;
+  defaultColumnVisibility?: Record<string, boolean>;
   onCreate?: (type: 'contact' | 'company') => void;
   onView?: (row: TData) => void;
   onBulk: (ids: string[], field: CrmBulkFieldId, value: string | null) => void;
@@ -77,18 +80,58 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
   fields,
   title,
   description,
+  stateKey = 'crm:default',
+  defaultColumnVisibility = {},
   onCreate,
   onView,
   onBulk,
   bulkFields,
   matchesFilter,
 }: CrmDirectoryGridProps<TData>) {
-  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 });
-  const [sorting, setSorting] = useState<SortingState>([]);
+  const [pagination, setPagination] = useState<PaginationState>(() =>
+    getUiViewState<PaginationState>(`${stateKey}:pagination`, { pageIndex: 0, pageSize: 10 }),
+  );
+  const [sorting, setSorting] = useState<SortingState>(() =>
+    getUiViewState<SortingState>(`${stateKey}:sorting`, []),
+  );
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
-  const [columnVisibility, setColumnVisibility] = useState<Record<string, boolean>>({});
-  const [query, setQuery] = useState<CrmFilterNode>(defaultQuery);
+  const [columnVisibility, setColumnVisibility] = useState<Record<string, boolean>>(() =>
+    getUiViewState<Record<string, boolean>>(`${stateKey}:visibility`, defaultColumnVisibility),
+  );
+  const [query, setQuery] = useState<CrmFilterNode>(() =>
+    getUiViewState<CrmFilterNode>(`${stateKey}:filter`, defaultQuery()),
+  );
   const [error, setError] = useState('');
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setUiViewState(`${stateKey}:pagination`, pagination);
+  }, [stateKey, pagination]);
+  useEffect(() => {
+    setUiViewState(`${stateKey}:sorting`, sorting);
+  }, [stateKey, sorting]);
+  useEffect(() => {
+    setUiViewState(`${stateKey}:visibility`, columnVisibility);
+  }, [stateKey, columnVisibility]);
+  useEffect(() => {
+    setUiViewState(`${stateKey}:filter`, query);
+  }, [stateKey, query]);
+
+  useEffect(() => {
+    const root = surfaceRef.current;
+    if (!root) return;
+    const scroller = root.querySelector<HTMLElement>('.workspace-data-grid, [data-slot="scroll-area-viewport"], table')?.parentElement ?? root;
+    const saved = getUiViewState<{ top: number; left: number }>(`${stateKey}:scroll`, { top: 0, left: 0 });
+    if (saved.top || saved.left) {
+      scroller.scrollTop = saved.top;
+      scroller.scrollLeft = saved.left;
+    }
+    const onScroll = () => {
+      setUiViewState(`${stateKey}:scroll`, { top: scroller.scrollTop, left: scroller.scrollLeft });
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, [stateKey]);
   const filtered = useMemo(
     () => (matchesFilter ? rows.filter((row) => matchesFilter(row, query) !== false) : rows),
     [rows, query, matchesFilter],
@@ -111,10 +154,10 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
     setRowSelection({});
     setError('');
   }
-  function bulk(field: CrmBulkFieldId, value: string | null) {
+  async function bulk(field: CrmBulkFieldId, value: string | null) {
     const ids = table.getSelectedRowModel().rows.map((row) => row.original.id);
     try {
-      onBulk(ids, field, value);
+      await Promise.resolve(onBulk(ids, field, value));
       setRowSelection({});
       setError('');
     } catch (failure: unknown) {
@@ -123,6 +166,7 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
   }
   const selectedCount = table.getSelectedRowModel().rows.length;
   return (
+    <div ref={surfaceRef}>
     <TooltipProvider>
       <DataGrid
         table={table}
@@ -227,5 +271,6 @@ export function CrmDirectoryGrid<TData extends { id: string }>({
         </Frame>
       </DataGrid>
     </TooltipProvider>
+    </div>
   );
 }

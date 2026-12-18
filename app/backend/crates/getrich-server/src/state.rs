@@ -1,6 +1,7 @@
 use getrich_core::contracts::{ForegroundMailEvent, WorkspaceNotificationEvent};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::account::AccountMailPreferencesStore;
+use getrich_db::crm::CrmStore;
 use getrich_db::frankfurter::FrankfurterStore;
 use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::notifications::UnifiedNotificationStore;
@@ -626,6 +627,7 @@ pub struct AppState {
     pub crypto: Option<CredentialCrypto>,
     pub sessions: Option<SharedSessionStore>,
     pub prefs_store: Option<AccountMailPreferencesStore>,
+    pub crm_store: Option<CrmStore>,
     pub frankfurter_store: Option<FrankfurterStore>,
     pub frankfurter_mem: Mutex<HashMap<String, getrich_core::contracts::FrankfurterSettings>>,
     pub http_client: reqwest::Client,

@@ -1,0 +1,946 @@
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use getrich_core::contracts::{
+    ApiErrorResponse, CrmBulkPatchRequest, CrmBulkPatchResponse, CrmClassificationCreateRequest,
+    CrmClassificationDto, CrmClassificationReorderRequest, CrmClassificationUpdateRequest,
+    CrmContactDetailResponse, CrmFileDto, CrmFileListResponse, CrmFileUploadRequest,
+    CrmIdentityAddResponse, CrmIdentityInput, CrmIdentityLookupResponse,
+    CrmImportSnapshotRequest, CrmImportSnapshotResponse, CrmMailListResponse,
+    CrmRecordCreateRequest, CrmRecordDto, CrmRecordPatchRequest, CrmSnapshotResponse,
+    CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse, CrmTaskPatchRequest, EmptyObject,
+};
+use getrich_db::crm::{CrmError, CrmStore, MAX_CRM_FILE_BYTES};
+use serde::Deserialize;
+use std::sync::Arc;
+use utoipa::IntoParams;
+use uuid::Uuid;
+
+use crate::routes::account::require_auth_and_origin;
+use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
+use crate::state::AppState;
+
+const CRM_BODY_LIMIT: usize = 512 * 1024;
+const CRM_UPLOAD_BODY_LIMIT: usize = MAX_CRM_FILE_BYTES * 4 / 3 + 16384;
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct CrmIdentityLookupQuery {
+    pub channel: String,
+    pub value: String,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct CrmContactMailQuery {
+    pub account_id: Option<String>,
+    pub search: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct CrmTaskListQuery {
+    pub contact_id: Option<String>,
+    pub company_id: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct CrmFileListQuery {
+    pub search: Option<String>,
+    pub channel: Option<String>,
+    pub file_type: Option<String>,
+}
+
+fn require_crm_store(state: &AppState) -> Result<&CrmStore, Response> {
+    state
+        .crm_store
+        .as_ref()
+        .ok_or_else(|| json_error(StatusCode::SERVICE_UNAVAILABLE, "crm_database_unavailable"))
+}
+
+fn map_crm_error(err: CrmError) -> Response {
+    match err {
+        CrmError::NotFound => json_error(StatusCode::NOT_FOUND, "not_found"),
+        CrmError::Conflict(code) => json_error(StatusCode::CONFLICT, &code),
+        CrmError::InvalidInput(code) => json_error(StatusCode::BAD_REQUEST, &code),
+        CrmError::Db(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "crm_storage_error"),
+    }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(
+    headers: &HeaderMap,
+    body: &Bytes,
+    limit: usize,
+) -> Result<T, Response> {
+    if !is_json_content_type(headers) {
+        return Err(json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "invalid_content_type"));
+    }
+    if body.len() > limit {
+        return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
+    }
+    serde_json::from_slice(body).map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid_json"))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/snapshot",
+    responses(
+        (status = 200, body = CrmSnapshotResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse),
+    ),
+    operation_id = "crmGetSnapshot"
+)]
+pub async fn crm_get_snapshot(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.read_snapshot(&subject).await {
+        Ok(snap) => json_ok(StatusCode::OK, &snap),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/import",
+    request_body = CrmImportSnapshotRequest,
+    responses(
+        (status = 200, body = CrmImportSnapshotResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+    ),
+    operation_id = "crmImportSnapshot"
+)]
+pub async fn crm_import_snapshot(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmImportSnapshotRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT * 4) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.import_snapshot(&subject, &req).await {
+        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/records",
+    request_body = CrmRecordCreateRequest,
+    responses(
+        (status = 201, body = CrmRecordDto),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+    ),
+    operation_id = "crmCreateRecord"
+)]
+pub async fn crm_create_record(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmRecordCreateRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.create_record(&subject, &req).await {
+        Ok(rec) => json_ok(StatusCode::CREATED, &rec),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/account/crm/records/{kind}/{id}",
+    params(
+        ("kind" = String, Path, description = "contact or company"),
+        ("id" = String, Path, description = "Record ID"),
+    ),
+    request_body = CrmRecordPatchRequest,
+    responses(
+        (status = 200, body = CrmRecordDto),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+    ),
+    operation_id = "crmPatchRecord"
+)]
+pub async fn crm_patch_record(
+    State(state): State<Arc<AppState>>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmRecordPatchRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.patch_record(&subject, &kind, &id, &req).await {
+        Ok(rec) => json_ok(StatusCode::OK, &rec),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/account/crm/records/{kind}/{id}",
+    params(
+        ("kind" = String, Path, description = "contact or company"),
+        ("id" = String, Path, description = "Record ID"),
+    ),
+    responses(
+        (status = 200, body = EmptyObject),
+        (status = 404, body = ApiErrorResponse),
+    ),
+    operation_id = "crmDeleteRecord"
+)]
+pub async fn crm_delete_record(
+    State(state): State<Arc<AppState>>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.delete_record(&subject, &kind, &id).await {
+        Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/records/bulk",
+    request_body = CrmBulkPatchRequest,
+    responses(
+        (status = 200, body = CrmBulkPatchResponse),
+        (status = 400, body = ApiErrorResponse),
+    ),
+    operation_id = "crmBulkPatch"
+)]
+pub async fn crm_bulk_patch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmBulkPatchRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.bulk_patch(&subject, &req).await {
+        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/records/{kind}/{id}",
+    params(
+        ("kind" = String, Path, description = "contact or company"),
+        ("id" = String, Path, description = "Record ID"),
+    ),
+    responses(
+        (status = 200, body = CrmContactDetailResponse),
+        (status = 404, body = ApiErrorResponse),
+    ),
+    operation_id = "crmGetDetail"
+)]
+pub async fn crm_get_detail(
+    State(state): State<Arc<AppState>>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.read_detail(&subject, &kind, &id).await {
+        Ok(detail) => json_ok(StatusCode::OK, &detail),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/records/{kind}/{id}/mail",
+    params(
+        ("kind" = String, Path, description = "contact or company"),
+        ("id" = String, Path, description = "Record ID"),
+        CrmContactMailQuery,
+    ),
+    responses(
+        (status = 200, body = CrmMailListResponse),
+        (status = 404, body = ApiErrorResponse),
+    ),
+    operation_id = "crmListContactMail"
+)]
+pub async fn crm_list_contact_mail(
+    State(state): State<Arc<AppState>>,
+    Path((kind, id)): Path<(String, String)>,
+    Query(query): Query<CrmContactMailQuery>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store
+        .list_contact_mail(
+            &subject,
+            &kind,
+            &id,
+            query.account_id.as_deref(),
+            query.search.as_deref(),
+            query.cursor.as_deref(),
+            query.limit.unwrap_or(25),
+        )
+        .await
+    {
+        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/records/{kind}/{id}/files",
+    params(
+        ("kind" = String, Path, description = "contact or company"),
+        ("id" = String, Path, description = "Record ID"),
+        CrmFileListQuery,
+    ),
+    responses(
+        (status = 200, body = CrmFileListResponse),
+        (status = 404, body = ApiErrorResponse),
+    ),
+    operation_id = "crmListFiles"
+)]
+pub async fn crm_list_files(
+    State(state): State<Arc<AppState>>,
+    Path((kind, id)): Path<(String, String)>,
+    Query(query): Query<CrmFileListQuery>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store
+        .list_files(
+            &subject,
+            &kind,
+            &id,
+            query.search.as_deref(),
+            query.channel.as_deref(),
+            query.file_type.as_deref(),
+            &[],
+        )
+        .await
+    {
+        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/classifications",
+    request_body = CrmClassificationCreateRequest,
+    responses(
+        (status = 201, body = CrmClassificationDto),
+        (status = 409, body = ApiErrorResponse),
+    ),
+    operation_id = "crmCreateClassification"
+)]
+pub async fn crm_create_classification(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmClassificationCreateRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.create_classification(&subject, &req).await {
+        Ok(item) => json_ok(StatusCode::CREATED, &item),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/account/crm/classifications/{kind}/{id}",
+    params(
+        ("kind" = String, Path, description = "source or level"),
+        ("id" = String, Path, description = "Classification ID"),
+    ),
+    request_body = CrmClassificationUpdateRequest,
+    responses(
+        (status = 200, body = CrmClassificationDto),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse),
+    ),
+    operation_id = "crmUpdateClassification"
+)]
+pub async fn crm_update_classification(
+    State(state): State<Arc<AppState>>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (_, _, _, _) = match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let uuid = match Uuid::parse_str(&id) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_id"),
+    };
+    let req: CrmClassificationUpdateRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.update_classification(&kind, uuid, &req).await {
+        Ok(item) => json_ok(StatusCode::OK, &item),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/account/crm/classifications/{kind}/{id}",
+    params(
+        ("kind" = String, Path, description = "source or level"),
+        ("id" = String, Path, description = "Classification ID"),
+    ),
+    responses(
+        (status = 200, body = EmptyObject),
+        (status = 409, body = ApiErrorResponse),
+    ),
+    operation_id = "crmDeleteClassification"
+)]
+pub async fn crm_delete_classification(
+    State(state): State<Arc<AppState>>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (_, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let uuid = match Uuid::parse_str(&id) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_id"),
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.delete_classification(&kind, uuid).await {
+        Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/classifications/reorder",
+    request_body = CrmClassificationReorderRequest,
+    responses(
+        (status = 200, body = EmptyObject),
+    ),
+    operation_id = "crmReorderClassifications"
+)]
+pub async fn crm_reorder_classifications(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (_, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmClassificationReorderRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.reorder_classifications(&req).await {
+        Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/identities/lookup",
+    params(CrmIdentityLookupQuery),
+    responses(
+        (status = 200, body = CrmIdentityLookupResponse),
+    ),
+    operation_id = "crmLookupIdentity"
+)]
+pub async fn crm_lookup_identity(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<CrmIdentityLookupQuery>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.lookup_identity(&subject, &query.channel, &query.value).await {
+        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/contacts/{id}/identities",
+    params(("id" = String, Path, description = "Contact ID")),
+    request_body = CrmIdentityInput,
+    responses(
+        (status = 201, body = CrmIdentityAddResponse),
+    ),
+    operation_id = "crmAddIdentity"
+)]
+pub async fn crm_add_identity(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmIdentityInput = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.add_identity(&subject, &id, &req).await {
+        Ok(resp) => json_ok(StatusCode::CREATED, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/account/crm/contacts/{id}/identities/{identityId}",
+    params(
+        ("id" = String, Path, description = "Contact ID"),
+        ("identityId" = String, Path, description = "Identity ID"),
+    ),
+    responses(
+        (status = 200, body = EmptyObject),
+    ),
+    operation_id = "crmRemoveIdentity"
+)]
+pub async fn crm_remove_identity(
+    State(state): State<Arc<AppState>>,
+    Path((id, identity_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let uuid = match Uuid::parse_str(&identity_id) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_identity_id"),
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.remove_identity(&subject, &id, uuid).await {
+        Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/contacts/{id}/identities/{identityId}/primary",
+    params(
+        ("id" = String, Path, description = "Contact ID"),
+        ("identityId" = String, Path, description = "Identity ID"),
+    ),
+    responses(
+        (status = 200, body = EmptyObject),
+    ),
+    operation_id = "crmSetPrimaryIdentity"
+)]
+pub async fn crm_set_primary_identity(
+    State(state): State<Arc<AppState>>,
+    Path((id, identity_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let uuid = match Uuid::parse_str(&identity_id) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_identity_id"),
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.set_primary_identity(&subject, &id, uuid).await {
+        Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/tasks",
+    params(CrmTaskListQuery),
+    responses(
+        (status = 200, body = CrmTaskListResponse),
+    ),
+    operation_id = "crmListTasks"
+)]
+pub async fn crm_list_tasks(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<CrmTaskListQuery>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store
+        .list_tasks(
+            &subject,
+            query.contact_id.as_deref(),
+            query.company_id.as_deref(),
+            query.status.as_deref(),
+        )
+        .await
+    {
+        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/tasks",
+    request_body = CrmTaskCreateRequest,
+    responses(
+        (status = 201, body = CrmTaskDto),
+    ),
+    operation_id = "crmCreateTask"
+)]
+pub async fn crm_create_task(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmTaskCreateRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.create_task(&subject, &req).await {
+        Ok(task) => json_ok(StatusCode::CREATED, &task),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/account/crm/tasks/{id}",
+    params(("id" = String, Path, description = "Task ID")),
+    request_body = CrmTaskPatchRequest,
+    responses(
+        (status = 200, body = CrmTaskDto),
+    ),
+    operation_id = "crmPatchTask"
+)]
+pub async fn crm_patch_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let uuid = match Uuid::parse_str(&id) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_task_id"),
+    };
+    let req: CrmTaskPatchRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.patch_task(&subject, uuid, &req).await {
+        Ok(task) => json_ok(StatusCode::OK, &task),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/account/crm/tasks/{id}",
+    params(("id" = String, Path, description = "Task ID")),
+    responses(
+        (status = 200, body = EmptyObject),
+    ),
+    operation_id = "crmDeleteTask"
+)]
+pub async fn crm_delete_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let uuid = match Uuid::parse_str(&id) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_task_id"),
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.delete_task(&subject, uuid).await {
+        Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/crm/files",
+    request_body = CrmFileUploadRequest,
+    responses(
+        (status = 201, body = CrmFileDto),
+    ),
+    operation_id = "crmUploadFile"
+)]
+pub async fn crm_upload_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let req: CrmFileUploadRequest = match parse_json(&headers, &body, CRM_UPLOAD_BODY_LIMIT) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.upload_file(&subject, &req).await {
+        Ok(file) => json_ok(StatusCode::CREATED, &file),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/account/crm/files/{id}",
+    params(("id" = String, Path, description = "File ID")),
+    responses(
+        (status = 200, body = EmptyObject),
+    ),
+    operation_id = "crmDeleteFile"
+)]
+pub async fn crm_delete_file(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let uuid = match Uuid::parse_str(&id) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_file_id"),
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.delete_file(&subject, uuid).await {
+        Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
+        Err(err) => map_crm_error(err),
+    }
+}
+
+pub async fn crm_download_file(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let uuid = match Uuid::parse_str(&id) {
+        Ok(u) => u,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_file_id"),
+    };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.read_file_blob(&subject, uuid).await {
+        Ok((filename, mime_type, bytes)) => {
+            let mut res = (StatusCode::OK, bytes).into_response();
+            apply_api_headers(res.headers_mut());
+            if let Ok(val) = HeaderValue::from_str(&mime_type) {
+                res.headers_mut().insert(header::CONTENT_TYPE, val);
+            }
+            let safe_name = filename.replace('"', "_");
+            let disp = format!("inline; filename=\"{safe_name}\"");
+            if let Ok(val) = HeaderValue::from_str(&disp) {
+                res.headers_mut().insert(header::CONTENT_DISPOSITION, val);
+            }
+            res
+        }
+        Err(err) => map_crm_error(err),
+    }
+}

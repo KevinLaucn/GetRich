@@ -378,6 +378,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         ),
         sessions: Some(sessions),
         prefs_store: None,
+        crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
         http_client: reqwest::Client::new(),

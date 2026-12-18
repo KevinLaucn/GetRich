@@ -320,6 +320,17 @@ export const queryKeys = {
     all: ['jobs'] as const,
     status: (jobId: string) => ['jobs', 'status', jobId] as const,
   },
+  crm: {
+    all: ['crm'] as const,
+    snapshot: (scope: string) => ['crm', 'snapshot', scope] as const,
+    detail: (scope: string, kind: string, id: string) => ['crm', 'detail', scope, kind, id] as const,
+    mail: (scope: string, kind: string, id: string, accountId?: string, search?: string) =>
+      ['crm', 'mail', scope, kind, id, accountId ?? '', search ?? ''] as const,
+    files: (scope: string, kind: string, id: string, search?: string, channel?: string, fileType?: string) =>
+      ['crm', 'files', scope, kind, id, search ?? '', channel ?? '', fileType ?? ''] as const,
+    tasks: (scope: string, kind: string, id: string, status?: string) =>
+      ['crm', 'tasks', scope, kind, id, status ?? 'all'] as const,
+  },
 } as const;
 
 export const appQueryClient = new QueryClient({

@@ -17,6 +17,22 @@ static MAIL_THREAD_UUID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$").unwrap());
 static SETTINGS_SUFFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/[a-z][a-z-]*$").unwrap());
+static CRM_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$").unwrap());
+
+pub fn is_crm_record_id(id: &str) -> bool {
+    id != "company" && CRM_ID_RE.is_match(id)
+}
+
+pub fn is_contacts_detail_path(path: &str) -> bool {
+    if let Some(id) = path.strip_prefix("/app/contacts/company/") {
+        return is_crm_record_id(id);
+    }
+    if let Some(id) = path.strip_prefix("/app/contacts/") {
+        return !id.contains('/') && is_crm_record_id(id);
+    }
+    false
+}
 
 pub fn is_mail_thread_id(id: &str) -> bool {
     MAIL_THREAD_UUID_RE.is_match(id)
@@ -77,7 +93,8 @@ pub fn workspace_redirect_path(path: &str) -> Option<String> {
         && (clean == WORKSPACE_ROOT
             || WORKSPACE_PATHS.contains(&clean)
             || is_settings_subpath(clean)
-            || mail_thread_id_from_path(clean).is_some())
+            || mail_thread_id_from_path(clean).is_some()
+            || is_contacts_detail_path(clean))
     {
         return Some(clean.to_string());
     }
@@ -85,7 +102,10 @@ pub fn workspace_redirect_path(path: &str) -> Option<String> {
         return None;
     }
     let prefixed = format!("{WORKSPACE_ROOT}{clean}");
-    if WORKSPACE_PATHS.contains(&prefixed.as_str()) || is_settings_subpath(&prefixed) {
+    if WORKSPACE_PATHS.contains(&prefixed.as_str())
+        || is_settings_subpath(&prefixed)
+        || is_contacts_detail_path(&prefixed)
+    {
         Some(prefixed)
     } else {
         None
@@ -98,6 +118,7 @@ pub fn is_app_page_path(path: &str) -> bool {
         || path == WORKSPACE_ROOT
         || WORKSPACE_PATHS.contains(&path)
         || mail_thread_id_from_path(path).is_some()
+        || is_contacts_detail_path(path)
         || is_settings_subpath(path)
 }
 
@@ -111,6 +132,9 @@ mod tests {
         assert!(is_app_page_path("/sign-in"));
         assert!(is_app_page_path("/app/mail"));
         assert!(is_app_page_path("/app/settings/account"));
+        assert!(is_app_page_path("/app/contacts/r1"));
+        assert!(is_app_page_path("/app/contacts/company/c1"));
+        assert!(!is_app_page_path("/app/contacts/company"));
         assert!(!is_app_page_path("/api/account/session"));
         assert!(!is_app_page_path("/assets/not-built.js"));
         assert_eq!(
