@@ -8,6 +8,7 @@ export interface NavigateOptions {
 export const readPath = (): string => window.location.pathname;
 export const readSearch = (): string => window.location.search;
 export const readLocation = (): string => window.location.pathname + window.location.search;
+export const readLocationKey = (): string => window.location.pathname + window.location.search;
 
 export function subscribeToPath(notify: () => void): () => void {
   window.addEventListener('popstate', notify);

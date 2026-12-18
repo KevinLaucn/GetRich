@@ -6,8 +6,18 @@ export const workspacePaths = Object.freeze({
   mail: `${workspaceRoot}/mail`,
   chat: `${workspaceRoot}/chat`,
   contacts: `${workspaceRoot}/contacts`,
+  tasks: `${workspaceRoot}/tasks`,
   settings: `${workspaceRoot}/settings`,
 });
+export const taskDetailPath = (taskId) =>
+  typeof taskId === 'string' && taskId.trim()
+    ? `${workspacePaths.tasks}?task=${encodeURIComponent(taskId.trim())}`
+    : workspacePaths.tasks;
+export function taskIdFromLocation(path, search) {
+  if (path !== workspacePaths.tasks) return null;
+  const found = new URLSearchParams(search).get('task');
+  return found && found.trim() ? found.trim() : null;
+}
 export const workspaceSettingsPath = (section) => `${workspacePaths.settings}/${section}`;
 const crmIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 export const isCrmRecordId = (id) =>

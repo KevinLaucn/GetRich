@@ -39,6 +39,9 @@ const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
   contacts: lazy(() =>
     import('./contacts/ContactsPage').then(({ ContactsPage }) => ({ default: ContactsPage })),
   ),
+  tasks: lazy(() =>
+    import('./tasks/TasksPage').then(({ TasksPage }) => ({ default: TasksPage })),
+  ),
   mail: lazy(() => import('./mail/MailPage').then(({ MailPage }) => ({ default: MailPage }))),
   chat: lazy(() => import('./chat/ChatPage').then(({ ChatPage }) => ({ default: ChatPage }))),
   settings: lazy(() =>
@@ -50,7 +53,7 @@ const ContactDetailPage = lazy(() =>
     default: ContactDetailPage,
   })),
 );
-const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'quotes']);
+const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'tasks', 'quotes']);
 
 export function WorkspacePage(props: WorkspacePageProps) {
   const { route } = props;

@@ -7,6 +7,7 @@ use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::notifications::UnifiedNotificationStore;
 use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_db::push::MailPushStore;
+use getrich_db::tasks::TaskStore;
 use getrich_integrations::nylas::{NylasClient, NylasSettings};
 use getrich_integrations::web_push::VapidConfig;
 use serde::{Deserialize, Serialize};
@@ -634,6 +635,7 @@ pub struct AppState {
     pub nylas: Option<Arc<NylasRuntime>>,
     pub push: Option<Arc<PushRuntime>>,
     pub notifications: Option<Arc<NotificationRuntime>>,
+    pub tasks: Option<TaskStore>,
     pub integrations: Option<IntegrationAdministration>,
 }
 

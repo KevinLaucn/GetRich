@@ -320,6 +320,7 @@ export const queryKeys = {
     all: ['jobs'] as const,
     status: (jobId: string) => ['jobs', 'status', jobId] as const,
   },
+<<<<<<< HEAD
   crm: {
     all: ['crm'] as const,
     snapshot: (scope: string) => ['crm', 'snapshot', scope] as const,
@@ -330,6 +331,16 @@ export const queryKeys = {
       ['crm', 'files', scope, kind, id, search ?? '', channel ?? '', fileType ?? ''] as const,
     tasks: (scope: string, kind: string, id: string, status?: string) =>
       ['crm', 'tasks', scope, kind, id, status ?? 'all'] as const,
+  },
+  tasks: {
+    all: ['tasks'] as const,
+    list: (scope: string, paramsKey = '') => ['tasks', 'list', scope, paramsKey] as const,
+    board: (scope: string, paramsKey = '') => ['tasks', 'board', scope, paramsKey] as const,
+    detail: (scope: string, taskId: string) => ['tasks', 'detail', scope, taskId] as const,
+    summary: (scope: string) => ['tasks', 'summary', scope] as const,
+    activities: (scope: string, taskId: string) => ['tasks', 'activities', scope, taskId] as const,
+    related: (scope: string, entityType: string, refsKey: string) =>
+      ['tasks', 'related', scope, entityType, refsKey] as const,
   },
 } as const;
 

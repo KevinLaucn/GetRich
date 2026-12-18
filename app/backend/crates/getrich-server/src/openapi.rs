@@ -1,4 +1,5 @@
 use getrich_core::contracts::*;
+use getrich_core::task_contracts::*;
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]
@@ -154,6 +155,30 @@ use utoipa::OpenApi;
         CrmImportRecordItem,
         CrmImportSnapshotRequest,
         CrmImportSnapshotResponse,
+        TaskStatus,
+        TaskPriority,
+        TaskActionType,
+        TaskOriginType,
+        TaskLinkEntityType,
+        TaskReminderPreset,
+        TaskReminderStatus,
+        TaskActivityType,
+        TaskLinkRecord,
+        TaskReminderRecord,
+        TaskRecord,
+        TaskActivityRecord,
+        TaskSummaryResponse,
+        TaskListResponse,
+        TaskActivityListResponse,
+        CreateTaskLinkInput,
+        UpsertTaskReminderInput,
+        CreateTaskRequest,
+        UpdateTaskRequest,
+        UpdateTaskStatusRequest,
+        AddTaskNoteRequest,
+        BatchTaskLinksLookupRequest,
+        LinkedTaskSummaryItem,
+        BatchTaskLinksLookupResponse,
     ))
 )]
 pub struct GetRichApiDoc;

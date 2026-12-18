@@ -194,7 +194,7 @@ function MailThreadCard({
     },
     {
       id: 'task',
-      label: message.taskAdded ? '移除本地待办' : '添加本地待办',
+      label: message.taskAdded ? '已关联任务（再建待办）' : '添加为任务',
       Icon: SquareCheckBig,
       onSelect: () => onAction('task', message),
     },

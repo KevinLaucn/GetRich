@@ -11,8 +11,11 @@ import {
   type SetStateAction,
 } from 'react';
 import type { InfiniteData } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
+import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickTaskDialog';
+import { batchLookupTaskLinks, createTaskWithFeedback } from '@/services/tasks';
 import {
   EmptyTrayIllustration,
   ListEmpty,
@@ -523,8 +526,55 @@ function LiveThread({
   const contactPictures = useLiveContactPictures(account, messages);
   const [composeError, setComposeError] = useState('');
   const [preparing, setPreparing] = useState(false);
+  const [taskDialogDraft, setTaskDialogDraft] = useState<QuickTaskDraft | null>(null);
   const prepare = useRef<AbortController | null>(null);
   useEffect(() => () => prepare.current?.abort(), []);
+
+  const linkedTasksQuery = useQuery({
+    queryKey: ['tasks', 'related', account, 'mail_thread', thread.id],
+    queryFn: () =>
+      batchLookupTaskLinks({
+        entityType: 'mail_thread',
+        entityRefs: [thread.id],
+        sourceAccountRef: account,
+      }),
+    enabled: Boolean(account && thread.id),
+    staleTime: cachePolicies.mailList.staleTime,
+  });
+  const linkedThreadSummary = linkedTasksQuery.data?.items[0] ?? null;
+
+  function openMailTaskDialog(message?: { id?: string; from?: string; fromEmail?: string | null; name?: string }) {
+    const senderLabel =
+      (latest?.from?.[0]?.name || latest?.from?.[0]?.email) ??
+      message?.from ??
+      '';
+    setTaskDialogDraft({
+      title: `回复邮件：${subject(thread)}`,
+      description: senderLabel ? `发件人：${senderLabel}` : undefined,
+      actionType: 'reply_mail',
+      originType: 'mail',
+      customerLabel: senderLabel || undefined,
+      links: [
+        {
+          entityType: 'mail_thread',
+          entityRef: thread.id,
+          sourceAccountRef: account,
+          label: subject(thread),
+          subtitle: senderLabel || undefined,
+        },
+        ...(message?.id
+          ? [
+              {
+                entityType: 'mail_message' as const,
+                entityRef: message.id,
+                sourceAccountRef: account,
+                label: message.name || subject(thread),
+              },
+            ]
+          : []),
+      ],
+    });
+  }
 
   async function respond(action: string, message: { id: string } | undefined = latest): Promise<void> {
     if (!canWrite || !message || prepare.current || (action !== 'reply' && action !== 'forward')) {
@@ -596,15 +646,21 @@ function LiveThread({
     >
       <MailDetailActions
         readOnly
-        message={{ ...thread, star: thread.starred, folder }}
+        message={{
+          ...thread,
+          star: thread.starred,
+          folder,
+          taskAdded: Boolean(linkedThreadSummary && linkedThreadSummary.openCount > 0),
+        }}
         allowedActions={[
-          ...(isMailThreadId(thread.id) ? ['popout'] : []),
+          ...(isMailThreadId(thread.id) ? ['popout', 'task'] : []),
           ...(canWrite
             ? ['unread', 'trash', ...(onArchive ? ['archive'] : []), ...(!preparing && latest ? ['reply', 'forward'] : [])]
             : []),
         ]}
         onAction={(action) => {
           if (action === 'popout') onPopout(thread.id);
+          else if (action === 'task') openMailTaskDialog();
           else if (action === 'unread') void setUnread(thread, !thread.unread);
           else if (action === 'trash') void onTrash?.(thread);
           else if (action === 'archive') void onArchive?.(thread);
@@ -666,7 +722,13 @@ function LiveThread({
         <MailThreadReader
           readOnly
           canRespond={canWrite && !preparing}
-          onAction={(action, message) => void respond(action, message)}
+          onAction={(action, message) => {
+            if (action === 'task') {
+              openMailTaskDialog(message);
+              return;
+            }
+            void respond(action, message);
+          }}
           onViewSource={(message) =>
             void mailSource.open(
               (signal) => readNylasRawMessage(account, thread.id, message.id, signal),
@@ -719,6 +781,17 @@ function LiveThread({
           })}
         />
       )}
+      <QuickTaskDialog
+        open={Boolean(taskDialogDraft)}
+        onOpenChange={(open) => {
+          if (!open) setTaskDialogDraft(null);
+        }}
+        draft={taskDialogDraft}
+        onSubmit={async (payload) => {
+          await createTaskWithFeedback(payload);
+        }}
+        onCreated={() => void linkedTasksQuery.refetch()}
+      />
     </article>
   );
 }

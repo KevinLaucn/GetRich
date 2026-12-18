@@ -1,6 +1,6 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
-import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath } from '@/config/page-paths';
+import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath, taskDetailPath } from '@/config/page-paths';
 import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
 import { appQueryClient, broadcastQueryInvalidation, queryKeys } from '@/lib/query-client';
 import {
@@ -35,6 +35,7 @@ const interval = 60_000;
 export interface MailNotificationProfile {
   mailNotificationsEnabled?: boolean;
   chatNotificationsEnabled?: boolean;
+  taskNotificationsEnabled?: boolean;
   mailNotificationScope?: string;
   mailNotificationPreview?: boolean;
   mailNotificationSound?: boolean;
@@ -55,6 +56,9 @@ function resolveNotificationPath(event: WorkspaceNotificationPayload): string {
   }
   if (target.type === 'chat_inbox') {
     return '/app/chat';
+  }
+  if (target.type === 'task_detail') {
+    return target.taskId ? taskDetailPath(target.taskId) : '/app/tasks';
   }
   return '/app/mail';
 }
@@ -270,6 +274,9 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       } else if (event.kind === 'chat_message') {
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
         broadcastQueryInvalidation(queryKeys.social.all);
+      } else if (event.kind === 'task_reminder') {
+        void appQueryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
+        broadcastQueryInvalidation(queryKeys.tasks.all);
       }
       const allowed =
         !quietHoursActive(latest.current) &&
@@ -277,7 +284,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
           ? canNotify(latest.current, event.sourceAccountId)
           : event.kind === 'chat_message'
             ? latest.current.chatNotificationsEnabled !== false
-            : true);
+            : latest.current.taskNotificationsEnabled !== false);
       if (!allowed) {
         void acknowledgeForegroundMail(event.receipt);
         return;
@@ -296,13 +303,17 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
           ? event.title
           : event.kind === 'chat_message'
             ? '收到新私信'
-            : '收到新邮件';
+            : event.kind === 'task_reminder'
+              ? '任务提醒'
+              : '收到新邮件';
         const subtitle = previewAllowed ? event.subtitle ?? undefined : undefined;
         const description = previewAllowed
           ? event.description
           : event.kind === 'chat_message'
             ? '您有一条新私信。'
-            : '您有一封新邮件。';
+            : event.kind === 'task_reminder'
+              ? '您有一条新的任务提醒。'
+              : '您有一封新邮件。';
         showWorkspaceNotification({
           id: `${event.kind}:${event.id}`,
           title,
@@ -310,7 +321,12 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
           description,
           channel: event.channel ?? undefined,
           href: path,
-          linkLabel: event.kind === 'chat_message' ? '打开会话' : '打开邮件线程',
+          linkLabel:
+            event.kind === 'chat_message'
+              ? '打开会话'
+              : event.kind === 'task_reminder'
+                ? '打开任务详情'
+                : '打开邮件线程',
         });
         if (latest.current.mailNotificationSound === true) playNotificationSound();
         await reserveForegroundMail(event.id, 'commit');

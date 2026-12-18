@@ -115,7 +115,7 @@ export function MailDetailActions({
     ],
     task: [
       SquareCheckBig,
-      message.taskAdded ? '移除本地待办' : '添加为任务',
+      message.taskAdded ? '已关联任务' : '添加为任务',
       Boolean(message.taskAdded),
       undefined,
     ],

@@ -73,6 +73,7 @@ export interface LocalProfile {
   mailBlockTrackersEnabled?: boolean;
   mailNotificationsEnabled?: boolean;
   chatNotificationsEnabled?: boolean;
+  taskNotificationsEnabled?: boolean;
   mailNotificationScope?: string;
   mailNotificationPreview?: boolean;
   mailNotificationSound?: boolean;
@@ -107,6 +108,7 @@ const noLiveMailboxes: never[] = [];
 const dbNotificationKeys: readonly string[] = [
   'mailNotificationsEnabled',
   'chatNotificationsEnabled',
+  'taskNotificationsEnabled',
   'mailNotificationScope',
   'mailNotificationPreview',
   'mailNotificationSound',

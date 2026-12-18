@@ -10,6 +10,7 @@ pub const WORKSPACE_PATHS: &[&str] = &[
     "/app/mail",
     "/app/chat",
     "/app/contacts",
+    "/app/tasks",
     "/app/settings",
 ];
 

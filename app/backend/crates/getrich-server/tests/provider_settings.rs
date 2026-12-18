@@ -385,6 +385,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         nylas: Some(nylas_runtime),
         push: None,
         notifications: None,
+        tasks: None,
         integrations: Some(admin),
     }));
     let failed_origin = request(

@@ -48,6 +48,7 @@ pub struct NotificationTargetDevice {
     pub browser_notifications_enabled: bool,
     pub mail_notifications_enabled: bool,
     pub chat_notifications_enabled: bool,
+    pub task_notifications_enabled: bool,
     pub mail_notification_scope: String,
     pub mail_notification_preview: bool,
     pub quiet_now: bool,
@@ -68,14 +69,10 @@ impl UnifiedNotificationStore {
             .expect("valid notification queue")
     }
 
-    /// Atomically persists the notification event (idempotently by `event_key`) and
-    /// enqueues its durable delivery job in `facai.background_jobs` within one transaction,
-    /// eliminating any silent gap between event storage and background queuing.
-    pub async fn enqueue_event_tx(
-        &self,
+    pub async fn enqueue_event_within_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         event: &NewNotificationEvent,
     ) -> Result<Option<Uuid>, DbError> {
-        let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             "INSERT INTO facai.notification_events (
                 event_key, kind, workspace_scope, recipient_subject, source_account_id,
@@ -95,11 +92,10 @@ impl UnifiedNotificationStore {
         .bind(&event.sender_label)
         .bind(&event.title_label)
         .bind(&event.preview_snippet)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
 
         let Some(inserted) = row else {
-            tx.rollback().await?;
             return Ok(None);
         };
         let event_id: Uuid = inserted.try_get("id")?;
@@ -115,9 +111,24 @@ impl UnifiedNotificationStore {
             .bind(chrono::Utc::now())
             .bind(5_i16)
             .bind(&job_payload)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
 
+        Ok(Some(event_id))
+    }
+
+    /// Atomically persists the notification event (idempotently by `event_key`) and
+    /// enqueues its durable delivery job in `facai.background_jobs` within one transaction,
+    /// eliminating any silent gap between event storage and background queuing.
+    pub async fn enqueue_event_tx(
+        &self,
+        event: &NewNotificationEvent,
+    ) -> Result<Option<Uuid>, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let Some(event_id) = Self::enqueue_event_within_tx(&mut tx, event).await? else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
         tx.commit().await?;
         let _ = self.job_queue().notify_due().await;
         Ok(Some(event_id))
@@ -163,9 +174,9 @@ impl UnifiedNotificationStore {
         event_id: Uuid,
         recipient_subject: &str,
     ) -> Result<Vec<NotificationTargetDevice>, DbError> {
-        let rows = sqlx::query(
+        let v2_res = sqlx::query(
             "SELECT target.*
-             FROM facai.list_notification_targets($1) AS target
+             FROM facai.list_notification_targets_v2($1) AS target
              WHERE NOT EXISTS (
                  SELECT 1 FROM facai.notification_deliveries AS delivery
                  WHERE delivery.event_id = $2 AND delivery.device_id = target.device_id
@@ -175,7 +186,29 @@ impl UnifiedNotificationStore {
         .bind(recipient_subject)
         .bind(event_id)
         .fetch_all(&self.pool)
-        .await?;
+        .await;
+
+        let rows = match v2_res {
+            Ok(rows) => rows,
+            Err(sqlx::Error::Database(db_err))
+                if matches!(db_err.code().as_deref(), Some("42883" | "42501")) =>
+            {
+                sqlx::query(
+                    "SELECT target.*
+                     FROM facai.list_notification_targets($1) AS target
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM facai.notification_deliveries AS delivery
+                         WHERE delivery.event_id = $2 AND delivery.device_id = target.device_id
+                           AND delivery.status IN ('foreground_sent', 'push_sent', 'suppressed', 'gone')
+                     )",
+                )
+                .bind(recipient_subject)
+                .bind(event_id)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            Err(err) => return Err(DbError::Sqlx(err)),
+        };
 
         rows.into_iter()
             .map(|r| {
@@ -186,6 +219,11 @@ impl UnifiedNotificationStore {
                     browser_notifications_enabled: r.try_get("browser_notifications_enabled")?,
                     mail_notifications_enabled: r.try_get("mail_notifications_enabled")?,
                     chat_notifications_enabled: r.try_get("chat_notifications_enabled")?,
+                    task_notifications_enabled: r
+                        .try_get::<Option<bool>, _>("task_notifications_enabled")
+                        .ok()
+                        .flatten()
+                        .unwrap_or(true),
                     mail_notification_scope: r.try_get("mail_notification_scope")?,
                     mail_notification_preview: r.try_get("mail_notification_preview")?,
                     quiet_now: r.try_get("quiet_now")?,
