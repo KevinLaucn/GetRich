@@ -1,4 +1,5 @@
 import {
+  PERSISTENT_CACHE_POLICIES,
   getActiveCacheScopeKey,
   getCacheSessionGeneration,
   readPersistentCache,
@@ -97,7 +98,7 @@ async function fetchFrankfurterConfig(signal: AbortSignal): Promise<FrankfurterS
   return data;
 }
 
-export const integrationRefreshInterval = 5 * 60 * 1000;
+export const integrationRefreshInterval = PERSISTENT_CACHE_POLICIES.integrationStatuses.staleTimeMs;
 
 interface PendingIntegrationRequest<TData> {
   controller: AbortController;
@@ -106,7 +107,7 @@ interface PendingIntegrationRequest<TData> {
 
 interface PersistedStatusEntry {
   data: unknown;
-  status: string;
+  checkedAt: number;
 }
 
 function isPersistedStatusRecord(payload: unknown): payload is Record<string, PersistedStatusEntry> {
@@ -141,6 +142,7 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
       persistPolicyId,
       scopeKey,
       isPersistedStatusRecord,
+      now(),
     );
     if (!restored) {
       snapshot = {};
@@ -149,13 +151,19 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
     const hydrated: IntegrationStatusSnapshot<TMap> = {};
     for (const key of Object.keys(readers) as Array<keyof TMap>) {
       const saved = restored.data[String(key)];
-      if (!saved) continue;
+      // Other providers can update the envelope without rechecking this one.
+      if (
+        saved?.data == null ||
+        !Number.isFinite(saved.checkedAt) ||
+        saved.checkedAt > restored.updatedAt ||
+        now() - saved.checkedAt > PERSISTENT_CACHE_POLICIES[persistPolicyId].diskTtlMs
+      ) continue;
       const data = saved.data as TMap[keyof TMap];
       hydrated[key] = {
         data,
         status: readers[key].map(data),
         pending: false,
-        checkedAt: restored.updatedAt,
+        checkedAt: saved.checkedAt,
         error: null,
       };
     }
@@ -169,11 +177,11 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
     if (!persistPolicyId || !expectedScopeKey) return;
     const payload: Record<string, PersistedStatusEntry> = {};
     for (const [id, entry] of Object.entries(snapshot)) {
-      if (entry && !entry.error) {
-        payload[id] = { data: entry.data, status: entry.status };
+      if (entry && !entry.error && !entry.pending && entry.data != null && entry.checkedAt !== undefined) {
+        payload[id] = { data: entry.data, checkedAt: entry.checkedAt };
       }
     }
-    writePersistentCache(persistPolicyId, expectedScopeKey, payload, expectedCacheGen);
+    writePersistentCache(persistPolicyId, expectedScopeKey, payload, expectedCacheGen, now());
   }
 
   function publish<K extends keyof TMap>(
@@ -183,7 +191,7 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
     expectedCacheGen: number = getCacheSessionGeneration(),
   ): IntegrationStatusEntry<TMap[K]> {
     snapshot = { ...snapshot, [id]: entry };
-    if (persistPolicyId && !entry.error) {
+    if (persistPolicyId && !entry.pending) {
       persistSnapshot(expectedScopeKey, expectedCacheGen);
     }
     for (const listener of listeners) listener();

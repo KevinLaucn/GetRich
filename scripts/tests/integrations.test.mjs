@@ -10,6 +10,74 @@ import {
   readFrankfurterConfig, updateFrankfurterConfig,
 } from '../../app/frontend/src/services/integrations/connection-state.ts';
 import { mapZernioStatus } from '../../app/frontend/src/services/integrations/zernio.ts';
+import { resetPersistentCacheScopeForTests, setActiveCacheScope } from '../../app/frontend/src/lib/query-client.ts';
+
+function persistentStoreFixture(t) {
+  const storage = globalThis.localStorage;
+  const disk = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => disk.get(key) ?? null,
+    setItem: (key, value) => disk.set(key, value),
+    removeItem: (key) => disk.delete(key),
+  };
+  t.after(() => {
+    globalThis.localStorage = storage;
+    resetPersistentCacheScopeForTests();
+  });
+  setActiveCacheScope({ accountEmail: 'admin@example.test' });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const create = () => createIntegrationStatusStore({
+    lifecycle: {
+      read: async () => { calls.push('lifecycle'); return { integrations: [] }; },
+      map: () => 'healthy',
+    },
+    frankfurter: {
+      read: async () => { calls.push('frankfurter'); return { enabled: true }; },
+      map: mapFrankfurterStatus,
+    },
+  }, () => now, 'integrationStatuses');
+  return { create, calls, advance: (ms) => { now += ms; } };
+}
+
+test('reloading during parallel probes retries unfinished reads and keeps completed ones', async (t) => {
+  const { create, calls } = persistentStoreFixture(t);
+  const first = create();
+  await first.refresh('frankfurter');
+  const pending = first.refresh('lifecycle');
+  const reopened = create();
+  const restored = reopened.getSnapshot();
+  await pending;
+  assert.equal(restored.lifecycle, undefined);
+  assert.equal(restored.frankfurter.status, 'unverified');
+  assert.deepEqual((await reopened.refresh('lifecycle')).data, { integrations: [] });
+  await reopened.refresh('frankfurter');
+  assert.deepEqual(calls, ['frankfurter', 'lifecycle', 'lifecycle']);
+});
+
+test('saving one provider does not renew the age of another on reload', async (t) => {
+  const { create, calls, advance } = persistentStoreFixture(t);
+  const first = create();
+  await first.refresh('lifecycle');
+  advance(6 * 60_000);
+  await first.refresh('frankfurter');
+  const reopened = create();
+  await reopened.refresh('lifecycle');
+  await reopened.refresh('frankfurter');
+  assert.deepEqual(calls, ['lifecycle', 'frankfurter', 'lifecycle']);
+});
+
+test('an active provider cannot keep an expired sibling on disk usable', async (t) => {
+  const { create, advance } = persistentStoreFixture(t);
+  const first = create();
+  await first.refresh('lifecycle');
+  advance(31 * 60_000);
+  await first.refresh('frankfurter');
+  const restored = create().getSnapshot();
+  assert.equal(restored.lifecycle, undefined);
+  assert.equal(restored.frankfurter.data.enabled, true);
+});
 
 test('integration directory contains each service once, including Nylas', () => {
   const all = listIntegrationCatalog();
