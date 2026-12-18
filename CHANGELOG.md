@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-12-18
+
+### 修复
+- 版本同步同时更新 Cargo 和 npm 锁文件；CI 在构建前检查版本一致性，并禁止 OpenAPI 生成悄悄更新 Cargo 锁文件。
+
+### 部署
+- 生产镜像仅发布 `linux/amd64`，保留发布前验收、版本标签和镜像摘要；Windows 构建及本机 ARM64 开发流程不变。
+
 ## [0.1.15] - 2026-12-18
 
 ### 修复

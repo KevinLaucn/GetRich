@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,5 +31,14 @@ for (const rel of [
   );
   writeFileSync(abs, toml, 'utf8');
 }
+
+// Let the package managers refresh their own lockfiles; do not re-resolve Rust registry dependencies.
+const childOptions = { cwd: root, stdio: 'inherit' };
+execFileSync('cargo', ['update', '--workspace', '--offline'], childOptions);
+execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], {
+  ...childOptions,
+  shell: process.platform === 'win32',
+});
+execFileSync(process.execPath, [join(root, 'scripts/release/check-version-consistency.mjs')], childOptions);
 
 console.log(`Synchronized release version to ${nextVersion}`);

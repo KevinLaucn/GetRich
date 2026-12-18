@@ -1,6 +1,6 @@
 {
   "name": "getrich",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "private": true,
   "packageManager": "npm@11.12.1",
   "workspaces": [
@@ -13,7 +13,7 @@
     "build": "npm run build --workspace @getrich/frontend",
     "preview": "npm run preview --workspace @getrich/frontend",
     "check": "node scripts/check-architecture.mjs && node scripts/check-tokens.mjs && node scripts/check-api-contracts.mjs",
-    "api:generate": "cargo run -p getrich-server --bin getrich-openapi > app/contracts/openapi.json && npm run api:generate --workspace @getrich/frontend",
+    "api:generate": "cargo run --locked -p getrich-server --bin getrich-openapi > app/contracts/openapi.json && npm run api:generate --workspace @getrich/frontend",
     "test": "node --test scripts/tests/*.test.mjs",
     "serve": "node preview.mjs",
     "format": "prettier --write app/frontend/src app/frontend/*.json app/frontend/*.js app/frontend/index.html scripts docs app/contracts README.md AGENTS.md package.json",

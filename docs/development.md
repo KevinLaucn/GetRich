@@ -28,9 +28,9 @@ CRM 设置与搜索详情运行 `node scripts/browser/crm-settings.mjs`，聊天
 
 Zernio 的集成配置、Chat 收发与部署边界见 [Zernio 接入](zernio.md)。集成设置用 `node scripts/browser/integration-settings.mjs` 验收；脚本隔离浏览器、拦截业务请求，不触发真实外部连接。
 
-工作流在 `.github/workflows/docker-image.yml`。PR、推送 `main`、推送 `v*` 标签和手动运行都会执行 `npm run check`、`npm test`，并校验生产双容器编排、空 PostgreSQL 初始化与迁移兼容、生产镜像页面与资源、邮件模块是否打包，以及开发 API 是否保持关闭。Node 构建工具统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1；Docker 基础镜像固定多架构 digest。
+工作流在 `.github/workflows/docker-image.yml`。PR、推送 `main` 和手动运行都会执行 `npm run check`、`npm test`，并校验生产双容器编排、空 PostgreSQL 初始化与迁移兼容、生产镜像页面与资源、邮件模块是否打包，以及开发 API 是否保持关闭。Node 构建工具统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1；Docker 基础镜像固定多架构 digest。
 
-校验通过后，推送 `main` 发布 `ghcr.io/kevinlaucn/getrich:main`；推送 `v1.2.3` 发布 `:1.2.3`，预发布标签如 `v1.2.3-rc.1` 也支持。每次发布另带 `sha-<完整提交号>` 标签，运行摘要记录镜像 digest。PR 不发布；手动运行默认只校验，在 `main` 显式勾选 `publish_image` 才发布。镜像支持 `linux/amd64` 和 `linux/arm64`，启动检查在 amd64 执行。
+校验通过后，推送 `main` 按根目录 `VERSION` 发布版本标签（如 `:1.2.3`）；正式版同时更新 `ghcr.io/kevinlaucn/getrich:main`，预发布版本不更新 `:main`。每次发布另带 `sha-<完整提交号>` 标签，运行摘要记录镜像 digest。PR 不发布；手动运行默认只校验，在 `main` 显式勾选 `publish_image` 才发布。生产镜像只发布 `linux/amd64`，与生产服务器架构一致。ARM64 开发机可以从源码构建本机镜像。
 
 发布通过内置 `GITHUB_TOKEN` 的 `packages: write` 权限，无需配置发布 PAT；仓库必须启用 GitHub Actions，已有同名 GHCR 包须允许本仓库 Actions 写入。包的可见性单独在 GitHub Packages 设置；私有包的服务器拉取需要具有 `read:packages` 权限的凭据。
 
