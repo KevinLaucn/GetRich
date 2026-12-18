@@ -31,6 +31,27 @@ docker('run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'sh', 
   done
 `);
 
+// Verify UID 1000 can write synthetic Codex state to a fresh named volume under a read-only root
+// and read it back after container recreation.
+const codexVol = `getrich-codex-persist-${randomBytes(6).toString('hex')}`;
+try {
+  docker('volume', 'create', codexVol);
+  docker(
+    'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+    '-v', `${codexVol}:/var/lib/getrich/codex`,
+    '--entrypoint', 'sh', image, '-eu', '-c',
+    'test "$(id -u)" = "1000" && mkdir -p /var/lib/getrich/codex/codex && printf "%s" "{\\"synthetic\\":true}" > /var/lib/getrich/codex/codex/auth-state.json',
+  );
+  const persisted = docker(
+    'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+    '-v', `${codexVol}:/var/lib/getrich/codex`,
+    '--entrypoint', 'cat', image, '/var/lib/getrich/codex/codex/auth-state.json',
+  );
+  assert.equal(persisted, '{"synthetic":true}');
+} finally {
+  try { docker('volume', 'rm', '-f', codexVol); } catch {}
+}
+
 try {
   docker('run', '-d', '--name', name, '--read-only', '--cap-drop', 'ALL', '-p', '127.0.0.1::4180',
     '-e', 'FACAI_RUNTIME=docker', '-e', 'FACAI_MAIL_PROVIDER=none', '-e', 'PORT=4180',

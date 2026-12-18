@@ -124,6 +124,20 @@ function AssistantContent({ model, openAlert }: AssistantContentProps) {
                 className="[mask-image:var(--assistant-thread-mask)]"
               >
                 <MessageScrollerContent className="justify-end gap-6 p-0">
+                  {model.hasMoreHistory && (
+                    <div className="flex justify-center">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 text-xs text-muted-foreground"
+                        disabled={model.loadingMoreHistory}
+                        onClick={() => void model.loadOlderMessages()}
+                      >
+                        {model.loadingMoreHistory ? '正在加载…' : '加载更早消息'}
+                      </Button>
+                    </div>
+                  )}
                   {model.thread.flatMap((turn) => [
                     <MessageScrollerItem key={turn.id + '-user'} messageId={turn.id + '-user'} className={undefined}>
                       <UserTurn turn={turn} />

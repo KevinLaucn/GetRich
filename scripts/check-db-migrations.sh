@@ -185,6 +185,27 @@ ledger > "$scratch/drift-ledger"
 diff -u "$scratch/first-ledger" "$scratch/drift-ledger"
 echo "Passed: $count fresh PostgreSQL migrations, no-op replay, checksum drift rejection and transactional schema smoke tests."
 
+# Verify upgrading from published 0042 baseline to current latest migrations (0043+)
+if (( count > 42 )); then
+  "${compose[@]}" down --volumes
+  "${compose[@]}" up -d --wait --wait-timeout 60 postgres
+  upgrade_dir="$scratch/upgrade-0042"
+  mkdir -p "$upgrade_dir/scripts" "$upgrade_dir/app/backend/migrations"
+  cp "$scratch/scripts/facai-db.sh" "$upgrade_dir/scripts/"
+  cp "$scratch/docker-compose.yml" "$upgrade_dir/docker-compose.yml"
+  cp "$scratch/fixture.env" "$upgrade_dir/.env"
+  for m in "$root"/app/backend/migrations/00[0-3][0-9]_*.sql "$root"/app/backend/migrations/004[0-2]_*.sql; do
+    [[ -e "$m" ]] && cp "$m" "$upgrade_dir/app/backend/migrations/"
+  done
+  upgrade_runner=(env FACAI_DEPLOY_DIR="$upgrade_dir" COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" bash "$upgrade_dir/scripts/facai-db.sh")
+  "${upgrade_runner[@]}" migrate > "$scratch/upgrade-base.log" || { cat "$scratch/upgrade-base.log"; exit 1; }
+  cp "$root"/app/backend/migrations/*.sql "$upgrade_dir/app/backend/migrations/"
+  "${upgrade_runner[@]}" migrate > "$scratch/upgrade-head.log" || { cat "$scratch/upgrade-head.log"; exit 1; }
+  "${upgrade_runner[@]}" psql -At -c 'SELECT version, checksum FROM facai.schema_migrations ORDER BY version' > "$scratch/upgrade-versions"
+  diff -u "$scratch/expected" "$scratch/upgrade-versions"
+  echo "Passed: upgrade from published 0042 baseline to $count migrations matches fresh ledger."
+fi
+
 if [[ -n "$bootstrap_binary" ]]; then
   # Recreate only this explicitly named throwaway project's database, so the
   # Rust bootstrap also gets tested against a genuinely empty PostgreSQL.

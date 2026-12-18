@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { globalListScrollStore } from './list/scroll.ts';
-import { isDesktopRuntime } from './platform/index.ts';
+import { isDesktopRuntime, registerAuthoritativeInvalidationHandler } from './platform/index.ts';
 
 export interface CacheScopeInput {
   serverOrigin?: string;
@@ -449,3 +449,7 @@ export function disposeQuerySyncChannel(): void {
   syncChannel?.close();
   syncChannel = null;
 }
+
+registerAuthoritativeInvalidationHandler(() => {
+  clearSessionQueryCache(false, true);
+});

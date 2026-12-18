@@ -44,9 +44,9 @@ jobs:
       - run: npm test
       - run: cargo fmt --check
       - name: Clippy (server crates)
-        run: cargo clippy --locked -p getrich-core -p getrich-db -p getrich-integrations -p getrich-server --all-targets -- -D warnings
+        run: cargo clippy --locked -p getrich-core -p getrich-db -p getrich-agent -p getrich-integrations -p getrich-server --all-targets -- -D warnings
       - name: Test server crates
-        run: cargo test --locked -p getrich-core -p getrich-db -p getrich-integrations -p getrich-server
+        run: cargo test --locked -p getrich-core -p getrich-db -p getrich-agent -p getrich-integrations -p getrich-server
       - name: Validate production Compose
         run: node scripts/check-release-compose.mjs
       - name: Validate legacy migration and bootstrap compatibility

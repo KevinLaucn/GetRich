@@ -8,6 +8,34 @@ function isAuthoritativeAbsence(error: unknown): boolean {
   return false;
 }
 
+function isAuthRejected(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && 'status' in error) {
+    const status = (error as { status?: unknown }).status;
+    if (status === 401 || status === 403) return true;
+  }
+  return false;
+}
+
+let authoritativeInvalidationHandler: ((error: unknown) => void) | null = null;
+
+export function registerAuthoritativeInvalidationHandler(
+  handler: ((error: unknown) => void) | null,
+): void {
+  authoritativeInvalidationHandler = handler;
+}
+
+function handleAuthoritativeAbsence(cacheKey: string, error: unknown): void {
+  void desktopPlatform.deleteLocalCache(cacheKey).catch(() => {});
+  if (isAuthRejected(error)) {
+    void desktopPlatform.clearRebuildableCache().catch(() => {});
+    try {
+      authoritativeInvalidationHandler?.(error);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
 function isNavigatorOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
@@ -89,7 +117,7 @@ export async function withDesktopCache<T>(options: {
         })
         .catch((err) => {
           if (isAuthoritativeAbsence(err)) {
-            void desktopPlatform.deleteLocalCache(cacheKey).catch(() => {});
+            handleAuthoritativeAbsence(cacheKey, err);
           }
           // Keep local data only when background refresh fails transiently
         });
@@ -112,7 +140,7 @@ export async function withDesktopCache<T>(options: {
   } catch (error) {
     signal?.throwIfAborted();
     if (isAuthoritativeAbsence(error)) {
-      void desktopPlatform.deleteLocalCache(cacheKey).catch(() => {});
+      handleAuthoritativeAbsence(cacheKey, error);
       throw error;
     }
     const cached = await readLocalFallback(cacheKey, localReader);

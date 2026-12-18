@@ -79,9 +79,10 @@ try {
   assert.equal(app.environment.GETRICH_PUBLIC_ORIGIN, 'https://getrich.example.test');
   assert.equal(app.environment.FACAI_APP_DATA_DIR, '/var/lib/getrich/codex');
   assert.equal(app.environment.HOME, '/var/lib/getrich/codex');
-  assert.equal(app.volumes[0].type, 'bind');
-  assert.ok(app.volumes[0].source.endsWith('/data/codex'));
+  assert.equal(app.volumes[0].type, 'volume');
+  assert.equal(app.volumes[0].source, 'codex_data');
   assert.equal(app.volumes[0].target, '/var/lib/getrich/codex');
+  assert.ok(config.volumes?.codex_data, 'Expected named volume codex_data');
   assert.equal(app.ports[0].host_ip, '127.0.0.1');
   assert.equal(app.ports[0].target, 14379);
   assert.equal(String(app.ports[0].published), '14380');

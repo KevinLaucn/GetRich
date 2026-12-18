@@ -75,10 +75,11 @@ export async function deleteAgentSession(
 export async function listAgentMessages(
   sessionId: string,
   limit = 100,
+  cursor?: string,
 ): Promise<AgentMessageListResponse> {
   return requestAccountOperation('agentMessagesList', {
     path: { sessionId },
-    query: { limit },
+    query: { limit, ...(cursor ? { cursor } : {}) },
   });
 }
 

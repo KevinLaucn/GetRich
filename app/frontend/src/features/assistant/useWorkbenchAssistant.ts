@@ -15,7 +15,7 @@ import {
   streamAgentRun,
   type AgentSessionRecord,
 } from '@/services/agent';
-import type { AiModel, ReasoningEffort } from '@/generated/api';
+import type { AgentMessageRecord, AiModel, ReasoningEffort } from '@/generated/api';
 import { appQueryClient, cachePolicies, queryKeys } from '@/lib/query-client';
 import { assistantContext, type AssistantContextInfo } from './context';
 
@@ -80,6 +80,9 @@ export interface WorkbenchAssistantModel extends AssistantSession {
   sessions: AgentSessionRecord[];
   activeSessionId: string | null;
   selectSession: (sessionId: string | null) => Promise<void>;
+  hasMoreHistory: boolean;
+  loadingMoreHistory: boolean;
+  loadOlderMessages: () => Promise<void>;
   statusLabel: string;
   setPrompt: (value: string) => void;
   addFiles: (picked: FileList | File[]) => void;
@@ -114,6 +117,9 @@ export function useWorkbenchAssistant(
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [activeSessionIdByRoute, setActiveSessionIdByRoute] = useState<
     Record<string, string | null>
+  >({});
+  const [historyMetaByRoute, setHistoryMetaByRoute] = useState<
+    Record<string, { hasMore: boolean; nextCursor: string | null; loadingMore: boolean }>
   >({});
   const [selectedModelId, setSelectedModelId] = useState<string>('');
   const [selectedReasoning, setSelectedReasoning] = useState<ReasoningEffort>('medium');
@@ -170,6 +176,42 @@ export function useWorkbenchAssistant(
     }
   }, [modelsQuery.data?.items, prefsQuery.data, selectedModelId]);
 
+  function messagesToTurns(items: AgentMessageRecord[]): AssistantTurnItem[] {
+    const turns: AssistantTurnItem[] = [];
+    for (const msg of items) {
+      if (msg.role === 'user') {
+        turns.push({
+          id: msg.id,
+          q: msg.content,
+          files: [],
+          text: '',
+          status: 'thinking',
+          steps: [],
+          attempt: 0,
+          startedAt: Date.parse(msg.createdAt) || Date.now(),
+          time: new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }),
+        });
+      } else if (msg.role === 'assistant' && turns.length > 0) {
+        const last = turns[turns.length - 1];
+        last.text = msg.content;
+        last.status =
+          msg.status === 'completed'
+            ? 'complete'
+            : msg.status === 'cancelled' || msg.status === 'interrupted'
+              ? 'stopped'
+              : msg.status === 'failed'
+                ? 'error'
+                : 'streaming';
+        last.error = msg.errorMessage ?? undefined;
+      }
+    }
+    return turns;
+  }
+
   async function selectSession(sessionId: string | null): Promise<void> {
     const seq = ++sessionSelectSeqRef.current;
     const running = controllers.current.get(route);
@@ -182,6 +224,10 @@ export function useWorkbenchAssistant(
       setStatusLabel('');
     }
     setActiveSessionIdByRoute((prev) => ({ ...prev, [route]: sessionId }));
+    setHistoryMetaByRoute((prev) => ({
+      ...prev,
+      [route]: { hasMore: false, nextCursor: null, loadingMore: false },
+    }));
     if (!sessionId) {
       patchSession(route, emptySession);
       return;
@@ -189,43 +235,56 @@ export function useWorkbenchAssistant(
     try {
       const res = await listAgentMessages(sessionId, 100);
       if (seq !== sessionSelectSeqRef.current) return;
-      const turns: AssistantTurnItem[] = [];
-      for (const msg of res.items) {
-        if (msg.role === 'user') {
-          turns.push({
-            id: msg.id,
-            q: msg.content,
-            files: [],
-            text: '',
-            status: 'thinking',
-            steps: [],
-            attempt: 0,
-            startedAt: Date.parse(msg.createdAt) || Date.now(),
-            time: new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
-              hour: '2-digit',
-              minute: '2-digit',
-              hour12: false,
-            }),
-          });
-        } else if (msg.role === 'assistant' && turns.length > 0) {
-          const last = turns[turns.length - 1];
-          last.text = msg.content;
-          last.status =
-            msg.status === 'completed'
-              ? 'complete'
-              : msg.status === 'cancelled' || msg.status === 'interrupted'
-                ? 'stopped'
-                : msg.status === 'failed'
-                  ? 'error'
-                  : 'streaming';
-          last.error = msg.errorMessage ?? undefined;
-        }
-      }
-      if (seq !== sessionSelectSeqRef.current) return;
+      const turns = messagesToTurns(res.items);
       patchSession(route, (cur) => ({ ...cur, thread: turns, notice: '' }));
+      setHistoryMetaByRoute((prev) => ({
+        ...prev,
+        [route]: {
+          hasMore: Boolean(res.hasMore),
+          nextCursor: res.nextCursor ?? null,
+          loadingMore: false,
+        },
+      }));
     } catch {
       if (seq !== sessionSelectSeqRef.current) return;
       patchSession(route, (cur) => ({ ...cur, notice: '未能加载历史对话，请重试。' }));
+    }
+  }
+
+  async function loadOlderMessages(): Promise<void> {
+    const meta = historyMetaByRoute[route];
+    if (!activeSessionId || !meta?.hasMore || !meta.nextCursor || meta.loadingMore) return;
+    const seq = sessionSelectSeqRef.current;
+    const targetRoute = route;
+    const targetSessionId = activeSessionId;
+    setHistoryMetaByRoute((prev) => ({
+      ...prev,
+      [targetRoute]: { ...meta, loadingMore: true },
+    }));
+    try {
+      const res = await listAgentMessages(targetSessionId, 100, meta.nextCursor);
+      if (seq !== sessionSelectSeqRef.current) return;
+      const olderTurns = messagesToTurns(res.items);
+      patchSession(targetRoute, (cur) => {
+        const seen = new Set(cur.thread.map((t) => t.id));
+        const uniqueOlder = olderTurns.filter((t) => !seen.has(t.id));
+        return { ...cur, thread: [...uniqueOlder, ...cur.thread] };
+      });
+      setHistoryMetaByRoute((prev) => ({
+        ...prev,
+        [targetRoute]: {
+          hasMore: Boolean(res.hasMore),
+          nextCursor: res.nextCursor ?? null,
+          loadingMore: false,
+        },
+      }));
+    } catch {
+      if (seq !== sessionSelectSeqRef.current) return;
+      setHistoryMetaByRoute((prev) => ({
+        ...prev,
+        [targetRoute]: { ...meta, loadingMore: false },
+      }));
+      patchSession(targetRoute, (cur) => ({ ...cur, notice: '未能加载更早消息，请重试。' }));
     }
   }
 
@@ -576,6 +635,9 @@ export function useWorkbenchAssistant(
     sessions: agentSessionsQuery.data?.items ?? [],
     activeSessionId,
     selectSession,
+    hasMoreHistory: Boolean(historyMetaByRoute[route]?.hasMore),
+    loadingMoreHistory: Boolean(historyMetaByRoute[route]?.loadingMore),
+    loadOlderMessages,
     statusLabel,
     setPrompt,
     addFiles,
