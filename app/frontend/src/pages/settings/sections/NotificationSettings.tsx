@@ -95,7 +95,8 @@ export function NotificationSettings({
       : 'all';
   const mailEnabled = profile.mailNotificationsEnabled !== false;
   const chatEnabled = profile.chatNotificationsEnabled !== false;
-  const anySourceEnabled = mailEnabled || chatEnabled;
+  const taskEnabled = profile.taskNotificationsEnabled !== false;
+  const anySourceEnabled = mailEnabled || chatEnabled || taskEnabled;
   const saving = usesLocalAccountApi && (!accountMailPreferences?.ready || Boolean(accountMailPreferences.pending));
 
   const persist = async (patch: Partial<LocalProfile>): Promise<boolean> => {
@@ -230,6 +231,19 @@ export function NotificationSettings({
             checked={chatEnabled}
             disabled={saving}
             onCheckedChange={(chatNotificationsEnabled: boolean) => persist({ chatNotificationsEnabled })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          title="任务提醒"
+          labelFor="task-notifications-toggle"
+          description="待办任务达到您设置的提醒时间时发送提醒。"
+        >
+          <Switch
+            id="task-notifications-toggle"
+            aria-label="任务提醒"
+            checked={taskEnabled}
+            disabled={saving}
+            onCheckedChange={(taskNotificationsEnabled: boolean) => persist({ taskNotificationsEnabled })}
           />
         </SettingsRow>
         <SettingsRow

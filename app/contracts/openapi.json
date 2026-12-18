@@ -1257,6 +1257,676 @@
         }
       }
     },
+    "/api/account/tasks": {
+      "get": {
+        "operationId": "tasksList",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/TaskStatus"
+                }
+              ]
+            }
+          },
+          {
+            "name": "openOnly",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "dueToday",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "overdue",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "assignee",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "priority",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/TaskPriority"
+                }
+              ]
+            }
+          },
+          {
+            "name": "originType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/TaskOriginType"
+                }
+              ]
+            }
+          },
+          {
+            "name": "customerRef",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "mailThreadRef",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "chatConversationRef",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "tzOffsetMinutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "tasksCreate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "创建任务",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/links/lookup": {
+      "post": {
+        "operationId": "tasksBatchLookupLinks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchTaskLinksLookupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "批量查询关联任务",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchTaskLinksLookupResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/summary": {
+      "get": {
+        "operationId": "tasksSummary",
+        "parameters": [
+          {
+            "name": "tzOffsetMinutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务统计摘要",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSummaryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}": {
+      "get": {
+        "operationId": "tasksGet",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "未找到",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "tasksUpdate",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "更新任务",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/activities": {
+      "get": {
+        "operationId": "tasksListActivities",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务活动记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskActivityListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/links": {
+      "post": {
+        "operationId": "tasksAddLink",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTaskLinkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "新增业务关联",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/links/{linkId}": {
+      "delete": {
+        "operationId": "tasksRemoveLink",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "linkId",
+            "in": "path",
+            "description": "关联 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "解除业务关联",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/notes": {
+      "post": {
+        "operationId": "tasksAddNote",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTaskNoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "添加任务记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskActivityRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/reminder": {
+      "put": {
+        "operationId": "tasksUpsertReminder",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertTaskReminderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "设置任务提醒",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "tasksDeleteReminder",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "取消任务提醒",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/tasks/{taskId}/status": {
+      "patch": {
+        "operationId": "tasksUpdateStatus",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTaskStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "更新任务状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRecord"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/nylas/authorize": {
       "post": {
         "operationId": "nylasAuthorize",
@@ -2610,6 +3280,27 @@
         },
         "additionalProperties": false
       },
+      "AddTaskNoteRequest": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "activityType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskActivityType"
+              }
+            ]
+          },
+          "content": {
+            "type": "string"
+          }
+        }
+      },
       "ApiErrorResponse": {
         "type": "object",
         "required": [
@@ -2654,6 +3345,44 @@
         },
         "additionalProperties": false
       },
+      "BatchTaskLinksLookupRequest": {
+        "type": "object",
+        "required": [
+          "entityType",
+          "entityRefs"
+        ],
+        "properties": {
+          "entityRefs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "entityType": {
+            "$ref": "#/components/schemas/TaskLinkEntityType"
+          },
+          "sourceAccountRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "BatchTaskLinksLookupResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedTaskSummaryItem"
+            }
+          }
+        }
+      },
       "BlockedSender": {
         "type": "object",
         "required": [
@@ -2677,6 +3406,149 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreateTaskLinkInput": {
+        "type": "object",
+        "required": [
+          "entityType",
+          "entityRef"
+        ],
+        "properties": {
+          "entityRef": {
+            "type": "string"
+          },
+          "entityType": {
+            "$ref": "#/components/schemas/TaskLinkEntityType"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceAccountRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CreateTaskRequest": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "actionType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskActionType"
+              }
+            ]
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customerLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "dueHasTime": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateTaskLinkInput"
+            }
+          },
+          "orderRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskOriginType"
+              }
+            ]
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskPriority"
+              }
+            ]
+          },
+          "reminder": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UpsertTaskReminderInput"
+              }
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
       },
       "DesktopMailSyncItem": {
         "type": "object",
@@ -3519,6 +4391,50 @@
         },
         "additionalProperties": false
       },
+      "LinkedTaskSummaryItem": {
+        "type": "object",
+        "required": [
+          "entityRef",
+          "openCount",
+          "totalCount"
+        ],
+        "properties": {
+          "entityRef": {
+            "type": "string"
+          },
+          "openCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "primaryTaskId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "primaryTaskStatus": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              }
+            ]
+          },
+          "primaryTaskTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totalCount": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -4119,6 +5035,9 @@
           },
           "quietHoursStart": {
             "type": "string"
+          },
+          "taskNotificationsEnabled": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -4243,6 +5162,12 @@
           "quietHoursStart": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "taskNotificationsEnabled": {
+            "type": [
+              "boolean",
               "null"
             ]
           }
@@ -5203,6 +6128,24 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "taskId",
+              "type"
+            ],
+            "properties": {
+              "taskId": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "task_detail"
+                ]
+              }
+            }
           }
         ]
       },
@@ -6122,6 +7065,583 @@
           }
         },
         "additionalProperties": false
+      },
+      "TaskActionType": {
+        "type": "string",
+        "enum": [
+          "reply_mail",
+          "continue_chat",
+          "check_order",
+          "internal"
+        ]
+      },
+      "TaskActivityListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskActivityRecord"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TaskActivityRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "taskId",
+          "actorSubject",
+          "activityType",
+          "summary",
+          "createdAt"
+        ],
+        "properties": {
+          "activityType": {
+            "$ref": "#/components/schemas/TaskActivityType"
+          },
+          "actorSubject": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "TaskActivityType": {
+        "type": "string",
+        "enum": [
+          "task_created",
+          "task_updated",
+          "status_changed",
+          "assignee_changed",
+          "due_changed",
+          "priority_changed",
+          "linked",
+          "unlinked",
+          "note_added",
+          "completed",
+          "reopened",
+          "cancelled",
+          "reminder_changed",
+          "reply_sent"
+        ]
+      },
+      "TaskLinkEntityType": {
+        "type": "string",
+        "enum": [
+          "customer",
+          "contact",
+          "mail_thread",
+          "mail_message",
+          "chat_conversation",
+          "order"
+        ]
+      },
+      "TaskLinkRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "entityType",
+          "entityRef",
+          "sourceAccountRef",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "entityRef": {
+            "type": "string"
+          },
+          "entityType": {
+            "$ref": "#/components/schemas/TaskLinkEntityType"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceAccountRef": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TaskListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskRecord"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TaskOriginType": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "mail",
+          "chat",
+          "customer",
+          "order",
+          "routine"
+        ]
+      },
+      "TaskPriority": {
+        "type": "string",
+        "enum": [
+          "low",
+          "normal",
+          "high",
+          "urgent"
+        ]
+      },
+      "TaskRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "createdBy",
+          "title",
+          "status",
+          "priority",
+          "actionType",
+          "originType",
+          "dueHasTime",
+          "createdAt",
+          "updatedAt",
+          "version",
+          "links"
+        ],
+        "properties": {
+          "actionType": {
+            "$ref": "#/components/schemas/TaskActionType"
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cancelledAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "customerLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "dueHasTime": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskLinkRecord"
+            }
+          },
+          "orderRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originType": {
+            "$ref": "#/components/schemas/TaskOriginType"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/TaskPriority"
+          },
+          "reminder": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskReminderRecord"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "workspaceId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "TaskReminderPreset": {
+        "type": "string",
+        "enum": [
+          "none",
+          "at_due",
+          "before10m",
+          "before30m",
+          "before1h",
+          "before1d",
+          "custom"
+        ]
+      },
+      "TaskReminderRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "preset",
+          "remindAt",
+          "revision",
+          "status",
+          "recipientSubject",
+          "updatedAt"
+        ],
+        "properties": {
+          "backgroundJobId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "preset": {
+            "$ref": "#/components/schemas/TaskReminderPreset"
+          },
+          "recipientSubject": {
+            "type": "string"
+          },
+          "remindAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskReminderStatus"
+          },
+          "triggeredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "TaskReminderStatus": {
+        "type": "string",
+        "enum": [
+          "scheduled",
+          "triggered",
+          "cancelled"
+        ]
+      },
+      "TaskStatus": {
+        "type": "string",
+        "enum": [
+          "not_started",
+          "in_progress",
+          "waiting",
+          "completed",
+          "cancelled"
+        ]
+      },
+      "TaskSummaryResponse": {
+        "type": "object",
+        "required": [
+          "total",
+          "openCount",
+          "dueTodayCount",
+          "overdueCount",
+          "notStartedCount",
+          "inProgressCount",
+          "waitingCount",
+          "completedCount",
+          "cancelledCount",
+          "homeTasks"
+        ],
+        "properties": {
+          "cancelledCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "completedCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dueTodayCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "homeTasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskRecord"
+            }
+          },
+          "inProgressCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "notStartedCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "openCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "overdueCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waitingCount": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "UpdateTaskRequest": {
+        "type": "object",
+        "required": [
+          "expectedVersion"
+        ],
+        "properties": {
+          "actionType": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskActionType"
+              }
+            ]
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customerLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "dueHasTime": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "orderRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskPriority"
+              }
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateTaskStatusRequest": {
+        "type": "object",
+        "required": [
+          "expectedVersion",
+          "status"
+        ],
+        "properties": {
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          }
+        }
+      },
+      "UpsertTaskReminderInput": {
+        "type": "object",
+        "required": [
+          "preset"
+        ],
+        "properties": {
+          "preset": {
+            "$ref": "#/components/schemas/TaskReminderPreset"
+          },
+          "recipientSubject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remindAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
       },
       "WorkspaceNotificationEvent": {
         "type": "object",

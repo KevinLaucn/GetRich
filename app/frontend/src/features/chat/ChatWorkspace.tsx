@@ -1,6 +1,9 @@
 import { useScrollTopFade } from '@/hooks/useScrollTopFade';
 import { getUiViewState, setUiViewState } from '@/lib/query-client';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickTaskDialog';
+import { createTaskWithFeedback } from '@/services/tasks';
+import { SquareCheckBig } from 'lucide-react';
 import {
   WorkspaceSplit,
   WorkspaceSplitMain,
@@ -192,6 +195,7 @@ export function ChatWorkspace({
   const [fileDrafts, setFileDrafts] = useState<Record<string, ChatAttachmentEntry[]>>({});
   const [composeModes, setComposeModes] = useState<Record<string, ChatComposerMode>>({});
   const [fileNotices, setFileNotices] = useState<Record<string, string>>({});
+  const [taskDialogDraft, setTaskDialogDraft] = useState<QuickTaskDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
   const replyAttempts = useRef(new Map<string, Map<string, string>>());
@@ -691,6 +695,33 @@ export function ChatWorkspace({
                 </Button>
               )}
               {example && <ChatStatusMenu value={currentStatus} onChange={move} />}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="cx-icon gap-1"
+                aria-label="添加为待办任务"
+                onClick={() =>
+                  setTaskDialogDraft({
+                    title: `回复客户消息：${current.name}`,
+                    actionType: 'continue_chat',
+                    originType: 'chat',
+                    customerLabel: current.name,
+                    links: [
+                      {
+                        entityType: 'chat_conversation',
+                        entityRef: current.id,
+                        sourceAccountRef: typeof current.accountId === 'string' ? current.accountId : '',
+                        label: current.name,
+                        subtitle: current.channel,
+                      },
+                    ],
+                  })
+                }
+              >
+                <SquareCheckBig className="size-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline text-xs">添加待办</span>
+              </Button>
             </header>
             <ResizablePanelGroup
               orientation="vertical"
@@ -958,6 +989,16 @@ export function ChatWorkspace({
           </>
         )}
       </WorkspaceSplitMain>
+      <QuickTaskDialog
+        open={Boolean(taskDialogDraft)}
+        onOpenChange={(open) => {
+          if (!open) setTaskDialogDraft(null);
+        }}
+        draft={taskDialogDraft}
+        onSubmit={async (payload) => {
+          await createTaskWithFeedback(payload);
+        }}
+      />
     </WorkspaceSplit>
   );
 }

@@ -6,8 +6,11 @@ export declare const workspacePaths: Readonly<{
   mail: string;
   chat: string;
   contacts: string;
+  tasks: string;
   settings: string;
 }>;
+export declare function taskDetailPath(taskId: string): string;
+export declare function taskIdFromLocation(path: string, search: string): string | null;
 export declare function workspaceSettingsPath(section: string): string;
 export declare function isMailThreadId(id: unknown): id is string;
 export declare function mailThreadPath(id: string): string;

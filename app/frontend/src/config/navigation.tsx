@@ -9,6 +9,7 @@ import {
   Mail,
   MessagesSquare,
   UsersRound,
+  CheckSquare2,
   Settings,
 } from 'lucide-react';
 
@@ -31,6 +32,7 @@ export const nav: NavItemTuple[] = [
   ['mail', '邮件中心', Mail],
   ['chat', '网站消息', MessagesSquare],
   ['contacts', '客户', UsersRound],
+  ['tasks', '任务', CheckSquare2],
   ['settings', '设置', Settings],
 ];
 export const views: Record<WorkspaceRoute, readonly string[]> = {
@@ -40,6 +42,7 @@ export const views: Record<WorkspaceRoute, readonly string[]> = {
   // No live inbox adapter yet. Example threads and Zernio authorization are not inbox connections.
   chat: chatTabsForConnectedChannels([]),
   contacts: ['客户'],
+  tasks: ['待办', '例行任务'],
   settings: ['设置'],
 };
 export const scopes = {

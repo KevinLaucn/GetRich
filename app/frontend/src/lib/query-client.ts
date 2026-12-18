@@ -320,6 +320,16 @@ export const queryKeys = {
     all: ['jobs'] as const,
     status: (jobId: string) => ['jobs', 'status', jobId] as const,
   },
+  tasks: {
+    all: ['tasks'] as const,
+    list: (scope: string, paramsKey = '') => ['tasks', 'list', scope, paramsKey] as const,
+    board: (scope: string, paramsKey = '') => ['tasks', 'board', scope, paramsKey] as const,
+    detail: (scope: string, taskId: string) => ['tasks', 'detail', scope, taskId] as const,
+    summary: (scope: string) => ['tasks', 'summary', scope] as const,
+    activities: (scope: string, taskId: string) => ['tasks', 'activities', scope, taskId] as const,
+    related: (scope: string, entityType: string, refsKey: string) =>
+      ['tasks', 'related', scope, entityType, refsKey] as const,
+  },
 } as const;
 
 export const appQueryClient = new QueryClient({

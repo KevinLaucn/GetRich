@@ -6,8 +6,18 @@ export const workspacePaths = Object.freeze({
   mail: `${workspaceRoot}/mail`,
   chat: `${workspaceRoot}/chat`,
   contacts: `${workspaceRoot}/contacts`,
+  tasks: `${workspaceRoot}/tasks`,
   settings: `${workspaceRoot}/settings`,
 });
+export const taskDetailPath = (taskId) =>
+  typeof taskId === 'string' && taskId.trim()
+    ? `${workspacePaths.tasks}?task=${encodeURIComponent(taskId.trim())}`
+    : workspacePaths.tasks;
+export function taskIdFromLocation(path, search) {
+  if (path !== workspacePaths.tasks) return null;
+  const found = new URLSearchParams(search).get('task');
+  return found && found.trim() ? found.trim() : null;
+}
 export const workspaceSettingsPath = (section) => `${workspacePaths.settings}/${section}`;
 export const isMailThreadId = (id) =>
   typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);

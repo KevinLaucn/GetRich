@@ -53,6 +53,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         nylas: None,
         push: None,
         notifications: None,
+        tasks: None,
         integrations: None,
     })
 }
@@ -76,7 +77,11 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             assert!(operations.insert(id), "duplicate operation ID {id}");
         }
     }
-    assert_eq!(operations.len(), 71);
+    assert_eq!(operations.len(), 84);
+    assert!(operations.contains("tasksList"));
+    assert!(operations.contains("tasksSummary"));
+    assert!(operations.contains("tasksCreate"));
+    assert!(operations.contains("tasksUpsertReminder"));
     assert!(operations.contains("systemCapabilities"));
     assert!(operations.contains("mailDesktopSync"));
     for (path, method, name) in [
@@ -555,6 +560,7 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         nylas: Some(Arc::clone(&nylas_runtime)),
         push: None,
         notifications: None,
+        tasks: None,
         integrations: Some(admin),
     }));
 

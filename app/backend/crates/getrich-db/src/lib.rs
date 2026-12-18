@@ -8,4 +8,5 @@ pub mod notifications;
 pub mod nylas_bindings;
 pub mod pool;
 pub mod push;
+pub mod tasks;
 pub mod webhook_queue;

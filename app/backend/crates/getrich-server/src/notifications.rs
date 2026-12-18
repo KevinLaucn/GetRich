@@ -148,6 +148,21 @@ fn resolve_target_and_path(stored: &StoredNotificationEvent) -> (NotificationTar
                 )
             }
         }
+        "task_detail" => {
+            let task_id = stored
+                .target_payload
+                .get("taskId")
+                .and_then(|v| v.as_str())
+                .filter(|id| Uuid::parse_str(id).is_ok())
+                .unwrap_or_default()
+                .to_owned();
+            let path = if task_id.is_empty() {
+                "/app/tasks".to_owned()
+            } else {
+                format!("/app/tasks?task={task_id}")
+            };
+            (NotificationTarget::TaskDetail { task_id }, path)
+        }
         _ => {
             let channel = parse_channel(stored.channel.as_deref());
             (
@@ -242,6 +257,7 @@ fn target_allows_event(
                     || target.mail_notification_scope == stored.source_account_id)
         }
         "chat_message" => target.chat_notifications_enabled,
+        "task_reminder" => target.task_notifications_enabled,
         _ => true,
     }
 }

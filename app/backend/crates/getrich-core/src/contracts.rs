@@ -131,6 +131,8 @@ pub struct MailPreferences {
     pub mail_notifications_enabled: bool,
     #[serde(rename = "chatNotificationsEnabled", default = "default_true_pref")]
     pub chat_notifications_enabled: bool,
+    #[serde(rename = "taskNotificationsEnabled", default = "default_true_pref")]
+    pub task_notifications_enabled: bool,
     #[serde(rename = "mailNotificationScope")]
     pub mail_notification_scope: String,
     #[serde(rename = "mailNotificationPreview")]
@@ -280,6 +282,12 @@ pub struct MailPreferencesPatch {
         rename = "chatNotificationsEnabled"
     )]
     pub chat_notifications_enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_option",
+        rename = "taskNotificationsEnabled"
+    )]
+    pub task_notifications_enabled: Option<bool>,
 }
 
 impl MailPreferencesPatch {
@@ -301,7 +309,8 @@ impl MailPreferencesPatch {
             || self.mail_undo_send_seconds.is_some()
             || self.mail_auto_archive_on_send.is_some()
             || self.mail_blocked_senders.is_some()
-            || self.chat_notifications_enabled.is_some();
+            || self.chat_notifications_enabled.is_some()
+            || self.task_notifications_enabled.is_some();
         if !has_any {
             return false;
         }
@@ -993,6 +1002,10 @@ pub enum NotificationTarget {
     ChatInbox {
         #[serde(skip_serializing_if = "Option::is_none")]
         channel: Option<SocialInboxChannel>,
+    },
+    TaskDetail {
+        #[serde(rename = "taskId")]
+        task_id: String,
     },
 }
 

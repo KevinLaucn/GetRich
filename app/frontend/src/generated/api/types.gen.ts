@@ -8,6 +8,11 @@ export type AccountQuery = {
     account: string;
 };
 
+export type AddTaskNoteRequest = {
+    activityType?: null | TaskActivityType;
+    content: string;
+};
+
 export type ApiErrorResponse = {
     error: string;
     retryAfter?: number | null;
@@ -20,10 +25,45 @@ export type BaseThread = {
     unread: boolean;
 };
 
+export type BatchTaskLinksLookupRequest = {
+    entityRefs: Array<string>;
+    entityType: TaskLinkEntityType;
+    sourceAccountRef?: string | null;
+};
+
+export type BatchTaskLinksLookupResponse = {
+    items: Array<LinkedTaskSummaryItem>;
+};
+
 export type BlockedSender = {
     blockedAt?: string | null;
     email: string;
     name?: string | null;
+};
+
+export type CreateTaskLinkInput = {
+    entityRef: string;
+    entityType: TaskLinkEntityType;
+    label?: string | null;
+    sourceAccountRef?: string | null;
+    subtitle?: string | null;
+};
+
+export type CreateTaskRequest = {
+    actionType?: null | TaskActionType;
+    assignee?: string | null;
+    customerLabel?: string | null;
+    description?: string | null;
+    dueAt?: string | null;
+    dueHasTime?: boolean | null;
+    idempotencyKey?: string | null;
+    links?: Array<CreateTaskLinkInput>;
+    orderRef?: string | null;
+    originType?: null | TaskOriginType;
+    priority?: null | TaskPriority;
+    reminder?: null | UpsertTaskReminderInput;
+    status?: null | TaskStatus;
+    title: string;
 };
 
 export type DesktopMailSyncItem = {
@@ -214,6 +254,15 @@ export type IntegrationZernioUpdateRequest = {
     revision: string | null;
 };
 
+export type LinkedTaskSummaryItem = {
+    entityRef: string;
+    openCount: number;
+    primaryTaskId?: string | null;
+    primaryTaskStatus?: null | TaskStatus;
+    primaryTaskTitle?: string | null;
+    totalCount: number;
+};
+
 export type LoginRequest = {
     email: string;
     password: string;
@@ -369,6 +418,7 @@ export type MailPreferences = {
     quietHoursEnabled: boolean;
     quietHoursEnd: string;
     quietHoursStart: string;
+    taskNotificationsEnabled?: boolean;
 };
 
 export type MailPreferencesPatch = {
@@ -390,6 +440,7 @@ export type MailPreferencesPatch = {
     quietHoursEnabled?: boolean | null;
     quietHoursEnd?: string | null;
     quietHoursStart?: string | null;
+    taskNotificationsEnabled?: boolean | null;
 };
 
 export type MailPreviewItem = {
@@ -610,6 +661,9 @@ export type NotificationTarget = {
 } | {
     channel?: null | SocialInboxChannel;
     type: 'chat_inbox';
+} | {
+    taskId: string;
+    type: 'task_detail';
 };
 
 export type NylasAuthProvider = 'google' | 'microsoft' | 'imap' | 'yahoo' | 'icloud';
@@ -850,6 +904,128 @@ export type SystemCapabilitiesResponse = {
     nylasEnabled: boolean;
     recommendedDesktopVersion: string;
     serverVersion: string;
+};
+
+export type TaskActionType = 'reply_mail' | 'continue_chat' | 'check_order' | 'internal';
+
+export type TaskActivityListResponse = {
+    hasMore: boolean;
+    items: Array<TaskActivityRecord>;
+    nextCursor?: string | null;
+};
+
+export type TaskActivityRecord = {
+    activityType: TaskActivityType;
+    actorSubject: string;
+    createdAt: string;
+    id: string;
+    summary: string;
+    taskId: string;
+};
+
+export type TaskActivityType = 'task_created' | 'task_updated' | 'status_changed' | 'assignee_changed' | 'due_changed' | 'priority_changed' | 'linked' | 'unlinked' | 'note_added' | 'completed' | 'reopened' | 'cancelled' | 'reminder_changed' | 'reply_sent';
+
+export type TaskLinkEntityType = 'customer' | 'contact' | 'mail_thread' | 'mail_message' | 'chat_conversation' | 'order';
+
+export type TaskLinkRecord = {
+    createdAt: string;
+    entityRef: string;
+    entityType: TaskLinkEntityType;
+    id: string;
+    label?: string | null;
+    sourceAccountRef: string;
+    subtitle?: string | null;
+};
+
+export type TaskListResponse = {
+    hasMore: boolean;
+    items: Array<TaskRecord>;
+    nextCursor?: string | null;
+};
+
+export type TaskOriginType = 'manual' | 'mail' | 'chat' | 'customer' | 'order' | 'routine';
+
+export type TaskPriority = 'low' | 'normal' | 'high' | 'urgent';
+
+export type TaskRecord = {
+    actionType: TaskActionType;
+    assignee?: string | null;
+    cancelledAt?: string | null;
+    completedAt?: string | null;
+    createdAt: string;
+    createdBy: string;
+    customerLabel?: string | null;
+    description?: string | null;
+    dueAt?: string | null;
+    dueHasTime: boolean;
+    id: string;
+    links: Array<TaskLinkRecord>;
+    orderRef?: string | null;
+    originType: TaskOriginType;
+    priority: TaskPriority;
+    reminder?: null | TaskReminderRecord;
+    status: TaskStatus;
+    title: string;
+    updatedAt: string;
+    version: number;
+    workspaceId: string;
+};
+
+export type TaskReminderPreset = 'none' | 'at_due' | 'before10m' | 'before30m' | 'before1h' | 'before1d' | 'custom';
+
+export type TaskReminderRecord = {
+    backgroundJobId?: string | null;
+    id: string;
+    preset: TaskReminderPreset;
+    recipientSubject: string;
+    remindAt: string;
+    revision: number;
+    status: TaskReminderStatus;
+    triggeredAt?: string | null;
+    updatedAt: string;
+};
+
+export type TaskReminderStatus = 'scheduled' | 'triggered' | 'cancelled';
+
+export type TaskStatus = 'not_started' | 'in_progress' | 'waiting' | 'completed' | 'cancelled';
+
+export type TaskSummaryResponse = {
+    cancelledCount: number;
+    completedCount: number;
+    dueTodayCount: number;
+    homeTasks: Array<TaskRecord>;
+    inProgressCount: number;
+    notStartedCount: number;
+    openCount: number;
+    overdueCount: number;
+    total: number;
+    waitingCount: number;
+};
+
+export type UpdateTaskRequest = {
+    actionType?: null | TaskActionType;
+    assignee?: string | null;
+    customerLabel?: string | null;
+    description?: string | null;
+    dueAt?: string | null;
+    dueHasTime?: boolean | null;
+    expectedVersion: number;
+    orderRef?: string | null;
+    priority?: null | TaskPriority;
+    status?: null | TaskStatus;
+    title?: string | null;
+};
+
+export type UpdateTaskStatusRequest = {
+    expectedVersion: number;
+    reason?: string | null;
+    status: TaskStatus;
+};
+
+export type UpsertTaskReminderInput = {
+    preset: TaskReminderPreset;
+    recipientSubject?: string | null;
+    remindAt?: string | null;
 };
 
 export type WorkspaceNotificationEvent = {
@@ -1779,6 +1955,341 @@ export type AccountSessionResponses = {
 };
 
 export type AccountSessionResponse = AccountSessionResponses[keyof AccountSessionResponses];
+
+export type TasksListData = {
+    body?: never;
+    path?: never;
+    query?: {
+        search?: string | null;
+        status?: null | TaskStatus;
+        openOnly?: boolean | null;
+        dueToday?: boolean | null;
+        overdue?: boolean | null;
+        assignee?: string | null;
+        priority?: null | TaskPriority;
+        originType?: null | TaskOriginType;
+        customerRef?: string | null;
+        mailThreadRef?: string | null;
+        chatConversationRef?: string | null;
+        cursor?: string | null;
+        limit?: number | null;
+        tzOffsetMinutes?: number | null;
+    };
+    url: '/api/account/tasks';
+};
+
+export type TasksListErrors = {
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+    /**
+     * 服务不可用
+     */
+    503: ApiErrorResponse;
+};
+
+export type TasksListError = TasksListErrors[keyof TasksListErrors];
+
+export type TasksListResponses = {
+    /**
+     * 任务列表
+     */
+    200: TaskListResponse;
+};
+
+export type TasksListResponse = TasksListResponses[keyof TasksListResponses];
+
+export type TasksCreateData = {
+    body: CreateTaskRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/tasks';
+};
+
+export type TasksCreateErrors = {
+    /**
+     * 参数错误
+     */
+    400: ApiErrorResponse;
+};
+
+export type TasksCreateError = TasksCreateErrors[keyof TasksCreateErrors];
+
+export type TasksCreateResponses = {
+    /**
+     * 创建任务
+     */
+    201: TaskRecord;
+};
+
+export type TasksCreateResponse = TasksCreateResponses[keyof TasksCreateResponses];
+
+export type TasksBatchLookupLinksData = {
+    body: BatchTaskLinksLookupRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/tasks/links/lookup';
+};
+
+export type TasksBatchLookupLinksResponses = {
+    /**
+     * 批量查询关联任务
+     */
+    200: BatchTaskLinksLookupResponse;
+};
+
+export type TasksBatchLookupLinksResponse = TasksBatchLookupLinksResponses[keyof TasksBatchLookupLinksResponses];
+
+export type TasksSummaryData = {
+    body?: never;
+    path?: never;
+    query?: {
+        tzOffsetMinutes?: number | null;
+    };
+    url: '/api/account/tasks/summary';
+};
+
+export type TasksSummaryErrors = {
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+};
+
+export type TasksSummaryError = TasksSummaryErrors[keyof TasksSummaryErrors];
+
+export type TasksSummaryResponses = {
+    /**
+     * 任务统计摘要
+     */
+    200: TaskSummaryResponse;
+};
+
+export type TasksSummaryResponse = TasksSummaryResponses[keyof TasksSummaryResponses];
+
+export type TasksGetData = {
+    body?: never;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+    };
+    query?: never;
+    url: '/api/account/tasks/{taskId}';
+};
+
+export type TasksGetErrors = {
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+};
+
+export type TasksGetError = TasksGetErrors[keyof TasksGetErrors];
+
+export type TasksGetResponses = {
+    /**
+     * 任务详情
+     */
+    200: TaskRecord;
+};
+
+export type TasksGetResponse = TasksGetResponses[keyof TasksGetResponses];
+
+export type TasksUpdateData = {
+    body: UpdateTaskRequest;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+    };
+    query?: never;
+    url: '/api/account/tasks/{taskId}';
+};
+
+export type TasksUpdateErrors = {
+    /**
+     * 版本冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type TasksUpdateError = TasksUpdateErrors[keyof TasksUpdateErrors];
+
+export type TasksUpdateResponses = {
+    /**
+     * 更新任务
+     */
+    200: TaskRecord;
+};
+
+export type TasksUpdateResponse = TasksUpdateResponses[keyof TasksUpdateResponses];
+
+export type TasksListActivitiesData = {
+    body?: never;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+    };
+    query?: {
+        cursor?: string | null;
+        limit?: number | null;
+    };
+    url: '/api/account/tasks/{taskId}/activities';
+};
+
+export type TasksListActivitiesResponses = {
+    /**
+     * 任务活动记录
+     */
+    200: TaskActivityListResponse;
+};
+
+export type TasksListActivitiesResponse = TasksListActivitiesResponses[keyof TasksListActivitiesResponses];
+
+export type TasksAddLinkData = {
+    body: CreateTaskLinkInput;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+    };
+    query?: never;
+    url: '/api/account/tasks/{taskId}/links';
+};
+
+export type TasksAddLinkResponses = {
+    /**
+     * 新增业务关联
+     */
+    200: TaskRecord;
+};
+
+export type TasksAddLinkResponse = TasksAddLinkResponses[keyof TasksAddLinkResponses];
+
+export type TasksRemoveLinkData = {
+    body?: never;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+        /**
+         * 关联 ID
+         */
+        linkId: string;
+    };
+    query?: never;
+    url: '/api/account/tasks/{taskId}/links/{linkId}';
+};
+
+export type TasksRemoveLinkResponses = {
+    /**
+     * 解除业务关联
+     */
+    200: TaskRecord;
+};
+
+export type TasksRemoveLinkResponse = TasksRemoveLinkResponses[keyof TasksRemoveLinkResponses];
+
+export type TasksAddNoteData = {
+    body: AddTaskNoteRequest;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+    };
+    query?: never;
+    url: '/api/account/tasks/{taskId}/notes';
+};
+
+export type TasksAddNoteResponses = {
+    /**
+     * 添加任务记录
+     */
+    201: TaskActivityRecord;
+};
+
+export type TasksAddNoteResponse = TasksAddNoteResponses[keyof TasksAddNoteResponses];
+
+export type TasksDeleteReminderData = {
+    body?: never;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+    };
+    query?: never;
+    url: '/api/account/tasks/{taskId}/reminder';
+};
+
+export type TasksDeleteReminderResponses = {
+    /**
+     * 取消任务提醒
+     */
+    200: TaskRecord;
+};
+
+export type TasksDeleteReminderResponse = TasksDeleteReminderResponses[keyof TasksDeleteReminderResponses];
+
+export type TasksUpsertReminderData = {
+    body: UpsertTaskReminderInput;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+    };
+    query?: never;
+    url: '/api/account/tasks/{taskId}/reminder';
+};
+
+export type TasksUpsertReminderResponses = {
+    /**
+     * 设置任务提醒
+     */
+    200: TaskRecord;
+};
+
+export type TasksUpsertReminderResponse = TasksUpsertReminderResponses[keyof TasksUpsertReminderResponses];
+
+export type TasksUpdateStatusData = {
+    body: UpdateTaskStatusRequest;
+    path: {
+        /**
+         * 任务 ID
+         */
+        taskId: string;
+    };
+    query?: never;
+    url: '/api/account/tasks/{taskId}/status';
+};
+
+export type TasksUpdateStatusErrors = {
+    /**
+     * 版本冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type TasksUpdateStatusError = TasksUpdateStatusErrors[keyof TasksUpdateStatusErrors];
+
+export type TasksUpdateStatusResponses = {
+    /**
+     * 更新任务状态
+     */
+    200: TaskRecord;
+};
+
+export type TasksUpdateStatusResponse = TasksUpdateStatusResponses[keyof TasksUpdateStatusResponses];
 
 export type NylasAuthorizeData = {
     body: NylasAuthorizeRequest;

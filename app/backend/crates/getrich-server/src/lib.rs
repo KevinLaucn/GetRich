@@ -9,3 +9,4 @@ pub mod openapi;
 pub mod public_mail;
 pub mod routes;
 pub mod state;
+pub mod task_reminders;

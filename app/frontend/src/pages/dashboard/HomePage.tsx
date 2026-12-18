@@ -27,7 +27,14 @@ import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from '@/components/ui/item';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
-import { usesEmptyData } from '@/config/data-source';
+import { Checkbox } from '@/components/ui/checkbox';
+import { DateTimeText } from '@/components/common/datetime';
+import { usesEmptyData, usesLiveData } from '@/config/data-source';
+import { taskDetailPath, workspacePaths } from '@/config/page-paths';
+import { navigateTo } from '@/lib/browser-navigation';
+import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { useTaskMutations, useTaskSummary } from '@/features/tasks/hooks/useTasks';
+import { isTaskOverdue, toDueValueForDateTimeText } from '@/features/tasks/task-status';
 import { dashboardWorkspace, HOME_RANGES } from '@/services/dashboard';
 import { DashboardLayoutSheet } from './components/DashboardLayoutSheet';
 import { OrderOverview, type OrderSummary } from './components/OrderOverview';
@@ -170,6 +177,81 @@ function DashboardRows({
   );
 }
 
+function LiveDashboardTasks({ scope }: { scope: string }) {
+  const summaryQuery = useTaskSummary(scope, true);
+  const { statusMutation } = useTaskMutations();
+  const tasks = summaryQuery.data?.homeTasks ?? [];
+
+  if (summaryQuery.isLoading && !summaryQuery.data) {
+    return (
+      <div className="space-y-2">
+        <Skeleton className="h-9 w-full" />
+        <Skeleton className="h-9 w-full" />
+      </div>
+    );
+  }
+
+  if (tasks.length === 0) {
+    return <ModuleEmpty title="暂无待办" />;
+  }
+
+  return (
+    <>
+      <ItemGroup id="dashboard-task-list">
+        {tasks.slice(0, 6).map((task) => {
+          const overdue = isTaskOverdue(task.dueAt, task.dueHasTime, task.status);
+          const dueDisplay = toDueValueForDateTimeText(task.dueAt, task.dueHasTime);
+          return (
+            <Item
+              key={task.id}
+              role="listitem"
+              size="xs"
+              variant="outline"
+              className="cursor-pointer"
+              onClick={() => navigateTo(taskDetailPath(task.id))}
+            >
+              <div
+                className="flex items-center pr-1"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <Checkbox
+                  checked={task.status === 'completed'}
+                  aria-label={`完成待办：${task.title}`}
+                  onCheckedChange={() =>
+                    void statusMutation.mutateAsync({
+                      taskId: task.id,
+                      body: { expectedVersion: task.version, status: 'completed' },
+                    })
+                  }
+                />
+              </div>
+              <ItemContent>
+                <ItemTitle>{task.title}</ItemTitle>
+              </ItemContent>
+              <ItemActions>
+                {dueDisplay ? (
+                  <Badge variant={overdue ? 'destructive-light' : 'outline'}>
+                    <DateTimeText value={dueDisplay} mode="compact" />
+                  </Badge>
+                ) : null}
+              </ItemActions>
+            </Item>
+          );
+        })}
+      </ItemGroup>
+      <Button
+        className="self-start"
+        size="sm"
+        variant="ghost"
+        onClick={() => navigateTo(workspacePaths.tasks)}
+      >
+        查看全部任务{' '}
+        <ArrowRight aria-hidden="true" data-icon="inline-end" />
+      </Button>
+    </>
+  );
+}
+
 function DashboardTasks({ tasks }: { tasks: readonly DashboardTask[] }) {
   const [expanded, setExpanded] = useState<boolean>(false);
   return (
@@ -208,6 +290,8 @@ function DashboardTasks({ tasks }: { tasks: readonly DashboardTask[] }) {
 export function HomePage({ profile, updateProfile, go }: HomePageProps) {
   const [range, setRange] = useState<string>('近 7 天');
   const mode = profile?.dataSource;
+  const liveMode = usesLiveData(profile) && usesLocalAccountApi;
+  const scope = `${typeof profile?.email === 'string' && profile.email ? profile.email : 'local'}:live`;
   const dashboard = useMemo(
     () => dashboardWorkspace(range, { dataSource: mode }) as DashboardData | null,
     [range, mode],
@@ -217,6 +301,11 @@ export function HomePage({ profile, updateProfile, go }: HomePageProps) {
   const emptyTitle = usesEmptyData(profile) ? '暂无数据' : '数据源未接入';
 
   function renderModule(id: string) {
+    if (id === 'tasks') {
+      if (liveMode) return <LiveDashboardTasks scope={scope} />;
+      if (dashboard) return <DashboardTasks tasks={dashboard.tasks} />;
+      return <ModuleEmpty title={emptyTitle} />;
+    }
     if (!dashboard) return <ModuleEmpty title={emptyTitle} />;
     const metric = dashboard.metrics[id];
     if (metric) return <Metric name={id} metric={metric} />;

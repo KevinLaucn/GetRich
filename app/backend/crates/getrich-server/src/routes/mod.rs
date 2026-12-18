@@ -5,6 +5,7 @@ pub mod nylas;
 mod social_inbox;
 mod social_webhook;
 pub mod static_spa;
+pub mod tasks;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -122,7 +123,20 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(account::post_push_test))
             .routes(routes!(account::post_push_ack))
-            .routes(routes!(account::get_push_foreground));
+            .routes(routes!(account::get_push_foreground))
+            .routes(routes!(tasks::list_tasks, tasks::create_task))
+            .routes(routes!(tasks::get_tasks_summary))
+            .routes(routes!(tasks::batch_lookup_task_links))
+            .routes(routes!(tasks::get_task, tasks::update_task))
+            .routes(routes!(tasks::update_task_status))
+            .routes(routes!(tasks::add_task_note))
+            .routes(routes!(tasks::list_task_activities))
+            .routes(routes!(tasks::add_task_link))
+            .routes(routes!(tasks::remove_task_link))
+            .routes(routes!(
+                tasks::upsert_task_reminder,
+                tasks::delete_task_reminder
+            ));
     }
 
     if nylas_enabled {

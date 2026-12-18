@@ -1,14 +1,18 @@
 const mailThread = /^\/app\/mail\?thread=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const chatConversation = /^\/app\/chat\?conversation=[A-Za-z0-9_.:-]+$/;
+const taskDetail = /^\/app\/tasks(?:\?task=[A-Za-z0-9-]+)?$/;
 const chatInbox = '/app/chat';
+const tasksRoot = '/app/tasks';
 const defaultPath = '/app/mail';
 function safePath(path, kind) {
   if (typeof path === 'string') {
-    if (mailThread.test(path) || chatConversation.test(path) || path === chatInbox) {
+    if (mailThread.test(path) || chatConversation.test(path) || taskDetail.test(path) || path === chatInbox) {
       return path;
     }
   }
-  return kind === 'chat' ? chatInbox : defaultPath;
+  if (kind === 'chat') return chatInbox;
+  if (kind === 'task') return tasksRoot;
+  return defaultPath;
 }
 
 const notificationId = /^[a-f0-9]{32}$/;

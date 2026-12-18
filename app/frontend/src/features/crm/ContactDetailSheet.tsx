@@ -1,4 +1,7 @@
+import { useState } from 'react';
 import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickTaskDialog';
+import { createTaskWithFeedback } from '@/services/tasks';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
@@ -11,7 +14,7 @@ import {
   SheetFooter,
 } from '@/components/ui/sheet';
 import { Badge } from '@/components/reui/badge';
-import { XIcon, PencilIcon } from 'lucide-react';
+import { XIcon, PencilIcon, SquareCheckBig } from 'lucide-react';
 import type { CrmRecord } from './crm-browser-store';
 
 export type ContactDetailFact = [string, string | number | null | undefined];
@@ -31,6 +34,7 @@ export function ContactDetailSheet({
   onEdit,
   facts = [],
 }: ContactDetailSheetProps) {
+  const [taskDraft, setTaskDraft] = useState<QuickTaskDraft | null>(null);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
@@ -90,10 +94,38 @@ export function ContactDetailSheet({
               </ScrollArea>
             </div>
             <SheetFooter className="shrink-0 border-t px-4 py-3">
-              <Button onClick={() => onEdit(contact)}>
-                <PencilIcon aria-hidden="true" />
-                编辑资料
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button onClick={() => onEdit(contact)}>
+                  <PencilIcon aria-hidden="true" />
+                  编辑资料
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    setTaskDraft({
+                      title: `跟进客户：${contact.name}`,
+                      originType: 'customer',
+                      customerLabel: contact.name,
+                      links: [
+                        {
+                          entityType: 'customer',
+                          entityRef: contact.id,
+                          sourceAccountRef: contact.crmSource || 'browser',
+                          label: contact.name,
+                          subtitle:
+                            (typeof contact.company === 'string' && contact.company) ||
+                            (typeof contact.email === 'string' && contact.email) ||
+                            undefined,
+                        },
+                      ],
+                    })
+                  }
+                >
+                  <SquareCheckBig aria-hidden="true" />
+                  添加待办
+                </Button>
+              </div>
               <p className="text-xs text-muted-foreground">
                 {contact.crmSource === 'browser' ? '客户资料仅保存在当前浏览器' : '示例客户'}
               </p>
@@ -101,6 +133,16 @@ export function ContactDetailSheet({
           </>
         )}
       </SheetContent>
+      <QuickTaskDialog
+        open={Boolean(taskDraft)}
+        onOpenChange={(open) => {
+          if (!open) setTaskDraft(null);
+        }}
+        draft={taskDraft}
+        onSubmit={async (payload) => {
+          await createTaskWithFeedback(payload);
+        }}
+      />
     </Sheet>
   );
 }

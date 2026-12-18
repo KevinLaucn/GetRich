@@ -293,6 +293,8 @@ async fn main() {
         None
     };
 
+    let tasks = pool.clone().map(getrich_db::tasks::TaskStore::new);
+
     let state = Arc::new(AppState {
         integrations,
         config: config.clone(),
@@ -305,6 +307,7 @@ async fn main() {
         nylas,
         push,
         notifications,
+        tasks,
     });
 
     let foreground = Some(foreground_hub);
@@ -347,6 +350,7 @@ async fn main() {
         (None, None)
     };
     let _notification_worker = notifications::start(&state, stop_rx.clone());
+    let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
     let dispatcher = getrich_server::mail_notifications::start(&state);
     let bind_ip = if config.is_docker() {
         [0, 0, 0, 0]
