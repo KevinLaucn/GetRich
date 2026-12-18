@@ -40,6 +40,10 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 - 根目录 `VERSION` 为全局唯一产品版本来源，使用 `node scripts/release/sync-version.mjs <version>` 同步各端配置，使用 `node scripts/release/check-version-consistency.mjs` 校验一致性。
 - 推送 `main` 时，`.github/workflows/desktop-windows.yml` 自动执行校验、编译、签名并按 `VERSION` 自动打 `vX.Y.Z` 标签发布到 GitHub Releases。
 
+- Windows 稳定更新清单使用 [Cloudflare R2 HTTPS 地址](https://pub-93a1cc28ec9e4a4c8cef05f81e410395.r2.dev/windows/stable/latest.json)。独立的 `getrich` 桶只放可公开的签名安装包和清单，GitHub 源码仍为私有。预发行版本不更新稳定清单。
+- 自动发布需要 GitHub Actions 变量 `GETRICH_R2_ACCOUNT_ID` 及两个 Secrets `GETRICH_R2_ACCESS_KEY_ID`、`GETRICH_R2_SECRET_ACCESS_KEY`（仅限 `getrich` 桶对象读写）。CI 先核对匿名下载的签名安装包与 SHA-256，再写入 `latest.json`。补齐凭据后可在 Desktop / Windows Client 工作流手动勾选 `publish_r2`，补发当前版本，不重编译。
+- 已装客户端如果仍使用私有 GitHub 更新源，须手动覆盖安装一次。沿用原安装目录和数据目录，不用先卸载。
+
 ## Windows 安装器与在线更新界面验收
 
 - 安装器外层和安装进度使用 `installer/brand-ui.rc` 的 NSIS 原生窗口资源，保留 NSIS 的原生控制 ID、系统窗口管理和真实安装进度；不再依赖 MUI 的旧向导内容区。

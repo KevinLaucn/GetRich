@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-18
+
+### Fixed
+- Windows 自动更新切换到 Cloudflare R2，不再需要 GitHub 登录。版本化签名安装包通过匿名下载校验后再发布更新清单。
+
 ## [0.1.12] - 2026-12-18
 
 ### 修复

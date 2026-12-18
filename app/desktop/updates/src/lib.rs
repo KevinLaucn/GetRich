@@ -93,6 +93,7 @@ pub struct UpdateStatusSnapshot {
 }
 
 const DEFAULT_ALLOWED_HOSTS: &[&str] = &[
+    "pub-93a1cc28ec9e4a4c8cef05f81e410395.r2.dev",
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
@@ -272,6 +273,13 @@ mod tests {
 
     #[test]
     fn enforces_trusted_https_update_sources_only() {
+        assert!(
+            validate_update_source_url(
+                "https://pub-93a1cc28ec9e4a4c8cef05f81e410395.r2.dev/windows/stable/latest.json",
+                &[]
+            )
+            .is_ok()
+        );
         assert!(
             validate_update_source_url(
                 "https://github.com/KevinLaucn/GetRich/releases/latest/download/latest.json",

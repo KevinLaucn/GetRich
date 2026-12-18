@@ -12,6 +12,13 @@ on:
       - '.github/workflows/desktop-windows.yml'
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_r2:
+        description: Publish the current signed GitHub Release to R2 without rebuilding
+        required: true
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -22,6 +29,7 @@ concurrency:
 
 jobs:
   verify:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
@@ -134,3 +142,51 @@ jobs:
             target/release/bundle/nsis/SHA256SUMS
             target/release/bundle/nsis/RELEASE_NOTES.md
           prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
+
+  publish-windows-r2:
+    needs: release-windows
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.release-windows.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_r2)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      GETRICH_R2_ACCOUNT_ID: ${{ vars.GETRICH_R2_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.GETRICH_R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.GETRICH_R2_SECRET_ACCESS_KEY }}
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Publish signed Windows update to Cloudflare R2
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Only stable versions are published to the stable update feed'
+            exit 0
+          fi
+          if [[ -z "${GETRICH_R2_ACCOUNT_ID:-}" || -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+              echo '::error::Configure the getrich bucket publishing credentials in GitHub.'
+              exit 1
+            fi
+            echo '::warning::R2 publication skipped: bucket credentials are not configured. Signed installer stays in GitHub Releases.'
+            exit 0
+          fi
+          bundle=$(mktemp -d)
+          trap 'rm -rf "$bundle"' EXIT
+          installer="GetRich_${version}_x64-setup.exe"
+          gh release download "v$version" --dir "$bundle" --pattern "$installer" --pattern "$installer.sig" --pattern SHA256SUMS
+          (cd "$bundle"; grep -F "  $installer" SHA256SUMS | sha256sum --check --strict)
+          node scripts/release/publish-windows-update.mjs "$bundle"
