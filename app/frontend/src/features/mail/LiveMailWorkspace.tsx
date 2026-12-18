@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from 'react';
+import type { InfiniteData } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -29,6 +30,7 @@ import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
   appQueryClient,
   cachePolicies,
+  getCacheSessionGeneration,
   getUiViewState,
   invalidateMailAfterSend,
   queryKeys,
@@ -426,7 +428,7 @@ interface LiveThreadProps {
   folder: string;
   onContactChange?: (contact: MailContactSelection | null) => void;
   canWrite: boolean;
-  setUnread: (thread: BaseThread) => Promise<void> | void;
+  setUnread: (thread: BaseThread, unread: boolean) => Promise<void>;
   onTrash?: (thread: BaseThread) => Promise<void>;
   onArchive?: (thread: BaseThread) => Promise<void>;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
@@ -502,6 +504,22 @@ function LiveThread({
     [page.entries],
   );
   const latest = messages.at(-1);
+  // Mark only after a visible reader has content. Do not undo a manual
+  // mark-unread while the same thread visit is still open.
+  const readThisVisit = useRef(false);
+  const hasMessages = messages.length > 0;
+  useEffect(() => {
+    if (readThisVisit.current || !canWrite || !hasMessages || page.error) return;
+    const markViewed = () => {
+      if (readThisVisit.current || document.visibilityState !== 'visible') return;
+      readThisVisit.current = true;
+      if (thread.unread) void setUnread(thread, false);
+    };
+    markViewed();
+    document.addEventListener('visibilitychange', markViewed);
+    return () => document.removeEventListener('visibilitychange', markViewed);
+  }, [thread, canWrite, hasMessages, page.error, setUnread]);
+
   const contactPictures = useLiveContactPictures(account, messages);
   const [composeError, setComposeError] = useState('');
   const [preparing, setPreparing] = useState(false);
@@ -587,7 +605,7 @@ function LiveThread({
         ]}
         onAction={(action) => {
           if (action === 'popout') onPopout(thread.id);
-          else if (action === 'unread') void setUnread(thread);
+          else if (action === 'unread') void setUnread(thread, !thread.unread);
           else if (action === 'trash') void onTrash?.(thread);
           else if (action === 'archive') void onArchive?.(thread);
           else void respond(action);
@@ -612,7 +630,7 @@ function LiveThread({
         ]}
         onAction={(action) => {
           if (action === 'popout') onPopout(thread.id);
-          else if (action === 'unread') void setUnread(thread);
+          else if (action === 'unread') void setUnread(thread, !thread.unread);
           else if (action === 'trash') void onTrash?.(thread);
         }}
         blockedSenders={blockedSenders}
@@ -938,38 +956,39 @@ function LiveInbox({
     else toast.error('取消屏蔽失败，请重试');
   }
 
-  async function setUnread(thread: BaseThread): Promise<void> {
-    if (!canWrite || updating.current.has(thread.id)) return;
+  async function setUnread(thread: BaseThread, desiredUnread: boolean): Promise<void> {
+    if (!canWrite || updating.current.has(thread.id) || thread.unread === desiredUnread) return;
     updating.current.add(thread.id);
-    const seq = (threadOpSeq.current.get(thread.id) ?? 0) + 1;
-    threadOpSeq.current.set(thread.id, seq);
-    const prevUnread = thread.unread;
-    const optimisticUnread = !prevUnread;
-    setMutationError('');
-    page.updateEntry(thread.id, (entry) => ({ ...entry, unread: optimisticUnread }));
-    patchOpened((current) =>
-      current?.id === thread.id ? { ...current, unread: optimisticUnread } : current,
-    );
+    const session = getCacheSessionGeneration();
+    const lists = queryKeys.mail.lists(account);
+    const patchUnread = (unread: boolean) => {
+      appQueryClient.setQueriesData<InfiniteData<{ threads: LiveThreadItem[] }>>(
+        { queryKey: lists },
+        (current) => current && {
+          ...current,
+          pages: current.pages.map((entry) => ({
+            ...entry,
+            threads: entry.threads.map((item) => item.id === thread.id ? { ...item, unread } : item),
+          })),
+        },
+      );
+      patchOpened((current) =>
+        current?.id === thread.id && current.account === account ? { ...current, unread } : current,
+      );
+    };
     try {
-      const { unread } = await updateNylasUnread(account, thread.id, optimisticUnread);
-      if (threadOpSeq.current.get(thread.id) === seq) {
-        if (unread !== optimisticUnread) {
-          page.updateEntry(thread.id, (entry) => ({ ...entry, unread }));
-          patchOpened((current) => (current?.id === thread.id ? { ...current, unread } : current));
-        }
-        void appQueryClient.invalidateQueries({
-          queryKey: queryKeys.mail.lists(account),
-          refetchType: 'none',
-        });
-      }
+      await appQueryClient.cancelQueries({ queryKey: lists });
+      if (getCacheSessionGeneration() !== session) return;
+      setMutationError('');
+      patchUnread(desiredUnread);
+      const { unread } = await updateNylasUnread(account, thread.id, desiredUnread);
+      if (getCacheSessionGeneration() !== session) return;
+      patchUnread(unread);
+      void appQueryClient.invalidateQueries({ queryKey: lists, refetchType: 'none' });
     } catch (error: unknown) {
-      if (threadOpSeq.current.get(thread.id) === seq) {
-        page.updateEntry(thread.id, (entry) => ({ ...entry, unread: prevUnread }));
-        patchOpened((current) =>
-          current?.id === thread.id ? { ...current, unread: prevUnread } : current,
-        );
-        setMutationError(getErrorInfo(error).message);
-      }
+      if (getCacheSessionGeneration() !== session) return;
+      patchUnread(thread.unread);
+      setMutationError(getErrorInfo(error).message);
     } finally {
       updating.current.delete(thread.id);
     }
@@ -1236,7 +1255,7 @@ function LiveInbox({
                     if (action === 'popout') {
                       if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
                     }
-                    if (action === 'unread') await setUnread(item);
+                    if (action === 'unread') await setUnread(item, !item.unread);
                     if (action === 'trash') {
                       const restoring = folder === '废纸篓';
                       const ok = await moveThread(item, restoring ? 'restore' : 'trash');

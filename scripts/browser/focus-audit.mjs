@@ -91,7 +91,9 @@ audit: try {
   const rawMimeAudit = process.argv.includes('--mail-raw-mime');
   const blockSenderAudit = process.argv.includes('--mail-block-sender');
   const sendAudit = process.argv.includes('--mail-send-queue');
-  const localRefreshAudit = rawMimeAudit || blockSenderAudit || sendAudit || process.argv.includes('--mail-local-refresh');
+  const readStateAudit = process.argv.includes('--mail-read-state');
+  let readAuditState;
+  const localRefreshAudit = readStateAudit || rawMimeAudit || blockSenderAudit || sendAudit || process.argv.includes('--mail-local-refresh');
   const rawFixture = (id) => id === 'c'.repeat(64)
     ? 'From: newer@example.test\r\nDate: Mon, 14 Dec 2026 02:00:00 GMT\r\nMessage-ID: <newest@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=browser-test\r\n\r\n--browser-test\r\nContent-Disposition: attachment; filename="proof.bin"\r\n\r\noriginal attachment\r\n--browser-test--\r\n'
     : 'MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nolder raw source\r\n';
@@ -147,6 +149,13 @@ audit: try {
     const mailbox = 'a'.repeat(64);
     const thread = '709e1111-0000-4000-8000-000000000001';
     const base = '/api/integrations/nylas/mail/';
+    let fixtureUnread = true;
+    let refuseUnread = false;
+    const unreadRequests = [];
+    readAuditState = {
+      unreadRequests, reject: () => { refuseUnread = true; },
+      accept: () => { refuseUnread = false; },
+    };
     const sender = [{ name: '测试联系人', email: 'friend@example.test' }];
     const original = { id: 'b'.repeat(64), from: sender, to: [], cc: [], replyTo: [],
       subject: '本地已保存线程', snippet: '本地旧邮件正文', timestamp: 1781999999,
@@ -161,7 +170,7 @@ audit: try {
         body: Buffer.from(JSON.stringify(response)).toString('base64'),
       }).catch((error) => {
         // Closing the menu or switching routes aborts outstanding fixture reads.
-        if ((!blockSenderAudit && !sendAudit) || error.message !== 'Invalid InterceptionId.') throw error;
+        if ((!blockSenderAudit && !sendAudit && !readStateAudit) || error.message !== 'Invalid InterceptionId.') throw error;
       });
       if (blockSenderAudit && request.method !== 'GET') {
         mailWrites.push(path);
@@ -169,6 +178,13 @@ audit: try {
           Object.assign(fixturePreferences, JSON.parse(request.postData));
           return void await send(fixturePreferences);
         }
+      }
+      if (readStateAudit && request.method === 'POST' && path === base + 'unread') {
+        const payload = JSON.parse(request.postData);
+        unreadRequests.push(payload.unread);
+        if (refuseUnread) return void await send({error:'provider_unavailable'}, 503);
+        fixtureUnread = payload.unread;
+        return void await send({unread:fixtureUnread});
       }
       if (sendAudit && request.method === 'POST' && path === base + 'send') {
         sentPayloads.push({ account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) });
@@ -180,7 +196,7 @@ audit: try {
       if (path === '/api/account/session') return void await send({ email: 'dialog-test@example.test', isSuperAdmin: false });
       if ((blockSenderAudit || sendAudit) && path === '/api/account/mail-preferences') return void await send(fixturePreferences);
       if (path === base + 'accounts') return void await send({ accounts: [
-        { id: mailbox, email: 'fixture@example.test', provider: 'google', ...(blockSenderAudit || sendAudit ? { canWrite: true, aliases: ['alias@example.test'] } : {}), ...(sendAudit ? { signatureHtml: '<p>Signature A</p>' } : {}) },
+        { id: mailbox, email: 'fixture@example.test', provider: 'google', ...(blockSenderAudit || sendAudit || readStateAudit ? { canWrite: true, aliases: ['alias@example.test'] } : {}), ...(sendAudit ? { signatureHtml: '<p>Signature A</p>' } : {}) },
         ...(sendAudit ? [
           { id: 'e'.repeat(64), email: 'second@example.test', provider: 'google', canWrite: true, signatureHtml: '<p>Signature B</p>' },
           { id: 'f'.repeat(64), email: 'readonly@example.test', provider: 'google', canWrite: false },
@@ -189,10 +205,14 @@ audit: try {
       if (path === base + 'sync-status') return void await send({ enabled: true, state: 'complete', syncedCount: 3, totalCount: 3,
         lastCompletedAt: '2026-12-13T00:00:00.000Z', lastSyncedAt: new Date(Date.UTC(2026,11,13,1,revision)).toISOString() });
       if (path === base + 'inbox') {
-        if (++inboxReads > 1 && !rawMimeAudit && !blockSenderAudit && !sendAudit) await new Promise((resolve) => { releaseInbox = resolve; });
+        if (++inboxReads > 1 && !rawMimeAudit && !blockSenderAudit && !sendAudit && !readStateAudit) await new Promise((resolve) => { releaseInbox = resolve; });
         return void await send({ source: 'archive', nextCursor: null, threads: [{ id: thread,
           subject: inboxReads > 1 && !blockSenderAudit ? '后台更新后的线程' : original.subject,
-          participants: blockSenderAudit ? [fixtureRecipient] : sender, snippet: '已保存', unread: false, starred: false, hasAttachments: false, timestamp: 1781999999, count: 1 }] });
+          participants: blockSenderAudit ? [fixtureRecipient] : sender, snippet: '已保存', unread: readStateAudit && fixtureUnread, starred: false, hasAttachments: false, timestamp: 1781999999, count: 1 }] });
+      }
+      if (readStateAudit && path === base + 'thread') {
+        await new Promise((resolve) => { releaseDetail = resolve; });
+        return void await send({source:'archive',messages:[original],nextCursor:null});
       }
       if (path === base + 'thread') {
         if (blockSenderAudit) {
@@ -221,7 +241,7 @@ audit: try {
           body: Buffer.from(rawFixture(selected)).toString('base64'),
         });
       }
-      if (path === base + 'thread-route') return void await send({ account: mailbox, thread: { id: thread, subject: original.subject, unread: false, starred: false } });
+      if (path === base + 'thread-route') return void await send({ account: mailbox, thread: { id: thread, subject: original.subject, unread: readStateAudit && fixtureUnread, starred: false } });
       if (path === base + 'total-count') return void await send({ totalCount: 3 });
       if (path === base + 'unread-count') return void await send({ unreadCount: 0 });
       return void await send({ error: 'not_found' }, 404);
@@ -325,6 +345,46 @@ audit: try {
     await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   };
 
+  if (readStateAudit) {
+    const row = 'button[data-mail-row-key]';
+    const unreadAction = 'button[data-mail-action="unread"]';
+    await check(`!!document.querySelector('${row}.unread')`);
+    await click(row);
+    for (let i=0; i<60 && !releaseDetail; i++) await wait(100);
+    assert.equal(typeof releaseDetail,'function','Fixture received thread request');
+    assert.deepEqual(readAuditState.unreadRequests, [], 'Opening must not mark a thread whose view has not loaded');
+    releaseDetail();
+    await check("document.body.innerText.includes('本地旧邮件正文')");
+    await check(`document.querySelector('${unreadAction}')?.getAttribute('aria-label')?.includes('未读')`);
+    assert.deepEqual(readAuditState.unreadRequests, [false], 'Viewing a loaded thread marks it read exactly once');
+    await click(unreadAction);
+    await check(`document.querySelector('${unreadAction}')?.getAttribute('aria-label')?.includes('已读')`);
+    await wait(100);
+    assert.deepEqual(readAuditState.unreadRequests, [false,true], 'Manual mark-unread persists until the reader is reopened');
+    await key('Escape', 'Escape', 27);
+    await check(`!!document.querySelector('${row}.unread')`);
+    readAuditState.reject();
+    await click(row);
+    if (releaseDetail) releaseDetail();
+    await check("document.querySelector('.mx-notice[role=alert]')?.textContent.includes('稍后重试')");
+    await key('Escape', 'Escape', 27);
+    await check(`!!document.querySelector('${row}.unread')`);
+    assert.deepEqual(readAuditState.unreadRequests, [false,true,false], 'Rejected auto-read rolls back and does not loop');
+    readAuditState.accept();
+    releaseDetail = undefined;
+    await openPath('/app/mail?thread=709e1111-0000-4000-8000-000000000001');
+    for (let i=0; i<75 && !releaseDetail; i++) await wait(100);
+    assert.equal(typeof releaseDetail,'function','Direct link loaded the selected conversation');
+    assert.deepEqual(readAuditState.unreadRequests, [false,true,false]);
+    releaseDetail();
+    await check(`document.querySelector('${unreadAction}')?.getAttribute('aria-label')?.includes('未读')`);
+    assert.deepEqual(readAuditState.unreadRequests, [false,true,false,false], 'Direct link uses the same one-time read transition');
+    await key('Escape', 'Escape', 27);
+    await check(`!!document.querySelector('${row}:not(.unread)')`);
+    assert.equal(await evaluate(`!!document.querySelector('${row} .mx-dot')`), false);
+    console.log('Unread: list and direct link mark read once; manual unread persists; failure rolls back; read row loses unread styling and dot.');
+    break audit;
+  }
   if (chatLoadingAudit) {
     const listBusy = "document.querySelector('.cx-entries')?.getAttribute('aria-busy')";
     const detailBusy = "document.querySelector('.cx-detail')?.getAttribute('aria-busy')";

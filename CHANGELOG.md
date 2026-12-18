@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-18
+
+### 修复
+- 打开未读线程并显示详情后自动标为已读，列表同步移除圆点和加粗；手动标为未读不被当前阅读覆盖，更新失败时恢复状态并提示。
+
 ## [0.1.13] - 2026-12-18
 
 ### Fixed
