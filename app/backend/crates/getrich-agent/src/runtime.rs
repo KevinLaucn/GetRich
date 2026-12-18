@@ -213,6 +213,41 @@ impl AgentRuntime {
                 tokio::select! {
                     biased;
                     _ = cancel_token.cancelled() => {
+                        // Give upstream provider a bounded grace period to process cancel_token
+                        // (e.g. send turn/interrupt) and emit its own Cancelled terminal event.
+                        let grace = tokio::time::sleep(Duration::from_secs(3));
+                        tokio::pin!(grace);
+                        while !terminal_emitted {
+                            tokio::select! {
+                                biased;
+                                _ = &mut grace => {
+                                    break;
+                                }
+                                item = upstream.next() => {
+                                    match item {
+                                        Some(Ok(event)) => {
+                                            let is_term = matches!(
+                                                event,
+                                                AgentEvent::Completed { .. }
+                                                    | AgentEvent::Cancelled { .. }
+                                                    | AgentEvent::Failed { .. }
+                                            );
+                                            if is_term {
+                                                terminal_emitted = true;
+                                            }
+                                            seq += 1;
+                                            let _ = tx.send(Ok(event)).await;
+                                            if is_term {
+                                                break;
+                                            }
+                                        }
+                                        Some(Err(_)) | None => {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if !terminal_emitted {
                             seq += 1;
                             let _ = tx.send(Ok(AgentEvent::Cancelled {
@@ -281,12 +316,16 @@ impl AgentRuntime {
                             None => {
                                 if !terminal_emitted {
                                     seq += 1;
-                                    let _ = tx.send(Ok(AgentEvent::Completed {
+                                    let _ = tx.send(Ok(AgentEvent::Failed {
                                         run_id: input.run_id,
                                         session_id: input.session_id,
                                         message_id: input.message_id,
                                         sequence: seq,
                                         timestamp: Utc::now(),
+                                        error: AgentError::Upstream(
+                                            "上游流意外中断，未收到完成事件".to_string(),
+                                        )
+                                        .to_error_info(),
                                     })).await;
                                 }
                                 break;
@@ -345,5 +384,189 @@ impl AgentRuntime {
             status,
             usage,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{AiEventBoxStream, AiProvider, AiStreamRequest};
+    use async_trait::async_trait;
+    use getrich_core::agent::{
+        AiModel, ModelCapabilities, ProviderHealth, ProviderHealthState, ReasoningEffort,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct InterruptProbeProvider {
+        upstream_interrupted: Arc<AtomicBool>,
+        eof_without_terminal: bool,
+    }
+
+    #[async_trait]
+    impl AiProvider for InterruptProbeProvider {
+        fn id(&self) -> &str {
+            "probe"
+        }
+
+        fn display_name(&self) -> &str {
+            "Probe"
+        }
+
+        async fn models(&self, _account_subject: &str) -> Result<Vec<AiModel>, AgentError> {
+            Ok(vec![AiModel {
+                provider_id: "probe".to_string(),
+                model_id: "probe-1".to_string(),
+                display_name: "Probe 1".to_string(),
+                description: None,
+                capabilities: ModelCapabilities {
+                    streaming: true,
+                    vision: false,
+                    tools: false,
+                    structured_output: false,
+                    reasoning: false,
+                    native_sessions: false,
+                    usage_reporting: false,
+                    supported_reasoning_levels: vec![ReasoningEffort::Medium],
+                    max_context_tokens: None,
+                },
+                is_default: true,
+                available: true,
+            }])
+        }
+
+        async fn capabilities(
+            &self,
+            _account_subject: &str,
+            _model_id: &str,
+        ) -> Result<ModelCapabilities, AgentError> {
+            Ok(ModelCapabilities {
+                streaming: true,
+                vision: false,
+                tools: false,
+                structured_output: false,
+                reasoning: false,
+                native_sessions: false,
+                usage_reporting: false,
+                supported_reasoning_levels: vec![ReasoningEffort::Medium],
+                max_context_tokens: None,
+            })
+        }
+
+        async fn health(&self, _account_subject: &str) -> Result<ProviderHealth, AgentError> {
+            Ok(ProviderHealth {
+                provider_id: "probe".to_string(),
+                display_name: "Probe".to_string(),
+                enabled: true,
+                state: ProviderHealthState::Connected,
+                message: None,
+                runtime_version: None,
+                supports_account_auth: false,
+                supports_usage: false,
+                checked_at: Utc::now(),
+            })
+        }
+
+        async fn stream(&self, request: AiStreamRequest) -> Result<AiEventBoxStream, AgentError> {
+            let interrupted = Arc::clone(&self.upstream_interrupted);
+            let eof_only = self.eof_without_terminal;
+            let stream = async_stream::try_stream! {
+                yield AgentEvent::Started {
+                    run_id: request.run_id,
+                    session_id: request.session_id,
+                    message_id: request.message_id,
+                    sequence: 1,
+                    timestamp: Utc::now(),
+                };
+                if eof_only {
+                    yield AgentEvent::TextDelta {
+                        run_id: request.run_id,
+                        session_id: request.session_id,
+                        message_id: request.message_id,
+                        sequence: 2,
+                        timestamp: Utc::now(),
+                        text: "partial".to_string(),
+                    };
+                    return;
+                }
+                request.cancel_token.cancelled().await;
+                interrupted.store(true, Ordering::SeqCst);
+                yield AgentEvent::Cancelled {
+                    run_id: request.run_id,
+                    session_id: request.session_id,
+                    message_id: request.message_id,
+                    sequence: 2,
+                    timestamp: Utc::now(),
+                };
+            };
+            Ok(Box::pin(stream))
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_drives_upstream_interrupt_before_dropping_stream() {
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let registry = ProviderRegistry::new();
+        registry.register(Arc::new(InterruptProbeProvider {
+            upstream_interrupted: Arc::clone(&interrupted),
+            eof_without_terminal: false,
+        }));
+        let runtime = AgentRuntime::new(registry, AgentExecutionPolicy::default());
+        let run_id = Uuid::new_v4();
+        let mut stream = runtime
+            .stream(AgentRunInput {
+                run_id,
+                session_id: Uuid::new_v4(),
+                message_id: Uuid::new_v4(),
+                account_subject: "test@example.test".to_string(),
+                provider_id: "probe".to_string(),
+                model_id: "probe-1".to_string(),
+                reasoning_effort: None,
+                prompt: "hi".to_string(),
+                system_instructions: None,
+                history: vec![],
+                provider_session_ref: None,
+            })
+            .await
+            .unwrap();
+
+        let first = stream.next().await.unwrap().unwrap();
+        assert!(matches!(first, AgentEvent::Started { .. }));
+        assert!(runtime.cancel(run_id));
+
+        let second = stream.next().await.unwrap().unwrap();
+        assert!(matches!(second, AgentEvent::Cancelled { .. }));
+        assert!(interrupted.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn eof_without_terminal_event_emits_failed_not_completed() {
+        let registry = ProviderRegistry::new();
+        registry.register(Arc::new(InterruptProbeProvider {
+            upstream_interrupted: Arc::new(AtomicBool::new(false)),
+            eof_without_terminal: true,
+        }));
+        let runtime = AgentRuntime::new(registry, AgentExecutionPolicy::default());
+        let mut stream = runtime
+            .stream(AgentRunInput {
+                run_id: Uuid::new_v4(),
+                session_id: Uuid::new_v4(),
+                message_id: Uuid::new_v4(),
+                account_subject: "test@example.test".to_string(),
+                provider_id: "probe".to_string(),
+                model_id: "probe-1".to_string(),
+                reasoning_effort: None,
+                prompt: "hi".to_string(),
+                system_instructions: None,
+                history: vec![],
+                provider_session_ref: None,
+            })
+            .await
+            .unwrap();
+
+        let mut events = Vec::new();
+        while let Some(item) = stream.next().await {
+            events.push(item.unwrap());
+        }
+        assert!(matches!(events.last(), Some(AgentEvent::Failed { .. })));
     }
 }

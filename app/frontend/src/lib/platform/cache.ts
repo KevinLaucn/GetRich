@@ -87,8 +87,11 @@ export async function withDesktopCache<T>(options: {
           }
           onBackgroundRefresh?.(fresh);
         })
-        .catch(() => {
-          // Keep local data when background refresh fails transiently
+        .catch((err) => {
+          if (isAuthoritativeAbsence(err)) {
+            void desktopPlatform.deleteLocalCache(cacheKey).catch(() => {});
+          }
+          // Keep local data only when background refresh fails transiently
         });
       return localCached;
     }
@@ -109,6 +112,7 @@ export async function withDesktopCache<T>(options: {
   } catch (error) {
     signal?.throwIfAborted();
     if (isAuthoritativeAbsence(error)) {
+      void desktopPlatform.deleteLocalCache(cacheKey).catch(() => {});
       throw error;
     }
     const cached = await readLocalFallback(cacheKey, localReader);

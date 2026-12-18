@@ -43,6 +43,7 @@ pub struct AgentSessionsQuery {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentMessagesQuery {
+    pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
 
@@ -369,8 +370,25 @@ pub async fn list_messages(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    let cursor = match query
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(seq) if seq > 0 => Some(seq),
+            _ => return json_error(StatusCode::BAD_REQUEST, "invalid_cursor"),
+        },
+        None => None,
+    };
     match store
-        .list_messages(&session.email, session_id, query.limit.unwrap_or(100))
+        .list_messages(
+            &session.email,
+            session_id,
+            cursor,
+            query.limit.unwrap_or(100),
+        )
         .await
     {
         Ok(res) => json_ok(StatusCode::OK, &res),
@@ -476,9 +494,8 @@ pub async fn start_run_stream(
     };
 
     let history_records = store
-        .list_messages(&subject, session_id, 40)
+        .list_recent_context_messages(&subject, session_id, 40)
         .await
-        .map(|res| res.items)
         .unwrap_or_default();
     let history: Vec<AgentContextMessage> = history_records
         .into_iter()

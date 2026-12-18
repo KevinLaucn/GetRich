@@ -772,3 +772,45 @@ fn unified_notification_preview_redaction_safe_routing_and_scope() {
     );
     assert_eq!(push_encryption_workspace(&cfg), "production-admin");
 }
+
+#[tokio::test]
+async fn scoped_routes_raise_body_limit_above_2mib_without_changing_global_default() {
+    let app = build_router(test_state(std::env::temp_dir()));
+
+    // 2.2 MiB exceeds Axum's global 2 MiB Bytes default.
+    let big_len = 2_300_000usize;
+    let big_body = vec![b'{'; big_len];
+
+    // Standard route still enforces default 2 MiB limit -> 413 PAYLOAD_TOO_LARGE.
+    let login_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/account/login")
+                .header(header::HOST, "127.0.0.1:4180")
+                .header(header::ORIGIN, "http://127.0.0.1:4180")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(big_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // CRM upload route allows > 2 MiB (passes body limit extractor, fails at auth -> 401, not 413).
+    let crm_res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/account/crm/files")
+                .header(header::HOST, "127.0.0.1:4180")
+                .header(header::ORIGIN, "http://127.0.0.1:4180")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(big_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(crm_res.status(), StatusCode::UNAUTHORIZED);
+}

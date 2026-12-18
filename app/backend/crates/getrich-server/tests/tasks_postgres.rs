@@ -94,6 +94,7 @@ async fn tasks_lifecycle_reminders_permissions_and_notifications_work_in_postgre
                 order_ref: None,
                 due_at: None,
                 due_has_time: None,
+                reminder: None,
             },
         )
         .await;
@@ -117,6 +118,7 @@ async fn tasks_lifecycle_reminders_permissions_and_notifications_work_in_postgre
                 order_ref: None,
                 due_at: Some(Some(new_due)),
                 due_has_time: Some(true),
+                reminder: None,
             },
         )
         .await

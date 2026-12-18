@@ -263,6 +263,7 @@ impl AgentStore {
         &self,
         account_subject: &str,
         session_id: Uuid,
+        cursor: Option<i64>,
         limit: i64,
     ) -> Result<AgentMessageListResponse, DbError> {
         let safe_limit = limit.clamp(1, 200);
@@ -272,24 +273,27 @@ impl AgentStore {
                     created_at, updated_at
              FROM facai.agent_messages
              WHERE account_subject = $1 AND session_id = $2
-             ORDER BY sequence ASC, id ASC
-             LIMIT $3",
+               AND ($3::bigint IS NULL OR sequence < $3)
+             ORDER BY sequence DESC, id DESC
+             LIMIT $4",
         )
         .bind(account_subject)
         .bind(session_id)
+        .bind(cursor)
         .bind(safe_limit + 1)
         .fetch_all(&self.pool)
         .await?;
 
         let has_more = rows.len() as i64 > safe_limit;
-        let items = rows
+        let mut items = rows
             .into_iter()
             .take(safe_limit as usize)
             .map(|r| row_to_message(&r))
             .collect::<Result<Vec<_>, _>>()?;
+        items.reverse();
 
         let next_cursor = if has_more {
-            items.last().map(|m| m.sequence.to_string())
+            items.first().map(|m| m.sequence.to_string())
         } else {
             None
         };
@@ -298,6 +302,38 @@ impl AgentStore {
             next_cursor,
             has_more,
         })
+    }
+
+    pub async fn list_recent_context_messages(
+        &self,
+        account_subject: &str,
+        session_id: Uuid,
+        limit: i64,
+    ) -> Result<Vec<AgentMessageRecord>, DbError> {
+        let safe_limit = limit.clamp(1, 200);
+        let rows = sqlx::query(
+            "SELECT id, session_id, role, content, status, sequence, provider_id, model_id,
+                    input_tokens, output_tokens, cached_tokens, error_code, error_message,
+                    created_at, updated_at
+             FROM facai.agent_messages
+             WHERE account_subject = $1 AND session_id = $2
+               AND status = 'completed'
+               AND btrim(content) <> ''
+             ORDER BY sequence DESC, id DESC
+             LIMIT $3",
+        )
+        .bind(account_subject)
+        .bind(session_id)
+        .bind(safe_limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut items = rows
+            .into_iter()
+            .map(|r| row_to_message(&r))
+            .collect::<Result<Vec<_>, _>>()?;
+        items.reverse();
+        Ok(items)
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -45,11 +45,6 @@ export type CrmBackendMode = 'example' | 'empty' | 'live' | 'browser';
 const MIGRATION_FLAG_PREFIX = 'fcj-crm-migrated-v1:';
 const EXAMPLE_TASKS_KEY = 'fcj-crm-example-tasks-v1';
 
-function isFallbackError(error: unknown): boolean {
-  const status = (error as Partial<ApiContractError> | null)?.status;
-  return status === 404 || status === 503;
-}
-
 export function resolveCrmMode(profile: CrmDataProfile | null | undefined): CrmBackendMode {
   if (usesEmptyData(profile)) return 'empty';
   if (usesExampleData(profile)) return 'example';
@@ -178,18 +173,8 @@ export async function fetchCrmSnapshot(
   if (mode === 'empty' || mode === 'example' || mode === 'browser') {
     return { snapshot: readCRM(storageKey), source: 'browser' };
   }
-  try {
-    if (storageKey) {
-      await migrateBrowserCrmIfNeeded(storageKey, accountEmail);
-    }
-    const resp = await requestAccountOperation('crmGetSnapshot', { signal });
-    return { snapshot: toCrmSnapshot(resp), source: 'server' };
-  } catch (err) {
-    if (!signal?.aborted && isFallbackError(err)) {
-      return { snapshot: readCRM(storageKey), source: 'browser' };
-    }
-    throw err;
-  }
+  const resp = await requestAccountOperation('crmGetSnapshot', { signal });
+  return { snapshot: toCrmSnapshot(resp), source: 'server' };
 }
 
 export async function invalidateCrmQueries(): Promise<void> {
@@ -325,17 +310,10 @@ export async function fetchCrmDetailApi(
   if (mode !== 'live') {
     return buildLocalDetail(readCRM(storageKey), kind, id, mode === 'example');
   }
-  try {
-    return await requestAccountOperation('crmGetDetail', {
-      path: { kind, id },
-      signal,
-    });
-  } catch (err) {
-    if (!signal?.aborted && isFallbackError(err)) {
-      return buildLocalDetail(readCRM(storageKey), kind, id, false);
-    }
-    throw err;
-  }
+  return requestAccountOperation('crmGetDetail', {
+    path: { kind, id },
+    signal,
+  });
 }
 
 export async function fetchCrmMailApi(
@@ -348,23 +326,16 @@ export async function fetchCrmMailApi(
   if (resolveCrmMode(profile) !== 'live') {
     return { threads: [], totalCount: 0 };
   }
-  try {
-    return await requestAccountOperation('crmListContactMail', {
-      path: { kind, id },
-      query: {
-        accountId: params.accountId,
-        search: params.search,
-        cursor: params.cursor,
-        limit: params.limit,
-      },
-      signal,
-    });
-  } catch (err) {
-    if (!signal?.aborted && isFallbackError(err)) {
-      return { threads: [], totalCount: 0 };
-    }
-    throw err;
-  }
+  return requestAccountOperation('crmListContactMail', {
+    path: { kind, id },
+    query: {
+      accountId: params.accountId,
+      search: params.search,
+      cursor: params.cursor,
+      limit: params.limit,
+    },
+    signal,
+  });
 }
 
 export async function fetchCrmFilesApi(
@@ -377,22 +348,15 @@ export async function fetchCrmFilesApi(
   if (resolveCrmMode(profile) !== 'live') {
     return { files: [], totalCount: 0 };
   }
-  try {
-    return await requestAccountOperation('crmListFiles', {
-      path: { kind, id },
-      query: {
-        search: params.search,
-        channel: params.channel,
-        fileType: params.fileType,
-      },
-      signal,
-    });
-  } catch (err) {
-    if (!signal?.aborted && isFallbackError(err)) {
-      return { files: [], totalCount: 0 };
-    }
-    throw err;
-  }
+  return requestAccountOperation('crmListFiles', {
+    path: { kind, id },
+    query: {
+      search: params.search,
+      channel: params.channel,
+      fileType: params.fileType,
+    },
+    signal,
+  });
 }
 
 export async function uploadCrmFileApi(body: CrmFileUploadRequest): Promise<CrmFileDto> {
@@ -417,21 +381,14 @@ export async function fetchCrmTasksApi(
   if (mode !== 'live') {
     return readLocalTasks(kind, id, status);
   }
-  try {
-    return await requestAccountOperation('crmListTasks', {
-      query: {
-        contactId: kind === 'contact' ? id : undefined,
-        companyId: kind === 'company' ? id : undefined,
-        status: status === 'all' ? undefined : status,
-      },
-      signal,
-    });
-  } catch (err) {
-    if (!signal?.aborted && isFallbackError(err)) {
-      return readLocalTasks(kind, id, status);
-    }
-    throw err;
-  }
+  return requestAccountOperation('crmListTasks', {
+    query: {
+      contactId: kind === 'contact' ? id : undefined,
+      companyId: kind === 'company' ? id : undefined,
+      status: status === 'all' ? undefined : status,
+    },
+    signal,
+  });
 }
 
 export async function createCrmTaskApi(
@@ -443,18 +400,9 @@ export async function createCrmTaskApi(
     await invalidateCrmQueries();
     return task;
   }
-  try {
-    const task = await requestAccountOperation('crmCreateTask', { body });
-    await invalidateCrmQueries();
-    return task;
-  } catch (err) {
-    if (isFallbackError(err)) {
-      const task = createLocalTask(body);
-      await invalidateCrmQueries();
-      return task;
-    }
-    throw err;
-  }
+  const task = await requestAccountOperation('crmCreateTask', { body });
+  await invalidateCrmQueries();
+  return task;
 }
 
 export async function patchCrmTaskApi(
@@ -467,21 +415,12 @@ export async function patchCrmTaskApi(
     await invalidateCrmQueries();
     return task;
   }
-  try {
-    const task = await requestAccountOperation('crmPatchTask', {
-      path: { id },
-      body,
-    });
-    await invalidateCrmQueries();
-    return task;
-  } catch (err) {
-    if (isFallbackError(err)) {
-      const task = patchLocalTask(id, body);
-      await invalidateCrmQueries();
-      return task;
-    }
-    throw err;
-  }
+  const task = await requestAccountOperation('crmPatchTask', {
+    path: { id },
+    body,
+  });
+  await invalidateCrmQueries();
+  return task;
 }
 
 export async function deleteCrmTaskApi(
@@ -493,17 +432,8 @@ export async function deleteCrmTaskApi(
     await invalidateCrmQueries();
     return;
   }
-  try {
-    await requestAccountOperation('crmDeleteTask', { path: { id } });
-    await invalidateCrmQueries();
-  } catch (err) {
-    if (isFallbackError(err)) {
-      deleteLocalTask(id);
-      await invalidateCrmQueries();
-      return;
-    }
-    throw err;
-  }
+  await requestAccountOperation('crmDeleteTask', { path: { id } });
+  await invalidateCrmQueries();
 }
 
 export function crmScopeKey(): string {

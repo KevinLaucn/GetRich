@@ -11,9 +11,13 @@ import {
 
 export type RoutineFilterKey = 'all' | 'enabled' | 'disabled';
 
-export function useRoutinePreview() {
-  const [rules, setRules] = useState<RoutineRule[]>(() => [...INITIAL_ROUTINE_RULES]);
-  const [runs, setRuns] = useState<RoutineRunRecord[]>(() => [...INITIAL_ROUTINE_RUNS]);
+export function useRoutinePreview(isEmptyMode = false) {
+  const [rules, setRules] = useState<RoutineRule[]>(() =>
+    isEmptyMode ? [] : [...INITIAL_ROUTINE_RULES],
+  );
+  const [runs, setRuns] = useState<RoutineRunRecord[]>(() =>
+    isEmptyMode ? [] : [...INITIAL_ROUTINE_RUNS],
+  );
 
   const counts = useMemo(
     () => ({

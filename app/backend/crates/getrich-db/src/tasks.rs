@@ -674,6 +674,21 @@ impl TaskStore {
         let mut reschedule_notify = false;
         if new_status.is_terminal() {
             cancel_scheduled_reminder_tx(&mut tx, workspace_id, task_id).await?;
+        } else if let Some(ref rem_input) = req.reminder {
+            if rem_input.preset == TaskReminderPreset::None {
+                cancel_scheduled_reminder_tx(&mut tx, workspace_id, task_id).await?;
+            } else {
+                upsert_reminder_tx(
+                    &mut tx,
+                    workspace_id,
+                    task_id,
+                    account_subject,
+                    new_due_at,
+                    rem_input,
+                )
+                .await?;
+                reschedule_notify = true;
+            }
         } else if current.due_at != new_due_at
             && let Some(ref existing_rem) = current.reminder
             && existing_rem.status == TaskReminderStatus::Scheduled

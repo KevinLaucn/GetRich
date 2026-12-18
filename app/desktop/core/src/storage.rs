@@ -377,6 +377,14 @@ impl LocalDatabase {
         Ok(row)
     }
 
+    pub fn delete_kv(&self, cache_key: &str) -> Result<(), StorageError> {
+        self.conn.execute(
+            "DELETE FROM kv_cache WHERE cache_key = ?1",
+            params![cache_key],
+        )?;
+        Ok(())
+    }
+
     pub fn enqueue_pending_operation(
         &self,
         id: &str,

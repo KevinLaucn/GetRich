@@ -489,6 +489,8 @@ pub struct UpdateTaskRequest {
     pub due_at: Option<Option<DateTime<Utc>>>,
     #[serde(default)]
     pub due_has_time: Option<bool>,
+    #[serde(default)]
+    pub reminder: Option<UpsertTaskReminderInput>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]

@@ -1,14 +1,19 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Utc};
 use getrich_core::contracts::{
-    CrmBulkPatchRequest, CrmBulkPatchResponse, CrmChannelIdentityDto, CrmClassificationCreateRequest,
-    CrmClassificationDto, CrmClassificationReorderRequest, CrmClassificationUpdateRequest,
-    CrmCommunicationItemDto, CrmContactDetailResponse, CrmFileDto, CrmFileListResponse,
-    CrmFileUploadRequest, CrmIdentityAddResponse, CrmIdentityConflictCandidate, CrmIdentityInput,
-    CrmIdentityLookupResponse, CrmImportSnapshotRequest, CrmImportSnapshotResponse,
-    CrmMailListResponse, CrmMailThreadItem, CrmRecordCreateRequest, CrmRecordDto,
-    CrmRecordPatchRequest, CrmSnapshotResponse, CrmTaskCreateRequest, CrmTaskDto,
-    CrmTaskListResponse, CrmTaskPatchRequest, MailContact, MailThread,
+    CrmBulkPatchRequest, CrmBulkPatchResponse, CrmChannelIdentityDto,
+    CrmClassificationCreateRequest, CrmClassificationDto, CrmClassificationReorderRequest,
+    CrmClassificationUpdateRequest, CrmCommunicationItemDto, CrmContactDetailResponse, CrmFileDto,
+    CrmFileListResponse, CrmFileUploadRequest, CrmIdentityAddResponse,
+    CrmIdentityConflictCandidate, CrmIdentityInput, CrmIdentityLookupResponse,
+    CrmImportSnapshotRequest, CrmImportSnapshotResponse, CrmMailListResponse, CrmMailThreadItem,
+    CrmRecordCreateRequest, CrmRecordDto, CrmRecordPatchRequest, CrmSnapshotResponse,
+    CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse, CrmTaskPatchRequest, MailContact,
+    MailThread,
+};
+use getrich_core::task_contracts::{
+    CreateTaskLinkInput, CreateTaskRequest, TaskActionType, TaskLinkEntityType, TaskOriginType,
+    TaskPriority, TaskRecord, TaskStatus, UpdateTaskRequest, UpdateTaskStatusRequest,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -16,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::pool::DbError;
+use crate::tasks::{TaskListFilter, TaskStore, TaskStoreError};
 
 pub const MAX_CRM_FILE_BYTES: usize = 10 * 1024 * 1024;
 
@@ -50,11 +56,10 @@ impl CrmStore {
     }
 
     async fn resolve_workspace_id(&self) -> Result<Uuid, CrmError> {
-        if let Some(row) = sqlx::query(
-            "SELECT id FROM facai.workspaces ORDER BY created_at ASC LIMIT 1",
-        )
-        .fetch_optional(&self.pool)
-        .await?
+        if let Some(row) =
+            sqlx::query("SELECT id FROM facai.workspaces ORDER BY created_at ASC LIMIT 1")
+                .fetch_optional(&self.pool)
+                .await?
         {
             return Ok(row.get("id"));
         }
@@ -69,12 +74,20 @@ impl CrmStore {
 
     pub async fn read_snapshot(&self, subject: &str) -> Result<CrmSnapshotResponse, CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
-        let sources = self.list_classifications(workspace_id, subject, "source").await?;
-        let levels = self.list_classifications(workspace_id, subject, "level").await?;
-        let source_names: HashMap<String, String> =
-            sources.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        let level_names: HashMap<String, String> =
-            levels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
+        let sources = self
+            .list_classifications(workspace_id, subject, "source")
+            .await?;
+        let levels = self
+            .list_classifications(workspace_id, subject, "level")
+            .await?;
+        let source_names: HashMap<String, String> = sources
+            .iter()
+            .map(|s| (s.id.clone(), s.name.clone()))
+            .collect();
+        let level_names: HashMap<String, String> = levels
+            .iter()
+            .map(|l| (l.id.clone(), l.name.clone()))
+            .collect();
 
         let company_rows = sqlx::query(
             "SELECT id, external_ref, source_id, name, status, level_id, primary_contact, \
@@ -161,9 +174,13 @@ impl CrmStore {
                     contact: row.get("primary_contact"),
                     company_id: None,
                     company: None,
-                    source_name: source_id_str.as_ref().and_then(|s| source_names.get(s).cloned()),
+                    source_name: source_id_str
+                        .as_ref()
+                        .and_then(|s| source_names.get(s).cloned()),
                     source_id: source_id_str,
-                    level: level_id_str.as_ref().and_then(|s| level_names.get(s).cloned()),
+                    level: level_id_str
+                        .as_ref()
+                        .and_then(|s| level_names.get(s).cloned()),
                     level_id: level_id_str,
                     owner: row.get("owner_name"),
                     note: row.get("note"),
@@ -208,11 +225,17 @@ impl CrmStore {
                     name: row.get("name"),
                     status: row.get("status"),
                     contact: primary_contact.or(primary_from_ident),
-                    company: company_id_str.as_ref().and_then(|c| company_names.get(c).cloned()),
+                    company: company_id_str
+                        .as_ref()
+                        .and_then(|c| company_names.get(c).cloned()),
                     company_id: company_id_str,
-                    source_name: source_id_str.as_ref().and_then(|s| source_names.get(s).cloned()),
+                    source_name: source_id_str
+                        .as_ref()
+                        .and_then(|s| source_names.get(s).cloned()),
                     source_id: source_id_str,
-                    level: level_id_str.as_ref().and_then(|s| level_names.get(s).cloned()),
+                    level: level_id_str
+                        .as_ref()
+                        .and_then(|s| level_names.get(s).cloned()),
                     level_id: level_id_str,
                     owner: row.get("owner_name"),
                     note: row.get("note"),
@@ -283,12 +306,18 @@ impl CrmStore {
         let workspace_id = self.resolve_workspace_id().await?;
         let name = req.name.trim();
         if name.is_empty() {
-            return Err(CrmError::InvalidInput("classification_name_empty".to_string()));
+            return Err(CrmError::InvalidInput(
+                "classification_name_empty".to_string(),
+            ));
         }
         let table = match req.kind.as_str() {
             "source" => "facai.crm_sources",
             "level" => "facai.crm_levels",
-            _ => return Err(CrmError::InvalidInput("invalid_classification_kind".to_string())),
+            _ => {
+                return Err(CrmError::InvalidInput(
+                    "invalid_classification_kind".to_string(),
+                ));
+            }
         };
         let existing_sql = format!(
             "SELECT 1 FROM {table} \
@@ -301,7 +330,9 @@ impl CrmStore {
             .await?
             .is_some()
         {
-            return Err(CrmError::Conflict("classification_name_duplicate".to_string()));
+            return Err(CrmError::Conflict(
+                "classification_name_duplicate".to_string(),
+            ));
         }
         let max_order_sql = format!(
             "SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM {table} WHERE workspace_id = $1"
@@ -344,12 +375,18 @@ impl CrmStore {
         let table = match kind {
             "source" => "facai.crm_sources",
             "level" => "facai.crm_levels",
-            _ => return Err(CrmError::InvalidInput("invalid_classification_kind".to_string())),
+            _ => {
+                return Err(CrmError::InvalidInput(
+                    "invalid_classification_kind".to_string(),
+                ));
+            }
         };
         if let Some(ref name) = req.name {
             let trimmed = name.trim();
             if trimmed.is_empty() {
-                return Err(CrmError::InvalidInput("classification_name_empty".to_string()));
+                return Err(CrmError::InvalidInput(
+                    "classification_name_empty".to_string(),
+                ));
             }
             let dup_sql = format!(
                 "SELECT 1 FROM {table} \
@@ -364,7 +401,9 @@ impl CrmStore {
                 .await?
                 .is_some()
             {
-                return Err(CrmError::Conflict("classification_name_duplicate".to_string()));
+                return Err(CrmError::Conflict(
+                    "classification_name_duplicate".to_string(),
+                ));
             }
         }
         let sql = format!(
@@ -396,7 +435,11 @@ impl CrmStore {
         let (table, col) = match kind {
             "source" => ("facai.crm_sources", "source_id"),
             "level" => ("facai.crm_levels", "level_id"),
-            _ => return Err(CrmError::InvalidInput("invalid_classification_kind".to_string())),
+            _ => {
+                return Err(CrmError::InvalidInput(
+                    "invalid_classification_kind".to_string(),
+                ));
+            }
         };
         let in_use_sql = format!(
             "SELECT (EXISTS(SELECT 1 FROM facai.contacts WHERE workspace_id = $1 AND {col} = $2) \
@@ -434,15 +477,18 @@ impl CrmStore {
         let table = match req.kind.as_str() {
             "source" => "facai.crm_sources",
             "level" => "facai.crm_levels",
-            _ => return Err(CrmError::InvalidInput("invalid_classification_kind".to_string())),
+            _ => {
+                return Err(CrmError::InvalidInput(
+                    "invalid_classification_kind".to_string(),
+                ));
+            }
         };
         let mut tx = self.pool.begin().await?;
         for (idx, raw_id) in req.ids.iter().enumerate() {
             let uuid = Uuid::parse_str(raw_id)
                 .map_err(|_| CrmError::InvalidInput("invalid_classification_id".to_string()))?;
-            let sql = format!(
-                "UPDATE {table} SET sort_order = $3 WHERE workspace_id = $1 AND id = $2"
-            );
+            let sql =
+                format!("UPDATE {table} SET sort_order = $3 WHERE workspace_id = $1 AND id = $2");
             sqlx::query(&sql)
                 .bind(workspace_id)
                 .bind(uuid)
@@ -580,7 +626,9 @@ impl CrmStore {
             && let Ok(expected_dt) = DateTime::parse_from_rfc3339(expected)
             && expected_dt.with_timezone(&Utc) != current_updated
         {
-            return Err(CrmError::Conflict("record_modified_concurrently".to_string()));
+            return Err(CrmError::Conflict(
+                "record_modified_concurrently".to_string(),
+            ));
         }
 
         if let Some(ref name) = req.name {
@@ -588,12 +636,28 @@ impl CrmStore {
             if trimmed.is_empty() {
                 return Err(CrmError::InvalidInput("record_name_empty".to_string()));
             }
-            let sql = format!("UPDATE {table} SET name = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(trimmed).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET name = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(id)
+                .bind(trimmed)
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(ref contact_opt) = req.contact {
-            let sql = format!("UPDATE {table} SET primary_contact = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(clean_opt(contact_opt.as_deref())).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET primary_contact = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(id)
+                .bind(clean_opt(contact_opt.as_deref()))
+                .execute(&mut *tx)
+                .await?;
         }
         if kind != "company"
             && let Some(ref company_opt) = req.company_id
@@ -609,36 +673,92 @@ impl CrmStore {
         }
         if let Some(ref source_opt) = req.source_id {
             let sid = parse_optional_uuid(source_opt.as_deref())?;
-            let sql = format!("UPDATE {table} SET source_id = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(sid).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET source_id = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(id)
+                .bind(sid)
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(ref level_opt) = req.level_id {
             let lid = parse_optional_uuid(level_opt.as_deref())?;
-            let sql = format!("UPDATE {table} SET level_id = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(lid).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET level_id = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(id)
+                .bind(lid)
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(ref status) = req.status {
             let trimmed = status.trim();
             if !trimmed.is_empty() {
-                let sql = format!("UPDATE {table} SET status = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-                sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(trimmed).execute(&mut *tx).await?;
+                let sql = format!(
+                    "UPDATE {table} SET status = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+                );
+                sqlx::query(&sql)
+                    .bind(workspace_id)
+                    .bind(subject)
+                    .bind(id)
+                    .bind(trimmed)
+                    .execute(&mut *tx)
+                    .await?;
             }
         }
         if let Some(ref owner_opt) = req.owner {
-            let sql = format!("UPDATE {table} SET owner_name = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(clean_opt(owner_opt.as_deref())).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET owner_name = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(id)
+                .bind(clean_opt(owner_opt.as_deref()))
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(ref note_opt) = req.note {
-            let sql = format!("UPDATE {table} SET note = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(clean_opt(note_opt.as_deref())).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET note = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(id)
+                .bind(clean_opt(note_opt.as_deref()))
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(ref region_opt) = req.region_label {
-            let sql = format!("UPDATE {table} SET region_label = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(clean_opt(region_opt.as_deref())).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET region_label = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(id)
+                .bind(clean_opt(region_opt.as_deref()))
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(starred) = req.starred {
-            let sql = format!("UPDATE {table} SET starred = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(id).bind(starred).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET starred = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(id)
+                .bind(starred)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
 
@@ -666,7 +786,9 @@ impl CrmStore {
         };
         let mut uuids = Vec::with_capacity(req.ids.len());
         for raw in &req.ids {
-            if let Ok(u) = resolve_record_uuid(&self.pool, workspace_id, subject, &req.kind, raw).await {
+            if let Ok(u) =
+                resolve_record_uuid(&self.pool, workspace_id, subject, &req.kind, raw).await
+            {
                 uuids.push(u);
             }
         }
@@ -675,19 +797,43 @@ impl CrmStore {
         }
         let mut tx = self.pool.begin().await?;
         if let Some(ref owner_opt) = req.owner {
-            let sql = format!("UPDATE {table} SET owner_name = $3, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = ANY($4)");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(clean_opt(owner_opt.as_deref())).bind(&uuids).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET owner_name = $3, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = ANY($4)"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(clean_opt(owner_opt.as_deref()))
+                .bind(&uuids)
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(ref source_id) = req.source_id {
             let sid = Uuid::parse_str(source_id)
                 .map_err(|_| CrmError::InvalidInput("invalid_source_id".to_string()))?;
-            let sql = format!("UPDATE {table} SET source_id = $3, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = ANY($4)");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(sid).bind(&uuids).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET source_id = $3, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = ANY($4)"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(sid)
+                .bind(&uuids)
+                .execute(&mut *tx)
+                .await?;
         }
         if let Some(ref level_opt) = req.level_id {
             let lid = parse_optional_uuid(level_opt.as_deref())?;
-            let sql = format!("UPDATE {table} SET level_id = $3, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = ANY($4)");
-            sqlx::query(&sql).bind(workspace_id).bind(subject).bind(lid).bind(&uuids).execute(&mut *tx).await?;
+            let sql = format!(
+                "UPDATE {table} SET level_id = $3, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = ANY($4)"
+            );
+            sqlx::query(&sql)
+                .bind(workspace_id)
+                .bind(subject)
+                .bind(lid)
+                .bind(&uuids)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         Ok(CrmBulkPatchResponse {
@@ -796,7 +942,8 @@ impl CrmStore {
     ) -> Result<CrmIdentityAddResponse, CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
         let contact_id =
-            resolve_record_uuid(&self.pool, workspace_id, subject, "contact", raw_contact_id).await?;
+            resolve_record_uuid(&self.pool, workspace_id, subject, "contact", raw_contact_id)
+                .await?;
         let mut tx = self.pool.begin().await?;
         let ident = insert_identity_tx(&mut tx, workspace_id, contact_id, input).await?;
         tx.commit().await?;
@@ -823,7 +970,8 @@ impl CrmStore {
     ) -> Result<(), CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
         let contact_id =
-            resolve_record_uuid(&self.pool, workspace_id, subject, "contact", raw_contact_id).await?;
+            resolve_record_uuid(&self.pool, workspace_id, subject, "contact", raw_contact_id)
+                .await?;
         let res = sqlx::query(
             "DELETE FROM facai.contact_identities \
              WHERE workspace_id = $1 AND contact_id = $2 AND id = $3",
@@ -847,7 +995,8 @@ impl CrmStore {
     ) -> Result<(), CrmError> {
         let workspace_id = self.resolve_workspace_id().await?;
         let contact_id =
-            resolve_record_uuid(&self.pool, workspace_id, subject, "contact", raw_contact_id).await?;
+            resolve_record_uuid(&self.pool, workspace_id, subject, "contact", raw_contact_id)
+                .await?;
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE facai.contact_identities SET is_primary = false, updated_at = now() \
@@ -920,8 +1069,16 @@ impl CrmStore {
         let task_resp = self
             .list_tasks(
                 subject,
-                if kind == "contact" { Some(&id_str) } else { None },
-                if kind == "company" { Some(&id_str) } else { None },
+                if kind == "contact" {
+                    Some(&id_str)
+                } else {
+                    None
+                },
+                if kind == "company" {
+                    Some(&id_str)
+                } else {
+                    None
+                },
                 Some("pending"),
             )
             .await?;
@@ -951,12 +1108,9 @@ impl CrmStore {
                     Some(item.thread.snippet)
                 },
                 direction: None,
-                occurred_at: DateTime::from_timestamp(
-                    item.thread.timestamp.unwrap_or(0) as i64,
-                    0,
-                )
-                .unwrap_or_else(Utc::now)
-                .to_rfc3339(),
+                occurred_at: DateTime::from_timestamp(item.thread.timestamp.unwrap_or(0) as i64, 0)
+                    .unwrap_or_else(Utc::now)
+                    .to_rfc3339(),
                 target_type: "mail_thread".to_string(),
                 target_id: item.thread.id,
             })
@@ -977,6 +1131,7 @@ impl CrmStore {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_contact_mail(
         &self,
         subject: &str,
@@ -1140,25 +1295,51 @@ impl CrmStore {
             _ => None,
         };
 
-        let rows = sqlx::query(
-            "SELECT id, contact_id, company_id, title, description, assignee, due_at, \
-                    completed_at, target_type, target_id, created_at, updated_at \
-             FROM facai.crm_tasks \
-             WHERE workspace_id = $1 AND account_subject = $2 \
-               AND ($3::uuid IS NULL OR contact_id = $3) \
-               AND ($4::uuid IS NULL OR company_id = $4) \
-             ORDER BY (completed_at IS NOT NULL) ASC, due_at ASC NULLS LAST, created_at DESC",
-        )
-        .bind(workspace_id)
-        .bind(subject)
-        .bind(cid)
-        .bind(comp_id)
-        .fetch_all(&self.pool)
-        .await?;
+        let cid_str = cid.map(|u| u.to_string());
+        let comp_id_str = comp_id.map(|u| u.to_string());
+        let customer_ref = cid_str.clone().or_else(|| comp_id_str.clone());
 
-        let all_tasks: Vec<CrmTaskDto> = rows.iter().map(row_to_task).collect();
+        let task_store = TaskStore::new(self.pool.clone());
+        let list_resp = task_store
+            .list_tasks(
+                subject,
+                &TaskListFilter {
+                    customer_ref,
+                    limit: 200,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(map_task_err)?;
+
+        let all_tasks: Vec<CrmTaskDto> = list_resp
+            .items
+            .iter()
+            .filter(|t| t.status != TaskStatus::Cancelled)
+            .filter(|t| {
+                let matches_contact = cid_str.as_ref().is_none_or(|c| {
+                    t.links.iter().any(|l| {
+                        matches!(
+                            l.entity_type,
+                            TaskLinkEntityType::Contact | TaskLinkEntityType::Customer
+                        ) && l.entity_ref == *c
+                    })
+                });
+                let matches_company = comp_id_str.as_ref().is_none_or(|c| {
+                    t.links.iter().any(|l| {
+                        l.entity_type == TaskLinkEntityType::Customer && l.entity_ref == *c
+                    })
+                });
+                matches_contact && matches_company
+            })
+            .map(task_record_to_crm_dto)
+            .collect();
+
         let total_count = all_tasks.len() as i64;
-        let pending_count = all_tasks.iter().filter(|t| t.completed_at.is_none()).count() as i64;
+        let pending_count = all_tasks
+            .iter()
+            .filter(|t| t.completed_at.is_none())
+            .count() as i64;
         let tasks = match status {
             Some("pending") => all_tasks
                 .into_iter()
@@ -1208,26 +1389,69 @@ impl CrmStore {
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|d| d.with_timezone(&Utc));
 
-        let row = sqlx::query(
-            "INSERT INTO facai.crm_tasks \
-             (workspace_id, account_subject, contact_id, company_id, title, description, assignee, due_at, target_type, target_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-             RETURNING id, contact_id, company_id, title, description, assignee, due_at, \
-                       completed_at, target_type, target_id, created_at, updated_at",
-        )
-        .bind(workspace_id)
-        .bind(subject)
-        .bind(contact_id)
-        .bind(company_id)
-        .bind(title)
-        .bind(clean_opt(req.description.as_deref()))
-        .bind(clean_opt(req.assignee.as_deref()))
-        .bind(due_at)
-        .bind(clean_opt(req.target_type.as_deref()))
-        .bind(clean_opt(req.target_id.as_deref()))
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row_to_task(&row))
+        let mut links = Vec::new();
+        if let Some(cid) = contact_id {
+            links.push(CreateTaskLinkInput {
+                entity_type: TaskLinkEntityType::Contact,
+                entity_ref: cid.to_string(),
+                source_account_ref: Some("contact".to_string()),
+                label: None,
+                subtitle: None,
+            });
+        }
+        if let Some(comp_id) = company_id {
+            links.push(CreateTaskLinkInput {
+                entity_type: TaskLinkEntityType::Customer,
+                entity_ref: comp_id.to_string(),
+                source_account_ref: Some("company".to_string()),
+                label: None,
+                subtitle: None,
+            });
+        }
+        if let (Some(tt), Some(tid)) = (
+            clean_opt(req.target_type.as_deref()),
+            clean_opt(req.target_id.as_deref()),
+        ) {
+            let extra_type = match tt {
+                "mail_thread" => Some(TaskLinkEntityType::MailThread),
+                "chat_conversation" => Some(TaskLinkEntityType::ChatConversation),
+                _ => None,
+            };
+            if let Some(et) = extra_type {
+                links.push(CreateTaskLinkInput {
+                    entity_type: et,
+                    entity_ref: tid.to_string(),
+                    source_account_ref: None,
+                    label: None,
+                    subtitle: None,
+                });
+            }
+        }
+
+        let task_store = TaskStore::new(self.pool.clone());
+        let created = task_store
+            .create_task(
+                subject,
+                &CreateTaskRequest {
+                    title: title.to_string(),
+                    description: clean_opt(req.description.as_deref()).map(ToOwned::to_owned),
+                    status: Some(TaskStatus::NotStarted),
+                    priority: Some(TaskPriority::Normal),
+                    action_type: Some(TaskActionType::Internal),
+                    origin_type: Some(TaskOriginType::Customer),
+                    assignee: clean_opt(req.assignee.as_deref()).map(ToOwned::to_owned),
+                    customer_label: None,
+                    order_ref: None,
+                    due_at,
+                    due_has_time: Some(due_at.is_some()),
+                    links,
+                    reminder: None,
+                    idempotency_key: None,
+                },
+            )
+            .await
+            .map_err(map_task_err)?;
+        Ok(task_record_to_crm_dto(&created))
     }
 
     pub async fn patch_task(
@@ -1236,83 +1460,87 @@ impl CrmStore {
         id: Uuid,
         req: &CrmTaskPatchRequest,
     ) -> Result<CrmTaskDto, CrmError> {
-        let workspace_id = self.resolve_workspace_id().await?;
-        let mut tx = self.pool.begin().await?;
-        let exists = sqlx::query(
-            "SELECT 1 FROM facai.crm_tasks WHERE workspace_id = $1 AND account_subject = $2 AND id = $3",
-        )
-        .bind(workspace_id)
-        .bind(subject)
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .is_some();
-        if !exists {
-            return Err(CrmError::NotFound);
-        }
-        if let Some(ref title) = req.title {
-            let trimmed = title.trim();
-            if trimmed.is_empty() {
-                return Err(CrmError::InvalidInput("task_title_empty".to_string()));
-            }
-            sqlx::query("UPDATE facai.crm_tasks SET title = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3")
-                .bind(workspace_id).bind(subject).bind(id).bind(trimmed).execute(&mut *tx).await?;
-        }
-        if let Some(ref desc_opt) = req.description {
-            sqlx::query("UPDATE facai.crm_tasks SET description = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3")
-                .bind(workspace_id).bind(subject).bind(id).bind(clean_opt(desc_opt.as_deref())).execute(&mut *tx).await?;
-        }
-        if let Some(ref assignee_opt) = req.assignee {
-            sqlx::query("UPDATE facai.crm_tasks SET assignee = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3")
-                .bind(workspace_id).bind(subject).bind(id).bind(clean_opt(assignee_opt.as_deref())).execute(&mut *tx).await?;
-        }
-        if let Some(ref due_opt) = req.due_at {
-            let due_at = due_opt
-                .as_deref()
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|d| d.with_timezone(&Utc));
-            sqlx::query("UPDATE facai.crm_tasks SET due_at = $4, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3")
-                .bind(workspace_id).bind(subject).bind(id).bind(due_at).execute(&mut *tx).await?;
-        }
-        if let Some(completed) = req.completed {
-            if completed {
-                sqlx::query("UPDATE facai.crm_tasks SET completed_at = COALESCE(completed_at, now()), updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3")
-                    .bind(workspace_id).bind(subject).bind(id).execute(&mut *tx).await?;
+        let task_store = TaskStore::new(self.pool.clone());
+        let current = task_store
+            .get_task(subject, id)
+            .await
+            .map_err(map_task_err)?;
+        let status = req.completed.map(|done| {
+            if done {
+                TaskStatus::Completed
             } else {
-                sqlx::query("UPDATE facai.crm_tasks SET completed_at = NULL, updated_at = now() WHERE workspace_id = $1 AND account_subject = $2 AND id = $3")
-                    .bind(workspace_id).bind(subject).bind(id).execute(&mut *tx).await?;
+                TaskStatus::NotStarted
             }
-        }
-        let row = sqlx::query(
-            "SELECT id, contact_id, company_id, title, description, assignee, due_at, \
-                    completed_at, target_type, target_id, created_at, updated_at \
-             FROM facai.crm_tasks WHERE workspace_id = $1 AND account_subject = $2 AND id = $3",
-        )
-        .bind(workspace_id)
-        .bind(subject)
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(row_to_task(&row))
+        });
+        let due_at = req.due_at.as_ref().map(|opt| {
+            opt.as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&Utc))
+        });
+
+        let updated = task_store
+            .update_task(
+                subject,
+                id,
+                &UpdateTaskRequest {
+                    expected_version: current.version,
+                    title: req.title.clone(),
+                    description: req
+                        .description
+                        .as_ref()
+                        .map(|opt| clean_opt(opt.as_deref()).map(ToOwned::to_owned)),
+                    status,
+                    priority: None,
+                    action_type: None,
+                    assignee: req
+                        .assignee
+                        .as_ref()
+                        .map(|opt| clean_opt(opt.as_deref()).map(ToOwned::to_owned)),
+                    customer_label: None,
+                    order_ref: None,
+                    due_at,
+                    due_has_time: due_at.as_ref().map(|d| d.is_some()),
+                    reminder: None,
+                },
+            )
+            .await
+            .map_err(map_task_err)?;
+        Ok(task_record_to_crm_dto(&updated))
     }
 
     pub async fn delete_task(&self, subject: &str, id: Uuid) -> Result<(), CrmError> {
-        let workspace_id = self.resolve_workspace_id().await?;
-        let res = sqlx::query(
-            "DELETE FROM facai.crm_tasks WHERE workspace_id = $1 AND account_subject = $2 AND id = $3",
-        )
-        .bind(workspace_id)
-        .bind(subject)
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
-        if res.rows_affected() == 0 {
-            return Err(CrmError::NotFound);
+        let task_store = TaskStore::new(self.pool.clone());
+        let current = task_store
+            .get_task(subject, id)
+            .await
+            .map_err(map_task_err)?;
+        if !current.status.is_terminal() {
+            task_store
+                .update_status(
+                    subject,
+                    id,
+                    &UpdateTaskStatusRequest {
+                        expected_version: current.version,
+                        status: TaskStatus::Cancelled,
+                        reason: Some("从客户详情取消待办".to_string()),
+                    },
+                )
+                .await
+                .map_err(map_task_err)?;
+        } else {
+            for link in current.links {
+                if matches!(
+                    link.entity_type,
+                    TaskLinkEntityType::Contact | TaskLinkEntityType::Customer
+                ) {
+                    let _ = task_store.remove_link(subject, id, link.id).await;
+                }
+            }
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_files(
         &self,
         subject: &str,
@@ -1372,8 +1600,12 @@ impl CrmStore {
             let filename: String = row.get("filename");
             files.push(CrmFileDto {
                 id: fid.to_string(),
-                contact_id: row.get::<Option<Uuid>, _>("contact_id").map(|u| u.to_string()),
-                company_id: row.get::<Option<Uuid>, _>("company_id").map(|u| u.to_string()),
+                contact_id: row
+                    .get::<Option<Uuid>, _>("contact_id")
+                    .map(|u| u.to_string()),
+                company_id: row
+                    .get::<Option<Uuid>, _>("company_id")
+                    .map(|u| u.to_string()),
                 source_channel: row.get("source_channel"),
                 source_ref: row.get("source_ref"),
                 filename,
@@ -1425,8 +1657,16 @@ impl CrmStore {
                 );
                 files.push(CrmFileDto {
                     id: format!("mail:{}:{}", msg_id, att_id),
-                    contact_id: if kind == "contact" { Some(id_str.clone()) } else { None },
-                    company_id: if kind == "company" { Some(id_str.clone()) } else { None },
+                    contact_id: if kind == "contact" {
+                        Some(id_str.clone())
+                    } else {
+                        None
+                    },
+                    company_id: if kind == "company" {
+                        Some(id_str.clone())
+                    } else {
+                        None
+                    },
                     source_channel: "email".to_string(),
                     source_ref: Some(thread_id.clone()),
                     filename,
@@ -1443,9 +1683,15 @@ impl CrmStore {
         }
 
         files.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        let query_lower = search.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-        let channel_filter = channel.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s != "all");
-        let type_filter = file_type.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s != "all");
+        let query_lower = search
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        let channel_filter = channel
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty() && s != "all");
+        let type_filter = file_type
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty() && s != "all");
 
         let filtered: Vec<CrmFileDto> = files
             .into_iter()
@@ -1464,10 +1710,18 @@ impl CrmStore {
                     let mime = f.mime_type.to_lowercase();
                     let name = f.filename.to_lowercase();
                     let matches = match ft.as_str() {
-                        "image" => mime.starts_with("image/") || name.ends_with(".ai") || name.ends_with(".eps"),
+                        "image" => {
+                            mime.starts_with("image/")
+                                || name.ends_with(".ai")
+                                || name.ends_with(".eps")
+                        }
                         "pdf" => mime == "application/pdf" || name.ends_with(".pdf"),
                         "archive" => mime.contains("zip") || name.ends_with(".zip"),
-                        "doc" => !mime.starts_with("image/") && mime != "application/pdf" && !mime.contains("zip"),
+                        "doc" => {
+                            !mime.starts_with("image/")
+                                && mime != "application/pdf"
+                                && !mime.contains("zip")
+                        }
                         _ => true,
                     };
                     if !matches {
@@ -1498,7 +1752,9 @@ impl CrmStore {
             .decode(req.content_base64.trim())
             .map_err(|_| CrmError::InvalidInput("invalid_base64".to_string()))?;
         if bytes.is_empty() || bytes.len() > MAX_CRM_FILE_BYTES {
-            return Err(CrmError::InvalidInput("file_size_out_of_bounds".to_string()));
+            return Err(CrmError::InvalidInput(
+                "file_size_out_of_bounds".to_string(),
+            ));
         }
         let contact_id = match req.contact_id.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
@@ -1705,8 +1961,14 @@ impl CrmStore {
             if name.is_empty() {
                 continue;
             }
-            let source_id = comp.source_id.as_ref().and_then(|s| source_map.get(s).copied());
-            let level_id = comp.level_id.as_ref().and_then(|l| level_map.get(l).copied());
+            let source_id = comp
+                .source_id
+                .as_ref()
+                .and_then(|s| source_map.get(s).copied());
+            let level_id = comp
+                .level_id
+                .as_ref()
+                .and_then(|l| level_map.get(l).copied());
             let row = sqlx::query(
                 "INSERT INTO facai.customers \
                  (workspace_id, account_subject, external_ref, source_id, name, kind, status, level_id, primary_contact, owner_name, note) \
@@ -1748,9 +2010,18 @@ impl CrmStore {
             if name.is_empty() {
                 continue;
             }
-            let source_id = contact.source_id.as_ref().and_then(|s| source_map.get(s).copied());
-            let level_id = contact.level_id.as_ref().and_then(|l| level_map.get(l).copied());
-            let company_id = contact.company_id.as_ref().and_then(|c| company_map.get(c).copied());
+            let source_id = contact
+                .source_id
+                .as_ref()
+                .and_then(|s| source_map.get(s).copied());
+            let level_id = contact
+                .level_id
+                .as_ref()
+                .and_then(|l| level_map.get(l).copied());
+            let company_id = contact
+                .company_id
+                .as_ref()
+                .and_then(|c| company_map.get(c).copied());
             let row = sqlx::query(
                 "INSERT INTO facai.contacts \
                  (workspace_id, account_subject, external_ref, customer_id, source_id, name, status, level_id, primary_contact, owner_name, note) \
@@ -1834,7 +2105,12 @@ async fn insert_identity_tx(
     if external_value.is_empty() {
         return Err(CrmError::InvalidInput("identity_value_empty".to_string()));
     }
-    let scope = input.identity_scope.as_deref().unwrap_or("").trim().to_string();
+    let scope = input
+        .identity_scope
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let integration_account_id = input
         .integration_account_id
         .as_deref()
@@ -1906,24 +2182,45 @@ fn row_to_identity(row: &sqlx::postgres::PgRow) -> CrmChannelIdentityDto {
     }
 }
 
-fn row_to_task(row: &sqlx::postgres::PgRow) -> CrmTaskDto {
+fn map_task_err(err: TaskStoreError) -> CrmError {
+    match err {
+        TaskStoreError::NotFound => CrmError::NotFound,
+        TaskStoreError::Conflict(m) => CrmError::Conflict(m),
+        TaskStoreError::Validation(m) => CrmError::InvalidInput(m),
+        TaskStoreError::Db(e) => CrmError::Db(e),
+    }
+}
+
+fn task_record_to_crm_dto(task: &TaskRecord) -> CrmTaskDto {
+    let contact_id = task
+        .links
+        .iter()
+        .find(|l| l.entity_type == TaskLinkEntityType::Contact)
+        .map(|l| l.entity_ref.clone());
+    let company_id = task
+        .links
+        .iter()
+        .find(|l| l.entity_type == TaskLinkEntityType::Customer)
+        .map(|l| l.entity_ref.clone());
+    let extra_link = task.links.iter().find(|l| {
+        matches!(
+            l.entity_type,
+            TaskLinkEntityType::MailThread | TaskLinkEntityType::ChatConversation
+        )
+    });
     CrmTaskDto {
-        id: row.get::<Uuid, _>("id").to_string(),
-        contact_id: row.get::<Option<Uuid>, _>("contact_id").map(|u| u.to_string()),
-        company_id: row.get::<Option<Uuid>, _>("company_id").map(|u| u.to_string()),
-        title: row.get("title"),
-        description: row.get("description"),
-        assignee: row.get("assignee"),
-        due_at: row
-            .get::<Option<DateTime<Utc>>, _>("due_at")
-            .map(|d| d.to_rfc3339()),
-        completed_at: row
-            .get::<Option<DateTime<Utc>>, _>("completed_at")
-            .map(|d| d.to_rfc3339()),
-        target_type: row.get("target_type"),
-        target_id: row.get("target_id"),
-        created_at: row.get::<DateTime<Utc>, _>("created_at").to_rfc3339(),
-        updated_at: row.get::<DateTime<Utc>, _>("updated_at").to_rfc3339(),
+        id: task.id.to_string(),
+        contact_id,
+        company_id,
+        title: task.title.clone(),
+        description: task.description.clone(),
+        assignee: task.assignee.clone(),
+        due_at: task.due_at.map(|d| d.to_rfc3339()),
+        completed_at: task.completed_at.map(|d| d.to_rfc3339()),
+        target_type: extra_link.map(|l| l.entity_type.as_str().to_string()),
+        target_id: extra_link.map(|l| l.entity_ref.clone()),
+        created_at: task.created_at.to_rfc3339(),
+        updated_at: task.updated_at.to_rfc3339(),
     }
 }
 

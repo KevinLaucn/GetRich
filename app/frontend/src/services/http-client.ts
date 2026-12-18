@@ -69,7 +69,19 @@ async function desktopAwareFetch(input: RequestInfo | URL, init?: RequestInit): 
     headers,
     body,
   });
-  const bodyInit = res.status === 204 || res.status === 304 ? null : res.body;
+  let bodyInit: BodyInit | null = null;
+  if (res.status !== 204 && res.status !== 304) {
+    if (res.bodyBase64) {
+      const binary = globalThis.atob(res.bodyBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      bodyInit = bytes;
+    } else {
+      bodyInit = res.body;
+    }
+  }
   return new Response(bodyInit, {
     status: res.status,
     headers: res.headers,
@@ -286,6 +298,12 @@ export async function requestAgentRunStream(
   body: unknown,
   signal?: AbortSignal,
 ): Promise<Response> {
+  if (isDesktopRuntime() && getActiveDesktopServer()) {
+    throw Object.assign(
+      new Error('桌面客户端暂不支持 Agent 真实 SSE 流式传输，请在 Web 端使用该功能'),
+      { code: 'desktop_sse_unsupported', status: 501 },
+    );
+  }
   const baseUrl = resolveBaseUrl();
   const target = baseUrl ? `${baseUrl}/api/account/agent/runs` : '/api/account/agent/runs';
   const response = await desktopAwareFetch(target, {

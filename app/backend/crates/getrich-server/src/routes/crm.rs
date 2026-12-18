@@ -6,10 +6,10 @@ use getrich_core::contracts::{
     ApiErrorResponse, CrmBulkPatchRequest, CrmBulkPatchResponse, CrmClassificationCreateRequest,
     CrmClassificationDto, CrmClassificationReorderRequest, CrmClassificationUpdateRequest,
     CrmContactDetailResponse, CrmFileDto, CrmFileListResponse, CrmFileUploadRequest,
-    CrmIdentityAddResponse, CrmIdentityInput, CrmIdentityLookupResponse,
-    CrmImportSnapshotRequest, CrmImportSnapshotResponse, CrmMailListResponse,
-    CrmRecordCreateRequest, CrmRecordDto, CrmRecordPatchRequest, CrmSnapshotResponse,
-    CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse, CrmTaskPatchRequest, EmptyObject,
+    CrmIdentityAddResponse, CrmIdentityInput, CrmIdentityLookupResponse, CrmImportSnapshotRequest,
+    CrmImportSnapshotResponse, CrmMailListResponse, CrmRecordCreateRequest, CrmRecordDto,
+    CrmRecordPatchRequest, CrmSnapshotResponse, CrmTaskCreateRequest, CrmTaskDto,
+    CrmTaskListResponse, CrmTaskPatchRequest, EmptyObject,
 };
 use getrich_db::crm::{CrmError, CrmStore, MAX_CRM_FILE_BYTES};
 use serde::Deserialize;
@@ -22,7 +22,7 @@ use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok
 use crate::state::AppState;
 
 const CRM_BODY_LIMIT: usize = 512 * 1024;
-const CRM_UPLOAD_BODY_LIMIT: usize = MAX_CRM_FILE_BYTES * 4 / 3 + 16384;
+pub(crate) const CRM_UPLOAD_BODY_LIMIT: usize = MAX_CRM_FILE_BYTES * 4 / 3 + 16384;
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
@@ -78,10 +78,16 @@ fn parse_json<T: serde::de::DeserializeOwned>(
     limit: usize,
 ) -> Result<T, Response> {
     if !is_json_content_type(headers) {
-        return Err(json_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "invalid_content_type"));
+        return Err(json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid_content_type",
+        ));
     }
     if body.len() > limit {
-        return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
+        return Err(json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+        ));
     }
     serde_json::from_slice(body).map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid_json"))
 }
@@ -588,7 +594,10 @@ pub async fn crm_lookup_identity(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.lookup_identity(&subject, &query.channel, &query.value).await {
+    match store
+        .lookup_identity(&subject, &query.channel, &query.value)
+        .await
+    {
         Ok(resp) => json_ok(StatusCode::OK, &resp),
         Err(err) => map_crm_error(err),
     }

@@ -15,9 +15,10 @@ docker('run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'sh', 
     echo "Unexpected Node.js runtime in Rust production image" >&2
     exit 1
   fi
-  for bin in /usr/local/bin/getrich-app /usr/local/bin/getrich-bootstrap; do
+  for bin in /usr/local/bin/getrich-app /usr/local/bin/getrich-bootstrap /usr/local/bin/codex; do
     test -x "$bin"
   done
+  /usr/local/bin/codex --version >/dev/null
   test -f /app/dist/index.html
   for bin in getrich-mail-webhook getrich-mail-worker getrich-mail-pixel; do
     test ! -e "/usr/local/bin/$bin"

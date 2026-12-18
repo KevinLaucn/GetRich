@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { WorkspaceDirectory } from '@/components/common/WorkspaceDirectory';
-import { usesLiveData } from '@/config/data-source';
+import { normalizeDataSource, usesLiveData } from '@/config/data-source';
 import { taskDetailPath, taskIdFromLocation, workspacePaths } from '@/config/page-paths';
 import { navigateTo, readLocationKey, subscribeToPath } from '@/lib/browser-navigation';
 import { getUiViewState, setUiViewState } from '@/lib/query-client';
@@ -138,8 +138,10 @@ export function TasksPage({
   tab,
   selectTab,
 }: WorkspacePageProps) {
+  const dataSourceMode = normalizeDataSource(profile?.dataSource);
+  const isEmptyMode = dataSourceMode === 'empty';
   const liveMode = usesLiveData(profile) && usesLocalAccountApi;
-  const scope = `${accountEmail}:${liveMode ? 'live' : 'demo'}`;
+  const scope = `${accountEmail}:${liveMode ? 'live' : dataSourceMode}`;
   const uiStateKey = `tasks-center:${scope}`;
 
   const locationKey = useSyncExternalStore(subscribeToPath, readLocationKey);
@@ -185,10 +187,10 @@ export function TasksPage({
     setUiViewState(uiStateKey, next);
   };
 
-  // Demo mode isolated in-memory tasks
-  const [demoTasks, setDemoTasks] = useState<TaskRecord[]>(() => [
-    ...DEMO_TASKS_INITIAL,
-  ]);
+  // Demo/empty mode isolated in-memory tasks (never seed sample tasks in empty mode)
+  const [demoTasks, setDemoTasks] = useState<TaskRecord[]>(() =>
+    isEmptyMode ? [] : [...DEMO_TASKS_INITIAL],
+  );
   const [demoActivities, setDemoActivities] = useState<
     Record<string, TaskActivityRecord[]>
   >({});
@@ -200,7 +202,7 @@ export function TasksPage({
     useState<TaskEditorInitialDraft | null>(null);
 
   // Routines isolated preview state
-  const routines = useRoutinePreview();
+  const routines = useRoutinePreview(isEmptyMode);
   const [showRunHistory, setShowRunHistory] = useState(false);
   const [routineEditorOpen, setRoutineEditorOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RoutineRule | null>(null);
@@ -366,20 +368,10 @@ export function TasksPage({
       return;
     }
 
-    let updated = await mutations.updateMutation.mutateAsync({
+    const updated = await mutations.updateMutation.mutateAsync({
       taskId,
       body: payload,
     });
-    if (reminder) {
-      if (reminder.preset === 'none') {
-        updated = await mutations.deleteReminderMutation.mutateAsync(taskId);
-      } else {
-        updated = await mutations.upsertReminderMutation.mutateAsync({
-          taskId,
-          body: reminder,
-        });
-      }
-    }
     toast.success('待办已保存');
     return updated;
   };

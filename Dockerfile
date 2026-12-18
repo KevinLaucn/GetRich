@@ -22,17 +22,24 @@ COPY app/backend/migrations ./app/backend/migrations
 COPY app/desktop ./app/desktop
 RUN cargo build --locked --release --bin getrich-app --bin getrich-bootstrap
 
-# Minimal production runtime: Rust binaries, compiled frontend assets, CA certs, and pinned Codex CLI
+# Fetch the pinned native Codex CLI binary for the target platform without shipping Node.js in production
+FROM --platform=$TARGETPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS codex-fetch
+RUN npm install -g @openai/codex@0.142.5 \
+  && CODEX_BIN="$(find /usr/local/lib/node_modules/@openai/codex -type f -name codex | head -n 1)" \
+  && test -n "$CODEX_BIN" \
+  && install -Dm755 "$CODEX_BIN" /tmp/codex-bin/codex
+
+# Minimal production runtime: Rust binaries, compiled frontend assets, CA certs, and native Codex CLI (zero Node.js)
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS production
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl nodejs npm \
-  && npm install -g @openai/codex@0.142.5 \
-  && codex --version \
-  && apt-get purge -y --auto-remove curl \
-  && rm -rf /var/lib/apt/lists/* /root/.npm
+  && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/* \
+  && install -d -o 1000 -g 1000 /var/lib/getrich/codex
 WORKDIR /app
 COPY --from=rust-builder /app/target/release/getrich-app /usr/local/bin/getrich-app
 COPY --from=rust-builder /app/target/release/getrich-bootstrap /usr/local/bin/getrich-bootstrap
+COPY --from=codex-fetch /tmp/codex-bin/codex /usr/local/bin/codex
+RUN /usr/local/bin/codex --version
 COPY --from=frontend-build /app/dist ./dist
 USER 1000:1000
 CMD ["/usr/local/bin/getrich-app"]

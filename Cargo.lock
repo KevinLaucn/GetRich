@@ -1916,6 +1916,7 @@ dependencies = [
 name = "getrich-desktop-core"
 version = "0.1.16"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "hex",
  "keyring",

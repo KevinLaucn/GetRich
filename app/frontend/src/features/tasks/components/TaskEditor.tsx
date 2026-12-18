@@ -228,8 +228,8 @@ export function TaskEditor({
             orderRef: orderRef.trim() || null,
             dueAt,
             dueHasTime,
+            reminder: reminderInput ?? { preset: 'none' },
           },
-          reminderInput ?? { preset: 'none' },
         );
       } else {
         await onSubmitCreate({

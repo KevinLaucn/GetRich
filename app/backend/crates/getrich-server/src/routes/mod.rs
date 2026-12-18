@@ -10,6 +10,7 @@ mod social_webhook;
 pub mod static_spa;
 pub mod tasks;
 
+use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -142,8 +143,12 @@ pub fn build_openapi_router(
             .routes(routes!(crm::crm_set_primary_identity))
             .routes(routes!(crm::crm_list_tasks, crm::crm_create_task))
             .routes(routes!(crm::crm_patch_task, crm::crm_delete_task))
-            .routes(routes!(crm::crm_upload_file))
             .routes(routes!(crm::crm_delete_file))
+            .merge(
+                OpenApiRouter::new()
+                    .routes(routes!(crm::crm_upload_file))
+                    .layer(DefaultBodyLimit::max(crm::CRM_UPLOAD_BODY_LIMIT)),
+            )
             .routes(routes!(
                 account::get_push_status,
                 account::post_push_subscribe,
@@ -215,7 +220,11 @@ pub fn build_openapi_router(
             .routes(routes!(mail::post_archive))
             .routes(routes!(mail::post_spam))
             .routes(routes!(mail::post_trash))
-            .routes(routes!(mail::post_send))
+            .merge(
+                OpenApiRouter::new()
+                    .routes(routes!(mail::post_send))
+                    .layer(DefaultBodyLimit::max(mail::MAX_MAIL_SEND_BYTES)),
+            )
             .routes(routes!(mail::get_send_status))
             .routes(routes!(mail::post_send_cancel))
             .routes(routes!(mail::post_sender_name))

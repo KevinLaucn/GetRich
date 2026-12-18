@@ -720,6 +720,17 @@ async fn desktop_cache_get(
 }
 
 #[tauri::command]
+async fn desktop_cache_delete(
+    state: State<'_, Arc<DesktopRuntime>>,
+    cache_key: String,
+) -> Result<(), String> {
+    let _ = state
+        .with_scoped_db(move |db| db.delete_kv(&cache_key).map_err(|e| e.to_string()))
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn desktop_search_index_upsert(
     state: State<'_, Arc<DesktopRuntime>>,
     item: LocalSearchItem,
@@ -1380,6 +1391,7 @@ pub fn run() {
             desktop_http_request,
             desktop_cache_put,
             desktop_cache_get,
+            desktop_cache_delete,
             desktop_search_index_upsert,
             desktop_search_index_upsert_batch,
             desktop_mail_inbox_local,

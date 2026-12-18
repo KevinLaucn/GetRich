@@ -36,7 +36,7 @@ use crate::routes::nylas::{LoadedNylasConfig, load_current_nylas_config, nylas_e
 use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
 use crate::state::{AppState, HandleEntry, NylasRuntime};
 
-const MAX_MAIL_SEND_BYTES: usize = 2_900_000;
+pub(crate) const MAX_MAIL_SEND_BYTES: usize = 2_900_000;
 const MAX_BODY_BYTES: usize = 8192;
 const HANDLE_TTL_MS: i64 = 15 * 60_000;
 const INBOX_PAGE_SIZE: usize = 50;

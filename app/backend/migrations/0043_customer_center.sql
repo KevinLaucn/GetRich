@@ -89,33 +89,6 @@ ALTER TABLE facai.contact_identities
 CREATE UNIQUE INDEX IF NOT EXISTS contact_identities_id_uidx
   ON facai.contact_identities(workspace_id, id);
 
-CREATE TABLE IF NOT EXISTS facai.crm_tasks (
-  workspace_id uuid NOT NULL REFERENCES facai.workspaces ON DELETE RESTRICT,
-  id uuid NOT NULL DEFAULT gen_random_uuid(),
-  account_subject text NOT NULL DEFAULT '',
-  contact_id uuid,
-  company_id uuid,
-  title text NOT NULL CHECK (btrim(title) <> ''),
-  description text,
-  assignee text,
-  due_at timestamptz,
-  completed_at timestamptz,
-  target_type text CHECK (target_type IS NULL OR target_type IN ('mail_thread', 'chat_conversation', 'contact', 'company')),
-  target_id text,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (workspace_id, id),
-  FOREIGN KEY (workspace_id, contact_id) REFERENCES facai.contacts ON DELETE CASCADE,
-  FOREIGN KEY (workspace_id, company_id) REFERENCES facai.customers ON DELETE CASCADE,
-  CHECK (contact_id IS NOT NULL OR company_id IS NOT NULL)
-);
-
-CREATE INDEX IF NOT EXISTS crm_tasks_contact_idx
-  ON facai.crm_tasks(workspace_id, account_subject, contact_id, completed_at, due_at);
-
-CREATE INDEX IF NOT EXISTS crm_tasks_company_idx
-  ON facai.crm_tasks(workspace_id, account_subject, company_id, completed_at, due_at);
-
 CREATE TABLE IF NOT EXISTS facai.crm_files (
   workspace_id uuid NOT NULL REFERENCES facai.workspaces ON DELETE RESTRICT,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -153,7 +126,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   facai.customers,
   facai.contacts,
   facai.contact_identities,
-  facai.crm_tasks,
   facai.crm_files,
   facai.crm_file_blobs
   TO getrich_mail_app;

@@ -119,6 +119,7 @@ export function useWorkbenchAssistant(
   const [selectedReasoning, setSelectedReasoning] = useState<ReasoningEffort>('medium');
   const [statusLabel, setStatusLabel] = useState<string>('');
   const controllers = useRef<Map<string, ActiveRun>>(new Map());
+  const sessionSelectSeqRef = useRef<number>(0);
   const dictation = useRef<DictationRun | null>(null);
   const mounted = useRef<boolean>(true);
   const session = sessions[route] ?? emptySession();
@@ -170,6 +171,16 @@ export function useWorkbenchAssistant(
   }, [modelsQuery.data?.items, prefsQuery.data, selectedModelId]);
 
   async function selectSession(sessionId: string | null): Promise<void> {
+    const seq = ++sessionSelectSeqRef.current;
+    const running = controllers.current.get(route);
+    if (running) {
+      running.controller.abort();
+      controllers.current.delete(route);
+      if (running.serverRunId && liveMode) {
+        void cancelAgentRun(running.serverRunId).catch(() => {});
+      }
+      setStatusLabel('');
+    }
     setActiveSessionIdByRoute((prev) => ({ ...prev, [route]: sessionId }));
     if (!sessionId) {
       patchSession(route, emptySession);
@@ -177,6 +188,7 @@ export function useWorkbenchAssistant(
     }
     try {
       const res = await listAgentMessages(sessionId, 100);
+      if (seq !== sessionSelectSeqRef.current) return;
       const turns: AssistantTurnItem[] = [];
       for (const msg of res.items) {
         if (msg.role === 'user') {
@@ -209,8 +221,10 @@ export function useWorkbenchAssistant(
           last.error = msg.errorMessage ?? undefined;
         }
       }
+      if (seq !== sessionSelectSeqRef.current) return;
       patchSession(route, (cur) => ({ ...cur, thread: turns, notice: '' }));
     } catch {
+      if (seq !== sessionSelectSeqRef.current) return;
       patchSession(route, (cur) => ({ ...cur, notice: '未能加载历史对话，请重试。' }));
     }
   }
@@ -279,6 +293,7 @@ export function useWorkbenchAssistant(
         const activeModel =
           (modelsQuery.data?.items ?? []).find((m) => m.modelId === selectedModelId) ??
           (modelsQuery.data?.items ?? [])[0];
+        let terminalSeen = false;
         await streamAgentRun(
           {
             sessionId: activeSessionId ?? undefined,
@@ -292,6 +307,7 @@ export function useWorkbenchAssistant(
             clientRequestId: turn.id,
           },
           (event) => {
+            if (controllers.current.get(key) !== run) return;
             if (event.type === 'started') {
               run.serverRunId = event.runId;
               setActiveSessionIdByRoute((prev) => ({
@@ -325,6 +341,7 @@ export function useWorkbenchAssistant(
               return;
             }
             if (event.type === 'completed') {
+              terminalSeen = true;
               setStatusLabel('');
               patchTurn(
                 key,
@@ -342,6 +359,7 @@ export function useWorkbenchAssistant(
               return;
             }
             if (event.type === 'cancelled') {
+              terminalSeen = true;
               setStatusLabel('');
               patchTurn(
                 key,
@@ -352,6 +370,7 @@ export function useWorkbenchAssistant(
               return;
             }
             if (event.type === 'failed') {
+              terminalSeen = true;
               setStatusLabel('');
               patchTurn(
                 key,
@@ -367,6 +386,19 @@ export function useWorkbenchAssistant(
           },
           run.controller.signal,
         );
+        if (!terminalSeen && !run.controller.signal.aborted) {
+          setStatusLabel('');
+          patchTurn(
+            key,
+            turn.id,
+            (value) => ({
+              ...value,
+              status: 'error',
+              error: '流式连接意外结束，未收到完整回复，请重试。',
+            }),
+            run,
+          );
+        }
       } else {
         for await (const event of streamAssistantReply({
           question: turn.q,

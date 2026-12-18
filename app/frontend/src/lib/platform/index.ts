@@ -84,8 +84,13 @@ export const desktopPlatform = {
   httpRequest: (
     serverUrl: string,
     request: { method: string; path: string; headers?: Record<string, string>; body?: string },
-  ): Promise<DesktopHttpResponse> =>
-    invokeDesktop<DesktopHttpResponse>('desktop_http_request', { serverUrl, request }),
+  ): Promise<{
+    status: number;
+    headers: Record<string, string>;
+    body: string;
+    bodyBase64?: string;
+  }> =>
+    invokeDesktop('desktop_http_request', { serverUrl, request }),
 
   putLocalCache: (namespace: string, cacheKey: string, payload: unknown): Promise<void> =>
     invokeDesktop<void>('desktop_cache_put', {
@@ -103,6 +108,9 @@ export const desktopPlatform = {
       return null;
     }
   },
+
+  deleteLocalCache: (cacheKey: string): Promise<void> =>
+    invokeDesktop<void>('desktop_cache_delete', { cacheKey }),
 
   searchLocal: (query: string, kind?: string, limit = 30): Promise<LocalSearchHit[]> =>
     invokeDesktop<LocalSearchHit[]>('desktop_local_search', {

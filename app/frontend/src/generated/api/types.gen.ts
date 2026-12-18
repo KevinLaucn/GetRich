@@ -1560,6 +1560,7 @@ export type UpdateTaskRequest = {
     expectedVersion: number;
     orderRef?: string | null;
     priority?: null | TaskPriority;
+    reminder?: null | UpsertTaskReminderInput;
     status?: null | TaskStatus;
     title?: string | null;
 };
@@ -1886,6 +1887,7 @@ export type AgentMessagesListData = {
         sessionId: string;
     };
     query?: {
+        cursor?: string | null;
         limit?: number | null;
     };
     url: '/api/account/agent/sessions/{sessionId}/messages';

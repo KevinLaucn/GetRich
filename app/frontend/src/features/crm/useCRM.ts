@@ -11,8 +11,17 @@ import { cachePolicies, queryKeys } from '@/lib/query-client';
 
 export interface UseCrmResult extends CrmDataSnapshot {
   isLoading?: boolean;
+  isError?: boolean;
+  error?: unknown;
   isServerBacked?: boolean;
 }
+
+const EMPTY_SERVER_SNAPSHOT: CrmDataSnapshot = {
+  sources: [],
+  levels: [],
+  contacts: [],
+  companies: [],
+};
 
 export function useCRM(
   key: string | null = null,
@@ -32,16 +41,23 @@ export function useCRM(
     gcTime: cachePolicies.mailList.gcTime,
   });
 
-  if (mode === 'live' && query.data && query.data.source === 'server') {
+  if (mode === 'live') {
+    const serverSnapshot =
+      query.data && query.data.source === 'server'
+        ? query.data.snapshot
+        : EMPTY_SERVER_SNAPSHOT;
     return {
-      ...query.data.snapshot,
+      ...serverSnapshot,
       isLoading: query.isLoading,
+      isError: query.isError,
+      error: query.error,
       isServerBacked: true,
     };
   }
   return {
     ...browserSnapshot,
-    isLoading: mode === 'live' && query.isLoading,
+    isLoading: false,
+    isError: false,
     isServerBacked: false,
   };
 }

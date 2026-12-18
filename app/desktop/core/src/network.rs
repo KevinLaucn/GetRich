@@ -1,4 +1,5 @@
 use crate::auth::normalize_server_url;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use reqwest::{Client, Method, header};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -51,12 +52,16 @@ pub struct DesktopHttpRequest {
     pub body: Option<String>,
 }
 
+pub const MAX_DESKTOP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopHttpResponse {
     pub status: u16,
     pub headers: HashMap<String, String>,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
 }
 
 /// 桌面端受限原生 HTTP 客户端：
@@ -231,11 +236,43 @@ impl DesktopHttpClient {
         if !captured_cookies.is_empty() {
             self.capture_session_cookies(&origin, generation, &captured_cookies);
         }
-        let body = resp.text().await?;
+        if let Some(len) = resp.content_length()
+            && len as usize > MAX_DESKTOP_RESPONSE_BYTES
+        {
+            return Err(NetworkError::InvalidResponse(
+                "response_too_large".to_string(),
+            ));
+        }
+        let content_type = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let bytes = resp.bytes().await?;
+        if bytes.len() > MAX_DESKTOP_RESPONSE_BYTES {
+            return Err(NetworkError::InvalidResponse(
+                "response_too_large".to_string(),
+            ));
+        }
+        let is_text_like = content_type.is_empty()
+            || content_type.starts_with("text/")
+            || content_type.contains("json")
+            || content_type.contains("xml")
+            || content_type.contains("javascript");
+        let (body, body_base64) = if is_text_like {
+            match String::from_utf8(bytes.to_vec()) {
+                Ok(text) => (text, None),
+                Err(_) => (String::new(), Some(BASE64.encode(&bytes))),
+            }
+        } else {
+            (String::new(), Some(BASE64.encode(&bytes)))
+        };
         Ok(DesktopHttpResponse {
             status,
             headers: resp_headers,
             body,
+            body_base64,
         })
     }
 }
@@ -330,5 +367,46 @@ mod tests {
         let latest = evaluate_compatibility("https://a.test", "0.3.0", caps);
         assert!(latest.compatible);
         assert!(!latest.update_recommended);
+    }
+
+    #[tokio::test]
+    async fn binary_response_preserves_non_utf8_bytes_losslessly() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload: Vec<u8> = vec![0x25, 0x50, 0x44, 0x46, 0x00, 0xFF, 0xFE, 0x80, 0x91, 0x0A];
+        let payload_clone = payload.clone();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload_clone.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&payload_clone).await.unwrap();
+        });
+
+        let client = DesktopHttpClient::new().unwrap();
+        let resp = client
+            .execute_api(
+                &format!("http://{addr}"),
+                DesktopHttpRequest {
+                    method: "GET".to_string(),
+                    path: "/api/account/mail/attachment".to_string(),
+                    headers: HashMap::new(),
+                    body: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.is_empty());
+        let decoded = BASE64.decode(resp.body_base64.unwrap()).unwrap();
+        assert_eq!(decoded, payload);
     }
 }

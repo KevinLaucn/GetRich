@@ -307,6 +307,17 @@
             }
           },
           {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -11531,6 +11542,16 @@
               },
               {
                 "$ref": "#/components/schemas/TaskPriority"
+              }
+            ]
+          },
+          "reminder": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UpsertTaskReminderInput"
               }
             ]
           },

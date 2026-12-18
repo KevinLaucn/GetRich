@@ -1601,20 +1601,6 @@ export const zTaskSummaryResponse = z.object({
     waitingCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
 });
 
-export const zUpdateTaskRequest = z.object({
-    actionType: zTaskActionType.nullish(),
-    assignee: z.string().nullish(),
-    customerLabel: z.string().nullish(),
-    description: z.string().nullish(),
-    dueAt: z.iso.datetime().nullish(),
-    dueHasTime: z.boolean().nullish(),
-    expectedVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    orderRef: z.string().nullish(),
-    priority: zTaskPriority.nullish(),
-    status: zTaskStatus.nullish(),
-    title: z.string().nullish()
-});
-
 export const zUpdateTaskStatusRequest = z.object({
     expectedVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     reason: z.string().nullish(),
@@ -1642,6 +1628,21 @@ export const zCreateTaskRequest = z.object({
     reminder: zUpsertTaskReminderInput.nullish(),
     status: zTaskStatus.nullish(),
     title: z.string()
+});
+
+export const zUpdateTaskRequest = z.object({
+    actionType: zTaskActionType.nullish(),
+    assignee: z.string().nullish(),
+    customerLabel: z.string().nullish(),
+    description: z.string().nullish(),
+    dueAt: z.iso.datetime().nullish(),
+    dueHasTime: z.boolean().nullish(),
+    expectedVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    orderRef: z.string().nullish(),
+    priority: zTaskPriority.nullish(),
+    reminder: zUpsertTaskReminderInput.nullish(),
+    status: zTaskStatus.nullish(),
+    title: z.string().nullish()
 });
 
 export const zUsageInfo = z.object({
@@ -1935,6 +1936,7 @@ export const zAgentMessagesListPath = z.object({
 });
 
 export const zAgentMessagesListQuery = z.object({
+    cursor: z.string().nullish(),
     limit: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 

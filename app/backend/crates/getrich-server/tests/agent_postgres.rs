@@ -90,7 +90,7 @@ async fn agent_sessions_messages_runs_and_startup_recovery_work_in_postgres() {
         .expect("finalize turn");
 
     let msgs = store
-        .list_messages(account_a, session.id, 20)
+        .list_messages(account_a, session.id, None, 20)
         .await
         .expect("list messages");
     assert_eq!(msgs.items.len(), 2);
@@ -99,6 +99,65 @@ async fn agent_sessions_messages_runs_and_startup_recovery_work_in_postgres() {
     let usage = store.usage_summary(account_a).await.expect("usage summary");
     assert_eq!(usage.completed_runs, 1);
     assert_eq!(usage.total_input_tokens, 15);
+
+    // 3b. Long-session cursor pagination and recent context query
+    for idx in 0..5 {
+        let (r, m) = store
+            .begin_turn(
+                account_a,
+                session.id,
+                CODEX_PROVIDER_ID,
+                "gpt-5.3-codex",
+                "assistant",
+                &format!("问题 {idx}"),
+                None,
+            )
+            .await
+            .expect("begin extra turn");
+        store
+            .finalize_turn(
+                account_a,
+                r,
+                m,
+                session.id,
+                AgentRunStatus::Completed,
+                &format!("回答 {idx}"),
+                &UsageInfo::default(),
+                None,
+                None,
+            )
+            .await
+            .expect("finalize extra turn");
+    }
+    let latest_page = store
+        .list_messages(account_a, session.id, None, 3)
+        .await
+        .expect("list latest page");
+    assert_eq!(latest_page.items.len(), 3);
+    assert!(latest_page.has_more);
+    assert_eq!(latest_page.items[1].content, "问题 4");
+    assert_eq!(latest_page.items[2].content, "回答 4");
+    let prev_cursor = latest_page
+        .next_cursor
+        .as_deref()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    let older_page = store
+        .list_messages(account_a, session.id, Some(prev_cursor), 3)
+        .await
+        .expect("list older page");
+    assert_eq!(older_page.items.len(), 3);
+    assert!(
+        older_page.items.last().unwrap().sequence < latest_page.items.first().unwrap().sequence
+    );
+    let recent_ctx = store
+        .list_recent_context_messages(account_a, session.id, 2)
+        .await
+        .expect("recent context");
+    assert_eq!(recent_ctx.len(), 2);
+    assert_eq!(recent_ctx[0].content, "问题 4");
+    assert_eq!(recent_ctx[1].content, "回答 4");
 
     // 4. Unfinished run recovery on startup
     let (unfinished_run, unfinished_msg) = store
@@ -120,7 +179,7 @@ async fn agent_sessions_messages_runs_and_startup_recovery_work_in_postgres() {
         .expect("mark interrupted");
 
     let after = store
-        .list_messages(account_a, session.id, 20)
+        .list_messages(account_a, session.id, None, 20)
         .await
         .expect("list after recovery");
     let recovered = after.items.iter().find(|m| m.id == unfinished_msg).unwrap();

@@ -16,6 +16,10 @@ services:
       GETRICH_RUNTIME: docker
       GETRICH_HOST_PORT: ${GETRICH_HOST_PORT:-4178}
       PORT: ${PORT:-4180}
+      FACAI_APP_DATA_DIR: /var/lib/getrich/codex
+      HOME: /var/lib/getrich/codex
+    volumes:
+      - './data/codex:/var/lib/getrich/codex'
     networks:
       default:
         gw_priority: 1
