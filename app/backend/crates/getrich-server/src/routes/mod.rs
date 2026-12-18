@@ -1,4 +1,5 @@
 pub mod account;
+pub mod crm;
 pub mod integration_settings;
 pub mod mail;
 pub mod nylas;
@@ -115,6 +116,31 @@ pub fn build_openapi_router(
                 account::patch_frankfurter
             ))
             .routes(routes!(account::post_frankfurter_test))
+            .routes(routes!(crm::crm_get_snapshot))
+            .routes(routes!(crm::crm_import_snapshot))
+            .routes(routes!(crm::crm_create_record))
+            .routes(routes!(crm::crm_bulk_patch))
+            .routes(routes!(
+                crm::crm_get_detail,
+                crm::crm_patch_record,
+                crm::crm_delete_record
+            ))
+            .routes(routes!(crm::crm_list_contact_mail))
+            .routes(routes!(crm::crm_list_files))
+            .routes(routes!(crm::crm_create_classification))
+            .routes(routes!(
+                crm::crm_update_classification,
+                crm::crm_delete_classification
+            ))
+            .routes(routes!(crm::crm_reorder_classifications))
+            .routes(routes!(crm::crm_lookup_identity))
+            .routes(routes!(crm::crm_add_identity))
+            .routes(routes!(crm::crm_remove_identity))
+            .routes(routes!(crm::crm_set_primary_identity))
+            .routes(routes!(crm::crm_list_tasks, crm::crm_create_task))
+            .routes(routes!(crm::crm_patch_task, crm::crm_delete_task))
+            .routes(routes!(crm::crm_upload_file))
+            .routes(routes!(crm::crm_delete_file))
             .routes(routes!(
                 account::get_push_status,
                 account::post_push_subscribe,
@@ -175,6 +201,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let (router, _openapi) = build_openapi_router(account_enabled, nylas_enabled).split_for_parts();
 
     router
+        .route(
+            "/api/account/crm/files/{id}/content",
+            axum::routing::get(crm::crm_download_file),
+        )
         .merge(social_webhook::router())
         // Fallback: API 404 or SPA/Static
         .fallback(static_spa::handle_request)

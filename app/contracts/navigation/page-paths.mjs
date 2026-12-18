@@ -9,6 +9,37 @@ export const workspacePaths = Object.freeze({
   settings: `${workspaceRoot}/settings`,
 });
 export const workspaceSettingsPath = (section) => `${workspacePaths.settings}/${section}`;
+const crmIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+export const isCrmRecordId = (id) =>
+  typeof id === 'string' && id !== 'company' && crmIdPattern.test(id);
+export const contactDetailTabs = Object.freeze(['overview', 'mail', 'files', 'tasks']);
+export function normalizeContactDetailTab(tab) {
+  return contactDetailTabs.includes(tab) ? tab : 'overview';
+}
+export function contactDetailPath(id, tab = 'overview', kind = 'contact') {
+  if (!isCrmRecordId(id)) return workspacePaths.contacts;
+  const base =
+    kind === 'company'
+      ? `${workspacePaths.contacts}/company/${encodeURIComponent(id)}`
+      : `${workspacePaths.contacts}/${encodeURIComponent(id)}`;
+  const normalizedTab = normalizeContactDetailTab(tab);
+  return normalizedTab === 'overview' ? base : `${base}?tab=${normalizedTab}`;
+}
+export function contactDetailFromPath(path) {
+  const companyPrefix = `${workspacePaths.contacts}/company/`;
+  if (path.startsWith(companyPrefix)) {
+    const id = decodeURIComponent(path.slice(companyPrefix.length));
+    return isCrmRecordId(id) ? { kind: 'company', id } : null;
+  }
+  const contactPrefix = `${workspacePaths.contacts}/`;
+  if (path.startsWith(contactPrefix)) {
+    const rest = path.slice(contactPrefix.length);
+    if (!rest || rest.includes('/')) return null;
+    const id = decodeURIComponent(rest);
+    return isCrmRecordId(id) ? { kind: 'contact', id } : null;
+  }
+  return null;
+}
 export const isMailThreadId = (id) =>
   typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
 export const mailThreadPath = (id) =>
@@ -48,12 +79,15 @@ export function workspaceRedirectPath(path) {
     (clean === workspaceRoot ||
       paths.has(clean) ||
       isSettingsSubpath(clean) ||
-      mailThreadIdFromPath(clean))
+      mailThreadIdFromPath(clean) ||
+      contactDetailFromPath(clean))
   )
     return clean;
   if (clean.startsWith(workspaceRoot + '/')) return null;
   const prefixed = workspaceRoot + clean;
-  return paths.has(prefixed) || isSettingsSubpath(prefixed) ? prefixed : null;
+  return paths.has(prefixed) || isSettingsSubpath(prefixed) || contactDetailFromPath(prefixed)
+    ? prefixed
+    : null;
 }
 
 // Keep the static server's HTML fallback scoped to app pages, never assets or APIs.
@@ -64,6 +98,7 @@ export function isAppPagePath(path) {
     path === workspaceRoot ||
     paths.has(path) ||
     Boolean(mailThreadIdFromPath(path)) ||
+    Boolean(contactDetailFromPath(path)) ||
     isSettingsSubpath(path)
   );
 }

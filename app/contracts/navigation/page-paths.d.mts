@@ -9,6 +9,19 @@ export declare const workspacePaths: Readonly<{
   settings: string;
 }>;
 export declare function workspaceSettingsPath(section: string): string;
+export declare function isCrmRecordId(id: unknown): id is string;
+export declare const contactDetailTabs: readonly ['overview', 'mail', 'files', 'tasks'];
+export declare function normalizeContactDetailTab(
+  tab: unknown,
+): 'overview' | 'mail' | 'files' | 'tasks';
+export declare function contactDetailPath(
+  id: string,
+  tab?: 'overview' | 'mail' | 'files' | 'tasks',
+  kind?: 'contact' | 'company',
+): string;
+export declare function contactDetailFromPath(
+  path: string,
+): { kind: 'contact' | 'company'; id: string } | null;
 export declare function isMailThreadId(id: unknown): id is string;
 export declare function mailThreadPath(id: string): string;
 export declare function mailThreadIdFromPath(path: string): string | null;

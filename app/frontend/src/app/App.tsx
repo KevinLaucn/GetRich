@@ -23,7 +23,7 @@ import { crmRows, crmStorageKey } from '@/features/crm/crm-browser-store';
 import { nav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
 import { useSocialInbox } from '@/features/chat/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
-import { workspacePaths } from '@/config/page-paths';
+import { contactDetailPath, workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
 import { setActiveCacheScope } from '@/lib/query-client';
 import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
@@ -159,7 +159,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     : localProfile;
   useWatchMailSyncAccounts(usesLiveData(profile) ? undefined : noLiveMailboxes);
   const example = usesExampleData(profile);
-  const crm = useCRM(crmStorageKey(profile, accountEmail));
+  const crm = useCRM(crmStorageKey(profile, accountEmail), profile, accountEmail);
   const customers = useMemo<WorkspaceRecord[]>(() => [
     ...(crmRows(crm, 'contact') as WorkspaceRecord[]),
     ...(crmRows(crm, 'company') as WorkspaceRecord[]),
@@ -270,6 +270,12 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const go = (requestedPage: string, record?: WorkspaceRecord | null): void => {
     const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) ? requestedPage : 'home';
     setSearch(false);
+    if (page === 'contacts' && record?.id) {
+      const kind = record.type === 'company' ? 'company' : 'contact';
+      navigateTo(contactDetailPath(record.id, 'overview', kind));
+      setDetail(null);
+      return;
+    }
     if (page !== route || location.pathname !== workspacePaths[page]) {
       navigateTo(workspacePaths[page]);
     }

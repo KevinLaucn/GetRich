@@ -1,7 +1,6 @@
 import { useMemo, type MouseEvent } from 'react';
 import type { ColumnDef, TableFeatures } from '@tanstack/react-table';
 import { CrmDirectoryGrid, type CrmFilterField } from './CrmDirectoryGrid';
-import { ContactDetailSheet } from './ContactDetailSheet';
 import type { CrmBulkField, CrmBulkFieldId } from './CrmBulkActions';
 import { DataGridColumnHeader } from '@/components/reui/data-grid/data-grid-column-header';
 import {
@@ -9,24 +8,60 @@ import {
   DataGridTableRowSelectAll,
 } from '@/components/reui/data-grid/data-grid-table';
 import { ContactAvatar } from '@/components/common/ChatAvatar';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
+import { DateTimeText } from '@/components/common/datetime/DateTimeText';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/reui/badge';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { useCRM } from './useCRM';
 import { matchesCRMQuery } from './crm-filters';
+import { groupRecordChannels } from './crm-channels';
 import { readCRM, saveCRM, patchCRMRecords, type CrmRecord } from './crm-browser-store';
+import { bulkPatchCrmRecordsApi, type CrmDataProfile } from '@/services/crm';
 
 export interface ContactsDataGridProps {
   rows: CrmRecord[];
   type?: 'contact' | 'company';
   onEdit: (row: CrmRecord) => void;
   onCreate?: (type: 'contact' | 'company') => void;
-  selected?: CrmRecord | null;
-  onSelect: (id: string | null) => void;
+  onSelect: (row: CrmRecord) => void;
   accountEmail?: string;
-  profile?: { fullName?: string } | null;
+  profile?: CrmDataProfile | null;
   storageKey: string | null;
+}
+
+function formatSalesValue(row: CrmRecord): string {
+  const numeric =
+    typeof row.sales === 'number'
+      ? row.sales
+      : row.salesAmount != null
+        ? Number(row.salesAmount)
+        : typeof row.sales === 'string'
+          ? Number(row.sales.replace(/[^0-9.-]/g, ''))
+          : NaN;
+  if (!Number.isFinite(numeric)) {
+    return typeof row.sales === 'string' && row.sales.trim() ? row.sales : '—';
+  }
+  const currency = row.salesCurrency || 'USD';
+  try {
+    return new Intl.NumberFormat('zh-CN', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 2,
+    }).format(numeric);
+  } catch {
+    return `${currency} ${numeric.toFixed(2)}`;
+  }
+}
+
+function numericValue(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Number(value.replace(/[^0-9.-]/g, ''));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Number.NEGATIVE_INFINITY;
 }
 
 export function ContactsDataGrid({
@@ -34,13 +69,12 @@ export function ContactsDataGrid({
   type = 'contact',
   onEdit,
   onCreate,
-  selected,
   onSelect,
   accountEmail,
   profile,
   storageKey,
 }: ContactsDataGridProps) {
-  const crm = useCRM(storageKey);
+  const crm = useCRM(storageKey, profile, accountEmail);
   const ownerOptions = useMemo(
     () => [
       {
@@ -51,12 +85,29 @@ export function ContactsDataGrid({
     [accountEmail, profile?.fullName],
   );
   const title = type === 'company' ? '公司' : '联系人';
+  const defaultColumnVisibility = useMemo<Record<string, boolean>>(
+    () => ({
+      [type === 'company' ? 'contactCount' : 'company']: false,
+      contact: false,
+      channel: false,
+      owner: false,
+      status: false,
+      note: false,
+      createdAt: false,
+    }),
+    [type],
+  );
+
   const columns = useMemo<ColumnDef<TableFeatures, CrmRecord, unknown>[]>(
     () => [
       {
         id: 'select',
         header: () => <DataGridTableRowSelectAll />,
-        cell: ({ row }) => <DataGridTableRowSelect row={row} />,
+        cell: ({ row }) => (
+          <div onClick={(event: MouseEvent<HTMLDivElement>) => event.stopPropagation()}>
+            <DataGridTableRowSelect row={row} />
+          </div>
+        ),
         size: 40,
         enableSorting: false,
         enableHiding: false,
@@ -64,63 +115,186 @@ export function ContactsDataGrid({
       {
         accessorKey: 'name',
         header: ({ column }) => <DataGridColumnHeader title={title} column={column} />,
-        size: 220,
+        size: 230,
         enableSorting: true,
         enableHiding: false,
         meta: { headerTitle: title },
-        cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            <ContactAvatar
-              identity={row.original.id}
-              displayName={row.original.name}
-              email={row.original.contact}
-              size="default"
-              className="shrink-0"
-            />
-            <div className="min-w-0">
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      variant="link"
-                      size="sm"
-                      className="workspace-data-grid-name h-auto justify-start p-0"
+        cell: ({ row }) => {
+          const secondaryText =
+            type === 'contact'
+              ? row.original.company || row.original.contact || '未填写联系方式'
+              : row.original.contact || `${row.original.contactCount ?? 0} 位联系人`;
+          return (
+            <div className="flex items-center gap-2 min-w-0">
+              <ContactAvatar
+                identity={row.original.id}
+                displayName={row.original.name}
+                email={row.original.contact}
+                size="default"
+                className="shrink-0"
+              />
+              <div className="min-w-0">
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="workspace-data-grid-name h-auto max-w-full justify-start truncate p-0"
+                      />
+                    }
+                    onClick={(event: MouseEvent<HTMLButtonElement>) => event.stopPropagation()}
+                  >
+                    <span className="truncate">{row.original.name}</span>
+                  </DropdownMenuTrigger>
+                  <WorkspaceMenuContent align="start">
+                    <WorkspaceMenuItem
+                      label="查看详情"
+                      onClick={() => onSelect(row.original)}
                     />
-                  }
-                  onClick={(event: MouseEvent<HTMLButtonElement>) => event.stopPropagation()}
-                >
-                  {row.original.name}
-                </DropdownMenuTrigger>
-                <WorkspaceMenuContent align="start">
-                  <WorkspaceMenuItem
-                    label="查看详情"
-                    onClick={() => onSelect(row.original.id)}
-                  />
-                  <WorkspaceMenuItem label="编辑客户" onClick={() => onEdit(row.original)} />
-                </WorkspaceMenuContent>
-              </DropdownMenu>
-              <p className="truncate text-xs text-muted-foreground">
-                {row.original.contact || '未填写联系方式'}
-              </p>
+                    <WorkspaceMenuItem label="编辑资料" onClick={() => onEdit(row.original)} />
+                  </WorkspaceMenuContent>
+                </DropdownMenu>
+                <ActionTooltip
+                  label={secondaryText}
+                  trigger={<p className="truncate text-xs text-muted-foreground">{secondaryText}</p>}
+                />
+              </div>
             </div>
-          </div>
+          );
+        },
+      },
+      {
+        id: 'channels',
+        accessorFn: (row) => groupRecordChannels(row).map((g) => g.meta.name).join(' '),
+        header: ({ column }) => <DataGridColumnHeader title="沟通渠道" column={column} />,
+        size: 160,
+        enableSorting: false,
+        enableHiding: true,
+        meta: { headerTitle: '沟通渠道' },
+        cell: ({ row }) => {
+          const groups = groupRecordChannels(row.original);
+          if (!groups.length) return <span className="text-muted-foreground">—</span>;
+          const visible = groups.slice(0, 4);
+          const overflow = groups.slice(4);
+          return (
+            <div
+              className="flex items-center gap-1.5"
+              onClick={(event: MouseEvent<HTMLDivElement>) => event.stopPropagation()}
+            >
+              {visible.map((group) => {
+                const Icon = group.meta.icon;
+                const tooltipText = `${group.meta.name}: ${group.items
+                  .map((i) => i.externalValue)
+                  .join(', ')}`;
+                return (
+                  <ActionTooltip
+                    key={group.channel}
+                    label={tooltipText}
+                    trigger={
+                      <span
+                        className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40 text-muted-foreground"
+                        aria-label={tooltipText}
+                      >
+                        <Icon className="size-3.5" aria-hidden="true" />
+                      </span>
+                    }
+                  />
+                );
+              })}
+              {overflow.length > 0 && (
+                <ActionTooltip
+                  label={overflow
+                    .map((g) => `${g.meta.name}: ${g.items.map((i) => i.externalValue).join(', ')}`)
+                    .join(' · ')}
+                  trigger={
+                    <Badge variant="secondary" className="h-5 px-1.5 text-[11px]">
+                      +{overflow.length}
+                    </Badge>
+                  }
+                />
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'orderCount',
+        header: ({ column }) => <DataGridColumnHeader title="订单数" column={column} />,
+        size: 95,
+        enableSorting: true,
+        enableHiding: true,
+        meta: { headerTitle: '订单数' },
+        sortingFn: (a: { getValue: (id: string) => unknown }, b: { getValue: (id: string) => unknown }, columnId: string) =>
+          numericValue(a.getValue(columnId)) - numericValue(b.getValue(columnId)),
+        cell: ({ getValue }) => {
+          const val = getValue();
+          return (
+            <span className="tabular-nums">
+              {typeof val === 'number' && Number.isFinite(val) ? String(val) : '—'}
+            </span>
+          );
+        },
+      },
+      {
+        accessorKey: 'sales',
+        header: ({ column }) => <DataGridColumnHeader title="销售额" column={column} />,
+        size: 120,
+        enableSorting: true,
+        enableHiding: true,
+        meta: { headerTitle: '销售额' },
+        sortingFn: (a: { getValue: (id: string) => unknown }, b: { getValue: (id: string) => unknown }, columnId: string) =>
+          numericValue(a.getValue(columnId)) - numericValue(b.getValue(columnId)),
+        cell: ({ row }) => (
+          <span className="block truncate tabular-nums">{formatSalesValue(row.original)}</span>
         ),
+      },
+      {
+        accessorKey: 'level',
+        header: ({ column }) => <DataGridColumnHeader title="客户等级" column={column} />,
+        size: 110,
+        enableSorting: true,
+        enableHiding: true,
+        meta: { headerTitle: '客户等级' },
+        cell: ({ getValue }) => {
+          const value = getValue();
+          if (typeof value !== 'string' || !value.trim()) {
+            return <span className="text-muted-foreground">—</span>;
+          }
+          const isVip = /vip|重点|核心/i.test(value);
+          return (
+            <Badge variant={isVip ? 'warning-light' : 'secondary'} className="font-normal">
+              {value}
+            </Badge>
+          );
+        },
+      },
+      {
+        accessorKey: 'lastContact',
+        header: ({ column }) => <DataGridColumnHeader title="上次沟通" column={column} />,
+        size: 130,
+        enableSorting: true,
+        enableHiding: true,
+        meta: { headerTitle: '上次沟通' },
+        cell: ({ row }) => {
+          const raw = row.original.lastContactAt || row.original.lastContact;
+          if (!raw) return <span className="text-muted-foreground">—</span>;
+          return <DateTimeText value={raw} mode="compact" fallback="—" />;
+        },
       },
       ...(
         [
           [
             type === 'company' ? 'contactCount' : 'company',
             type === 'company' ? '联系人数' : '公司',
-            180,
+            160,
           ],
-          ['channel', '来源', 120],
-          ['owner', '负责人', 150],
-          ['orderCount', '订单', 90],
-          ['sales', '销售额', 120],
-          ['level', '客户等级', 110],
-          ['lastContact', '上次沟通', 150],
-          ['status', '客户状态', 130],
-          ['note', '备注', 260],
+          ['contact', '联系方式', 180],
+          ['channel', '客户来源', 110],
+          ['owner', '负责人', 130],
+          ['status', '客户状态', 120],
+          ['note', '备注', 220],
+          ['createdAt', '创建时间', 140],
         ] as Array<[string, string, number]>
       ).map(([accessorKey, label, size]): ColumnDef<TableFeatures, CrmRecord, unknown> => ({
         accessorKey,
@@ -131,15 +305,33 @@ export function ContactsDataGrid({
         header: ({ column }) => <DataGridColumnHeader title={label} column={column} />,
         cell: ({ getValue }) => {
           const value = getValue();
-          if (accessorKey === 'status') return <Badge variant="secondary">{String(value ?? '')}</Badge>;
-          if (accessorKey === 'owner')
-            return ownerOptions.find((owner) => owner.value === value)?.label ?? (typeof value === 'string' ? value : undefined) ?? '未分配';
-          return <span className="block truncate">{value != null ? String(value) : '—'}</span>;
+          if (accessorKey === 'status') {
+            return value ? <Badge variant="secondary">{String(value)}</Badge> : '—';
+          }
+          if (accessorKey === 'owner') {
+            return (
+              ownerOptions.find((owner) => owner.value === value)?.label ??
+              (typeof value === 'string' && value ? value : '未分配')
+            );
+          }
+          if (accessorKey === 'createdAt') {
+            return typeof value === 'string' && value ? (
+              <DateTimeText value={value} mode="compact" fallback="—" />
+            ) : (
+              '—'
+            );
+          }
+          return (
+            <span className="block truncate">
+              {value != null && String(value) !== '' ? String(value) : '—'}
+            </span>
+          );
         },
       })),
     ],
     [type, title, onEdit, onSelect, ownerOptions],
   );
+
   const fields = useMemo<CrmFilterField[]>(
     () => [
       { id: 'name', label: title, type: 'text' as const, placeholder: `搜索${title}…` },
@@ -160,7 +352,7 @@ export function ContactsDataGrid({
         : [{ id: 'contactCount', label: '联系人数', type: 'number' as const }]),
       {
         id: 'sourceId',
-        label: '来源',
+        label: '客户来源',
         type: 'select' as const,
         options: crm.sources.map((source) => ({ value: source.id, label: source.name })),
       },
@@ -180,13 +372,13 @@ export function ContactsDataGrid({
         })),
       },
       { id: 'owner', label: '负责人', type: 'select' as const, options: ownerOptions },
-      { id: 'orderCount', label: '订单', type: 'number' as const },
+      { id: 'orderCount', label: '订单数', type: 'number' as const },
       { id: 'sales', label: '销售额', type: 'number' as const },
       { id: 'note', label: '备注', type: 'text' as const },
-      { id: 'lastContact', label: '上次沟通', type: 'text' as const },
     ],
     [crm, type, title, rows, ownerOptions],
   );
+
   const bulkFields: CrmBulkField[] = [
     {
       id: 'owner',
@@ -195,7 +387,7 @@ export function ContactsDataGrid({
     },
     {
       id: 'sourceId',
-      label: '来源',
+      label: '客户来源',
       options: crm.sources.map((source) => ({ value: source.id, label: source.name })),
     },
     {
@@ -207,58 +399,39 @@ export function ContactsDataGrid({
       ],
     },
   ];
-  const editFromSheet = (row: CrmRecord) => {
-    onSelect(null);
-    onEdit(row);
-  };
+
+  async function handleBulk(ids: string[], field: CrmBulkFieldId, value: string | null) {
+    if (crm.isServerBacked) {
+      const normalizedValue = value === 'none' ? null : value;
+      await bulkPatchCrmRecordsApi({
+        kind: type,
+        ids,
+        owner: field === 'owner' ? normalizedValue : undefined,
+        sourceId: field === 'sourceId' ? (normalizedValue ?? undefined) : undefined,
+        levelId: field === 'levelId' ? normalizedValue : undefined,
+      });
+      return;
+    }
+    saveCRM(
+      patchCRMRecords(readCRM(storageKey), type, ids, field, value, ownerOptions),
+      storageKey,
+    );
+  }
+
   return (
-    <>
-      <CrmDirectoryGrid
-        matchesFilter={matchesCRMQuery}
-        rows={rows}
-        columns={columns}
-        fields={fields}
-        title={title}
-        description={`${rows.length} 条记录 · ${crm.companies.length} 家公司`}
-        onCreate={onCreate}
-        onView={(row: CrmRecord) => onSelect(row.id)}
-        bulkFields={bulkFields}
-        onBulk={(ids: string[], field: CrmBulkFieldId, value: string | null) =>
-          saveCRM(
-            patchCRMRecords(readCRM(storageKey), type, ids, field, value, ownerOptions),
-            storageKey,
-          )
-        }
-      />
-      <ContactDetailSheet
-        contact={selected}
-        open={Boolean(selected)}
-        onOpenChange={(open: boolean) => {
-          if (!open) onSelect(null);
-        }}
-        onEdit={editFromSheet}
-        facts={
-          selected
-            ? [
-                ['编号', selected.id],
-                ['联系方式', selected.contact],
-                ['公司', selected.company],
-                ['来源', selected.channel],
-                ['客户等级', selected.level],
-                [
-                  '负责人',
-                  ownerOptions.find((owner) => owner.value === selected.owner)?.label ??
-                    selected.owner ??
-                    '未分配',
-                ],
-                ['联系人数', selected.contactCount],
-                ['订单', selected.orderCount],
-                ['销售额', selected.sales],
-                ['上次沟通', selected.lastContact],
-              ]
-            : []
-        }
-      />
-    </>
+    <CrmDirectoryGrid
+      stateKey={`contacts:${type}`}
+      defaultColumnVisibility={defaultColumnVisibility}
+      matchesFilter={matchesCRMQuery}
+      rows={rows}
+      columns={columns}
+      fields={fields}
+      title={title}
+      description={`${rows.length} 条记录 · ${crm.companies.length} 家公司`}
+      onCreate={onCreate}
+      onView={onSelect}
+      bulkFields={bulkFields}
+      onBulk={handleBulk}
+    />
   );
 }

@@ -20,6 +20,12 @@ import {
   sourceInUse,
   type CrmDataSnapshot,
 } from '@/features/crm/crm-browser-store';
+import {
+  createCrmClassificationApi,
+  deleteCrmClassificationApi,
+  reorderCrmClassificationsApi,
+  updateCrmClassificationApi,
+} from '@/services/crm';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 
 type CrmClassificationKey = 'levels' | 'sources';
@@ -163,7 +169,7 @@ const pendingRules = {
 
 export function CRMSettings({ profile, accountEmail }: CRMSettingsProps) {
   const storageKey = crmStorageKey(profile, accountEmail) as string | null;
-  const crm = useCRM(storageKey);
+  const crm = useCRM(storageKey, profile, accountEmail);
   const [editing, setEditing] = useState<EditingCategory | null>(null);
   const editingKey = editing?.storageKey === storageKey ? editing?.key : null;
 
@@ -208,9 +214,39 @@ export function CRMSettings({ profile, accountEmail }: CRMSettingsProps) {
           entries={editing.entries}
           inUse={(id) => classifications[editingKey].inUse(crm, id)}
           onClose={() => setEditing(null)}
-          onSave={(items) => {
+          onSave={async (items) => {
+            if (crm.isServerBacked) {
+              const kind = editingKey === 'levels' ? 'level' : 'source';
+              const existingMap = new Map(editing.entries.map((e) => [e.id, e]));
+              const nextIds = new Set(items.map((i) => i.id));
+              for (const prev of editing.entries) {
+                if (!nextIds.has(prev.id)) {
+                  await deleteCrmClassificationApi(kind, prev.id);
+                }
+              }
+              const orderedIds: string[] = [];
+              for (const item of items) {
+                const prev = existingMap.get(item.id);
+                if (!prev) {
+                  const created = await createCrmClassificationApi({ kind, name: item.name });
+                  orderedIds.push(created.id);
+                } else {
+                  if (prev.name !== item.name) {
+                    await updateCrmClassificationApi(kind, item.id, { name: item.name });
+                  }
+                  orderedIds.push(item.id);
+                }
+              }
+              if (orderedIds.length > 0) {
+                await reorderCrmClassificationsApi(kind, orderedIds);
+              }
+              setEditing(null);
+              return;
+            }
             const latest = readCRM(storageKey);
-            if (latest[editingKey] !== editing.entries) throw new Error('分类已更新，请关闭后重新打开');
+            if (JSON.stringify(latest[editingKey]) !== JSON.stringify(editing.entries)) {
+              throw new Error('分类已更新，请关闭后重新打开');
+            }
             saveCRM(replaceCRMClassification(latest, editingKey, items), storageKey);
             setEditing(null);
           }}

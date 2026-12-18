@@ -20,15 +20,20 @@ import {
 } from '@/components/ui/select';
 import { useCRM } from './useCRM';
 import { readCRM, saveCRM, type CrmRecord } from './crm-browser-store';
+import { createCrmRecordApi, patchCrmRecordApi, type CrmDataProfile } from '@/services/crm';
 import { createId } from '@/lib/id';
 
 export interface CustomerEditorProps {
   type: 'contact' | 'company';
   existing?: CrmRecord | null;
   close: () => void;
-  onCreated: (type: 'contact' | 'company') => void;
+  onCreated: (type: 'contact' | 'company', record?: CrmRecord) => void;
   storageKey: string | null;
   example: boolean;
+  profile?: CrmDataProfile | null;
+  accountEmail?: string;
+  initialName?: string;
+  initialContact?: string;
 }
 
 export function CustomerEditor({
@@ -38,14 +43,20 @@ export function CustomerEditor({
   onCreated,
   storageKey,
   example,
+  profile,
+  accountEmail,
+  initialName,
+  initialContact,
 }: CustomerEditorProps) {
-  const crm = useCRM(storageKey);
+  const crm = useCRM(storageKey, profile, accountEmail);
+  const [openingRecord] = useState(() => existing);
   const [sourceId, setSourceId] = useState(existing?.sourceId ?? crm.sources[0]?.id ?? '');
   const [companyId, setCompanyId] = useState(existing?.companyId ?? 'none');
   const [levelId, setLevelId] = useState(existing?.levelId ?? 'none');
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const title = type === 'company' ? '公司' : '联系人';
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const name = String(data.get('name') ?? '').trim();
@@ -53,12 +64,63 @@ export function CustomerEditor({
       setError('请输入名称');
       return;
     }
+    const contactValue = String(data.get('contact') ?? '').trim();
+    const noteValue = String(data.get('note') ?? '').trim();
+
+    if (crm.isServerBacked) {
+      if (!crm.sources.some((source) => source.id === sourceId)) {
+        setError('请先在工作区 CRM 中添加来源');
+        return;
+      }
+      if (levelId !== 'none' && !crm.levels.some((level) => level.id === levelId)) {
+        setError('所选等级已不存在，请重新选择');
+        return;
+      }
+      setSaving(true);
+      try {
+        const saved = existing
+          ? await patchCrmRecordApi(type, existing.id, {
+              name,
+              contact: contactValue || null,
+              companyId: type === 'contact' ? (companyId === 'none' ? null : companyId) : undefined,
+              sourceId,
+              levelId: levelId === 'none' ? null : levelId,
+              note: noteValue || null,
+              expectedUpdatedAt: existing.updatedAt,
+            })
+          : await createCrmRecordApi({
+              type,
+              name,
+              contact: contactValue || undefined,
+              companyId: type === 'contact' && companyId !== 'none' ? companyId : undefined,
+              sourceId,
+              levelId: levelId === 'none' ? undefined : levelId,
+              note: noteValue || undefined,
+            });
+        onCreated(type, saved);
+        close();
+      } catch (err: unknown) {
+        const status = (err as { status?: number } | null)?.status;
+        if (status === 409) {
+          setError('客户资料已更新，请保留本次修改内容，关闭后重新打开');
+        } else {
+          setError('无法保存，请稍后重试');
+        }
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     const current = readCRM(storageKey);
     const collection = type === 'company' ? 'companies' : 'contacts';
-    const latest = existing ? current[collection].find((item) => item.id === existing.id) : undefined;
+    const snapshotAtOpen = openingRecord;
+    const latest = snapshotAtOpen
+      ? current[collection].find((item) => item.id === snapshotAtOpen.id)
+      : undefined;
     // The form retains its opening values while other tabs can update the store.
     const fields = ['name', 'contact', 'note', 'sourceId', 'levelId', 'companyId'];
-    if (existing && (!latest || fields.some((key) => latest[key] !== existing[key]))) {
+    if (snapshotAtOpen && (!latest || fields.some((key) => latest[key] !== snapshotAtOpen[key]))) {
       setError('客户资料已更新，请保留本次修改内容，关闭后重新打开');
       return;
     }
@@ -75,8 +137,8 @@ export function CustomerEditor({
       id: existing?.id ?? createId(type),
       type,
       name,
-      contact: String(data.get('contact') ?? '').trim(),
-      note: String(data.get('note') ?? '').trim(),
+      contact: contactValue,
+      note: noteValue,
       sourceId,
       levelId: levelId === 'none' ? null : levelId,
       companyId: companyId === 'none' ? null : companyId,
@@ -92,7 +154,7 @@ export function CustomerEditor({
         },
         storageKey,
       );
-      onCreated(type);
+      onCreated(type, record);
       close();
     } catch {
       setError('无法保存，请检查浏览器存储是否可用');
@@ -112,7 +174,11 @@ export function CustomerEditor({
             {title}
           </DialogTitle>
           <DialogDescription>
-            {example ? '保存到示例客户资料。' : '保存到当前浏览器的客户资料。'}
+            {example
+              ? '保存到示例客户资料。'
+              : crm.isServerBacked
+                ? '保存到工作区客户中心。'
+                : '保存到当前浏览器的客户资料。'}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-4">
@@ -124,7 +190,7 @@ export function CustomerEditor({
                 name="name"
                 required
                 maxLength={120}
-                defaultValue={existing?.name}
+                defaultValue={existing?.name ?? initialName ?? ''}
               />
             </Field>
             <Field>
@@ -134,7 +200,7 @@ export function CustomerEditor({
                 name="contact"
                 maxLength={200}
                 placeholder="邮箱、电话或社交账号"
-                defaultValue={existing?.contact}
+                defaultValue={existing?.contact ?? initialContact ?? ''}
               />
             </Field>
             {type === 'contact' && (
@@ -220,7 +286,9 @@ export function CustomerEditor({
             <Button type="button" variant="outline" onClick={close}>
               取消
             </Button>
-            <Button type="submit">保存{title}</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? '保存中…' : `保存${title}`}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

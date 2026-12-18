@@ -13,6 +13,7 @@ import { normalizeDataSource } from '@/config/data-source';
 import { readLocalProfile } from '@/services/auth/local-profile';
 import { isWorkspaceRoute, routeFromPath } from '@/config/navigation';
 import {
+  contactDetailFromPath,
   isSettingsSubpath,
   mailThreadIdFromPath,
   signInPath,
@@ -61,7 +62,8 @@ function getErrorStatus(error: unknown): number | undefined {
 const isWorkspacePath = (path: string): boolean =>
   (Object.values(workspacePaths) as readonly string[]).includes(path) ||
   settingsSectionFromPath(path) !== null ||
-  Boolean(mailThreadIdFromPath(path));
+  Boolean(mailThreadIdFromPath(path)) ||
+  Boolean(contactDetailFromPath(path));
 const landingPath = (email: string): string => {
   const { landing } = readLocalProfile(email) as { landing?: string };
   return landing && landing !== 'settings' && isWorkspaceRoute(landing)

@@ -1,6 +1,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::account::AccountMailPreferencesStore;
+use getrich_db::crm::CrmStore;
 use getrich_db::frankfurter::{FrankfurterStore, frankfurter_subject};
 use getrich_db::integration_settings::IntegrationSettingsStore;
 use getrich_db::mail_archive::MailArchiveStore;
@@ -227,6 +228,7 @@ async fn main() {
     };
 
     let prefs_store = pool.clone().map(AccountMailPreferencesStore::new);
+    let crm_store = pool.clone().map(CrmStore::new);
     let frankfurter_store = pool.clone().map(FrankfurterStore::new);
 
     let foreground_hub = Arc::new(MailForegroundHub::new());
@@ -299,6 +301,7 @@ async fn main() {
         crypto,
         sessions,
         prefs_store,
+        crm_store,
         frankfurter_store,
         frankfurter_mem: Mutex::new(HashMap::new()),
         http_client: build_no_redirect_client(),

@@ -1,12 +1,38 @@
-import { useEffect, useState } from 'react';
-import { ContactRound, History, StickyNote } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { ContactRound, ExternalLink, History, Link2, StickyNote, UserPlus } from 'lucide-react';
 import { people } from '@/services/demo-records';
 import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { ChatAvatar } from '@/components/common/ChatAvatar';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/reui/badge';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { WorkspaceInput, WorkspaceTextarea } from '@/components/common/WorkspaceField';
 import { WebsiteConversationInfo } from './WebsiteConversationInfo';
 import { chatChannelNames } from '@/config/chat-channels';
 import { chatIdentity, formatChatConversationNumber } from '@/lib/chat-identity';
+import { contactDetailPath } from '@/config/page-paths';
+import { navigateTo } from '@/lib/browser-navigation';
+import {
+  addCrmIdentityApi,
+  createCrmRecordApi,
+  crmScopeKey,
+  fetchCrmSnapshot,
+  lookupCrmIdentityApi,
+  patchCrmRecordApi,
+  type CrmRecord,
+} from '@/services/crm';
+import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { isDesktopRuntime } from '@/lib/platform';
+import { cachePolicies, queryKeys } from '@/lib/query-client';
+import { toast } from 'sonner';
 
 export interface ExternalContactSummary {
   name: string;
@@ -39,12 +65,13 @@ export interface ContactProfileProps {
   route: string;
 }
 
-export function ContactProfile({ source, route }: ContactProfileProps) {
+function useMatchedCrmContact(source?: ContactSource | null, route?: string) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const externals = source?.externalContacts ?? [];
   useEffect(() => {
     setSelectedIndex(0);
   }, [source?.id, source?.email]);
+
   const selectedExternal = externals[selectedIndex];
   const name =
     selectedExternal?.name ??
@@ -52,12 +79,106 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
     source?.customer ??
     (route === 'contacts' ? source?.name : null);
   const activeEmail = selectedExternal?.email ?? source?.email;
+  const channel = route === 'mail' ? 'email' : (source?.channel ?? 'web').trim().toLowerCase();
+  const lookupValue =
+    (channel === 'email' ? activeEmail : source?.contact ?? activeEmail ?? source?.visitorId) ?? '';
+
+  const isLiveServer = Boolean(source?.live) && (usesLocalAccountApi || isDesktopRuntime());
+  const scope = crmScopeKey();
+
+  const snapshotQuery = useQuery({
+    queryKey: queryKeys.crm.snapshot(scope),
+    queryFn: ({ signal }) => fetchCrmSnapshot(isLiveServer ? { dataSource: 'live' } : { dataSource: 'example' }, null, signal),
+    staleTime: cachePolicies.mailList.staleTime,
+    gcTime: cachePolicies.mailList.gcTime,
+  });
+
+  const lookupQuery = useQuery({
+    queryKey: [...queryKeys.crm.all, 'lookup', scope, channel, lookupValue.trim().toLowerCase()],
+    queryFn: () => lookupCrmIdentityApi(channel, lookupValue.trim()),
+    enabled: isLiveServer && Boolean(lookupValue.trim()),
+    staleTime: cachePolicies.mailDetail.staleTime,
+    gcTime: cachePolicies.mailDetail.gcTime,
+  });
+
+  const contacts = snapshotQuery.data?.snapshot.contacts ?? [];
+  const localMatched = useMemo<CrmRecord | null>(() => {
+    if (isLiveServer || !lookupValue.trim()) return null;
+    const normalized = lookupValue.trim().toLowerCase();
+    const matches = contacts.filter(
+      (c) =>
+        c.contact?.trim().toLowerCase() === normalized ||
+        c.identities?.some(
+          (ident) =>
+            ident.channel.toLowerCase() === channel &&
+            ident.externalValue.trim().toLowerCase() === normalized,
+        ),
+    );
+    return matches.length === 1 ? matches[0] : null;
+  }, [isLiveServer, lookupValue, contacts, channel]);
+
+  return {
+    selectedIndex,
+    setSelectedIndex,
+    externals,
+    name,
+    activeEmail,
+    channel,
+    lookupValue,
+    isLiveServer,
+    lookup: lookupQuery.data,
+    localMatched,
+    contacts,
+  };
+}
+
+export function ContactProfile({ source, route }: ContactProfileProps) {
+  const {
+    selectedIndex,
+    setSelectedIndex,
+    externals,
+    name,
+    activeEmail,
+    channel,
+    lookupValue,
+    isLiveServer,
+    lookup,
+    localMatched,
+    contacts,
+  } = useMatchedCrmContact(source, route);
+
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [creatingBusy, setCreatingBusy] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [linkSearch, setLinkSearch] = useState('');
+  const [linkingBusy, setLinkingBusy] = useState(false);
+
+  const matchedCandidate =
+    lookup?.exactContactId
+      ? lookup.matches.find((m) => m.contactId === lookup.exactContactId)
+      : undefined;
+
   const person = source?.crmSource
     ? source
-    : source?.live
-      ? null
-      : people.find((item) => item.name === name || item.contact === name);
-  if (!name)
+    : matchedCandidate
+      ? {
+          id: matchedCandidate.contactId,
+          name: matchedCandidate.name,
+          contact: matchedCandidate.primaryContact ?? lookupValue,
+          channel,
+          status: undefined as string | undefined,
+          note: undefined as string | undefined,
+        }
+      : localMatched
+        ? localMatched
+        : source?.live
+          ? null
+          : people.find((item) => item.name === name || item.contact === name);
+
+  const matchedId = matchedCandidate?.contactId ?? localMatched?.id ?? null;
+
+  if (!name) {
     return (
       <div className="m-auto flex flex-col items-center gap-3 text-center">
         <ContactRound className="size-8 text-(--shell-ink-soft)" />
@@ -67,6 +188,8 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
         </p>
       </div>
     );
+  }
+
   const channelName =
     source?.channel && source.channel in chatChannelNames
       ? chatChannelNames[source.channel as keyof typeof chatChannelNames]
@@ -90,6 +213,32 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
     ],
     ['备注', person?.note ?? source?.note],
   ];
+
+  const linkCandidates = contacts.filter((c) => {
+    const q = linkSearch.trim().toLowerCase();
+    if (!q) return true;
+    return [c.name, c.contact, c.company].join(' ').toLowerCase().includes(q);
+  });
+
+  async function handleLinkToContact(targetContactId: string) {
+    if (!lookupValue.trim()) return;
+    setLinkingBusy(true);
+    try {
+      await addCrmIdentityApi(targetContactId, {
+        channel,
+        externalValue: lookupValue.trim(),
+        displayName: name || undefined,
+        linkSource: route === 'mail' ? 'mail' : 'chat',
+      });
+      toast.success('已关联到客户档案');
+      setLinking(false);
+    } catch {
+      toast.error('关联客户失败');
+    } finally {
+      setLinkingBusy(false);
+    }
+  }
+
   return (
     <section aria-label="联系人资料" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       {externals.length > 1 && (
@@ -124,23 +273,82 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
           </span>
         )}
         <div className="flex min-w-0 flex-col gap-1">
-          <h2 className="break-words text-sm font-medium">{name}</h2>
+          <h2 className="break-words text-sm font-medium">{person?.name ?? name}</h2>
           {route !== 'chat' && (
             <p className="text-xs text-(--shell-ink-soft)">
-              {source?.crmSource === 'browser'
-                ? '客户资料仅保存在当前浏览器'
-                : source?.live
-                  ? '来自当前邮件'
-                  : '本地演示资料'}
+              {matchedId
+                ? '已关联客户档案'
+                : source?.crmSource === 'browser'
+                  ? '客户资料仅保存在当前浏览器'
+                  : source?.live
+                    ? '来自当前邮件'
+                    : '本地演示资料'}
             </p>
           )}
         </div>
       </div>
+
       {person?.status && (
         <div>
           <RecordStatusBadge>{person.status}</RecordStatusBadge>
         </div>
       )}
+
+      {matchedId && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="w-full justify-center"
+          onClick={() => navigateTo(contactDetailPath(matchedId, 'overview', 'contact'))}
+        >
+          <ExternalLink className="size-3.5" />
+          查看客户详情
+        </Button>
+      )}
+
+      {lookup?.hasConflict && (
+        <div className="rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs">
+          <p className="font-medium">匹配到多个同名联系方式客户：</p>
+          <div className="mt-1.5 flex flex-col gap-1">
+            {lookup.matches.map((m) => (
+              <Button
+                key={m.contactId}
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="justify-between"
+                onClick={() => navigateTo(contactDetailPath(m.contactId, 'overview', 'contact'))}
+              >
+                <span className="truncate">{m.name}</span>
+                <ExternalLink className="size-3 shrink-0" />
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!matchedId && !lookup?.hasConflict && isLiveServer && lookupValue.trim() && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setNewName(name);
+              setCreating(true);
+            }}
+          >
+            <UserPlus className="size-3.5" />
+            新建客户
+          </Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => setLinking(true)}>
+            <Link2 className="size-3.5" />
+            关联已有客户
+          </Button>
+        </div>
+      )}
+
       <dl className="flex flex-col gap-4">
         {fields
           .filter(([, value]) => value)
@@ -152,8 +360,109 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
           ))}
       </dl>
       {route === 'chat' && source && <WebsiteConversationInfo conversation={source} />}
-      {!person && (
+      {!person && !lookup?.hasConflict && (
         <p className="text-xs text-(--shell-ink-soft)">尚未关联客户，仅显示当前记录已有信息。</p>
+      )}
+
+      {creating && (
+        <Dialog open onOpenChange={(open: boolean) => !open && setCreating(false)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>新建并关联客户</DialogTitle>
+              <DialogDescription>
+                将 {lookupValue} 保存为新客户联系人。
+              </DialogDescription>
+            </DialogHeader>
+            <WorkspaceInput
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="客户名称"
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCreating(false)}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                disabled={creatingBusy || !newName.trim()}
+                onClick={async () => {
+                  setCreatingBusy(true);
+                  try {
+                    await createCrmRecordApi({
+                      type: 'contact',
+                      name: newName.trim(),
+                      contact: lookupValue.trim(),
+                      identities: [
+                        {
+                          channel,
+                          externalValue: lookupValue.trim(),
+                          displayName: newName.trim(),
+                          isPrimary: true,
+                          linkSource: route === 'mail' ? 'mail' : 'chat',
+                        },
+                      ],
+                    });
+                    toast.success('已创建并关联客户');
+                    setCreating(false);
+                  } catch {
+                    toast.error('创建客户失败');
+                  } finally {
+                    setCreatingBusy(false);
+                  }
+                }}
+              >
+                {creatingBusy ? '保存中…' : '创建客户'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {linking && (
+        <Dialog open onOpenChange={(open: boolean) => !open && setLinking(false)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>关联已有客户</DialogTitle>
+              <DialogDescription>
+                将 {lookupValue} 关联到工作区中已有的客户档案。
+              </DialogDescription>
+            </DialogHeader>
+            <WorkspaceInput
+              value={linkSearch}
+              onChange={(e) => setLinkSearch(e.target.value)}
+              placeholder="搜索客户姓名、公司或联系方式…"
+            />
+            <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
+              {linkCandidates.length === 0 ? (
+                <p className="py-4 text-center text-xs text-muted-foreground">没有匹配的客户</p>
+              ) : (
+                linkCandidates.slice(0, 20).map((c) => (
+                  <Button
+                    key={c.id}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={linkingBusy}
+                    className="justify-between"
+                    onClick={() => void handleLinkToContact(c.id)}
+                  >
+                    <span className="truncate">{c.name}</span>
+                    {c.company && (
+                      <Badge variant="secondary" className="ml-2 shrink-0 text-[10px]">
+                        {c.company}
+                      </Badge>
+                    )}
+                  </Button>
+                ))
+              )}
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setLinking(false)}>
+                取消
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
     </section>
   );
@@ -186,7 +495,13 @@ export function ContactHistoryView({ source }: { source?: ContactSource | null }
 }
 
 export function ContactNotesView({ source }: { source?: ContactSource | null }) {
+  const { isLiveServer, lookup } = useMatchedCrmContact(source);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(source?.note ?? '');
+  const [saving, setSaving] = useState(false);
   const note = source?.note?.trim();
+  const matchedId = lookup?.exactContactId;
+
   if (!source?.from && !source?.email && !source?.customer) {
     return (
       <div className="m-auto flex flex-col items-center gap-3 text-center">
@@ -196,14 +511,63 @@ export function ContactNotesView({ source }: { source?: ContactSource | null }) 
       </div>
     );
   }
+
+  async function saveNote() {
+    if (!matchedId) return;
+    setSaving(true);
+    try {
+      await patchCrmRecordApi('contact', matchedId, { note: draft.trim() || null });
+      toast.success('备注已同步更新');
+      setEditing(false);
+    } catch {
+      toast.error('保存备注失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <section aria-label="联系人备注" className="flex flex-col gap-3">
-      {note ? (
-        <div className="rounded-xl border border-(--shell-line) bg-(--shell-auth-field) p-3 text-sm whitespace-pre-wrap">
-          {note}
+      {editing ? (
+        <div className="flex flex-col gap-2">
+          <WorkspaceTextarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={4}
+            placeholder="输入客户备注…"
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => setEditing(false)}>
+              取消
+            </Button>
+            <Button type="button" size="sm" disabled={saving} onClick={() => void saveNote()}>
+              {saving ? '保存中…' : '保存'}
+            </Button>
+          </div>
         </div>
       ) : (
-        <p className="text-xs text-(--shell-ink-soft)">该联系人暂无保存备注。</p>
+        <>
+          {note ? (
+            <div className="rounded-xl border border-(--shell-line) bg-(--shell-auth-field) p-3 text-sm whitespace-pre-wrap">
+              {note}
+            </div>
+          ) : (
+            <p className="text-xs text-(--shell-ink-soft)">该联系人暂无保存备注。</p>
+          )}
+          {isLiveServer && matchedId && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setDraft(source?.note ?? '');
+                setEditing(true);
+              }}
+            >
+              {note ? '编辑备注' : '添加备注'}
+            </Button>
+          )}
+        </>
       )}
     </section>
   );

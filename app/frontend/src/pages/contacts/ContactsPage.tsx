@@ -1,16 +1,18 @@
-import { workspaceSettingsPath } from '@/config/page-paths';
+import { contactDetailPath, workspaceSettingsPath } from '@/config/page-paths';
 import { lazy, Suspense, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
-import { UsersRound, Building2, Globe2, Layers, Settings2, type LucideIcon } from 'lucide-react';
+import { UsersRound, Building2, Layers, Settings2, type LucideIcon } from 'lucide-react';
 import type { LocalProfile, WorkspaceRecord } from '@/app/App';
 import { WorkspaceDirectory } from '@/components/common/WorkspaceDirectory';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useCRM } from '@/features/crm/useCRM';
 import {
+  contactIdentitiesForRecord,
   crmRows,
   crmStorageKey,
   type CrmRecord,
 } from '@/features/crm/crm-browser-store';
+import { listCrmSidebarChannels, recordHasChannel } from '@/features/crm/crm-channels';
 import { usesExampleData } from '@/config/data-source';
 import { navigateTo } from '@/lib/browser-navigation';
 import { getUiViewState, setUiViewState } from '@/lib/query-client';
@@ -39,6 +41,7 @@ const categories: readonly CategoryItem[] = [
   { id: 'contact', name: '联系人', icon: UsersRound },
   { id: 'company', name: '公司', icon: Building2 },
 ];
+
 export function ContactsPage({
   focusId,
   onFocusHandled,
@@ -48,7 +51,7 @@ export function ContactsPage({
 }: ContactsPageProps) {
   const storageKey = crmStorageKey(profile, accountEmail);
   const example = usesExampleData(profile);
-  const crm = useCRM(storageKey);
+  const crm = useCRM(storageKey, profile, accountEmail);
   const [category, setCategory] = useState<ContactCategory>(() =>
     getUiViewState<ContactCategory>('contacts:category', 'contact'),
   );
@@ -60,9 +63,7 @@ export function ContactsPage({
   );
   const [creating, setCreating] = useState<ContactCategory | null>(null);
   const [editing, setEditing] = useState<CrmRecord | null>(null);
-  const [detailId, setDetailId] = useState<string | null>(() =>
-    getUiViewState<string | null>('contacts:detailId', null),
-  );
+
   useEffect(() => {
     setUiViewState('contacts:category', category);
   }, [category]);
@@ -73,8 +74,9 @@ export function ContactsPage({
     setUiViewState('contacts:query', query);
   }, [query]);
   useEffect(() => {
-    setUiViewState('contacts:detailId', detailId);
-  }, [detailId]);
+    onContactChange?.(null);
+  }, [onContactChange]);
+
   useEffect(() => {
     if (focusId) {
       const type: ContactCategory | null = crm.companies.some(({ id }) => id === focusId)
@@ -83,38 +85,52 @@ export function ContactsPage({
           ? 'contact'
           : null;
       if (type) {
-        setCategory(type);
-        setDetailId(focusId);
-        setChannel('all');
-        setQuery('');
+        onFocusHandled?.((current) => (current === focusId ? null : current));
+        navigateTo(contactDetailPath(focusId, 'overview', type));
+      } else {
+        onFocusHandled?.((current) => (current === focusId ? null : current));
       }
-      onFocusHandled?.((current) => (current === focusId ? null : current));
     }
   }, [focusId, crm.companies, crm.contacts, onFocusHandled]);
+
   const inCategory = useMemo(() => crmRows(crm, category), [crm, category]);
-  const selectedContact = useMemo(() => {
-    const row = inCategory.find(({ id }) => id === detailId);
-    return row ? { ...row, crmSource: example ? 'example' : 'browser' } : null;
-  }, [inCategory, detailId, example]);
+  const sidebarChannels = useMemo(() => listCrmSidebarChannels(inCategory), [inCategory]);
+
   useEffect(() => {
-    onContactChange?.(selectedContact);
-  }, [onContactChange, selectedContact]);
-  useEffect(() => {
-    if (channel !== 'all' && !crm.sources.some((source) => source.id === channel))
+    if (channel !== 'all' && !sidebarChannels.some((item) => item.id === channel)) {
       setChannel('all');
-  }, [crm.sources, channel]);
-  const rows = inCategory.filter(
-    (item) =>
-      (channel === 'all' || channel === item.sourceId) &&
-      [item.id, item.name, item.company, item.contact, item.status, item.channel, item.note]
+    }
+  }, [sidebarChannels, channel]);
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return inCategory.filter((item) => {
+      if (!recordHasChannel(item, channel)) return false;
+      if (!q) return true;
+      const identityText = contactIdentitiesForRecord(item)
+        .map((i) => i.externalValue)
+        .join(' ');
+      return [
+        item.id,
+        item.name,
+        item.company,
+        item.contact,
+        item.status,
+        item.channel,
+        item.note,
+        identityText,
+      ]
         .join(' ')
         .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
+        .includes(q);
+    });
+  }, [inCategory, channel, query]);
+
   const clear = (): void => {
     setChannel('all');
     setQuery('');
   };
+
   return (
     <>
       <WorkspaceDirectory
@@ -132,17 +148,16 @@ export function ContactsPage({
         }))}
         category={category}
         onCategoryChange={(next: string) => {
-          setDetailId(null);
           setCategory(next === 'company' ? 'company' : 'contact');
         }}
-        channelLabel="来源"
+        channelLabel="沟通渠道"
         channels={[
-          { id: 'all', name: '所有来源', icon: Layers },
-          ...crm.sources.map((source) => ({ ...source, icon: Globe2 })),
-        ].map((item) => ({
-          ...item,
-          count: inCategory.filter((row) => item.id === 'all' || row.sourceId === item.id).length,
-        }))}
+          { id: 'all', name: '全部渠道', icon: Layers, count: inCategory.length },
+          ...sidebarChannels.map((ch) => ({
+            ...ch,
+            count: inCategory.filter((row) => recordHasChannel(row, ch.id)).length,
+          })),
+        ]}
         channel={channel}
         onChannelChange={setChannel}
         title={category === 'company' ? '公司' : '联系人'}
@@ -150,7 +165,13 @@ export function ContactsPage({
         filtered={channel !== 'all' || Boolean(query)}
         onClear={clear}
         demoNote={
-          storageKey === null ? undefined : example ? '示例客户' : '客户资料仅保存在当前浏览器'
+          storageKey === null
+            ? undefined
+            : example
+              ? '示例客户'
+              : crm.isServerBacked
+                ? undefined
+                : '客户资料仅保存在当前浏览器'
         }
         sidebarFooter={
           <Button
@@ -160,16 +181,16 @@ export function ContactsPage({
             onClick={() => navigateTo(workspaceSettingsPath('crm'))}
           >
             <Settings2 />
-            管理来源
+            管理来源与等级
           </Button>
         }
       >
         <Suspense fallback={<Skeleton className="h-64 w-full" />}>
           <ContactsDataGrid
-            key={category + channel + query}
             rows={rows}
-            selected={selectedContact}
-            onSelect={setDetailId}
+            onSelect={(row: CrmRecord) =>
+              navigateTo(contactDetailPath(row.id, 'overview', row.type))
+            }
             type={category}
             onEdit={setEditing}
             onCreate={storageKey === null ? undefined : setCreating}
@@ -185,6 +206,8 @@ export function ContactsPage({
           existing={undefined}
           storageKey={storageKey}
           example={example}
+          profile={profile}
+          accountEmail={accountEmail}
           close={() => setCreating(null)}
           onCreated={(type: ContactCategory) => {
             setCategory(type);
@@ -198,6 +221,8 @@ export function ContactsPage({
           existing={editing}
           storageKey={storageKey}
           example={example}
+          profile={profile}
+          accountEmail={accountEmail}
           close={() => setEditing(null)}
           onCreated={() => {}}
         />
