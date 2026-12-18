@@ -264,6 +264,19 @@ fn spawn_background_mail_sync(
     });
 }
 
+fn mail_sync_access_error(response: &DesktopHttpResponse) -> String {
+    use getrich_desktop_core::network::response_error_is;
+    if response.status == 401 && response_error_is(response, "login_required") {
+        return "客户端登录已失效，请重新登录".into();
+    }
+    if response_error_is(response, "provider_auth")
+        || response_error_is(response, "mail_not_connected")
+    {
+        return "邮箱授权已失效，请重新连接这个邮箱".into();
+    }
+    "无法访问这个邮箱，请检查邮箱连接和权限".into()
+}
+
 async fn run_mail_sync_loop(
     runtime: Arc<DesktopRuntime>,
     server_origin: &str,
@@ -274,6 +287,21 @@ async fn run_mail_sync_loop(
 ) -> Result<bool, String> {
     if !is_still_current() {
         return Ok(false);
+    }
+
+    let session = runtime
+        .http
+        .check_account_session(server_origin)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !is_still_current() {
+        return Ok(false);
+    }
+    if session.status == 401 {
+        return Err("客户端登录已失效，请重新登录".into());
+    }
+    if session.status != 200 {
+        return Err("暂时无法确认客户端登录状态，联网后可重试".into());
     }
 
     let account_ids: Vec<String> = if let Some(acc) = explicit_account {
@@ -292,8 +320,10 @@ async fn run_mail_sync_loop(
             )
             .await
             .map_err(|e| e.to_string())?;
-        if resp.status == 401 || resp.status == 403 {
-            return Err("会话或邮箱授权已失效，请重新登录".to_string());
+        if matches!(resp.status, 401 | 403)
+            || getrich_desktop_core::network::response_error_is(&resp, "mail_not_connected")
+        {
+            return Err(mail_sync_access_error(&resp));
         }
         if resp.status < 200 || resp.status >= 300 {
             return Err(format!("读取邮箱账号失败 ({})", resp.status));
@@ -391,8 +421,10 @@ async fn run_mail_sync_loop(
                     .await
                     .map_err(|e| e.to_string())?;
 
-                if resp.status == 401 || resp.status == 403 {
-                    return Err("账号授权已撤销或会话过期".to_string());
+                if matches!(resp.status, 401 | 403)
+                    || getrich_desktop_core::network::response_error_is(&resp, "mail_not_connected")
+                {
+                    return Err(mail_sync_access_error(&resp));
                 }
                 if resp.status < 200 || resp.status >= 300 {
                     return Err(format!("同步历史邮件失败 ({})", resp.status));
@@ -494,8 +526,10 @@ async fn run_mail_sync_loop(
                     .await
                     .map_err(|e| e.to_string())?;
 
-                if resp.status == 401 || resp.status == 403 {
-                    return Err("账号授权已撤销或会话过期".to_string());
+                if matches!(resp.status, 401 | 403)
+                    || getrich_desktop_core::network::response_error_is(&resp, "mail_not_connected")
+                {
+                    return Err(mail_sync_access_error(&resp));
                 }
                 if resp.status < 200 || resp.status >= 300 {
                     return Err(format!("增量同步失败 ({})", resp.status));
@@ -632,6 +666,8 @@ fn desktop_sign_in_complete(
             .auth
             .save_session_cookie(&origin, &email, &cookie)
             .map_err(|e| e.to_string())?;
+        // Retire requests issued before this login and keep only its origin.
+        state.http.restore_session_cookie(&origin, &cookie);
     }
     spawn_background_mail_sync(Arc::clone(state.inner()), None, false);
     Ok(scope)

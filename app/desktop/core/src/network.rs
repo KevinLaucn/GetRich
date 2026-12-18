@@ -6,6 +6,13 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::Duration;
 use thiserror::Error;
+use tokio::sync::Mutex;
+
+const SESSION_PATH: &str = "/api/account/session";
+const LOGIN_PATH: &str = "/api/account/login";
+const LOGOUT_PATH: &str = "/api/account/logout";
+const REFRESH_PATH: &str = "/api/account/desktop/refresh";
+const DEVICE_COOKIE_PREFIX: &str = "getrich_desktop_device_";
 
 #[derive(Debug, Error)]
 pub enum NetworkError {
@@ -67,6 +74,7 @@ pub struct DesktopHttpResponse {
 pub struct DesktopHttpClient {
     client: Client,
     sessions: RwLock<OriginSessions>,
+    auth_gate: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -77,17 +85,38 @@ struct OriginSessions {
 
 impl OriginSessions {
     fn header(&self, origin: &str) -> Option<String> {
-        let cookies = self
+        self.request_header(origin, true)
+    }
+
+    fn request_header(&self, origin: &str, include_device: bool) -> Option<String> {
+        let header = self
             .cookies
-            .get(origin)
-            .filter(|cookies| !cookies.is_empty())?;
-        Some(
+            .get(origin)?
+            .iter()
+            .filter(|(key, _)| include_device || !key.starts_with(DEVICE_COOKIE_PREFIX))
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if header.is_empty() {
+            None
+        } else {
+            Some(header)
+        }
+    }
+
+    fn access_cookie(&self, origin: &str) -> Option<String> {
+        let cookies = self.cookies.get(origin)?;
+        cookies
+            .iter()
+            .find_map(|(key, value)| key.starts_with("getrich_session_").then(|| value.clone()))
+    }
+
+    fn has_device(&self, origin: &str) -> bool {
+        self.cookies.get(origin).is_some_and(|cookies| {
             cookies
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
+                .keys()
+                .any(|key| key.starts_with(DEVICE_COOKIE_PREFIX))
+        })
     }
 
     fn merge(&mut self, origin: &str, pairs: &[String]) {
@@ -116,6 +145,7 @@ impl DesktopHttpClient {
         Ok(Self {
             client,
             sessions: RwLock::default(),
+            auth_gate: Mutex::new(()),
         })
     }
 
@@ -137,6 +167,7 @@ impl DesktopHttpClient {
         self.sessions.read().unwrap().header(origin)
     }
 
+    #[cfg(test)]
     fn snapshot_session(&self, origin: &str) -> (u64, Option<String>) {
         let sessions = self.sessions.read().unwrap();
         (sessions.generation, sessions.header(origin))
@@ -185,6 +216,89 @@ impl DesktopHttpClient {
         let origin = normalize_server_url(server_url)
             .map_err(|e| NetworkError::InvalidServer(e.to_string()))?;
         validate_api_path(&req.path)?;
+        let path = req.path.as_str();
+        if path.split('?').next() == Some(REFRESH_PATH) {
+            return Err(NetworkError::DisallowedPath(req.path));
+        }
+        let original = self.sessions.read().unwrap().generation;
+        // Serialize login, logout and renewal so a late refresh cannot revive a signed-out device.
+        if matches!(path, LOGIN_PATH | LOGOUT_PATH) {
+            let _gate = self.auth_gate.lock().await;
+            return self.send_api(&origin, &req, original).await;
+        }
+        let access_before = self.sessions.read().unwrap().access_cookie(&origin);
+        let first = self.send_api(&origin, &req, original).await?;
+        if !req.method.eq_ignore_ascii_case("GET") || first.status != 401 {
+            return Ok(first);
+        }
+        if !response_error_is(&first, "login_required") {
+            // A proxy's 401 is not an authoritative desktop logout.
+            if path == SESSION_PATH {
+                return Err(NetworkError::InvalidResponse(
+                    "无法验证登录状态，请稍后重试".into(),
+                ));
+            }
+            return Ok(first);
+        }
+        let _gate = self.auth_gate.lock().await;
+        {
+            let sessions = self.sessions.read().unwrap();
+            if sessions.generation != original {
+                return Err(NetworkError::InvalidResponse("已切换登录会话".into()));
+            }
+            if !sessions.has_device(&origin) {
+                return Ok(first);
+            }
+        }
+        if self.sessions.read().unwrap().access_cookie(&origin) != access_before {
+            return self.send_api(&origin, &req, original).await;
+        }
+
+        let refresh = self
+            .send_api(
+                &origin,
+                &DesktopHttpRequest {
+                    method: "POST".into(),
+                    path: REFRESH_PATH.into(),
+                    headers: HashMap::new(),
+                    body: None,
+                },
+                original,
+            )
+            .await?;
+        match refresh.status {
+            200 if self.sessions.read().unwrap().access_cookie(&origin) != access_before => {
+                self.send_api(&origin, &req, original).await
+            }
+            401 if response_error_is(&refresh, "desktop_session_revoked") => Ok(first),
+            _ => Err(NetworkError::InvalidResponse(
+                "暂时无法续期，连线恢复后会重试".into(),
+            )),
+        }
+    }
+
+    pub async fn check_account_session(
+        &self,
+        origin: &str,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
+        self.execute_api(
+            origin,
+            DesktopHttpRequest {
+                method: "GET".into(),
+                path: SESSION_PATH.into(),
+                headers: HashMap::new(),
+                body: None,
+            },
+        )
+        .await
+    }
+
+    async fn send_api(
+        &self,
+        origin: &str,
+        req: &DesktopHttpRequest,
+        expected_generation: u64,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
         let method = Method::from_bytes(req.method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| NetworkError::InvalidResponse("invalid HTTP method".to_string()))?;
         let full_url = format!("{origin}{}", req.path);
@@ -192,10 +306,23 @@ impl DesktopHttpClient {
         let mut builder = self
             .client
             .request(method, &full_url)
-            .header(header::ORIGIN, &origin)
+            .header(header::ORIGIN, origin)
             .header(header::REFERER, format!("{origin}/"))
             .header("sec-fetch-site", "same-origin");
-        let (generation, session_cookie) = self.snapshot_session(&origin);
+        let session_cookie = {
+            let sessions = self.sessions.read().unwrap();
+            if sessions.generation != expected_generation {
+                return Err(NetworkError::InvalidResponse("已切换登录会话".into()));
+            }
+            let with_device = matches!(req.path.as_str(), LOGIN_PATH | LOGOUT_PATH | REFRESH_PATH);
+            sessions.request_header(origin, with_device)
+        };
+        if req.path == LOGIN_PATH && req.method.eq_ignore_ascii_case("POST") {
+            builder = builder.header("x-getrich-desktop-session", "1");
+        }
+        if matches!(req.path.as_str(), SESSION_PATH | REFRESH_PATH) {
+            builder = builder.timeout(Duration::from_secs(12));
+        }
         if let Some(cookie) = session_cookie {
             builder = builder.header(header::COOKIE, cookie);
         }
@@ -206,8 +333,8 @@ impl DesktopHttpClient {
                 builder = builder.header("x-getrich-mail-sent", "1");
             }
         }
-        if let Some(body) = req.body {
-            builder = builder.body(body);
+        if let Some(body) = &req.body {
+            builder = builder.body(body.clone());
         }
 
         let resp = builder.send().await?;
@@ -218,7 +345,12 @@ impl DesktopHttpClient {
             if let Ok(text) = val.to_str() {
                 if name == header::SET_COOKIE {
                     if let Some(pair) = text.split(';').next() {
-                        captured_cookies.push(pair.trim().to_string());
+                        let pair = pair.trim();
+                        if !pair.starts_with(DEVICE_COOKIE_PREFIX)
+                            || matches!(req.path.as_str(), LOGIN_PATH | LOGOUT_PATH)
+                        {
+                            captured_cookies.push(pair.to_string());
+                        }
                     }
                 } else if !matches!(
                     name.as_str(),
@@ -229,7 +361,7 @@ impl DesktopHttpClient {
             }
         }
         if !captured_cookies.is_empty() {
-            self.capture_session_cookies(&origin, generation, &captured_cookies);
+            self.capture_session_cookies(origin, expected_generation, &captured_cookies);
         }
         let body = resp.text().await?;
         Ok(DesktopHttpResponse {
@@ -238,6 +370,17 @@ impl DesktopHttpClient {
             body,
         })
     }
+}
+
+pub fn response_error_is(response: &DesktopHttpResponse, code: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(&response.body)
+        .ok()
+        .and_then(|body| {
+            body.get("error")
+                .and_then(|error| error.as_str())
+                .map(|error| error == code)
+        })
+        .unwrap_or(false)
 }
 
 pub fn validate_api_path(path: &str) -> Result<(), NetworkError> {
@@ -283,6 +426,129 @@ mod tests {
         assert!(validate_api_path("https://evil.com/api/x").is_err());
         assert!(validate_api_path("//evil.com/api/x").is_err());
         assert!(validate_api_path("/etc/passwd").is_err());
+    }
+
+    #[tokio::test]
+    async fn remembered_device_refreshes_reads_once_but_never_replays_writes() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU16, AtomicUsize, Ordering},
+        };
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let refreshed = Arc::new(AtomicUsize::new(0));
+        let writes = Arc::new(AtomicUsize::new(0));
+        let refresh_status = Arc::new(AtomicU16::new(200));
+        let server = tokio::spawn({
+            let (refreshed, writes, refresh_status) =
+                (refreshed.clone(), writes.clone(), refresh_status.clone());
+            async move {
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(stream);
+                    let mut request_line = String::new();
+                    socket.read_line(&mut request_line).await.unwrap();
+                    let mut cookie = String::new();
+                    loop {
+                        let mut header = String::new();
+                        socket.read_line(&mut header).await.unwrap();
+                        let header = header.trim();
+                        if header.is_empty() {
+                            break;
+                        }
+                        if let Some(value) = header.strip_prefix("cookie: ") {
+                            cookie = value.to_string();
+                        }
+                    }
+                    let (status, header, body) =
+                        if request_line.starts_with("POST /api/account/desktop/refresh ") {
+                            assert!(cookie.contains("getrich_desktop_device_9999=grant"));
+                            refreshed.fetch_add(1, Ordering::SeqCst);
+                            match refresh_status.load(Ordering::SeqCst) {
+                                200 => (
+                                    "200 OK",
+                                    "Set-Cookie: getrich_session_9999=new; HttpOnly\r\n",
+                                    "{}",
+                                ),
+                                401 => (
+                                    "401 Unauthorized",
+                                    "",
+                                    r#"{"error":"desktop_session_revoked"}"#,
+                                ),
+                                _ => (
+                                    "503 Service Unavailable",
+                                    "",
+                                    r#"{"error":"desktop_session_unavailable"}"#,
+                                ),
+                            }
+                        } else {
+                            assert!(!cookie.contains("getrich_desktop_device_"));
+                            if request_line.starts_with("POST") {
+                                writes.fetch_add(1, Ordering::SeqCst);
+                            }
+                            if cookie.contains("getrich_session_9999=new") {
+                                ("200 OK", "", "{}")
+                            } else {
+                                ("401 Unauthorized", "", r#"{"error":"login_required"}"#)
+                            }
+                        };
+                    socket.get_mut().write_all(format!(
+                        "HTTP/1.1 {status}\r\n{header}Connection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len(),
+                    ).as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let client = DesktopHttpClient::new().unwrap();
+        let restore = || {
+            client.restore_session_cookie(
+                &origin,
+                "getrich_session_9999=expired; getrich_desktop_device_9999=grant",
+            )
+        };
+        restore();
+        let send = client
+            .execute_api(
+                &origin,
+                DesktopHttpRequest {
+                    method: "POST".into(),
+                    path: "/api/test-send".into(),
+                    headers: HashMap::new(),
+                    body: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(send.status, 401);
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert_eq!(refreshed.load(Ordering::SeqCst), 0);
+
+        let (left, right) = tokio::join!(
+            client.check_account_session(&origin),
+            client.check_account_session(&origin)
+        );
+        assert_eq!(left.unwrap().status, 200);
+        assert_eq!(right.unwrap().status, 200);
+        assert_eq!(refreshed.load(Ordering::SeqCst), 1);
+
+        restore();
+        refresh_status.store(503, Ordering::SeqCst);
+        assert!(client.check_account_session(&origin).await.is_err());
+        assert!(
+            client
+                .current_session_cookie(&origin)
+                .unwrap()
+                .contains("desktop_device")
+        );
+        refresh_status.store(401, Ordering::SeqCst);
+        assert_eq!(
+            client.check_account_session(&origin).await.unwrap().status,
+            401
+        );
+        server.abort();
     }
 
     #[test]

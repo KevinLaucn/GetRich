@@ -1076,6 +1076,11 @@ export const zSocialInboxReplyResponse2 = zSocialInboxReplyResponse;
  */
 export const zSocialInboxWebhookStatusReadResponse = zSocialInboxWebhookStatus;
 
+/**
+ * Desktop account session renewed
+ */
+export const zDesktopSessionRefreshResponse = zSessionResponse;
+
 export const zIntegrationCredentialRevealBody = zIntegrationCredentialRevealRequest;
 
 /**
@@ -1169,6 +1174,10 @@ export const zIntegrationSetEnabledPath = z.object({
 export const zIntegrationSetEnabledResponse = zIntegrationToggleResponse;
 
 export const zAccountLoginBody = zLoginRequest;
+
+export const zAccountLoginHeaders = z.object({
+    'x-getrich-desktop-session': z.string().nullish()
+});
 
 /**
  * accountLogin

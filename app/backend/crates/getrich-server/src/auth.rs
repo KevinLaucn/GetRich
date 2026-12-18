@@ -1,13 +1,18 @@
 use crate::config::AppConfig;
 use axum::http::HeaderMap;
 use getrich_core::crypto::{is_valid_verifier, verify_scrypt_password};
+use getrich_db::desktop_sessions::DesktopSessionStore;
 use rand::RngCore;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 pub const PUSH_COOKIE_NAME: &str = "getrich_push_device";
+pub const DESKTOP_SESSION_COOKIE_PREFIX: &str = "getrich_desktop_device_";
+const DESKTOP_COOKIE_TTL_SECS: i64 = 90 * 24 * 60 * 60;
 pub const SESSION_TTL_SECS: i64 = 8 * 60 * 60;
 const ATTEMPT_WINDOW_MS: i64 = 60_000;
 const ATTEMPT_LIMIT: usize = 8;
@@ -17,6 +22,7 @@ const MAX_SESSIONS: usize = 64;
 pub struct SessionEntry {
     pub email: String,
     pub expiry_ms: i64,
+    device_digest: Option<String>,
 }
 
 pub struct AccountSessionStore {
@@ -28,6 +34,8 @@ pub struct AccountSessionStore {
     session_order: RwLock<VecDeque<String>>,
     attempts: RwLock<Vec<i64>>,
     in_flight_scrypt: AtomicUsize,
+    desktop: Option<DesktopSessionStore>,
+    desktop_gate: Mutex<()>,
 }
 
 impl AccountSessionStore {
@@ -51,7 +59,103 @@ impl AccountSessionStore {
             session_order: RwLock::new(VecDeque::new()),
             attempts: RwLock::new(Vec::new()),
             in_flight_scrypt: AtomicUsize::new(0),
+            desktop: None,
+            desktop_gate: Mutex::new(()),
         }
+    }
+
+    pub fn with_desktop_sessions(mut self, pool: Option<PgPool>) -> Self {
+        self.desktop = pool.map(DesktopSessionStore::new);
+        self
+    }
+
+    fn desktop_cookie_name(&self) -> String {
+        self.session_cookie_name
+            .replace("getrich_session_", DESKTOP_SESSION_COOKIE_PREFIX)
+    }
+
+    pub fn desktop_cookie_header(&self, token: &str) -> String {
+        let max_age = if token.is_empty() {
+            0
+        } else {
+            DESKTOP_COOKIE_TTL_SECS
+        };
+        format!(
+            "{}={token}; Path=/api/account; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict",
+            self.desktop_cookie_name()
+        )
+    }
+
+    pub fn read_desktop_cookie(&self, headers: &HeaderMap) -> Option<String> {
+        read_cookie(headers, &self.desktop_cookie_name())
+    }
+
+    fn device_digest(&self, token: &str) -> Option<String> {
+        let verifier = self.verifier.as_ref()?;
+        if token.len() != 64 {
+            return None;
+        }
+        let token: [u8; 32] = hex::decode(token).ok()?.try_into().ok()?;
+        // Password rotation invalidates all previously issued device grants.
+        let mut digest = Sha256::new();
+        digest.update(b"getrich-desktop-device-v1\0");
+        digest.update(verifier.as_bytes());
+        digest.update(token);
+        Some(hex::encode(digest.finalize()))
+    }
+
+    pub async fn enroll_desktop(
+        &self,
+        email: &str,
+        access: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
+        let Some(store) = &self.desktop else {
+            return Ok(None);
+        };
+        let _gate = self.desktop_gate.lock().await;
+        let token = random_session_token();
+        let digest = self
+            .device_digest(&token)
+            .expect("authenticated account verifier");
+        store.register(&digest, email).await?;
+        if let Some(entry) = self.sessions.write().await.get_mut(access) {
+            entry.device_digest = Some(digest);
+            return Ok(Some(token));
+        }
+        store.revoke(&digest).await?;
+        Ok(None)
+    }
+
+    pub async fn refresh_desktop(
+        &self,
+        token: &str,
+        old_access: Option<&str>,
+    ) -> Result<Option<(String, SessionEntry)>, sqlx::Error> {
+        let (Some(store), Some(digest)) = (&self.desktop, self.device_digest(token)) else {
+            return Ok(None);
+        };
+        let _gate = self.desktop_gate.lock().await;
+        let Some(email) = store.renew(&digest).await? else {
+            return Ok(None);
+        };
+        if self.administrator_only && !self.is_super_admin(&email) {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.issue_session(&email, old_access, Some(digest)).await,
+        ))
+    }
+
+    pub async fn revoke_desktop(&self, token: &str) -> Result<(), sqlx::Error> {
+        if let (Some(store), Some(digest)) = (&self.desktop, self.device_digest(token)) {
+            let _gate = self.desktop_gate.lock().await;
+            store.revoke(&digest).await?;
+            self.sessions
+                .write()
+                .await
+                .retain(|_, entry| entry.device_digest.as_deref() != Some(&digest));
+        }
+        Ok(())
     }
 
     pub fn is_configured(&self) -> bool {
@@ -166,12 +270,21 @@ impl AccountSessionStore {
             return Err(AuthFailure::InvalidCredentials);
         }
 
-        let mut token_bytes = [0u8; 32];
-        rand::rng().fill_bytes(&mut token_bytes);
-        let token = hex::encode(token_bytes);
+        Ok(self.issue_session(email, old_token, None).await)
+    }
+
+    async fn issue_session(
+        &self,
+        email: &str,
+        old_token: Option<&str>,
+        device_digest: Option<String>,
+    ) -> (String, SessionEntry) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let token = random_session_token();
         let entry = SessionEntry {
             email: email.to_string(),
             expiry_ms: now + SESSION_TTL_SECS * 1000,
+            device_digest,
         };
 
         let mut sessions = self.sessions.write().await;
@@ -180,6 +293,7 @@ impl AccountSessionStore {
             sessions.remove(old);
         }
         sessions.retain(|_, v| v.expiry_ms > now);
+        order.retain(|key| sessions.contains_key(key));
         while sessions.len() >= MAX_SESSIONS {
             if let Some(oldest) = order.pop_front() {
                 sessions.remove(&oldest);
@@ -190,8 +304,14 @@ impl AccountSessionStore {
         sessions.insert(token.clone(), entry.clone());
         order.push_back(token.clone());
 
-        Ok((token, entry))
+        (token, entry)
     }
+}
+
+fn random_session_token() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
 }
 
 #[derive(Debug, Clone, Copy)]

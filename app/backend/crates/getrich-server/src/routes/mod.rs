@@ -79,6 +79,7 @@ pub fn build_openapi_router(
     if account_enabled {
         router = router
             .routes(routes!(account::get_session))
+            .routes(routes!(account::post_desktop_session_refresh))
             .routes(routes!(account::post_login))
             .routes(routes!(account::post_logout))
             .routes(routes!(

@@ -1190,6 +1190,43 @@ export type SocialInboxWebhookStatusReadResponses = {
 
 export type SocialInboxWebhookStatusReadResponse = SocialInboxWebhookStatusReadResponses[keyof SocialInboxWebhookStatusReadResponses];
 
+export type DesktopSessionRefreshData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/desktop/refresh';
+};
+
+export type DesktopSessionRefreshErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Device authorization no longer valid
+     */
+    401: ApiErrorResponse;
+    /**
+     * Request not allowed
+     */
+    403: ApiErrorResponse;
+    /**
+     * Session service temporarily unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type DesktopSessionRefreshError = DesktopSessionRefreshErrors[keyof DesktopSessionRefreshErrors];
+
+export type DesktopSessionRefreshResponses = {
+    /**
+     * Desktop account session renewed
+     */
+    200: SessionResponse;
+};
+
+export type DesktopSessionRefreshResponse = DesktopSessionRefreshResponses[keyof DesktopSessionRefreshResponses];
+
 export type IntegrationCredentialRevealData = {
     body: IntegrationCredentialRevealRequest;
     path?: never;
@@ -1566,6 +1603,12 @@ export type IntegrationSetEnabledResponse = IntegrationSetEnabledResponses[keyof
 
 export type AccountLoginData = {
     body: LoginRequest;
+    headers?: {
+        /**
+         * Set to 1 to remember a native desktop device
+         */
+        'x-getrich-desktop-session'?: string | null;
+    };
     path?: never;
     query?: never;
     url: '/api/account/login';

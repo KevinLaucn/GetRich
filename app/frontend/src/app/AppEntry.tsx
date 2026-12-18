@@ -81,6 +81,7 @@ export function AppEntry() {
   const resume = useRef<string | null>(null);
   const sessionCheck = useRef<AbortController | null>(null);
   const previousIdentity = useRef<string | null>(null);
+  const restoredDesktopIdentity = useRef<{ server: string; email: string } | null>(null);
   useLayoutEffect(() => subscribePeerSessionClear(() => {
     // The sending tab has already cleared shared storage.
     integrationStatuses.reset({ clearPersisted: false });
@@ -111,65 +112,115 @@ export function AppEntry() {
   useEffect(() => {
     if (!useRemoteAccount) return;
     let cancelled = false;
-    function verifySession() {
-      if (sessionCheck.current) return;
+    let desktopTemporarilyUnavailable = false;
+    let bootstrapped = !desktopMode;
+    let verifyAgain = false;
+    function verifySession(recheckIfBusy = false) {
+      if (cancelled || !bootstrapped) return;
+      if (sessionCheck.current) {
+        if (recheckIfBusy) verifyAgain = true;
+        return;
+      }
       const controller = new AbortController();
       sessionCheck.current = controller;
       readAccountSession(controller.signal).then(
-        (account: AccountSession | null) => {
-          if (!controller.signal.aborted) setSession(account);
+        (account: AccountSession) => {
+          if (controller.signal.aborted) return;
+          const reconnect = desktopMode && desktopTemporarilyUnavailable;
+          desktopTemporarilyUnavailable = false;
+          setSession(account);
+          if (reconnect) {
+            void appQueryClient.invalidateQueries();
+            void desktopPlatform.triggerMailSync().catch(() => {});
+          }
         },
         (error: unknown) => {
-          if (!controller.signal.aborted && getErrorStatus(error) === 401) {
+          if (controller.signal.aborted) return;
+          const status = getErrorStatus(error);
+          if (status === 401) {
+            const identity = restoredDesktopIdentity.current;
+            restoredDesktopIdentity.current = null;
+            desktopTemporarilyUnavailable = false;
+            if (desktopMode) {
+              void desktopPlatform.signOut(identity?.server ?? getActiveDesktopServer(), identity?.email).catch(() => {});
+            }
             signOut();
             integrationStatuses.reset();
             invalidateMailAccountDirectory();
             clearSessionQueryCache(true, true);
             setSession(null);
+          } else if (desktopMode && (status === undefined || status === 429 || status >= 500)) {
+            desktopTemporarilyUnavailable = true;
+            const identity = restoredDesktopIdentity.current;
+            // Only a previously authenticated native identity with a restored vault
+            // credential may start in offline mode. Never grant admin access locally.
+            if (identity) setSession((current) => current ?? { email: identity.email });
           }
         },
       ).finally(() => {
         if (sessionCheck.current !== controller) return;
         sessionCheck.current = null;
         setSessionPending(false);
+        if (verifyAgain) {
+          verifyAgain = false;
+          verifySession();
+        }
       });
     }
     const onVisible = () => {
-      if (document.visibilityState === 'visible') verifySession();
+      if (document.visibilityState === 'visible') verifySession(desktopMode);
     };
+    const onDesktopResume = () => verifySession(true);
     async function bootstrapAndVerify() {
       if (desktopMode) {
         try {
           const boot = await desktopPlatform.bootstrapState();
           if (cancelled) return;
-          if (boot.activeServer) {
-            setActiveDesktopServer(boot.activeServer);
-          }
+          if (boot.activeServer) setActiveDesktopServer(boot.activeServer);
           if (boot.activeAccount) {
-            const [srv, mail] = boot.activeAccount;
-            const restored = await desktopPlatform.restoreSession(srv, mail);
+            const [server, email] = boot.activeAccount;
+            const restored = await desktopPlatform.restoreSession(server, email);
+            if (cancelled) return;
             if (!restored) {
+              bootstrapped = true;
               setSessionPending(false);
               return;
             }
+            restoredDesktopIdentity.current = { server, email };
+            if (!navigator.onLine) {
+              desktopTemporarilyUnavailable = true;
+              setSession({ email });
+              setSessionPending(false);
+            }
           } else {
+            bootstrapped = true;
             setSessionPending(false);
             return;
           }
         } catch {
-          if (!cancelled) setSessionPending(false);
+          if (!cancelled) {
+            bootstrapped = true;
+            setSessionPending(false);
+          }
           return;
         }
       }
+      bootstrapped = true;
       verifySession();
     }
     void bootstrapAndVerify();
-    const unsubscribe = subscribeAccountSessionRejected(verifySession);
+    const unsubscribe = subscribeAccountSessionRejected(() => verifySession());
     document.addEventListener('visibilitychange', onVisible);
+    if (desktopMode) {
+      window.addEventListener('online', onDesktopResume);
+      window.addEventListener('focus', onDesktopResume);
+    }
     return () => {
       cancelled = true;
       unsubscribe();
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onDesktopResume);
+      window.removeEventListener('focus', onDesktopResume);
       sessionCheck.current?.abort();
       sessionCheck.current = null;
     };
@@ -216,6 +267,7 @@ export function AppEntry() {
             const serverUrl = getActiveDesktopServer();
             if (serverUrl) {
               await desktopPlatform.completeSignIn(serverUrl, next.email, true);
+              restoredDesktopIdentity.current = { server: serverUrl, email: next.email };
             }
           }
           sessionCheck.current?.abort();
@@ -243,6 +295,7 @@ export function AppEntry() {
               try { await revokeAccountSession(); } catch (error: unknown) { if (getErrorStatus(error) !== 401) return; }
             }
             if (desktopMode) {
+              restoredDesktopIdentity.current = null;
               await desktopPlatform.signOut(getActiveDesktopServer(), session.email).catch(() => {});
             }
             sessionCheck.current?.abort();

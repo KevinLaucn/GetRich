@@ -158,6 +158,7 @@ pub async fn get_session(
     path = "/api/account/login",
     operation_id = "accountLogin",
     request_body = LoginRequest,
+    params(("x-getrich-desktop-session" = Option<String>, Header, description = "Set to 1 to remember a native desktop device")),
     responses(
         (status = 200, description = "accountLogin", body = SessionResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse)
@@ -196,6 +197,32 @@ pub async fn post_login(
         .await
     {
         Ok((token, _entry)) => {
+            let desktop_token = if headers
+                .get("x-getrich-desktop-session")
+                .is_some_and(|value| value == "1")
+            {
+                if let Some(old) = sessions.read_desktop_cookie(&headers)
+                    && sessions.revoke_desktop(&old).await.is_err()
+                {
+                    sessions.delete_session(&token).await;
+                    return json_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "desktop_session_unavailable",
+                    );
+                }
+                match sessions.enroll_desktop(&email, &token).await {
+                    Ok(token) => token,
+                    Err(_) => {
+                        sessions.delete_session(&token).await;
+                        return json_error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "desktop_session_unavailable",
+                        );
+                    }
+                }
+            } else {
+                None
+            };
             let is_admin = sessions.is_super_admin(&email);
             let mut res = json_ok(
                 StatusCode::OK,
@@ -209,6 +236,11 @@ pub async fn post_login(
             {
                 res.headers_mut().append(header::SET_COOKIE, cookie_val);
             }
+            if let Some(token) = desktop_token
+                && let Ok(value) = HeaderValue::from_str(&sessions.desktop_cookie_header(&token))
+            {
+                res.headers_mut().append(header::SET_COOKIE, value);
+            }
             res
         }
         Err(AuthFailure::Unavailable) => {
@@ -221,6 +253,62 @@ pub async fn post_login(
             json_error(StatusCode::UNAUTHORIZED, "invalid_credentials")
         }
     }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/account/desktop/refresh",
+    operation_id = "desktopSessionRefresh",
+    responses(
+        (status = 200, description = "Desktop account session renewed", body = SessionResponse),
+        (status = 400, description = "Invalid request", body = ApiErrorResponse),
+        (status = 401, description = "Device authorization no longer valid", body = ApiErrorResponse),
+        (status = 403, description = "Request not allowed", body = ApiErrorResponse),
+        (status = 503, description = "Session service temporarily unavailable", body = ApiErrorResponse)
+    )
+)]
+pub async fn post_desktop_session_refresh(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let Some(origin) = resolve_allowed_origin(&headers, &state.config) else {
+        return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
+    };
+    if !check_same_origin(&headers, "POST", &origin) {
+        return json_error(StatusCode::FORBIDDEN, "request_not_allowed");
+    }
+    if uri.query().is_some() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let Some(sessions) = state.sessions.as_ref().filter(|s| s.is_configured()) else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "account_api_unavailable");
+    };
+    let Some(device) = sessions.read_desktop_cookie(&headers) else {
+        return json_error(StatusCode::UNAUTHORIZED, "desktop_session_revoked");
+    };
+    let access = sessions.read_session_cookie(&headers);
+    let (token, entry) = match sessions.refresh_desktop(&device, access.as_deref()).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "desktop_session_revoked"),
+        Err(_) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "desktop_session_unavailable",
+            );
+        }
+    };
+    let mut res = json_ok(
+        StatusCode::OK,
+        &SessionResponse {
+            is_super_admin: sessions.is_super_admin(&entry.email),
+            email: entry.email,
+        },
+    );
+    if let Ok(cookie) = HeaderValue::from_str(&sessions.cookie_header(&token, SESSION_TTL_SECS)) {
+        res.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    res
 }
 
 #[utoipa::path(
@@ -250,6 +338,8 @@ pub async fn post_logout(
     if uri.query().is_some_and(|q| !q.is_empty()) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
+    // Keep notification cleanup on the still-active access session, then revoke
+    // even when only the device cookie remains (e.g. after a server restart).
     let token = sessions.read_session_cookie(&headers);
     let device = read_cookie(&headers, PUSH_COOKIE_NAME);
     if let Some(ref tok) = token {
@@ -268,7 +358,18 @@ pub async fn post_logout(
         sessions.delete_session(tok).await;
     }
 
+    if let Some(device) = sessions.read_desktop_cookie(&headers)
+        && sessions.revoke_desktop(&device).await.is_err()
+    {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "desktop_session_unavailable",
+        );
+    }
     let mut res = json_ok(StatusCode::OK, &EmptyObject {});
+    if let Ok(cookie) = HeaderValue::from_str(&sessions.desktop_cookie_header("")) {
+        res.headers_mut().append(header::SET_COOKIE, cookie);
+    }
     if let Ok(v1) = HeaderValue::from_str(&sessions.cookie_header("", 0)) {
         res.headers_mut().append(header::SET_COOKIE, v1);
     }

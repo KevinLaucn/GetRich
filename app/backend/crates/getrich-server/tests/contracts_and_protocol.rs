@@ -76,7 +76,8 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
             assert!(operations.insert(id), "duplicate operation ID {id}");
         }
     }
-    assert_eq!(operations.len(), 71);
+    assert_eq!(operations.len(), 72);
+    assert!(operations.contains("desktopSessionRefresh"));
     assert!(operations.contains("systemCapabilities"));
     assert!(operations.contains("mailDesktopSync"));
     for (path, method, name) in [
@@ -749,4 +750,173 @@ fn unified_notification_preview_redaction_safe_routing_and_scope() {
         "production-admin:u@example.com"
     );
     assert_eq!(push_encryption_workspace(&cfg), "production-admin");
+}
+
+#[tokio::test]
+async fn desktop_refresh_requires_same_origin_and_a_device_cookie() {
+    let app = build_router(test_state(
+        std::env::temp_dir().join("getrich-desktop-protocol"),
+    ));
+    for (origin, expected) in [
+        ("https://unrelated.example", StatusCode::FORBIDDEN),
+        ("http://127.0.0.1:4180", StatusCode::UNAUTHORIZED),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/account/desktop/refresh")
+                    .header(header::HOST, "127.0.0.1:4180")
+                    .header(header::ORIGIN, origin)
+                    .header(
+                        header::COOKIE,
+                        "getrich_session_4180=not-a-device-credential",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected);
+        assert_eq!(res.headers().get(header::SET_COOKIE), None);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
+async fn desktop_device_restores_after_restart_and_logout_revokes_access_and_device() {
+    let pool =
+        sqlx::PgPool::connect(&std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").unwrap())
+            .await
+            .unwrap();
+    let email = "admin@getrich.example";
+    let password = "correct-horse-battery";
+    let verifier = "000102030405060708090a0b0c0d0e0f:7b598e2e83ccccf734917795a87939b837fff7fc5f29f617c772388a5882e2e6";
+    let fresh_app = || {
+        let mut state = test_state(std::env::temp_dir().join("getrich-device-postgres"));
+        Arc::get_mut(&mut state).unwrap().sessions = Some(Arc::new(
+            AccountSessionStore::new(Some(verifier.into()), Some(email.into()), true, 4180)
+                .with_desktop_sessions(Some(pool.clone())),
+        ));
+        build_router(state)
+    };
+    let request = |method: &str, path: &str| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "127.0.0.1:4180")
+            .header(header::ORIGIN, "http://127.0.0.1:4180")
+    };
+    let credentials = serde_json::json!({ "email": email, "password": password }).to_string();
+    let initial = fresh_app();
+    let browser = initial
+        .clone()
+        .oneshot(
+            request("POST", "/api/account/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(credentials.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(browser.status(), StatusCode::OK);
+    assert_eq!(
+        browser.headers().get_all(header::SET_COOKIE).iter().count(),
+        1
+    );
+    let browser_cookie = browser.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(browser_cookie.contains("Max-Age=28800"));
+
+    let desktop = initial
+        .oneshot(
+            request("POST", "/api/account/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-getrich-desktop-session", "1")
+                .body(Body::from(credentials))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(desktop.status(), StatusCode::OK);
+    let cookies = desktop.headers().get_all(header::SET_COOKIE);
+    let pair = |prefix: &str| {
+        cookies
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .find(|value| value.starts_with(prefix))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+    };
+    let (expired_access, device) = (pair("getrich_session_"), pair("getrich_desktop_device_"));
+    let restarted = fresh_app();
+    let expired = restarted
+        .clone()
+        .oneshot(
+            request("GET", "/api/account/session")
+                .header(header::COOKIE, expired_access)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+    let refresh = restarted
+        .clone()
+        .oneshot(
+            request("POST", "/api/account/desktop/refresh")
+                .header(header::COOKIE, device)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refresh.status(), StatusCode::OK);
+    let access = refresh.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let resumed = restarted
+        .clone()
+        .oneshot(
+            request("GET", "/api/account/session")
+                .header(header::COOKIE, access)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed.status(), StatusCode::OK);
+    // Logout must revoke the grant even without presenting a current access cookie.
+    let logout = restarted
+        .clone()
+        .oneshot(
+            request("POST", "/api/account/logout")
+                .header(header::COOKIE, device)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::OK);
+    for (method, path, cookie) in [
+        ("GET", "/api/account/session", access),
+        ("POST", "/api/account/desktop/refresh", device),
+    ] {
+        let response = restarted
+            .clone()
+            .oneshot(
+                request(method, path)
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
 }

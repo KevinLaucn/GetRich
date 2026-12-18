@@ -208,20 +208,26 @@ async fn main() {
     };
 
     let sessions = if config.production_admin {
-        Some(Arc::new(AccountSessionStore::new(
-            config.admin_verifier.clone(),
-            config.admin_email.clone(),
-            true,
-            config.session_cookie_port(),
-        )))
+        Some(Arc::new(
+            AccountSessionStore::new(
+                config.admin_verifier.clone(),
+                config.admin_email.clone(),
+                true,
+                config.session_cookie_port(),
+            )
+            .with_desktop_sessions(pool.clone()),
+        ))
     } else if config.dev_mode && config.is_docker() {
         let verifier = load_dev_account_verifier().await;
-        Some(Arc::new(AccountSessionStore::new(
-            verifier,
-            config.admin_email.clone(),
-            false,
-            config.session_cookie_port(),
-        )))
+        Some(Arc::new(
+            AccountSessionStore::new(
+                verifier,
+                config.admin_email.clone(),
+                false,
+                config.session_cookie_port(),
+            )
+            .with_desktop_sessions(pool.clone()),
+        ))
     } else {
         None
     };
