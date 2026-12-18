@@ -29,6 +29,7 @@ import {
   appQueryClient,
   clearSessionQueryCache,
   setActiveCacheScope,
+  subscribePeerSessionClear,
 } from '@/lib/query-client';
 import {
   desktopPlatform,
@@ -80,6 +81,11 @@ export function AppEntry() {
   const resume = useRef<string | null>(null);
   const sessionCheck = useRef<AbortController | null>(null);
   const previousIdentity = useRef<string | null>(null);
+  useLayoutEffect(() => subscribePeerSessionClear(() => {
+    // The sending tab has already cleared shared storage.
+    integrationStatuses.reset({ clearPersisted: false });
+    invalidateMailAccountDirectory();
+  }), []);
   useLayoutEffect(() => {
     const serverOrigin = desktopMode
       ? getActiveDesktopServer() || 'desktop'
