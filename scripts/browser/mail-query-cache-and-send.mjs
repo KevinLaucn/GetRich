@@ -124,7 +124,7 @@ regression: try {
   let preferenceReads = 0;
   let sendPollCount = 0;
   let retryConfirmed = false;
-  let bulkInbox = false;
+  let bulkSubject = '';
   let archiveShouldFail = true;
   let slowStarredMs = 0;
   const mailTotalCount = process.argv.includes('--unknown-total')
@@ -275,10 +275,10 @@ regression: try {
           nextCursor: null,
         });
       }
-      if (bulkInbox && view === 'inbox' && !cursor) {
+      if (bulkSubject && view === 'inbox' && !cursor) {
         const bulk = Array.from({ length: 1000 }, (_, i) => ({
           id: i.toString(16).padStart(64, '0'),
-          subject: `Bulk Thread ${i}`,
+          subject: `${bulkSubject} ${i}`,
           snippet: `Snippet ${i}`,
           unread: i % 3 === 0,
           starred: false,
@@ -888,26 +888,30 @@ regression: try {
   assert.equal(sentReads() - beforeConfirmation, 1, 'Each confirmed send must refresh the active folder once');
 
   // 5. Virtualized rendering check with 1,000 native inbox items.
-  bulkInbox = true;
+  const waitForBulkInbox = () => evaluate(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 5000;
+    const tick = () => {
+      if (document.body.innerText.includes(${JSON.stringify(bulkSubject + ' 0')})) return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('1000-item list did not render: ${bulkSubject}'));
+      setTimeout(tick, 30);
+    };
+    tick();
+  })`);
+  bulkSubject = 'Bulk Thread';
   await evaluate(`(() => {
     const link = [...document.querySelectorAll('a,button')].find((el) => el.querySelector('.workspace-nav-label')?.textContent === '所有邮件');
     if (!link) throw new Error('All mail nav missing');
     link.click();
   })()`);
+  // The confirmed send invalidated this folder. Do not cancel its automatic refetch.
+  await waitForBulkInbox();
+  bulkSubject = 'Refreshed Thread';
   await evaluate(`(() => {
     const refresh = document.querySelector('button[aria-label="刷新 alice@example.com"]');
     if (!refresh) throw new Error('Inbox refresh control missing');
     refresh.click();
   })()`);
-  await evaluate(`new Promise((resolve, reject) => {
-    const deadline = Date.now() + 5000;
-    const tick = () => {
-      if (document.body.innerText.includes('Bulk Thread 0')) return resolve(true);
-      if (Date.now() > deadline) return reject(new Error('1000-item list did not render'));
-      setTimeout(tick, 30);
-    };
-    tick();
-  })`);
+  await waitForBulkInbox();
   const domRowCount1000 = await evaluate(`document.querySelectorAll('[data-index]').length`);
   assert.ok(domRowCount1000 > 0 && domRowCount1000 < 100, 'Expected bounded virtualized DOM rows for 1,000 items, got ' + domRowCount1000);
 
