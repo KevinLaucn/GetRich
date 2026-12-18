@@ -165,7 +165,9 @@ function reportOnce(
 
 export function useMailNotifications(active: boolean, profile: MailNotificationProfile): void {
   const latest = useRef(profile);
-  const enabled = active && profile.mailNotificationsEnabled !== false;
+  const mailEnabled = profile.mailNotificationsEnabled !== false;
+  const enabled =
+    active && (mailEnabled || (usesLocalAccountApi && profile.chatNotificationsEnabled !== false));
   useEffect(() => {
     latest.current = profile;
   }, [profile]);
@@ -333,7 +335,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         stream();
         stream = undefined;
       }
-      if (!push) void poll();
+      if (mailEnabled && !push) void poll();
     }
     async function poll(): Promise<void> {
       if (pending || signal.aborted || push) return;
@@ -402,5 +404,5 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       for (const event of events) window.removeEventListener(event, reconcile);
       document.removeEventListener('visibilitychange', reconcile);
     };
-  }, [enabled, profile.mailNotificationScope, profile.browserNotificationsEnabled]);
+  }, [enabled, mailEnabled, profile.mailNotificationScope, profile.browserNotificationsEnabled]);
 }
