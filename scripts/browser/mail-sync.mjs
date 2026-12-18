@@ -196,6 +196,9 @@ regression: try {
             const hour = new Date().getHours();
             const clock = value => String(value % 24).padStart(2, '0') + ':00';
             const stored=JSON.parse(sessionStorage.getItem('notification-fixture')||'null') ?? {
+              mailRemoteImagesEnabled:false, mailRemoteImagesMode:'manual', mailOpenTrackingEnabled:false,
+              mailBlockTrackersEnabled:true, mailBlockedSenders:[], mailAutoArchiveOnSend:false,
+              mailDefaultReplyMode:'reply', mailDefaultSendAccount:'primary', mailUndoSendSeconds:5,
               mailNotificationsEnabled:true, mailNotificationScope:'all', mailNotificationPreview:true,
               mailNotificationSound:false, quietHoursEnabled:false, quietHoursStart:clock(hour),
               quietHoursEnd:clock(hour+1), browserNotificationsEnabled:false,
@@ -217,7 +220,7 @@ regression: try {
           window.previewReads.push(account);
           return Promise.resolve(Response.json({messages:[{
             id:account+'-message-'+window.previewRevision, timestamp:1800000000+window.previewRevision,
-            sender:'Fixture sender', subject:'Fixture subject', snippet:'Fixture snippet',
+            sender:'Fixture sender', senderEmail:'sender@example.test', subject:'Fixture subject', snippet:'Fixture snippet',
             threadId:'ad047648-059b-4c92-8c39-e15fa4cc564a',
           }]}));
         }
@@ -225,7 +228,7 @@ regression: try {
           window.notificationThreadRequests = (window.notificationThreadRequests || 0) + 1;
           const id=url.searchParams.get('thread');
           if(id!=='ad047648-059b-4c92-8c39-e15fa4cc564a') throw Error('Wrong notification thread');
-          return Promise.resolve(Response.json({account:'mailbox-a',thread:{id,subject:'Notification thread fixture',unread:false}}));
+          return Promise.resolve(Response.json({account:accounts[0].id,thread:{id,subject:'Notification thread fixture',unread:false,starred:false}}));
         }
         if(auditNotifications && route.endsWith('/mail/thread')){
           return Promise.resolve(Response.json({messages:[],nextCursor:null}));
@@ -274,8 +277,9 @@ regression: try {
         }
         if(route.endsWith('/mail/inbox')) return replySkeleton('inbox',{
           threads:auditSkeleton || auditNotifications ? [{
-            id:'inbox-fixture', subject:'Inbox fixture', timestamp:1800000000, unread:true,
-            participants:[{email:'sender@example.test'}], count:1,
+            id:'c'.repeat(64), subject:'Inbox fixture', timestamp:1800000000, unread:true,
+            snippet:'Inbox preview', starred:false, hasAttachments:false,
+            participants:[{name:'Fixture sender', email:'sender@example.test'}], count:1,
           }] : [],
           nextCursor:null,
         });
@@ -320,7 +324,7 @@ regression: try {
   const openSettings = () =>
     call('Page.navigate', { url: new URL('/app/settings/mail', previewOrigin).href });
   if (process.argv.includes('--notifications-only')) {
-    await call('Page.navigate', { url: 'http://localhost:4178/app/settings/notifications' });
+    await call('Page.navigate', { url: new URL('/app/settings/notifications', previewOrigin).href });
     const toggle = async (label, enabled) => {
       const selector = JSON.stringify(`[role=switch][aria-label="${label}"]`);
       await check(`!!document.querySelector(${selector} + ':not([data-disabled])')`);
@@ -332,12 +336,12 @@ regression: try {
     await check('window.previewReads.length >= 2');
     assert.equal(await evaluate('window.notifications.length'), 0); // No notices for the initial inbox.
     await toggle('通知内容预览', false);
-    await toggle('邮件提示音', true);
-    await evaluate(`document.querySelector('button[aria-label^=通知范围]').click()`);
+    await toggle('通知提示音', true);
+    await evaluate(`document.querySelector('button[aria-label^=邮件通知范围]').click()`);
     const mailbox = "[...document.querySelectorAll('[role=menuitemradio]')].find(node=>node.textContent.includes('first@example.test'))";
     await check(`!!(${mailbox})`);
     await evaluate(`(${mailbox}).click()`);
-    await check(`JSON.parse(sessionStorage.getItem('notification-fixture')).mailNotificationScope === 'mailbox-a' && window.previewReads.length >= 3`);
+    await check(`JSON.parse(sessionStorage.getItem('notification-fixture')).mailNotificationScope === 'a'.repeat(64) && window.previewReads.length >= 3`);
     await evaluate("history.pushState({}, '', '/app'); window.dispatchEvent(new PopStateEvent('popstate'))");
     const poll = async (revision) => {
       const before = await evaluate('window.previewReads.length');
@@ -422,20 +426,32 @@ regression: try {
     await evaluate("window.fixturePushEnabled=true; window.dispatchEvent(new Event('workspace:mail-push-change'))");
     await check("!!window.streams.at(-1) && !window.streams.at(-1).closed");
     const pushFixture = {
-      id:'eb442abaf70c4b1afb9959e0bde3c703', account:'mailbox-a', title:'Sensitive fixture',
-      subtitle:'Subject', description:'Summary', path:mailPath, receipt:'foreground-receipt',
+      id:'eb442abaf70c4b1afb9959e0bde3c703', account:'a'.repeat(64), title:'Sensitive fixture',
+      subtitle:'Subject', description:'Summary', path:mailPath, receipt:'d097d005-b3b3-4416-8eed-d1b27d1c683c',
     };
+    const soundsBeforePush = await evaluate('window.playedSounds');
     await evaluate(`window.streams.at(-1).offer(${JSON.stringify(pushFixture)})`);
-    await check("window.receipts.includes('foreground-receipt')");
+    await check(`window.receipts.includes('${pushFixture.receipt}')`);
+    assert.equal(await evaluate('window.playedSounds'), soundsBeforePush + 1);
     await check(`!!(${cardLink})`);
     assert.ok(!(await evaluate(`(${card}).textContent`)).includes('Sensitive fixture'));
     assert.equal(await evaluate('window.notifications.length'),2);
+    // Changing delivery settings can already have replaced the original stream.
+    // One blur/focus cycle must close the active stream and create exactly one successor.
+    const streamCount = await evaluate('window.streams.length');
+    assert.equal(await evaluate('window.streams.filter(s => !s.closed).length'), 1);
     await evaluate("window.fakeForeground=false; window.dispatchEvent(new Event('blur'))");
     await check('window.streams.at(-1).closed === true');
+    assert.equal(await evaluate('window.streams.filter(s => !s.closed).length'), 0);
     await evaluate("window.fakeForeground=true; window.dispatchEvent(new Event('focus'))");
-    await check("window.streams.length === 2 && !window.streams.at(-1).closed");
-    await evaluate(`window.streams.at(-1).offer(${JSON.stringify({...pushFixture,receipt:'same-mail-second-receipt'})})`);
-    await check("window.receipts.includes('same-mail-second-receipt')");
+    await check(`window.streams.length === ${streamCount + 1} && !window.streams.at(-1).closed`);
+    assert.equal(await evaluate('window.streams.filter(s => !s.closed).length'), 1);
+    const nextReceipt = 'e03601c4-f25b-4419-bf02-0fb4e9800da3';
+    await evaluate(`window.streams.at(-1).offer(${JSON.stringify({...pushFixture,receipt:nextReceipt})})`);
+    await check(`window.receipts.includes('${nextReceipt}')`);
+    assert.deepEqual(await evaluate('window.receipts'), [pushFixture.receipt, nextReceipt]);
+    // A duplicate delivery can reuse the same toast ID while still ringing twice.
+    assert.equal(await evaluate('window.playedSounds'), soundsBeforePush + 1);
     assert.equal(await evaluate(`document.querySelectorAll('[data-sonner-toast]:not([data-removed=true]) a[href="${mailPath}"]').length`),1);
     assert.equal(await evaluate('window.notifications.length'),2);
 
