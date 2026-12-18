@@ -6,7 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
 const folder = await mkdtemp(join(tmpdir(), 'getrich-crm-'));
-const origin = 'http://localhost:4178';
+const origin = (process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178').replace(/\/$/, '');
 const chrome = spawn(
   process.env.CHROME_BINARY ||
     (process.platform === 'darwin'
@@ -93,7 +93,8 @@ try {
          contacts:[{id:'r1',type:'contact',name:'CRM验证客户',sourceId:'s1',levelId:'l1',contact:'person@example.test'}],companies:[]}));
       const native=window.fetch;
       window.fetch=(uri,init)=>{
-        const pathname=new URL(uri,location.origin).pathname;
+        const target = typeof uri === 'string' ? uri : uri instanceof Request ? uri.url : uri instanceof URL ? uri.href : String(uri);
+        const pathname=new URL(target,location.origin).pathname;
         if(pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:true}));
         if(pathname.startsWith('/api/')) return Promise.resolve(Response.json({error:'not_available'},{status:404}));
         return native(uri,init);
