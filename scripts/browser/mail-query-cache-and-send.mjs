@@ -368,6 +368,16 @@ regression: try {
     console.log('Browser: strict preference read, save, and retained selection verified.');
     break regression;
   }
+  const corruptDirectory = process.argv.includes('--corrupt-directory');
+  if (corruptDirectory) {
+    await call('Page.addScriptToEvaluateOnNewDocument', { source: `
+      const scope = location.origin + '::admin@example.com::live';
+      localStorage.setItem('fcj-cache:nylasAccounts:' + scope, JSON.stringify({
+        v: 1, scope, savedAt: Date.now(),
+        payload: [{ id: '${ACC_1}', email: {}, provider: 'google' }],
+      }));
+    ` });
+  }
   await call('Page.navigate', { url: `${BASE_URL}/app/mail` });
   if (failDirectory) {
     await evaluate(`new Promise((resolve, reject) => {
@@ -435,6 +445,14 @@ regression: try {
     assert.ok(await evaluate(`Object.keys(localStorage).some(k => k.startsWith('fcj-cache:nylasAccounts:') &&
       JSON.parse(localStorage.getItem(k)).payload.length === 2)`));
     console.log('Verified mailbox directory failure, retry and successful cache update.');
+    break regression;
+  }
+  if (corruptDirectory) {
+    const accounts = await evaluate(`JSON.parse(localStorage.getItem(
+      'fcj-cache:nylasAccounts:' + location.origin + '::admin@example.com::live'
+    )).payload`);
+    assert.deepEqual(accounts.map(a => a.email), ['alice@example.com', 'bob@example.com']);
+    console.log('Verified malformed mailbox cache recovery and replacement.');
     break regression;
   }
   if (replyOptionsAudit) {

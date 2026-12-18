@@ -22,6 +22,7 @@ import {
   usesLocalAccountApi,
 } from '@/services/auth/account-session';
 import {
+  isValidNylasMailAccounts,
   isValidNylasStatusResponse,
   type MailPreferences,
   type MailPreferencesPatch,
@@ -146,7 +147,7 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
 }
 
 function isValidAccountArray<T>(payload: unknown): payload is T[] {
-  return Array.isArray(payload) && payload.every((item) => Boolean(item) && typeof item === 'object');
+  return isValidNylasMailAccounts(payload);
 }
 
 function isValidNylasConnection<T>(payload: unknown): payload is T {

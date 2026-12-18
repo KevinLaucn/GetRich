@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requestApi } from '../../app/frontend/src/services/http-client.ts';
+import { isValidNylasMailAccounts, requestApi } from '../../app/frontend/src/services/http-client.ts';
 import { readNylasMailAccounts } from '../../app/frontend/src/services/integrations/nylas.ts';
 
 test('client rejects an unregistered operation, malformed patch, and mis-shaped success', async (t) => {
@@ -22,6 +22,15 @@ test('client rejects an unregistered operation, malformed patch, and mis-shaped 
     code: 'invalid_response',
   });
   assert.equal(fixture.mock.callCount(), 1);
+});
+
+test('cached mailbox arrays must satisfy the mail accounts response contract', () => {
+  const mailbox = { id: 'a'.repeat(64), provider: 'google', email: 'alice@example.com' };
+  assert.equal(isValidNylasMailAccounts([]), true);
+  assert.equal(isValidNylasMailAccounts([mailbox, { ...mailbox, aliases: null }]), true);
+  for (const invalid of [null, {}, { ...mailbox, email: {} }, { ...mailbox, aliases: [1] }]) {
+    assert.equal(isValidNylasMailAccounts([mailbox, invalid]), false);
+  }
 });
 
 test('mail account consumers share one request and a single caller can abort safely', async () => {
