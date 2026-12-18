@@ -1,11 +1,17 @@
+use getrich_agent::policy::AgentExecutionPolicy;
+use getrich_agent::registry::ProviderRegistry;
+use getrich_agent::runtime::AgentRuntime;
+use getrich_core::agent::CODEX_PROVIDER_ID;
 use getrich_core::contracts::{ForegroundMailEvent, WorkspaceNotificationEvent};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::account::AccountMailPreferencesStore;
+use getrich_db::agent::AgentStore;
 use getrich_db::frankfurter::FrankfurterStore;
 use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::notifications::UnifiedNotificationStore;
 use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_db::push::MailPushStore;
+use getrich_integrations::codex::CodexRuntimeManager;
 use getrich_integrations::nylas::{NylasClient, NylasSettings};
 use getrich_integrations::web_push::VapidConfig;
 use serde::{Deserialize, Serialize};
@@ -633,6 +639,27 @@ pub struct AppState {
     pub push: Option<Arc<PushRuntime>>,
     pub notifications: Option<Arc<NotificationRuntime>>,
     pub integrations: Option<IntegrationAdministration>,
+    pub codex: Arc<CodexRuntimeManager>,
+    pub codex_enabled: Arc<AtomicBool>,
+    pub agent_runtime: Arc<AgentRuntime>,
+    pub agent_store: Option<AgentStore>,
+}
+
+pub fn build_agent_subsystems(
+    app_data_dir: &std::path::Path,
+    codex_enabled_initial: bool,
+) -> (Arc<CodexRuntimeManager>, Arc<AtomicBool>, Arc<AgentRuntime>) {
+    let codex = Arc::new(CodexRuntimeManager::new(app_data_dir));
+    let codex_enabled = Arc::new(AtomicBool::new(codex_enabled_initial));
+    let registry = ProviderRegistry::new();
+    let provider = Arc::new(crate::codex_provider::CodexAiProvider::new(
+        Arc::clone(&codex),
+        Arc::clone(&codex_enabled),
+    ));
+    registry.register(provider);
+    let _ = CODEX_PROVIDER_ID;
+    let runtime = Arc::new(AgentRuntime::new(registry, AgentExecutionPolicy::default()));
+    (codex, codex_enabled, runtime)
 }
 
 #[cfg(test)]

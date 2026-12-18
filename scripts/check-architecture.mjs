@@ -309,6 +309,7 @@ for (const file of nonRuntimeFiles) {
 const crateManifests = {
   core: readFileSync(join(root, 'app/backend/crates/getrich-core/Cargo.toml'), 'utf8'),
   db: readFileSync(join(root, 'app/backend/crates/getrich-db/Cargo.toml'), 'utf8'),
+  agent: readFileSync(join(root, 'app/backend/crates/getrich-agent/Cargo.toml'), 'utf8'),
   integrations: readFileSync(join(root, 'app/backend/crates/getrich-integrations/Cargo.toml'), 'utf8'),
   server: readFileSync(join(root, 'app/backend/crates/getrich-server/Cargo.toml'), 'utf8'),
 };
@@ -319,6 +320,9 @@ for (const forbidden of ['getrich-integrations', 'getrich-server']) {
   assert(!new RegExp(`^${forbidden}\\s*=`, 'm').test(crateManifests.db), `getrich-db must not depend on ${forbidden}`);
 }
 assert(!/^getrich-server\s*=/m.test(crateManifests.integrations), 'getrich-integrations must not depend on getrich-server');
+for (const forbidden of ['getrich-db', 'getrich-integrations', 'getrich-server', 'sqlx', 'axum', 'reqwest']) {
+  assert(!new RegExp(`^${forbidden}\\s*=`, 'm').test(crateManifests.agent), `getrich-agent must not depend on ${forbidden}`);
+}
 
 const rootCargo = readFileSync(join(root, 'Cargo.toml'), 'utf8');
 const frontendPkgText = readFileSync(join(root, 'app/frontend/package.json'), 'utf8');

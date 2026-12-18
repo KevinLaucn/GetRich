@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub enum Provider {
     Nylas,
     Zernio,
+    OpenAiCodex,
 }
 
 impl Provider {
@@ -17,6 +18,7 @@ impl Provider {
             record_id: match self {
                 Self::Nylas => "nylas",
                 Self::Zernio => "zernio",
+                Self::OpenAiCodex => "openai-codex",
             },
         }
     }

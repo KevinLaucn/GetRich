@@ -285,6 +285,8 @@ export const queryKeys = {
       ['integrations', 'provider', scope, providerId] as const,
     nylasStatus: (scope: string) => ['integrations', 'nylas', 'status', scope] as const,
     nylasAccounts: (scope: string) => ['integrations', 'nylas', 'accounts', scope] as const,
+    codexStatus: (scope: string) => ['integrations', 'codex', 'status', scope] as const,
+    codexUsage: (scope: string) => ['integrations', 'codex', 'usage', scope] as const,
   },
   mail: {
     all: ['mail'] as const,
@@ -319,6 +321,16 @@ export const queryKeys = {
   jobs: {
     all: ['jobs'] as const,
     status: (jobId: string) => ['jobs', 'status', jobId] as const,
+  },
+  agent: {
+    all: ['agent'] as const,
+    providers: (scope: string) => ['agent', 'providers', scope] as const,
+    models: (scope: string, providerId = '') => ['agent', 'models', scope, providerId] as const,
+    preferences: (scope: string) => ['agent', 'preferences', scope] as const,
+    sessions: (scope: string) => ['agent', 'sessions', scope] as const,
+    messages: (scope: string, sessionId: string) =>
+      ['agent', 'messages', scope, sessionId] as const,
+    usage: (scope: string) => ['agent', 'usage', scope] as const,
   },
 } as const;
 

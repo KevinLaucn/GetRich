@@ -29,6 +29,8 @@ import { usesLocalAccountApi } from '@/services/auth/account-session';
 import { Switch } from '@/components/ui/switch';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
+import { CodexSettingsDialog } from '@/features/integrations/codex/CodexSettingsDialog';
+import { setCodexIntegrationEnabled } from '@/services/integrations/codex';
 import { ProviderConnectionCard } from '@/features/integrations/ProviderConnectionCard';
 import type {
   IntegrationLifecycleListResponse,
@@ -174,6 +176,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const [statusFilter, setStatusFilter] = useState<IntegrationStatusFilter>('total');
   const [frankfurterBusy, setFrankfurterBusy] = useState<boolean>(false);
   const [frankfurterError, setFrankfurterError] = useState<string>('');
+  const [codexBusy, setCodexBusy] = useState<boolean>(false);
   const frankfurterConfig = live ? snapshot.frankfurter?.data ?? null : null;
   const zernioEntry = live && isSuperAdmin ? snapshot.zernio : undefined;
   const nylasEntry = live && isSuperAdmin ? snapshot.nylas : undefined;
@@ -407,6 +410,45 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                         canManage={live && isSuperAdmin}
                         initiallyOpen={targetService === app.id}
                         statusDetail={app.id === 'nylas' ? nylasDetail : zernioDetail}
+                      />
+                    ) : app.id === 'openai-codex' ? (
+                      <IntegrationCard
+                        key={dataSource + app.id}
+                        app={app}
+                        statusDetail={
+                          !live
+                            ? '示例模式'
+                            : app.enabled === false
+                              ? '已停用 · 保留授权'
+                              : app.configured
+                                ? 'Codex 运行时可用'
+                                : '未检测到 Codex 或尚未连接'
+                        }
+                        connectionControls={
+                          <>
+                            <CodexSettingsDialog
+                              app={app}
+                              live={live && isSuperAdmin}
+                              scope={dataSource}
+                            />
+                            {live && isSuperAdmin ? (
+                              <Switch
+                                checked={app.enabled !== false}
+                                disabled={codexBusy}
+                                onCheckedChange={async (checked: boolean) => {
+                                  setCodexBusy(true);
+                                  try {
+                                    await setCodexIntegrationEnabled(checked);
+                                    await integrationStatuses.refresh('lifecycle');
+                                  } finally {
+                                    setCodexBusy(false);
+                                  }
+                                }}
+                                aria-label="启用 OpenAI Codex"
+                              />
+                            ) : null}
+                          </>
+                        }
                       />
                     ) : app.id === 'frankfurter' ? (
                       <IntegrationCard

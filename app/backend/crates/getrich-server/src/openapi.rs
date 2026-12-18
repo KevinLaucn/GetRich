@@ -1,3 +1,4 @@
+use getrich_core::agent::*;
 use getrich_core::contracts::*;
 use utoipa::OpenApi;
 
@@ -124,6 +125,37 @@ use utoipa::OpenApi;
         MailContactPictureQuery,
         MailInlineImageQuery,
         MailAttachmentQuery,
+        ReasoningEffort,
+        ModelCapabilities,
+        AiModel,
+        ProviderHealthState,
+        ProviderHealth,
+        UsageInfo,
+        AgentRunStatus,
+        AgentMessageRole,
+        AgentErrorInfo,
+        AgentEvent,
+        AgentPreferences,
+        AgentPreferencesPatch,
+        AgentSessionRecord,
+        AgentMessageRecord,
+        AgentSessionListResponse,
+        CreateAgentSessionRequest,
+        AgentMessageListResponse,
+        StartAgentRunRequest,
+        CancelAgentRunResponse,
+        AgentProvidersResponse,
+        AgentModelsResponse,
+        AgentUsageSummaryResponse,
+        CodexLoginMode,
+        CodexLoginStartRequest,
+        CodexLoginStartResponse,
+        CodexAccountSummary,
+        CodexRateLimitWindow,
+        CodexUsageResponse,
+        CodexStatusResponse,
+        CodexTestResponse,
+        crate::routes::codex::CodexLoginCancelRequest,
     ))
 )]
 pub struct GetRichApiDoc;

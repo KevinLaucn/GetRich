@@ -1,9 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   abortableDelay,
   streamAssistantReply,
   type AssistantStreamEvent,
 } from '@/services/assistant-demo';
+import {
+  cancelAgentRun,
+  listAgentMessages,
+  listAgentModels,
+  listAgentProviders,
+  listAgentSessions,
+  readAgentPreferences,
+  streamAgentRun,
+  type AgentSessionRecord,
+} from '@/services/agent';
+import type { AiModel, ReasoningEffort } from '@/generated/api';
+import { appQueryClient, cachePolicies, queryKeys } from '@/lib/query-client';
 import { assistantContext, type AssistantContextInfo } from './context';
 
 export interface AssistantFile {
@@ -43,6 +56,7 @@ export interface AssistantSession {
 interface ActiveRun {
   id: string;
   controller: AbortController;
+  serverRunId?: string;
 }
 
 interface DictationRun {
@@ -55,6 +69,18 @@ export interface WorkbenchAssistantModel extends AssistantSession {
   route: string;
   dismissed: string[];
   busy: boolean;
+  liveMode: boolean;
+  aiConnected: boolean;
+  providersLoading: boolean;
+  models: AiModel[];
+  selectedModelId: string;
+  setSelectedModelId: (modelId: string) => void;
+  selectedReasoning: ReasoningEffort;
+  setSelectedReasoning: (effort: ReasoningEffort) => void;
+  sessions: AgentSessionRecord[];
+  activeSessionId: string | null;
+  selectSession: (sessionId: string | null) => Promise<void>;
+  statusLabel: string;
   setPrompt: (value: string) => void;
   addFiles: (picked: FileList | File[]) => void;
   reply: (value?: string) => boolean;
@@ -78,14 +104,116 @@ const emptySession = (): AssistantSession => ({
 export function useWorkbenchAssistant(
   route = 'home',
   enabled = true,
+  liveAccountEmail?: string | null,
 ): WorkbenchAssistantModel {
+  const liveMode = Boolean(liveAccountEmail);
+  const effectiveEnabled = enabled || liveMode;
+  const scope = liveAccountEmail || 'demo';
+
   const [sessions, setSessions] = useState<Record<string, AssistantSession>>({});
   const [dismissed, setDismissed] = useState<string[]>([]);
+  const [activeSessionIdByRoute, setActiveSessionIdByRoute] = useState<
+    Record<string, string | null>
+  >({});
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const [selectedReasoning, setSelectedReasoning] = useState<ReasoningEffort>('medium');
+  const [statusLabel, setStatusLabel] = useState<string>('');
   const controllers = useRef<Map<string, ActiveRun>>(new Map());
   const dictation = useRef<DictationRun | null>(null);
   const mounted = useRef<boolean>(true);
   const session = sessions[route] ?? emptySession();
   const context = assistantContext(route);
+  const activeSessionId = activeSessionIdByRoute[route] ?? null;
+
+  const providersQuery = useQuery({
+    queryKey: queryKeys.agent.providers(scope),
+    queryFn: () => listAgentProviders(),
+    enabled: liveMode,
+    staleTime: cachePolicies.mailList.staleTime,
+  });
+
+  const aiConnected = Boolean(
+    providersQuery.data?.items.some((p) => p.enabled && p.state === 'connected'),
+  );
+
+  const modelsQuery = useQuery({
+    queryKey: queryKeys.agent.models(scope, ''),
+    queryFn: () => listAgentModels(),
+    enabled: liveMode && aiConnected,
+    staleTime: cachePolicies.mailList.staleTime,
+  });
+
+  const prefsQuery = useQuery({
+    queryKey: queryKeys.agent.preferences(scope),
+    queryFn: () => readAgentPreferences(),
+    enabled: liveMode,
+    staleTime: cachePolicies.mailList.staleTime,
+  });
+
+  const agentSessionsQuery = useQuery({
+    queryKey: queryKeys.agent.sessions(scope),
+    queryFn: () => listAgentSessions(30),
+    enabled: liveMode,
+    staleTime: cachePolicies.mailList.staleTime,
+  });
+
+  useEffect(() => {
+    const models = modelsQuery.data?.items ?? [];
+    if (!selectedModelId && models.length > 0) {
+      const prefModel = prefsQuery.data?.defaultModelId;
+      const matched = models.find((m) => m.modelId === prefModel) ?? models.find((m) => m.isDefault) ?? models[0];
+      if (matched) setSelectedModelId(matched.modelId);
+    }
+    if (prefsQuery.data?.defaultReasoningEffort) {
+      setSelectedReasoning(prefsQuery.data.defaultReasoningEffort);
+    }
+  }, [modelsQuery.data?.items, prefsQuery.data, selectedModelId]);
+
+  async function selectSession(sessionId: string | null): Promise<void> {
+    setActiveSessionIdByRoute((prev) => ({ ...prev, [route]: sessionId }));
+    if (!sessionId) {
+      patchSession(route, emptySession);
+      return;
+    }
+    try {
+      const res = await listAgentMessages(sessionId, 100);
+      const turns: AssistantTurnItem[] = [];
+      for (const msg of res.items) {
+        if (msg.role === 'user') {
+          turns.push({
+            id: msg.id,
+            q: msg.content,
+            files: [],
+            text: '',
+            status: 'thinking',
+            steps: [],
+            attempt: 0,
+            startedAt: Date.parse(msg.createdAt) || Date.now(),
+            time: new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            }),
+          });
+        } else if (msg.role === 'assistant' && turns.length > 0) {
+          const last = turns[turns.length - 1];
+          last.text = msg.content;
+          last.status =
+            msg.status === 'completed'
+              ? 'complete'
+              : msg.status === 'cancelled' || msg.status === 'interrupted'
+                ? 'stopped'
+                : msg.status === 'failed'
+                  ? 'error'
+                  : 'streaming';
+          last.error = msg.errorMessage ?? undefined;
+        }
+      }
+      patchSession(route, (cur) => ({ ...cur, thread: turns, notice: '' }));
+    } catch {
+      patchSession(route, (cur) => ({ ...cur, notice: '未能加载历史对话，请重试。' }));
+    }
+  }
 
   function patchSession(key: string, change: (current: AssistantSession) => AssistantSession) {
     if (!mounted.current) return;
@@ -146,33 +274,129 @@ export function useWorkbenchAssistant(
       run,
     );
     try {
-      for await (const event of streamAssistantReply({
-        question: turn.q,
-        route: key,
-        files: turn.files,
-        attempt: turn.attempt,
-        signal: run.controller.signal,
-      })) {
-        patchTurn(
-          key,
-          turn.id,
-          (value) => {
-            if (event.type === 'step')
-              return { ...value, steps: event.steps, currentStep: event.index };
-            if (event.type === 'start')
-              return { ...value, steps: event.steps, status: 'streaming' };
-            if (event.type === 'delta') return { ...value, text: value.text + event.text };
-            return {
-              ...value,
-              status: 'complete',
-              result: event,
-              elapsed: Date.now() - value.startedAt,
-            };
+      if (liveMode) {
+        setStatusLabel('正在连接 AI 服务…');
+        const activeModel =
+          (modelsQuery.data?.items ?? []).find((m) => m.modelId === selectedModelId) ??
+          (modelsQuery.data?.items ?? [])[0];
+        await streamAgentRun(
+          {
+            sessionId: activeSessionId ?? undefined,
+            prompt: turn.q,
+            purpose: 'assistant',
+            providerId: activeModel?.providerId ?? 'openai-codex',
+            modelId: activeModel?.modelId ?? (selectedModelId || undefined),
+            reasoningEffort: selectedReasoning,
+            routeContext: key,
+            pageContextSummary: context.title,
+            clientRequestId: turn.id,
           },
-          run,
+          (event) => {
+            if (event.type === 'started') {
+              run.serverRunId = event.runId;
+              setActiveSessionIdByRoute((prev) => ({
+                ...prev,
+                [key]: prev[key] ?? event.sessionId,
+              }));
+              patchTurn(
+                key,
+                turn.id,
+                (value) => ({ ...value, status: 'streaming' }),
+                run,
+              );
+              setStatusLabel('正在生成回复…');
+              return;
+            }
+            if (event.type === 'processing') {
+              setStatusLabel(event.label);
+              return;
+            }
+            if (event.type === 'text_delta') {
+              patchTurn(
+                key,
+                turn.id,
+                (value) => ({
+                  ...value,
+                  status: 'streaming',
+                  text: value.text + event.text,
+                }),
+                run,
+              );
+              return;
+            }
+            if (event.type === 'completed') {
+              setStatusLabel('');
+              patchTurn(
+                key,
+                turn.id,
+                (value) => ({
+                  ...value,
+                  status: 'complete',
+                  elapsed: Date.now() - value.startedAt,
+                }),
+                run,
+              );
+              void appQueryClient.invalidateQueries({
+                queryKey: queryKeys.agent.sessions(scope),
+              });
+              return;
+            }
+            if (event.type === 'cancelled') {
+              setStatusLabel('');
+              patchTurn(
+                key,
+                turn.id,
+                (value) => ({ ...value, status: 'stopped' }),
+                run,
+              );
+              return;
+            }
+            if (event.type === 'failed') {
+              setStatusLabel('');
+              patchTurn(
+                key,
+                turn.id,
+                (value) => ({
+                  ...value,
+                  status: 'error',
+                  error: event.error.message,
+                }),
+                run,
+              );
+            }
+          },
+          run.controller.signal,
         );
+      } else {
+        for await (const event of streamAssistantReply({
+          question: turn.q,
+          route: key,
+          files: turn.files,
+          attempt: turn.attempt,
+          signal: run.controller.signal,
+        })) {
+          patchTurn(
+            key,
+            turn.id,
+            (value) => {
+              if (event.type === 'step')
+                return { ...value, steps: event.steps, currentStep: event.index };
+              if (event.type === 'start')
+                return { ...value, steps: event.steps, status: 'streaming' };
+              if (event.type === 'delta') return { ...value, text: value.text + event.text };
+              return {
+                ...value,
+                status: 'complete',
+                result: event,
+                elapsed: Date.now() - value.startedAt,
+              };
+            },
+            run,
+          );
+        }
       }
     } catch (error: unknown) {
+      setStatusLabel('');
       const isAbort = error instanceof Error && error.name === 'AbortError';
       const message = error instanceof Error ? error.message : String(error);
       patchTurn(
@@ -186,11 +410,12 @@ export function useWorkbenchAssistant(
         run,
       );
     } finally {
+      setStatusLabel('');
       if (controllers.current.get(key) === run) controllers.current.delete(key);
     }
   }
   function reply(value = session.prompt) {
-    if (!enabled || controllers.current.has(route)) return false;
+    if (!effectiveEnabled || controllers.current.has(route)) return false;
     const q = value.trim();
     if (!q && !session.files.length) return false;
     stopDictation();
@@ -223,16 +448,26 @@ export function useWorkbenchAssistant(
     const run = controllers.current.get(route);
     if (!run) return;
     run.controller.abort();
+    if (liveMode && run.serverRunId) {
+      void cancelAgentRun(run.serverRunId).catch(() => {});
+    }
     patchTurn(route, run.id, (value) => ({ ...value, status: 'stopped' }), run);
   }
   function clear() {
     stopDictation();
-    controllers.current.get(route)?.controller.abort();
+    const active = controllers.current.get(route);
+    if (active) {
+      active.controller.abort();
+      if (liveMode && active.serverRunId) {
+        void cancelAgentRun(active.serverRunId).catch(() => {});
+      }
+    }
     controllers.current.delete(route);
+    setActiveSessionIdByRoute((prev) => ({ ...prev, [route]: null }));
     patchSession(route, emptySession);
   }
   function retry(id: string) {
-    if (!enabled || controllers.current.has(route)) return;
+    if (!effectiveEnabled || controllers.current.has(route)) return;
     const found = session.thread.find((turn) => turn.id === id);
     if (!found || !['error', 'stopped'].includes(found.status)) return;
     const next: AssistantTurnItem = { ...found, attempt: found.attempt + 1 };
@@ -298,6 +533,18 @@ export function useWorkbenchAssistant(
     route,
     dismissed,
     busy: session.thread.some((turn) => ['thinking', 'streaming'].includes(turn.status)),
+    liveMode,
+    aiConnected,
+    providersLoading: providersQuery.isLoading,
+    models: modelsQuery.data?.items ?? [],
+    selectedModelId,
+    setSelectedModelId,
+    selectedReasoning,
+    setSelectedReasoning,
+    sessions: agentSessionsQuery.data?.items ?? [],
+    activeSessionId,
+    selectSession,
+    statusLabel,
     setPrompt,
     addFiles,
     reply,

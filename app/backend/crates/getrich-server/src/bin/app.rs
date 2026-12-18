@@ -293,6 +293,27 @@ async fn main() {
         None
     };
 
+    let codex_initial_enabled = if let Some(ref admin) = integrations {
+        admin
+            .store
+            .read::<getrich_server::codex_provider::SavedCodexSettings>(
+                getrich_db::integration_settings::Provider::OpenAiCodex,
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|(_, cfg)| cfg.enabled)
+            .unwrap_or(true)
+    } else {
+        true
+    };
+    let (codex, codex_enabled, agent_runtime) =
+        getrich_server::state::build_agent_subsystems(&config.app_data_dir, codex_initial_enabled);
+    let agent_store = pool.clone().map(getrich_db::agent::AgentStore::new);
+    if let Some(ref store) = agent_store {
+        let _ = store.mark_interrupted_runs_on_startup().await;
+    }
+
     let state = Arc::new(AppState {
         integrations,
         config: config.clone(),
@@ -305,6 +326,10 @@ async fn main() {
         nylas,
         push,
         notifications,
+        codex,
+        codex_enabled,
+        agent_runtime,
+        agent_store,
     });
 
     let foreground = Some(foreground_hub);
@@ -378,6 +403,7 @@ async fn main() {
     if let Some(send_worker) = send_worker {
         let _ = send_worker.await;
     }
+    state.codex.shutdown_all().await;
     result.expect("serve app");
 }
 

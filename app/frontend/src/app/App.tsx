@@ -211,7 +211,8 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   }, [profile.font]);
   const [search, setSearch] = useState<boolean>(false);
   const [detail, setDetail] = useState<WorkspaceRecord | null>(null);
-  const assistantModel = useWorkbenchAssistant(route, example);
+  const liveAiAccount = usesLiveData(profile) && usesLocalAccountApi ? accountEmail : null;
+  const assistantModel = useWorkbenchAssistant(route, example, liveAiAccount);
   const [contactsByRoute, setContactsByRoute] = useState<
     Partial<Record<WorkspaceRoute, WorkspaceRecord | null>>
   >({});
@@ -305,7 +306,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         render: () => (
           <WorkbenchAssistantContent
             model={assistantModel}
-            available={example}
+            available={example || Boolean(liveAiAccount)}
             openAlert={(target) => {
               if ('id' in target && target.id) {
                 openAlertRef.current({ id: target.id, page: target.page });

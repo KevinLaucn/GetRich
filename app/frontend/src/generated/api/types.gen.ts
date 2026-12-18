@@ -8,6 +8,166 @@ export type AccountQuery = {
     account: string;
 };
 
+export type AgentErrorInfo = {
+    code: string;
+    message: string;
+    retryable: boolean;
+};
+
+export type AgentEvent = {
+    messageId: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    timestamp: string;
+    type: 'started';
+} | {
+    label: string;
+    messageId: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    timestamp: string;
+    type: 'processing';
+} | {
+    messageId: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    text: string;
+    timestamp: string;
+    type: 'text_delta';
+} | {
+    messageId: string;
+    name: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    timestamp: string;
+    type: 'tool_started';
+} | {
+    messageId: string;
+    name: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    timestamp: string;
+    type: 'tool_completed';
+} | {
+    messageId: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    timestamp: string;
+    type: 'usage_updated';
+    usage: UsageInfo;
+} | {
+    messageId: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    timestamp: string;
+    type: 'completed';
+} | {
+    messageId: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    timestamp: string;
+    type: 'cancelled';
+} | {
+    error: AgentErrorInfo;
+    messageId: string;
+    runId: string;
+    sequence: number;
+    sessionId: string;
+    timestamp: string;
+    type: 'failed';
+};
+
+export type AgentMessageListResponse = {
+    hasMore: boolean;
+    items: Array<AgentMessageRecord>;
+    nextCursor?: string | null;
+};
+
+export type AgentMessageRecord = {
+    content: string;
+    createdAt: string;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    id: string;
+    modelId?: string | null;
+    providerId?: string | null;
+    role: AgentMessageRole;
+    sequence: number;
+    sessionId: string;
+    status: AgentRunStatus;
+    updatedAt: string;
+    usage?: null | UsageInfo;
+};
+
+export type AgentMessageRole = 'system' | 'user' | 'assistant';
+
+export type AgentModelsResponse = {
+    items: Array<AiModel>;
+};
+
+export type AgentPreferences = {
+    defaultModelId?: string | null;
+    defaultProviderId?: string | null;
+    defaultReasoningEffort?: null | ReasoningEffort;
+    updatedAt: string;
+};
+
+export type AgentPreferencesPatch = {
+    defaultModelId?: string | null;
+    defaultProviderId?: string | null;
+    defaultReasoningEffort?: null | ReasoningEffort;
+};
+
+export type AgentProvidersResponse = {
+    items: Array<ProviderHealth>;
+};
+
+export type AgentRunStatus = 'queued' | 'starting' | 'running' | 'streaming' | 'completed' | 'cancelled' | 'failed' | 'interrupted';
+
+export type AgentSessionListResponse = {
+    items: Array<AgentSessionRecord>;
+};
+
+export type AgentSessionRecord = {
+    createdAt: string;
+    id: string;
+    messageCount: number;
+    modelId: string;
+    providerId: string;
+    purpose: string;
+    reasoningEffort?: null | ReasoningEffort;
+    routeContext?: string | null;
+    title: string;
+    updatedAt: string;
+};
+
+export type AgentUsageSummaryResponse = {
+    codexUsage?: null | CodexUsageResponse;
+    completedRuns: number;
+    totalCachedTokens: number;
+    totalInputTokens: number;
+    totalOutputTokens: number;
+    totalRuns: number;
+};
+
+export type AiModel = {
+    available: boolean;
+    capabilities: ModelCapabilities;
+    description?: string | null;
+    displayName: string;
+    isDefault: boolean;
+    modelId: string;
+    providerId: string;
+};
+
 export type ApiErrorResponse = {
     error: string;
     retryAfter?: number | null;
@@ -24,6 +184,79 @@ export type BlockedSender = {
     blockedAt?: string | null;
     email: string;
     name?: string | null;
+};
+
+export type CancelAgentRunResponse = {
+    cancelled: boolean;
+    runId: string;
+    status: AgentRunStatus;
+};
+
+export type CodexAccountSummary = {
+    authMode: string;
+    email?: string | null;
+    planType?: string | null;
+};
+
+export type CodexLoginCancelRequest = {
+    loginId?: string | null;
+};
+
+export type CodexLoginMode = 'chatgpt' | 'chatgpt_device_code';
+
+export type CodexLoginStartRequest = {
+    mode?: null | CodexLoginMode;
+};
+
+export type CodexLoginStartResponse = {
+    authUrl?: string | null;
+    loginId: string;
+    mode: CodexLoginMode;
+    userCode?: string | null;
+    verificationUrl?: string | null;
+};
+
+export type CodexRateLimitWindow = {
+    resetsAt?: string | null;
+    usedPercent: number;
+    windowLabel: string;
+    windowMinutes?: number | null;
+};
+
+export type CodexStatusResponse = {
+    account?: null | CodexAccountSummary;
+    compatible: boolean;
+    enabled: boolean;
+    installed: boolean;
+    message?: string | null;
+    pendingLoginId?: string | null;
+    preferences: AgentPreferences;
+    providerId: string;
+    state: ProviderHealthState;
+    version?: string | null;
+};
+
+export type CodexTestResponse = {
+    message: string;
+    ok: boolean;
+    state: ProviderHealthState;
+    version?: string | null;
+};
+
+export type CodexUsageResponse = {
+    available: boolean;
+    message?: string | null;
+    planType?: string | null;
+    windows?: Array<CodexRateLimitWindow>;
+};
+
+export type CreateAgentSessionRequest = {
+    modelId?: string | null;
+    providerId?: string | null;
+    purpose?: string | null;
+    reasoningEffort?: null | ReasoningEffort;
+    routeContext?: string | null;
+    title?: string | null;
 };
 
 export type DesktopMailSyncItem = {
@@ -597,6 +830,18 @@ export type Mailbox = {
     signatureHtml?: string | null;
 };
 
+export type ModelCapabilities = {
+    maxContextTokens?: number | null;
+    nativeSessions: boolean;
+    reasoning: boolean;
+    streaming: boolean;
+    structuredOutput: boolean;
+    supportedReasoningLevels?: Array<ReasoningEffort>;
+    tools: boolean;
+    usageReporting: boolean;
+    vision: boolean;
+};
+
 export type NotificationKind = 'mail_new' | 'chat_message' | 'task_reminder';
 
 export type NotificationTarget = {
@@ -692,6 +937,20 @@ export type NylasTestResponse = {
     testId: string;
 };
 
+export type ProviderHealth = {
+    checkedAt: string;
+    displayName: string;
+    enabled: boolean;
+    message?: string | null;
+    providerId: string;
+    runtimeVersion?: string | null;
+    state: ProviderHealthState;
+    supportsAccountAuth: boolean;
+    supportsUsage: boolean;
+};
+
+export type ProviderHealthState = 'not_installed' | 'disconnected' | 'authorizing' | 'connected' | 'disabled' | 'auth_expired' | 'quota_exhausted' | 'model_unavailable' | 'runtime_error';
+
 export type PushAckRequest = {
     receipt: string;
 };
@@ -728,6 +987,8 @@ export type PushTestRequest = {
 export type PushTestResponse = {
     result: string;
 };
+
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 export type RemoteImagesMode = 'manual' | 'always' | 'never';
 
@@ -842,6 +1103,18 @@ export type SocialInboxWebhookStatus = {
     lastTestAt?: string | null;
 };
 
+export type StartAgentRunRequest = {
+    clientRequestId?: string | null;
+    modelId?: string | null;
+    pageContextSummary?: string | null;
+    prompt: string;
+    providerId?: string | null;
+    purpose?: string | null;
+    reasoningEffort?: null | ReasoningEffort;
+    routeContext?: string | null;
+    sessionId?: string | null;
+};
+
 export type SystemCapabilitiesResponse = {
     accountApiEnabled: boolean;
     apiVersion: string;
@@ -850,6 +1123,12 @@ export type SystemCapabilitiesResponse = {
     nylasEnabled: boolean;
     recommendedDesktopVersion: string;
     serverVersion: string;
+};
+
+export type UsageInfo = {
+    cachedTokens?: number | null;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
 };
 
 export type WorkspaceNotificationEvent = {
@@ -945,6 +1224,246 @@ export type IntegrationZernioUpdateRequestWritable = {
     revision: string | null;
     webhookSecret?: string | null;
 };
+
+export type AgentModelsListData = {
+    body?: never;
+    path?: never;
+    query?: {
+        providerId?: string | null;
+    };
+    url: '/api/account/agent/models';
+};
+
+export type AgentModelsListResponses = {
+    /**
+     * 可用模型目录
+     */
+    200: AgentModelsResponse;
+};
+
+export type AgentModelsListResponse = AgentModelsListResponses[keyof AgentModelsListResponses];
+
+export type AgentPreferencesReadData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/agent/preferences';
+};
+
+export type AgentPreferencesReadResponses = {
+    /**
+     * Agent 偏好配置
+     */
+    200: AgentPreferences;
+};
+
+export type AgentPreferencesReadResponse = AgentPreferencesReadResponses[keyof AgentPreferencesReadResponses];
+
+export type AgentPreferencesUpdateData = {
+    body: AgentPreferencesPatch;
+    path?: never;
+    query?: never;
+    url: '/api/account/agent/preferences';
+};
+
+export type AgentPreferencesUpdateResponses = {
+    /**
+     * 更新 Agent 偏好配置
+     */
+    200: AgentPreferences;
+};
+
+export type AgentPreferencesUpdateResponse = AgentPreferencesUpdateResponses[keyof AgentPreferencesUpdateResponses];
+
+export type AgentProvidersListData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/agent/providers';
+};
+
+export type AgentProvidersListResponses = {
+    /**
+     * 可用 AI 供应商列表
+     */
+    200: AgentProvidersResponse;
+};
+
+export type AgentProvidersListResponse = AgentProvidersListResponses[keyof AgentProvidersListResponses];
+
+export type AgentRunsStreamData = {
+    body: StartAgentRunRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/agent/runs';
+};
+
+export type AgentRunsStreamErrors = {
+    /**
+     * 参数错误
+     */
+    400: ApiErrorResponse;
+    /**
+     * 并发冲突
+     */
+    409: ApiErrorResponse;
+};
+
+export type AgentRunsStreamError = AgentRunsStreamErrors[keyof AgentRunsStreamErrors];
+
+export type AgentRunsStreamResponses = {
+    /**
+     * SSE 流式执行
+     */
+    200: AgentEvent;
+};
+
+export type AgentRunsStreamResponse = AgentRunsStreamResponses[keyof AgentRunsStreamResponses];
+
+export type AgentRunsCancelData = {
+    body?: never;
+    path: {
+        /**
+         * 运行 ID
+         */
+        runId: string;
+    };
+    query?: never;
+    url: '/api/account/agent/runs/{runId}/cancel';
+};
+
+export type AgentRunsCancelResponses = {
+    /**
+     * 取消正在生成的运行
+     */
+    200: CancelAgentRunResponse;
+};
+
+export type AgentRunsCancelResponse = AgentRunsCancelResponses[keyof AgentRunsCancelResponses];
+
+export type AgentSessionsListData = {
+    body?: never;
+    path?: never;
+    query?: {
+        limit?: number | null;
+    };
+    url: '/api/account/agent/sessions';
+};
+
+export type AgentSessionsListResponses = {
+    /**
+     * Agent 会话列表
+     */
+    200: AgentSessionListResponse;
+};
+
+export type AgentSessionsListResponse = AgentSessionsListResponses[keyof AgentSessionsListResponses];
+
+export type AgentSessionsCreateData = {
+    body: CreateAgentSessionRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/agent/sessions';
+};
+
+export type AgentSessionsCreateResponses = {
+    /**
+     * 创建新对话
+     */
+    201: AgentSessionRecord;
+};
+
+export type AgentSessionsCreateResponse = AgentSessionsCreateResponses[keyof AgentSessionsCreateResponses];
+
+export type AgentSessionsDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * 会话 ID
+         */
+        sessionId: string;
+    };
+    query?: never;
+    url: '/api/account/agent/sessions/{sessionId}';
+};
+
+export type AgentSessionsDeleteResponses = {
+    /**
+     * 删除会话
+     */
+    200: CancelAgentRunResponse;
+};
+
+export type AgentSessionsDeleteResponse = AgentSessionsDeleteResponses[keyof AgentSessionsDeleteResponses];
+
+export type AgentSessionsGetData = {
+    body?: never;
+    path: {
+        /**
+         * 会话 ID
+         */
+        sessionId: string;
+    };
+    query?: never;
+    url: '/api/account/agent/sessions/{sessionId}';
+};
+
+export type AgentSessionsGetErrors = {
+    /**
+     * 未找到
+     */
+    404: ApiErrorResponse;
+};
+
+export type AgentSessionsGetError = AgentSessionsGetErrors[keyof AgentSessionsGetErrors];
+
+export type AgentSessionsGetResponses = {
+    /**
+     * 会话详情
+     */
+    200: AgentSessionRecord;
+};
+
+export type AgentSessionsGetResponse = AgentSessionsGetResponses[keyof AgentSessionsGetResponses];
+
+export type AgentMessagesListData = {
+    body?: never;
+    path: {
+        /**
+         * 会话 ID
+         */
+        sessionId: string;
+    };
+    query?: {
+        limit?: number | null;
+    };
+    url: '/api/account/agent/sessions/{sessionId}/messages';
+};
+
+export type AgentMessagesListResponses = {
+    /**
+     * 会话消息列表
+     */
+    200: AgentMessageListResponse;
+};
+
+export type AgentMessagesListResponse = AgentMessagesListResponses[keyof AgentMessagesListResponses];
+
+export type AgentUsageReadData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/agent/usage';
+};
+
+export type AgentUsageReadResponses = {
+    /**
+     * Agent 用量统计
+     */
+    200: AgentUsageSummaryResponse;
+};
+
+export type AgentUsageReadResponse = AgentUsageReadResponses[keyof AgentUsageReadResponses];
 
 export type SocialInboxReadData = {
     body?: never;
@@ -1189,6 +1708,136 @@ export type SocialInboxWebhookStatusReadResponses = {
 };
 
 export type SocialInboxWebhookStatusReadResponse = SocialInboxWebhookStatusReadResponses[keyof SocialInboxWebhookStatusReadResponses];
+
+export type CodexLoginStartData = {
+    body: CodexLoginStartRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/codex/login';
+};
+
+export type CodexLoginStartErrors = {
+    /**
+     * 环境不可用
+     */
+    400: ApiErrorResponse;
+};
+
+export type CodexLoginStartError = CodexLoginStartErrors[keyof CodexLoginStartErrors];
+
+export type CodexLoginStartResponses = {
+    /**
+     * 发起 ChatGPT 授权
+     */
+    200: CodexLoginStartResponse;
+};
+
+export type CodexLoginStartResponse2 = CodexLoginStartResponses[keyof CodexLoginStartResponses];
+
+export type CodexLoginCancelData = {
+    body: CodexLoginCancelRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/codex/login/cancel';
+};
+
+export type CodexLoginCancelResponses = {
+    /**
+     * 取消授权
+     */
+    200: CodexTestResponse;
+};
+
+export type CodexLoginCancelResponse = CodexLoginCancelResponses[keyof CodexLoginCancelResponses];
+
+export type CodexLogoutData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/codex/logout';
+};
+
+export type CodexLogoutResponses = {
+    /**
+     * 断开 ChatGPT 账号
+     */
+    200: CodexTestResponse;
+};
+
+export type CodexLogoutResponse = CodexLogoutResponses[keyof CodexLogoutResponses];
+
+export type CodexModelsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/codex/models';
+};
+
+export type CodexModelsResponses = {
+    /**
+     * Codex 可用模型列表
+     */
+    200: AgentModelsResponse;
+};
+
+export type CodexModelsResponse = CodexModelsResponses[keyof CodexModelsResponses];
+
+export type CodexStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/codex/status';
+};
+
+export type CodexStatusErrors = {
+    /**
+     * 未登录
+     */
+    401: ApiErrorResponse;
+};
+
+export type CodexStatusError = CodexStatusErrors[keyof CodexStatusErrors];
+
+export type CodexStatusResponses = {
+    /**
+     * Codex 集成状态
+     */
+    200: CodexStatusResponse;
+};
+
+export type CodexStatusResponse2 = CodexStatusResponses[keyof CodexStatusResponses];
+
+export type CodexTestData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/codex/test';
+};
+
+export type CodexTestResponses = {
+    /**
+     * 测试 Codex 运行时与授权状态
+     */
+    200: CodexTestResponse;
+};
+
+export type CodexTestResponse2 = CodexTestResponses[keyof CodexTestResponses];
+
+export type CodexUsageData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/codex/usage';
+};
+
+export type CodexUsageResponses = {
+    /**
+     * Codex 官方订阅额度
+     */
+    200: CodexUsageResponse;
+};
+
+export type CodexUsageResponse2 = CodexUsageResponses[keyof CodexUsageResponses];
 
 export type IntegrationCredentialRevealData = {
     body: IntegrationCredentialRevealRequest;

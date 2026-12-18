@@ -1,4 +1,6 @@
 pub mod account;
+pub mod agent;
+pub mod codex;
 pub mod integration_settings;
 pub mod mail;
 pub mod nylas;
@@ -122,7 +124,23 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(account::post_push_test))
             .routes(routes!(account::post_push_ack))
-            .routes(routes!(account::get_push_foreground));
+            .routes(routes!(account::get_push_foreground))
+            .routes(routes!(codex::get_status))
+            .routes(routes!(codex::post_login))
+            .routes(routes!(codex::post_login_cancel))
+            .routes(routes!(codex::post_logout))
+            .routes(routes!(codex::post_test))
+            .routes(routes!(codex::get_models))
+            .routes(routes!(codex::get_usage))
+            .routes(routes!(agent::list_providers))
+            .routes(routes!(agent::list_models))
+            .routes(routes!(agent::get_preferences, agent::patch_preferences))
+            .routes(routes!(agent::list_sessions, agent::create_session))
+            .routes(routes!(agent::get_session, agent::delete_session))
+            .routes(routes!(agent::list_messages))
+            .routes(routes!(agent::start_run_stream))
+            .routes(routes!(agent::cancel_run))
+            .routes(routes!(agent::get_usage));
     }
 
     if nylas_enabled {

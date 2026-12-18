@@ -9,6 +9,347 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/account/agent/models": {
+      "get": {
+        "operationId": "agentModelsList",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "可用模型目录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/preferences": {
+      "get": {
+        "operationId": "agentPreferencesRead",
+        "responses": {
+          "200": {
+            "description": "Agent 偏好配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPreferences"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "agentPreferencesUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentPreferencesPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "更新 Agent 偏好配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPreferences"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/providers": {
+      "get": {
+        "operationId": "agentProvidersList",
+        "responses": {
+          "200": {
+            "description": "可用 AI 供应商列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentProvidersResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/runs": {
+      "post": {
+        "operationId": "agentRunsStream",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartAgentRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "SSE 流式执行",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "并发冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/runs/{runId}/cancel": {
+      "post": {
+        "operationId": "agentRunsCancel",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "description": "运行 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "取消正在生成的运行",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAgentRunResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/sessions": {
+      "get": {
+        "operationId": "agentSessionsList",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agent 会话列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionListResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "agentSessionsCreate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "创建新对话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/sessions/{sessionId}": {
+      "get": {
+        "operationId": "agentSessionsGet",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "description": "会话 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "会话详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "未找到",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "agentSessionsDelete",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "description": "会话 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAgentRunResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/sessions/{sessionId}/messages": {
+      "get": {
+        "operationId": "agentMessagesList",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "description": "会话 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "会话消息列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentMessageListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/agent/usage": {
+      "get": {
+        "operationId": "agentUsageRead",
+        "responses": {
+          "200": {
+            "description": "Agent 用量统计",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentUsageSummaryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/chat/inbox": {
       "get": {
         "operationId": "socialInboxRead",
@@ -376,6 +717,165 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/login": {
+      "post": {
+        "operationId": "codexLoginStart",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodexLoginStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "发起 ChatGPT 授权",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexLoginStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "环境不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/login/cancel": {
+      "post": {
+        "operationId": "codexLoginCancel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodexLoginCancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "取消授权",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/logout": {
+      "post": {
+        "operationId": "codexLogout",
+        "responses": {
+          "200": {
+            "description": "断开 ChatGPT 账号",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/models": {
+      "get": {
+        "operationId": "codexModels",
+        "responses": {
+          "200": {
+            "description": "Codex 可用模型列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/status": {
+      "get": {
+        "operationId": "codexStatus",
+        "responses": {
+          "200": {
+            "description": "Codex 集成状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/test": {
+      "post": {
+        "operationId": "codexTest",
+        "responses": {
+          "200": {
+            "description": "测试 Codex 运行时与授权状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/integrations/codex/usage": {
+      "get": {
+        "operationId": "codexUsage",
+        "responses": {
+          "200": {
+            "description": "Codex 官方订阅额度",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexUsageResponse"
                 }
               }
             }
@@ -2610,6 +3110,768 @@
         },
         "additionalProperties": false
       },
+      "AgentErrorInfo": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "retryable"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AgentEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "started"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "label",
+              "type"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "processing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "text",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "text": {
+                "type": "string"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text_delta"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_started"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_completed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "usage",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "usage_updated"
+                ]
+              },
+              "usage": {
+                "$ref": "#/components/schemas/UsageInfo"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "completed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "type"
+            ],
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "cancelled"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "runId",
+              "sessionId",
+              "messageId",
+              "sequence",
+              "timestamp",
+              "error",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "$ref": "#/components/schemas/AgentErrorInfo"
+              },
+              "messageId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "timestamp": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AgentMessageListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentMessageRecord"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AgentMessageRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "sessionId",
+          "role",
+          "content",
+          "status",
+          "sequence",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/AgentMessageRole"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentRunStatus"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UsageInfo"
+              }
+            ]
+          }
+        }
+      },
+      "AgentMessageRole": {
+        "type": "string",
+        "enum": [
+          "system",
+          "user",
+          "assistant"
+        ]
+      },
+      "AgentModelsResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiModel"
+            }
+          }
+        }
+      },
+      "AgentPreferences": {
+        "type": "object",
+        "required": [
+          "updatedAt"
+        ],
+        "properties": {
+          "defaultModelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultProviderId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultReasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentPreferencesPatch": {
+        "type": "object",
+        "properties": {
+          "defaultModelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultProviderId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultReasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          }
+        }
+      },
+      "AgentProvidersResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderHealth"
+            }
+          }
+        }
+      },
+      "AgentRunStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "starting",
+          "running",
+          "streaming",
+          "completed",
+          "cancelled",
+          "failed",
+          "interrupted"
+        ]
+      },
+      "AgentSessionListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentSessionRecord"
+            }
+          }
+        }
+      },
+      "AgentSessionRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "purpose",
+          "providerId",
+          "modelId",
+          "messageCount",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "reasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          },
+          "routeContext": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentUsageSummaryResponse": {
+        "type": "object",
+        "required": [
+          "totalRuns",
+          "completedRuns",
+          "totalInputTokens",
+          "totalOutputTokens",
+          "totalCachedTokens"
+        ],
+        "properties": {
+          "codexUsage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodexUsageResponse"
+              }
+            ]
+          },
+          "completedRuns": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalCachedTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalInputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalOutputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalRuns": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AiModel": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "modelId",
+          "displayName",
+          "capabilities",
+          "isDefault",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/ModelCapabilities"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          }
+        }
+      },
       "ApiErrorResponse": {
         "type": "object",
         "required": [
@@ -2677,6 +3939,303 @@
           }
         },
         "additionalProperties": false
+      },
+      "CancelAgentRunResponse": {
+        "type": "object",
+        "required": [
+          "runId",
+          "status",
+          "cancelled"
+        ],
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "runId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentRunStatus"
+          }
+        }
+      },
+      "CodexAccountSummary": {
+        "type": "object",
+        "required": [
+          "authMode"
+        ],
+        "properties": {
+          "authMode": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexLoginCancelRequest": {
+        "type": "object",
+        "properties": {
+          "loginId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexLoginMode": {
+        "type": "string",
+        "enum": [
+          "chatgpt",
+          "chatgpt_device_code"
+        ]
+      },
+      "CodexLoginStartRequest": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodexLoginMode"
+              }
+            ]
+          }
+        }
+      },
+      "CodexLoginStartResponse": {
+        "type": "object",
+        "required": [
+          "loginId",
+          "mode"
+        ],
+        "properties": {
+          "authUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loginId": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/CodexLoginMode"
+          },
+          "userCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verificationUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexRateLimitWindow": {
+        "type": "object",
+        "required": [
+          "windowLabel",
+          "usedPercent"
+        ],
+        "properties": {
+          "resetsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "usedPercent": {
+            "type": "number",
+            "format": "double"
+          },
+          "windowLabel": {
+            "type": "string"
+          },
+          "windowMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "CodexStatusResponse": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "enabled",
+          "installed",
+          "compatible",
+          "state",
+          "preferences"
+        ],
+        "properties": {
+          "account": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodexAccountSummary"
+              }
+            ]
+          },
+          "compatible": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pendingLoginId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preferences": {
+            "$ref": "#/components/schemas/AgentPreferences"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderHealthState"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexTestResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "state",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderHealthState"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodexUsageResponse": {
+        "type": "object",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CodexRateLimitWindow"
+            }
+          }
+        }
+      },
+      "CreateAgentSessionRequest": {
+        "type": "object",
+        "properties": {
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          },
+          "routeContext": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "DesktopMailSyncItem": {
         "type": "object",
@@ -5126,6 +6685,55 @@
         },
         "additionalProperties": false
       },
+      "ModelCapabilities": {
+        "type": "object",
+        "required": [
+          "streaming",
+          "vision",
+          "tools",
+          "structuredOutput",
+          "reasoning",
+          "nativeSessions",
+          "usageReporting"
+        ],
+        "properties": {
+          "maxContextTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "nativeSessions": {
+            "type": "boolean"
+          },
+          "reasoning": {
+            "type": "boolean"
+          },
+          "streaming": {
+            "type": "boolean"
+          },
+          "structuredOutput": {
+            "type": "boolean"
+          },
+          "supportedReasoningLevels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReasoningEffort"
+            }
+          },
+          "tools": {
+            "type": "boolean"
+          },
+          "usageReporting": {
+            "type": "boolean"
+          },
+          "vision": {
+            "type": "boolean"
+          }
+        }
+      },
       "NotificationKind": {
         "type": "string",
         "enum": [
@@ -5518,6 +7126,68 @@
         },
         "additionalProperties": false
       },
+      "ProviderHealth": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "displayName",
+          "enabled",
+          "state",
+          "supportsAccountAuth",
+          "supportsUsage",
+          "checkedAt"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "runtimeVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderHealthState"
+          },
+          "supportsAccountAuth": {
+            "type": "boolean"
+          },
+          "supportsUsage": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProviderHealthState": {
+        "type": "string",
+        "enum": [
+          "not_installed",
+          "disconnected",
+          "authorizing",
+          "connected",
+          "disabled",
+          "auth_expired",
+          "quota_exhausted",
+          "model_unavailable",
+          "runtime_error"
+        ]
+      },
       "PushAckRequest": {
         "type": "object",
         "required": [
@@ -5640,6 +7310,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReasoningEffort": {
+        "type": "string",
+        "enum": [
+          "none",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
       },
       "RemoteImagesMode": {
         "type": "string",
@@ -6084,6 +7765,70 @@
           }
         }
       },
+      "StartAgentRunRequest": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "clientRequestId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pageContextSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoningEffort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              }
+            ]
+          },
+          "routeContext": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "SystemCapabilitiesResponse": {
         "type": "object",
         "required": [
@@ -6122,6 +7867,32 @@
           }
         },
         "additionalProperties": false
+      },
+      "UsageInfo": {
+        "type": "object",
+        "properties": {
+          "cachedTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "inputTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
       },
       "WorkspaceNotificationEvent": {
         "type": "object",

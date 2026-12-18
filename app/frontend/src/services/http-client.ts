@@ -282,6 +282,42 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
   return data as AccountOperationResponse<K>;
 }
 
+export async function requestAgentRunStream(
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const baseUrl = resolveBaseUrl();
+  const target = baseUrl ? `${baseUrl}/api/account/agent/runs` : '/api/account/agent/runs';
+  const response = await desktopAwareFetch(target, {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (response.status === 401 && !signal?.aborted) {
+    accountSessionRejected.dispatchEvent(new Event('rejected'));
+  }
+  if (!response.ok) {
+    let errorCode = 'agent_stream_failed';
+    try {
+      const payload = (await response.json()) as { error?: unknown };
+      if (typeof payload?.error === 'string' && payload.error) {
+        errorCode = payload.error;
+      }
+    } catch {
+      // ignore non-json error body
+    }
+    throw invalid(response.status, errorCode);
+  }
+  return response;
+}
+
 export type ForegroundMailPayload = ForegroundMailEvent;
 export type WorkspaceNotificationPayload = WorkspaceNotificationEvent;
 

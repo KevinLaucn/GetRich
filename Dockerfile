@@ -22,11 +22,14 @@ COPY app/backend/migrations ./app/backend/migrations
 COPY app/desktop ./app/desktop
 RUN cargo build --locked --release --bin getrich-app --bin getrich-bootstrap
 
-# Minimal production runtime: only Rust binaries, compiled frontend assets, and CA certs
+# Minimal production runtime: Rust binaries, compiled frontend assets, CA certs, and pinned Codex CLI
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS production
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates \
-  && rm -rf /var/lib/apt/lists/*
+  && apt-get install -y --no-install-recommends ca-certificates curl nodejs npm \
+  && npm install -g @openai/codex@0.142.5 \
+  && codex --version \
+  && apt-get purge -y --auto-remove curl \
+  && rm -rf /var/lib/apt/lists/* /root/.npm
 WORKDIR /app
 COPY --from=rust-builder /app/target/release/getrich-app /usr/local/bin/getrich-app
 COPY --from=rust-builder /app/target/release/getrich-bootstrap /usr/local/bin/getrich-bootstrap
