@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCheck, Languages } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import {
@@ -59,15 +59,36 @@ function ChatMessageTranslateAction({ text }: { text: string }) {
   const [translated, setTranslated] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    seqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setTranslated(null);
+    setLoading(false);
+    setError('');
+    return () => {
+      seqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [text]);
 
   if (!usesLocalAccountApi || !text.trim()) return null;
 
   async function handleTranslate() {
     if (loading) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++seqRef.current;
     setLoading(true);
     setError('');
     try {
-      const res = await translateTexts({ texts: [text] });
+      const res = await translateTexts({ texts: [text] }, controller.signal);
+      if (controller.signal.aborted || seqRef.current !== seq) return;
       const first = res.translations[0];
       if (!first?.translatedText) {
         setError('翻译服务未返回译文，原文已保留。');
@@ -75,6 +96,7 @@ function ChatMessageTranslateAction({ text }: { text: string }) {
         setTranslated(first.translatedText);
       }
     } catch (err) {
+      if (controller.signal.aborted || seqRef.current !== seq) return;
       const code = (err as ApiContractError)?.code ?? '';
       setError(
         code === 'missing_configuration'
@@ -86,7 +108,9 @@ function ChatMessageTranslateAction({ text }: { text: string }) {
               : '翻译失败，原文已保留',
       );
     } finally {
-      setLoading(false);
+      if (seqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }
 

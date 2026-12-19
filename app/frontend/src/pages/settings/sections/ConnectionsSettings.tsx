@@ -256,7 +256,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
 
   useEffect(() => {
     if (!live || legacyMailbox) return;
-    void integrationStatuses.refresh('lifecycle');
+    void integrationStatuses.refresh('lifecycle', { force: true });
     void integrationStatuses.refresh('frankfurter');
     if (isSuperAdmin) {
       void integrationStatuses.refresh('nylas');
@@ -367,7 +367,11 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
         onValueChange={selectCategory}
         className="min-w-0 gap-4"
       >
-        <WorkspaceTabList density="comfortable" aria-label="集成分类" className="max-w-full">
+        <WorkspaceTabList
+          density="comfortable"
+          aria-label="集成分类"
+          className="max-w-full flex-wrap justify-start"
+        >
           {integrationCategories.map(({ id, label }) => (
             <WorkspaceTab key={id} value={id}>
               {label}

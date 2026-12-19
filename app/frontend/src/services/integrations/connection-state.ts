@@ -224,7 +224,11 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
     refresh<K extends keyof TMap>(id: K, { force = false }: { force?: boolean } = {}) {
       ensureScopeHydrated();
       const existing = requests.get(id) as PendingIntegrationRequest<TMap[K]> | undefined;
-      if (existing?.promise) return existing.promise;
+      if (existing?.promise) {
+        if (!force) return existing.promise;
+        existing.controller.abort();
+        requests.delete(id);
+      }
       const previous = snapshot[id];
       if (
         !force &&

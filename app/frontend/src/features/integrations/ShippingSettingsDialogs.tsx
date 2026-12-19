@@ -254,7 +254,7 @@ export function ShippingRateTrialButton({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="grid gap-1">
                     <label htmlFor="ship-weight" className="text-xs font-medium">
                       包裹重量
@@ -262,6 +262,7 @@ export function ShippingRateTrialButton({
                     <div className="flex gap-2">
                       <Input
                         id="ship-weight"
+                        className="min-w-0 flex-1"
                         value={weight}
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) => setWeight(e.target.value)}
                       />
@@ -271,7 +272,7 @@ export function ShippingRateTrialButton({
                           if (val) setWeightUnit(val as ShippingWeightUnit);
                         }}
                       >
-                        <SelectTrigger className="w-24">
+                        <SelectTrigger className="w-20 shrink-0">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -283,17 +284,17 @@ export function ShippingRateTrialButton({
                   </div>
                   <div className="grid gap-1">
                     <label className="text-xs font-medium">尺寸 (长 × 宽 × 高)</label>
-                    <div className="flex gap-1.5">
-                      <Input aria-label="长" value={length} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setLength(e.target.value)} />
-                      <Input aria-label="宽" value={width} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setWidth(e.target.value)} />
-                      <Input aria-label="高" value={height} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setHeight(e.target.value)} />
+                    <div className="grid grid-cols-4 gap-1.5">
+                      <Input aria-label="长" className="min-w-0" value={length} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setLength(e.target.value)} />
+                      <Input aria-label="宽" className="min-w-0" value={width} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setWidth(e.target.value)} />
+                      <Input aria-label="高" className="min-w-0" value={height} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setHeight(e.target.value)} />
                       <Select
                         value={dimensionUnit}
                         onValueChange={(val: string | null) => {
                           if (val) setDimensionUnit(val as ShippingDimensionUnit);
                         }}
                       >
-                        <SelectTrigger className="w-20">
+                        <SelectTrigger className="w-full min-w-0">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -482,7 +483,7 @@ export function FedExSettingsDialog({
       apiReveal.clear();
       secretReveal.clear();
       setSavedNotice(true);
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('保存 FedEx 配置失败，请检查字段格式。');
     } finally {
@@ -755,7 +756,7 @@ export function UpsSettingsDialog({
       setClientSecret('');
       secretReveal.clear();
       setSavedNotice(true);
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('保存 UPS 配置失败。');
     } finally {
@@ -1019,7 +1020,7 @@ export function YunTuSettingsDialog({
       setAppSecret('');
       secretReveal.clear();
       setSavedNotice(true);
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('保存云途配置失败。');
     } finally {

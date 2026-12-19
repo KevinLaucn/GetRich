@@ -155,7 +155,7 @@ export function GoogleTranslateSettingsDialog({
       });
       setTestResult(res);
       if (!apiKeyDraft.trim()) {
-        void integrationStatuses.refresh('lifecycle');
+        void integrationStatuses.refresh('lifecycle', { force: true });
       }
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -183,7 +183,7 @@ export function GoogleTranslateSettingsDialog({
       setApiKeyDraft('');
       clearRevealed();
       setSavedNotice(true);
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(testErrorMessages[code] ?? '保存配置失败，请检查输入后重试。');

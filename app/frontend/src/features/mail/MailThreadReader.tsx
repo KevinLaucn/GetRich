@@ -286,7 +286,7 @@ function MailThreadCard({
             />
           )}
           <div className="mx-thread-header-meta">
-            {!readOnly && <MailTranslateButton message={message} />}
+            {!readOnly && <MailTranslateButton key={message.id} message={message} />}
             {replyActions.map(({ action, label, Icon }) => (
               <ActionTooltip
                 key={action}

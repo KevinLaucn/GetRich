@@ -30,12 +30,12 @@ use getrich_core::contracts::{
 };
 use getrich_db::integration_settings::Provider;
 use getrich_integrations::amazon::{
-    AmazonRegion, exchange_lwa_authorization_code, fetch_ads_profiles, fetch_sp_api_marketplaces,
-    refresh_lwa_access_token,
+    AmazonApiError, AmazonRegion, exchange_lwa_authorization_code, fetch_ads_profiles,
+    fetch_sp_api_marketplaces, refresh_lwa_access_token,
 };
 use getrich_integrations::etsy::{
-    build_etsy_authorize_url, exchange_etsy_code, fetch_etsy_shops, refresh_etsy_token,
-    sanitize_readonly_scopes,
+    EtsyApiError, build_etsy_authorize_url, exchange_etsy_code, fetch_etsy_shops,
+    refresh_etsy_token, sanitize_readonly_scopes,
 };
 use getrich_integrations::medusa::verify_medusa_admin;
 use rand::RngCore;
@@ -987,7 +987,10 @@ async fn verify_oauth_callback_session(
     let Some(entry) = pending else {
         return Err("state_expired".to_owned());
     };
-    if entry.provider != provider || entry.expires_ms < Utc::now().timestamp_millis() {
+    if entry.provider != provider
+        || entry.origin != origin
+        || entry.expires_ms < Utc::now().timestamp_millis()
+    {
         return Err("state_invalid".to_owned());
     }
     if sessions.is_configured() {
@@ -1118,8 +1121,8 @@ pub async fn verify_amazon_ads(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let _guard = admin.amazon_ads_write.lock().await;
-    let Ok(Some((rev, mut cfg))) = admin
+    let _flight = admin.amazon_ads_refresh_flight.lock().await;
+    let Ok(Some((rev, cfg))) = admin
         .store
         .read::<SavedAmazonAdsSettings>(Provider::AmazonAds)
         .await
@@ -1151,13 +1154,28 @@ pub async fn verify_amazon_ads(
     {
         Ok(t) => t,
         Err(err) => {
-            cfg.last_health = Some("error".to_owned());
-            cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-            cfg.last_error = Some(err.message().to_owned());
-            let _ = admin
+            let next_health = match err {
+                AmazonApiError::InvalidCredentials(_) | AmazonApiError::InsufficientAccess(_) => {
+                    "auth_expired"
+                }
+                AmazonApiError::RateLimited | AmazonApiError::Unavailable(_) => "error",
+            };
+            let _write_guard = admin.amazon_ads_write.lock().await;
+            if let Ok(Some((latest_rev, mut latest_cfg))) = admin
                 .store
-                .write(Provider::AmazonAds, Some(rev), &cfg)
-                .await;
+                .read::<SavedAmazonAdsSettings>(Provider::AmazonAds)
+                .await
+                && latest_rev == rev
+                && latest_cfg.refresh_token.is_some()
+            {
+                latest_cfg.last_health = Some(next_health.to_owned());
+                latest_cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+                latest_cfg.last_error = Some(err.message().to_owned());
+                let _ = admin
+                    .store
+                    .write(Provider::AmazonAds, Some(latest_rev), &latest_cfg)
+                    .await;
+            }
             return json_ok(
                 StatusCode::OK,
                 &AmazonAdsVerifyResponse {
@@ -1169,15 +1187,28 @@ pub async fn verify_amazon_ads(
         }
     };
 
-    match fetch_ads_profiles(
+    let fetch_res = fetch_ads_profiles(
         &state.http_client,
         admin.amazon_ads_origin_override.as_deref(),
         to_integration_region(cfg.region),
         &cfg.client_id,
         &access_token,
     )
-    .await
-    {
+    .await;
+
+    let _write_guard = admin.amazon_ads_write.lock().await;
+    let Ok(Some((latest_rev, mut latest_cfg))) = admin
+        .store
+        .read::<SavedAmazonAdsSettings>(Provider::AmazonAds)
+        .await
+    else {
+        return json_error(StatusCode::CONFLICT, "missing_configuration");
+    };
+    if latest_rev != rev || latest_cfg.refresh_token.is_none() {
+        return json_error(StatusCode::CONFLICT, "integration_changed");
+    }
+
+    match fetch_res {
         Ok(items) => {
             let profiles: Vec<AmazonAdsProfileInfo> = items
                 .into_iter()
@@ -1190,20 +1221,20 @@ pub async fn verify_amazon_ads(
                     marketplace_string_id: p.marketplace_string_id,
                 })
                 .collect();
-            cfg.profiles = profiles.clone();
-            if cfg
+            latest_cfg.profiles = profiles.clone();
+            if latest_cfg
                 .selected_profile_id
                 .as_ref()
                 .is_none_or(|id| !profiles.iter().any(|p| &p.profile_id == id))
             {
-                cfg.selected_profile_id = profiles.first().map(|p| p.profile_id.clone());
+                latest_cfg.selected_profile_id = profiles.first().map(|p| p.profile_id.clone());
             }
-            cfg.last_health = Some("healthy".to_owned());
-            cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-            cfg.last_error = None;
+            latest_cfg.last_health = Some("healthy".to_owned());
+            latest_cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+            latest_cfg.last_error = None;
             let _ = admin
                 .store
-                .write(Provider::AmazonAds, Some(rev), &cfg)
+                .write(Provider::AmazonAds, Some(latest_rev), &latest_cfg)
                 .await;
             json_ok(
                 StatusCode::OK,
@@ -1215,18 +1246,24 @@ pub async fn verify_amazon_ads(
             )
         }
         Err(err) => {
-            cfg.last_health = Some("error".to_owned());
-            cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-            cfg.last_error = Some(err.message().to_owned());
+            let next_health = match err {
+                AmazonApiError::InvalidCredentials(_) | AmazonApiError::InsufficientAccess(_) => {
+                    "auth_expired"
+                }
+                AmazonApiError::RateLimited | AmazonApiError::Unavailable(_) => "error",
+            };
+            latest_cfg.last_health = Some(next_health.to_owned());
+            latest_cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+            latest_cfg.last_error = Some(err.message().to_owned());
             let _ = admin
                 .store
-                .write(Provider::AmazonAds, Some(rev), &cfg)
+                .write(Provider::AmazonAds, Some(latest_rev), &latest_cfg)
                 .await;
             json_ok(
                 StatusCode::OK,
                 &AmazonAdsVerifyResponse {
                     state: err.code().to_owned(),
-                    profiles: cfg.profiles,
+                    profiles: latest_cfg.profiles,
                     message: Some(err.message().to_owned()),
                 },
             )
@@ -1677,8 +1714,8 @@ pub async fn verify_etsy(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let _guard = admin.etsy_write.lock().await;
-    let Ok(Some((rev, mut cfg))) = admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
+    let _flight = admin.etsy_refresh_flight.lock().await;
+    let Ok(Some((mut rev, mut cfg))) = admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
     else {
         return json_error(StatusCode::CONFLICT, "missing_configuration");
     };
@@ -1716,18 +1753,57 @@ pub async fn verify_etsy(
         .await
         {
             Ok(bundle) => {
+                // Atomically commit rotated OAuth credentials before fetching shops,
+                // rejecting late writes if revision changed (e.g. disconnected or re-authorized).
+                let _write_guard = admin.etsy_write.lock().await;
+                let Ok(Some((latest_rev, mut latest_cfg))) =
+                    admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
+                else {
+                    return json_error(StatusCode::CONFLICT, "missing_configuration");
+                };
+                if latest_rev != rev || latest_cfg.refresh_token.is_none() {
+                    return json_error(StatusCode::CONFLICT, "integration_changed");
+                }
                 access_token = bundle.access_token.clone();
-                cfg.access_token = Some(bundle.access_token);
-                cfg.refresh_token = Some(bundle.refresh_token);
-                cfg.token_expires_at =
+                latest_cfg.access_token = Some(bundle.access_token);
+                latest_cfg.refresh_token = Some(bundle.refresh_token);
+                latest_cfg.token_expires_at =
                     Some((Utc::now() + ChronoDuration::seconds(bundle.expires_in)).to_rfc3339());
-                refreshed = true;
+                match admin
+                    .store
+                    .write(Provider::Etsy, Some(latest_rev), &latest_cfg)
+                    .await
+                {
+                    Ok(Some(new_rev)) => {
+                        rev = new_rev;
+                        cfg = latest_cfg;
+                        refreshed = true;
+                    }
+                    Ok(None) => return json_error(StatusCode::CONFLICT, "integration_changed"),
+                    Err(_) => return unavailable(),
+                }
             }
             Err(err) => {
-                cfg.last_health = Some("auth_expired".to_owned());
-                cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-                cfg.last_error = Some(err.message().to_owned());
-                let _ = admin.store.write(Provider::Etsy, Some(rev), &cfg).await;
+                let next_health = match err {
+                    EtsyApiError::InvalidCredentials(_) | EtsyApiError::InsufficientAccess(_) => {
+                        "auth_expired"
+                    }
+                    EtsyApiError::RateLimited | EtsyApiError::Unavailable(_) => "error",
+                };
+                let _write_guard = admin.etsy_write.lock().await;
+                if let Ok(Some((latest_rev, mut latest_cfg))) =
+                    admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
+                    && latest_rev == rev
+                    && latest_cfg.refresh_token.is_some()
+                {
+                    latest_cfg.last_health = Some(next_health.to_owned());
+                    latest_cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+                    latest_cfg.last_error = Some(err.message().to_owned());
+                    let _ = admin
+                        .store
+                        .write(Provider::Etsy, Some(latest_rev), &latest_cfg)
+                        .await;
+                }
                 return json_ok(
                     StatusCode::OK,
                     &EtsyVerifyResponse {
@@ -1741,14 +1817,25 @@ pub async fn verify_etsy(
         }
     }
 
-    match fetch_etsy_shops(
+    let fetch_res = fetch_etsy_shops(
         &state.http_client,
         admin.etsy_api_origin_override.as_deref(),
         &cfg.keystring,
         &access_token,
     )
-    .await
-    {
+    .await;
+
+    let _write_guard = admin.etsy_write.lock().await;
+    let Ok(Some((latest_rev, mut latest_cfg))) =
+        admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
+    else {
+        return json_error(StatusCode::CONFLICT, "missing_configuration");
+    };
+    if latest_rev != rev || latest_cfg.access_token.is_none() {
+        return json_error(StatusCode::CONFLICT, "integration_changed");
+    }
+
+    match fetch_res {
         Ok(items) => {
             let shops: Vec<EtsyShopInfo> = items
                 .into_iter()
@@ -1759,18 +1846,21 @@ pub async fn verify_etsy(
                     url: s.url,
                 })
                 .collect();
-            cfg.shops = shops.clone();
-            if cfg
+            latest_cfg.shops = shops.clone();
+            if latest_cfg
                 .selected_shop_id
                 .as_ref()
                 .is_none_or(|id| !shops.iter().any(|s| &s.shop_id == id))
             {
-                cfg.selected_shop_id = shops.first().map(|s| s.shop_id.clone());
+                latest_cfg.selected_shop_id = shops.first().map(|s| s.shop_id.clone());
             }
-            cfg.last_health = Some("healthy".to_owned());
-            cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-            cfg.last_error = None;
-            let _ = admin.store.write(Provider::Etsy, Some(rev), &cfg).await;
+            latest_cfg.last_health = Some("healthy".to_owned());
+            latest_cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+            latest_cfg.last_error = None;
+            let _ = admin
+                .store
+                .write(Provider::Etsy, Some(latest_rev), &latest_cfg)
+                .await;
             json_ok(
                 StatusCode::OK,
                 &EtsyVerifyResponse {
@@ -1782,16 +1872,25 @@ pub async fn verify_etsy(
             )
         }
         Err(err) => {
-            cfg.last_health = Some("error".to_owned());
-            cfg.last_checked_at = Some(Utc::now().to_rfc3339());
-            cfg.last_error = Some(err.message().to_owned());
-            let _ = admin.store.write(Provider::Etsy, Some(rev), &cfg).await;
+            let next_health = match err {
+                EtsyApiError::InvalidCredentials(_) | EtsyApiError::InsufficientAccess(_) => {
+                    "auth_expired"
+                }
+                EtsyApiError::RateLimited | EtsyApiError::Unavailable(_) => "error",
+            };
+            latest_cfg.last_health = Some(next_health.to_owned());
+            latest_cfg.last_checked_at = Some(Utc::now().to_rfc3339());
+            latest_cfg.last_error = Some(err.message().to_owned());
+            let _ = admin
+                .store
+                .write(Provider::Etsy, Some(latest_rev), &latest_cfg)
+                .await;
             json_ok(
                 StatusCode::OK,
                 &EtsyVerifyResponse {
                     state: err.code().to_owned(),
                     refreshed,
-                    shops: cfg.shops,
+                    shops: latest_cfg.shops,
                     message: Some(err.message().to_owned()),
                 },
             )

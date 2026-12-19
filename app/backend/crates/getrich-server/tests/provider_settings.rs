@@ -741,7 +741,8 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .await
         .unwrap();
     let total_path = format!("/api/integrations/nylas/mail/total-count?account={account_id}");
-    let (status, empty_total) = request(&app, "GET", &total_path, cookie, ORIGIN, Value::Null).await;
+    let (status, empty_total) =
+        request(&app, "GET", &total_path, cookie, ORIGIN, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         empty_total,

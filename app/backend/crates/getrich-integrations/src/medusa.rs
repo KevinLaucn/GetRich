@@ -1,4 +1,6 @@
-use crate::outbound::{OutboundUrlError, resolve_pinned_https_client};
+use crate::outbound::{
+    OutboundUrlError, normalize_strict_https_origin, resolve_pinned_https_client,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::StatusCode;
 use reqwest::redirect::Policy;
@@ -78,22 +80,12 @@ pub async fn verify_medusa_admin(
 ) -> Result<(String, Vec<MedusaStoreSummary>), MedusaApiError> {
     validate_admin_secret_key(secret_api_key)?;
 
-    let (origin, client) = if let Some(test_origin) = isolated_origin_override
+    let (origin, request_origin, client) = if let Some(test_origin) = isolated_origin_override
         .map(|s| s.trim().trim_end_matches('/'))
         .filter(|s| !s.is_empty())
     {
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(Policy::none())
-            .build()
-            .map_err(|_| {
-                MedusaApiError::Unavailable("无法初始化 Medusa HTTP 客户端。".to_owned())
-            })?;
-        (test_origin.to_owned(), client)
-    } else {
-        resolve_pinned_https_client(raw_base_url, REQUEST_TIMEOUT)
-            .await
-            .map_err(|err| match err {
+        let (normalized_origin, _) =
+            normalize_strict_https_origin(raw_base_url).map_err(|err| match err {
                 OutboundUrlError::InvalidUrl(msg) => MedusaApiError::InvalidUrl(msg.to_owned()),
                 OutboundUrlError::ForbiddenTarget(msg) => {
                     MedusaApiError::ForbiddenTarget(msg.to_owned())
@@ -101,12 +93,34 @@ pub async fn verify_medusa_admin(
                 OutboundUrlError::DnsResolutionFailed => {
                     MedusaApiError::Unavailable(err.message().to_owned())
                 }
-            })?
+            })?;
+        let client = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(Policy::none())
+            .build()
+            .map_err(|_| {
+                MedusaApiError::Unavailable("无法初始化 Medusa HTTP 客户端。".to_owned())
+            })?;
+        (normalized_origin, test_origin.to_owned(), client)
+    } else {
+        let (normalized_origin, client) =
+            resolve_pinned_https_client(raw_base_url, REQUEST_TIMEOUT)
+                .await
+                .map_err(|err| match err {
+                    OutboundUrlError::InvalidUrl(msg) => MedusaApiError::InvalidUrl(msg.to_owned()),
+                    OutboundUrlError::ForbiddenTarget(msg) => {
+                        MedusaApiError::ForbiddenTarget(msg.to_owned())
+                    }
+                    OutboundUrlError::DnsResolutionFailed => {
+                        MedusaApiError::Unavailable(err.message().to_owned())
+                    }
+                })?;
+        (normalized_origin.clone(), normalized_origin, client)
     };
 
     // Medusa v2 Secret API Key uses HTTP Basic auth with `<secret_key>:`
     let basic_token = STANDARD.encode(format!("{}:", secret_api_key.trim()));
-    let endpoint = format!("{origin}/admin/stores");
+    let endpoint = format!("{request_origin}/admin/stores");
     let res = client
         .get(&endpoint)
         .header("Authorization", format!("Basic {basic_token}"))

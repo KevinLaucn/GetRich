@@ -237,12 +237,30 @@ export function MailTrackingBadge({
 export function MailTranslateButton({
   message,
 }: {
-  message: { body?: string | null; folder?: string; translationZh?: string | null };
+  message: { id?: string; body?: string | null; folder?: string; translationZh?: string | null };
 }) {
   const [translated, setTranslated] = useState<string | null>(null);
   const [detectedSource, setDetectedSource] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+  const seqRef = useRef(0);
+  const messageKey = `${message.id ?? ''}\n${message.body ?? ''}`;
+
+  useEffect(() => {
+    seqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setTranslated(null);
+    setDetectedSource(null);
+    setLoading(false);
+    setError('');
+    return () => {
+      seqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [messageKey]);
 
   if (!message.body?.trim() || message.folder === '草稿') return null;
 
@@ -252,10 +270,15 @@ export function MailTranslateButton({
   async function handleTranslate() {
     const raw = message.body?.trim();
     if (!raw || loading) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++seqRef.current;
     setLoading(true);
     setError('');
     try {
-      const res = await translateTexts({ texts: [raw] });
+      const res = await translateTexts({ texts: [raw] }, controller.signal);
+      if (controller.signal.aborted || seqRef.current !== seq) return;
       const first = res.translations[0];
       if (!first?.translatedText) {
         setError('翻译服务未返回译文，原文已保留。');
@@ -264,6 +287,7 @@ export function MailTranslateButton({
         setDetectedSource(first.detectedSourceLanguage ?? null);
       }
     } catch (err) {
+      if (controller.signal.aborted || seqRef.current !== seq) return;
       const code = (err as ApiContractError)?.code ?? '';
       setError(
         code === 'missing_configuration'
@@ -275,7 +299,9 @@ export function MailTranslateButton({
               : '翻译失败，原文已保留不变。',
       );
     } finally {
-      setLoading(false);
+      if (seqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }
 

@@ -689,6 +689,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(med_ok["selectedStoreId"], "store_01");
+    assert_eq!(med_ok["baseUrl"], "https://shop.example.com");
 
     // 5. Shipping (FedEx, UPS, YunTu)
     let (st, _, _) = req_json(

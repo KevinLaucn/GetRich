@@ -234,7 +234,7 @@ export function AmazonSpApiSettingsDialog({
       tokenReveal.clear();
       setSelectedMarketplaceId(updated.selectedMarketplaceId ?? '');
       setSavedNotice(true);
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '保存配置失败，请检查凭据与区域设置。');
@@ -416,7 +416,16 @@ export function AmazonSpApiSettingsDialog({
                         }}
                       >
                         <SelectTrigger id="sp-marketplace">
-                          <SelectValue placeholder="选择卖家站点" />
+                          <SelectValue placeholder="选择卖家站点">
+                            {(() => {
+                              const found = marketplaces.find(
+                                (mp) => mp.marketplaceId === selectedMarketplaceId,
+                              );
+                              return found
+                                ? `${found.name} (${found.countryCode} · ${found.marketplaceId})`
+                                : selectedMarketplaceId || undefined;
+                            })()}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectContent>
                           {marketplaces.map((mp) => (
@@ -552,7 +561,7 @@ export function AmazonAdsSettingsDialog({
       setClientSecret('');
       secretReveal.clear();
       setNotice('Amazon Ads 应用配置已保存。');
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '保存配置失败。');
@@ -582,7 +591,7 @@ export function AmazonAdsSettingsDialog({
       const res = await commerceIntegrationsApi.verifyAmazonAds();
       setVerifyResult(res);
       loadConfig();
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '验证广告 Profile 失败。');
@@ -601,7 +610,7 @@ export function AmazonAdsSettingsDialog({
       setVerifyResult(null);
       setSelectedProfileId('');
       loadConfig();
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('断开本地授权失败。');
     } finally {
@@ -768,7 +777,14 @@ export function AmazonAdsSettingsDialog({
                         }}
                       >
                         <SelectTrigger id="ads-profile">
-                          <SelectValue placeholder="选择一个 Profile" />
+                          <SelectValue placeholder="选择一个 Profile">
+                            {(() => {
+                              const found = profiles.find((p) => p.profileId === selectedProfileId);
+                              return found
+                                ? `${found.accountName} (${found.countryCode} · ${found.profileId})`
+                                : selectedProfileId || undefined;
+                            })()}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectContent>
                           {profiles.map((p) => (
@@ -911,7 +927,7 @@ export function EtsySettingsDialog({
       setSharedSecret('');
       secretReveal.clear();
       setNotice('Etsy 应用配置已保存。');
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '保存 Etsy 配置失败。');
@@ -941,7 +957,7 @@ export function EtsySettingsDialog({
       const res = await commerceIntegrationsApi.verifyEtsy();
       setVerifyResult(res);
       loadConfig();
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '验证 Etsy 店铺失败。');
@@ -960,7 +976,7 @@ export function EtsySettingsDialog({
       setVerifyResult(null);
       setSelectedShopId('');
       loadConfig();
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('断开本地 Etsy 连接失败。');
     } finally {
@@ -1123,7 +1139,14 @@ export function EtsySettingsDialog({
                         }}
                       >
                         <SelectTrigger id="etsy-shop">
-                          <SelectValue placeholder="选择一个店铺" />
+                          <SelectValue placeholder="选择一个店铺">
+                            {(() => {
+                              const found = shops.find((s) => s.shopId === selectedShopId);
+                              return found
+                                ? `${found.shopName} (${found.shopId}${found.currencyCode ? ` · ${found.currencyCode}` : ''})`
+                                : selectedShopId || undefined;
+                            })()}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectContent>
                           {shops.map((s) => (
@@ -1288,7 +1311,7 @@ export function MedusaSettingsDialog({
       setSecretKey('');
       keyReveal.clear();
       setSavedNotice(true);
-      await integrationStatuses.refresh('lifecycle');
+      await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '保存 Medusa 配置失败。');
@@ -1421,7 +1444,12 @@ export function MedusaSettingsDialog({
                         }}
                       >
                         <SelectTrigger id="medusa-store">
-                          <SelectValue placeholder="选择一个 Store" />
+                          <SelectValue placeholder="选择一个 Store">
+                            {(() => {
+                              const found = stores.find((s) => s.id === selectedStoreId);
+                              return found ? `${found.name} (${found.id})` : selectedStoreId || undefined;
+                            })()}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectContent>
                           {stores.map((s) => (
