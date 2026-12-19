@@ -99,6 +99,11 @@ export function binaryApiHref(id: ApiRouteId, query: Record<string, string>): st
 
 const accountSessionRejected = new EventTarget();
 
+function isAccountLoginRequired(data: unknown): boolean {
+  return typeof data === 'object' && data !== null && 'error' in data &&
+    data.error === 'login_required';
+}
+
 export function subscribeAccountSessionRejected(listener: EventListener): () => void {
   accountSessionRejected.addEventListener('rejected', listener);
   return () => accountSessionRejected.removeEventListener('rejected', listener);
@@ -177,16 +182,6 @@ export async function requestApi<T = unknown>(
     const url = route.path + (entries.size ? '?' + entries.toString() : '');
     response = await desktopAwareFetch(url, { ...transport, method: route.method });
   }
-  if (
-    response.status === 401 &&
-    !signal?.aborted &&
-    route.path.startsWith('/api/account/') &&
-    id !== 'accountLogin' &&
-    id !== 'accountSession' &&
-    id !== 'accountLogout'
-  ) {
-    accountSessionRejected.dispatchEvent(new Event('rejected'));
-  }
   if (response.ok && route.transport === 'binary') return { response };
   const data: unknown =
     route.transport === 'binary' || response.ok
@@ -194,6 +189,16 @@ export async function requestApi<T = unknown>(
       : typeof sdkError === 'string' || sdkError === undefined
         ? null
         : sdkError;
+  if (
+    response.status === 401 &&
+    !signal?.aborted &&
+    id !== 'accountLogin' &&
+    id !== 'accountSession' &&
+    id !== 'accountLogout' &&
+    (isDesktopRuntime() ? isAccountLoginRequired(data) : route.path.startsWith('/api/account/'))
+  ) {
+    accountSessionRejected.dispatchEvent(new Event('rejected'));
+  }
   if (response.ok) {
     const responseSchema = 'response' in route ? route.response : undefined;
     if (!responseSchema?.safeParse(data).success) throw invalid(502);
@@ -275,7 +280,8 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
     throwOnError: false,
     fetch: desktopAwareFetch,
   });
-  if (response?.status === 401 && !options.signal?.aborted) {
+  if (response?.status === 401 && !options.signal?.aborted &&
+      (!isDesktopRuntime() || isAccountLoginRequired(error))) {
     accountSessionRejected.dispatchEvent(new Event('rejected'));
   }
   if (!response?.ok || data == null) {

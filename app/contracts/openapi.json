@@ -1751,6 +1751,63 @@
         }
       }
     },
+    "/api/account/desktop/refresh": {
+      "post": {
+        "operationId": "desktopSessionRefresh",
+        "responses": {
+          "200": {
+            "description": "Desktop account session renewed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Device authorization no longer valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session service temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/integrations/codex/login": {
       "post": {
         "operationId": "codexLoginStart",
@@ -2496,6 +2553,20 @@
     "/api/account/login": {
       "post": {
         "operationId": "accountLogin",
+        "parameters": [
+          {
+            "name": "x-getrich-desktop-session",
+            "in": "header",
+            "description": "Set to 1 to remember a native desktop device",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

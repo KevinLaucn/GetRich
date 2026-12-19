@@ -12,3 +12,5 @@ pub mod pool;
 pub mod push;
 pub mod tasks;
 pub mod webhook_queue;
+
+pub mod desktop_sessions;
