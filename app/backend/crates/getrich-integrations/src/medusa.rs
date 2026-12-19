@@ -58,11 +58,14 @@ struct MedusaStoreRaw {
 pub fn validate_admin_secret_key(secret_key: &str) -> Result<(), MedusaApiError> {
     let trimmed = secret_key.trim();
     if trimmed.is_empty() {
-        return Err(MedusaApiError::InvalidKey("请填写 Medusa v2 Admin Secret API Key。".to_owned()));
+        return Err(MedusaApiError::InvalidKey(
+            "请填写 Medusa v2 Admin Secret API Key。".to_owned(),
+        ));
     }
     if trimmed.starts_with("pk_") {
         return Err(MedusaApiError::InvalidKey(
-            "检测到 Storefront Publishable Key (pk_...)；请使用 Admin Secret API Key (sk_...)。".to_owned(),
+            "检测到 Storefront Publishable Key (pk_...)；请使用 Admin Secret API Key (sk_...)。"
+                .to_owned(),
         ));
     }
     Ok(())
@@ -83,7 +86,9 @@ pub async fn verify_medusa_admin(
             .timeout(REQUEST_TIMEOUT)
             .redirect(Policy::none())
             .build()
-            .map_err(|_| MedusaApiError::Unavailable("无法初始化 Medusa HTTP 客户端。".to_owned()))?;
+            .map_err(|_| {
+                MedusaApiError::Unavailable("无法初始化 Medusa HTTP 客户端。".to_owned())
+            })?;
         (test_origin.to_owned(), client)
     } else {
         resolve_pinned_https_client(raw_base_url, REQUEST_TIMEOUT)

@@ -91,7 +91,8 @@ fn is_safe_ipv6(ip: Ipv6Addr) -> bool {
 
 pub fn normalize_strict_https_origin(raw: &str) -> Result<(String, String), OutboundUrlError> {
     let trimmed = raw.trim().trim_end_matches('/');
-    let parsed = Url::parse(trimmed).map_err(|_| OutboundUrlError::InvalidUrl("服务地址格式无效。"))?;
+    let parsed =
+        Url::parse(trimmed).map_err(|_| OutboundUrlError::InvalidUrl("服务地址格式无效。"))?;
 
     if parsed.scheme() != "https" {
         return Err(OutboundUrlError::InvalidUrl("仅允许使用 HTTPS 服务地址。"));
@@ -100,15 +101,21 @@ pub fn normalize_strict_https_origin(raw: &str) -> Result<(String, String), Outb
         return Err(OutboundUrlError::InvalidUrl("服务地址不得包含认证凭据。"));
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err(OutboundUrlError::InvalidUrl("服务地址不得包含查询参数或锚点。"));
+        return Err(OutboundUrlError::InvalidUrl(
+            "服务地址不得包含查询参数或锚点。",
+        ));
     }
     if parsed.path() != "" && parsed.path() != "/" {
-        return Err(OutboundUrlError::InvalidUrl("请填写服务根域名（例如 https://shop.example.com），不要附加路径。"));
+        return Err(OutboundUrlError::InvalidUrl(
+            "请填写服务根域名（例如 https://shop.example.com），不要附加路径。",
+        ));
     }
     if let Some(port) = parsed.port()
         && port != 443
     {
-        return Err(OutboundUrlError::InvalidUrl("仅允许标准 HTTPS 端口 (443)。"));
+        return Err(OutboundUrlError::InvalidUrl(
+            "仅允许标准 HTTPS 端口 (443)。",
+        ));
     }
 
     let host_str = match parsed.host() {
@@ -121,21 +128,31 @@ pub fn normalize_strict_https_origin(raw: &str) -> Result<(String, String), Outb
                 || lower.ends_with(".internal")
                 || lower.ends_with(".arpa")
             {
-                return Err(OutboundUrlError::ForbiddenTarget("禁止访问本地或内网域名。"));
+                return Err(OutboundUrlError::ForbiddenTarget(
+                    "禁止访问本地或内网域名。",
+                ));
             }
             lower
         }
         Some(Host::Ipv4(ip)) => {
             if !is_safe_ipv4(ip) {
-                return Err(OutboundUrlError::ForbiddenTarget("禁止访问回环、私网或保留 IP 地址。"));
+                return Err(OutboundUrlError::ForbiddenTarget(
+                    "禁止访问回环、私网或保留 IP 地址。",
+                ));
             }
-            return Err(OutboundUrlError::InvalidUrl("请使用 HTTPS 域名，不支持直接使用 IP 地址。"));
+            return Err(OutboundUrlError::InvalidUrl(
+                "请使用 HTTPS 域名，不支持直接使用 IP 地址。",
+            ));
         }
         Some(Host::Ipv6(ip)) => {
             if !is_safe_ipv6(ip) {
-                return Err(OutboundUrlError::ForbiddenTarget("禁止访问回环、私网或保留 IP 地址。"));
+                return Err(OutboundUrlError::ForbiddenTarget(
+                    "禁止访问回环、私网或保留 IP 地址。",
+                ));
             }
-            return Err(OutboundUrlError::InvalidUrl("请使用 HTTPS 域名，不支持直接使用 IP 地址。"));
+            return Err(OutboundUrlError::InvalidUrl(
+                "请使用 HTTPS 域名，不支持直接使用 IP 地址。",
+            ));
         }
         None => return Err(OutboundUrlError::InvalidUrl("服务地址缺少主机名。")),
     };
@@ -193,7 +210,9 @@ mod tests {
         assert!(normalize_strict_https_origin("https://example.com:8443").is_err());
         assert!(normalize_strict_https_origin("https://example.com/admin").is_err());
         assert_eq!(
-            normalize_strict_https_origin("https://Shop.Example.COM/").unwrap().0,
+            normalize_strict_https_origin("https://Shop.Example.COM/")
+                .unwrap()
+                .0,
             "https://shop.example.com"
         );
     }

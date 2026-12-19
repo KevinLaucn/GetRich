@@ -90,7 +90,9 @@ pub(super) fn google_translate_lifecycle_summary(
     }
 }
 
-fn to_public(row: Option<(Uuid, &SavedGoogleTranslateSettings)>) -> GoogleTranslateConfigurationResponse {
+fn to_public(
+    row: Option<(Uuid, &SavedGoogleTranslateSettings)>,
+) -> GoogleTranslateConfigurationResponse {
     match row {
         Some((rev, cfg)) => {
             let health = if !cfg.enabled {
@@ -182,7 +184,8 @@ pub async fn put_google_translate(
         Ok(value) => value,
         Err(error) => return error,
     };
-    let Ok(req) = parse_json_body::<GoogleTranslateUpdateRequest>(&headers, &body, MAX_CONFIG_BYTES)
+    let Ok(req) =
+        parse_json_body::<GoogleTranslateUpdateRequest>(&headers, &body, MAX_CONFIG_BYTES)
     else {
         return invalid();
     };
@@ -195,13 +198,11 @@ pub async fn put_google_translate(
         Ok(row) => row,
         Err(_) => return unavailable(),
     };
-    let expected = match verify_expected_revision(
-        &req.revision,
-        previous.as_ref().map(|(rev, _)| *rev),
-    ) {
-        Ok(rev) => rev,
-        Err(resp) => return resp,
-    };
+    let expected =
+        match verify_expected_revision(&req.revision, previous.as_ref().map(|(rev, _)| *rev)) {
+            Ok(rev) => rev,
+            Err(resp) => return resp,
+        };
     let prev_cfg = previous.as_ref().map(|(_, cfg)| cfg);
     let submitted_key = normal_text(req.api_key);
     let api_key = submitted_key
@@ -319,7 +320,11 @@ pub async fn test_google_translate(
         return invalid();
     }
     let target = normal_text(req.target_language)
-        .or_else(|| saved.as_ref().map(|(_, cfg)| cfg.default_target_language.clone()))
+        .or_else(|| {
+            saved
+                .as_ref()
+                .map(|(_, cfg)| cfg.default_target_language.clone())
+        })
         .unwrap_or_else(|| "zh-CN".to_owned());
 
     let res = translate_v2(
@@ -348,7 +353,9 @@ pub async fn test_google_translate(
             }
             GoogleTranslateTestResponse {
                 state: "verified".to_owned(),
-                detected_source_language: first.as_ref().and_then(|t| t.detected_source_language.clone()),
+                detected_source_language: first
+                    .as_ref()
+                    .and_then(|t| t.detected_source_language.clone()),
                 translated_text: first.map(|t| t.translated_text),
                 message: Some("合成文本测试通过。".to_owned()),
             }
@@ -379,7 +386,7 @@ pub async fn test_google_translate(
 
 #[utoipa::path(
     post,
-    path = "/api/integrations/google-translate/translate",
+    path = "/api/account/integrations/google-translate/translate",
     operation_id = "googleTranslateTexts",
     request_body = GoogleTranslateTextRequest,
     responses(
@@ -405,7 +412,8 @@ pub async fn translate_texts(
     let Some(admin) = state.integrations.as_ref() else {
         return unavailable();
     };
-    let Ok(req) = parse_json_body::<GoogleTranslateTextRequest>(&headers, &body, MAX_TRANSLATE_BODY_BYTES)
+    let Ok(req) =
+        parse_json_body::<GoogleTranslateTextRequest>(&headers, &body, MAX_TRANSLATE_BODY_BYTES)
     else {
         return invalid();
     };

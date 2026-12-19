@@ -194,7 +194,11 @@ pub async fn get_fedex(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let row = match admin.store.read::<SavedFedExSettings>(Provider::FedEx).await {
+    let row = match admin
+        .store
+        .read::<SavedFedExSettings>(Provider::FedEx)
+        .await
+    {
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
@@ -236,20 +240,22 @@ pub async fn put_fedex(
         return invalid();
     }
     let _guard = admin.fedex_write.lock().await;
-    let previous = match admin.store.read::<SavedFedExSettings>(Provider::FedEx).await {
+    let previous = match admin
+        .store
+        .read::<SavedFedExSettings>(Provider::FedEx)
+        .await
+    {
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let expected = match verify_expected_revision(
-        &req.revision,
-        previous.as_ref().map(|(r, _)| *r),
-    ) {
+    let expected = match verify_expected_revision(&req.revision, previous.as_ref().map(|(r, _)| *r))
+    {
         Ok(rev) => rev,
         Err(resp) => return resp,
     };
     let prev_cfg = previous.as_ref().map(|(_, c)| c);
-    let same_scope = prev_cfg
-        .filter(|c| c.account_number == account_number && c.environment == req.environment);
+    let same_scope =
+        prev_cfg.filter(|c| c.account_number == account_number && c.environment == req.environment);
     let Some(api_key) = normal_text(req.api_key)
         .or_else(|| same_scope.map(|c| c.api_key.clone()))
         .filter(|v| valid_key(v))
@@ -293,8 +299,15 @@ pub async fn put_fedex(
         last_error,
     };
 
-    match admin.store.write(Provider::FedEx, expected, &candidate).await {
-        Ok(Some(new_rev)) => json_ok(StatusCode::OK, &fedex_to_public(Some((new_rev, &candidate)))),
+    match admin
+        .store
+        .write(Provider::FedEx, expected, &candidate)
+        .await
+    {
+        Ok(Some(new_rev)) => json_ok(
+            StatusCode::OK,
+            &fedex_to_public(Some((new_rev, &candidate))),
+        ),
         Ok(None) => changed(),
         Err(_) => unavailable(),
     }
@@ -326,7 +339,11 @@ pub async fn test_fedex(
     let Ok(req) = parse_json_body::<FedExTestRequest>(&headers, &body, MAX_CONFIG_BYTES) else {
         return invalid();
     };
-    let saved = match admin.store.read::<SavedFedExSettings>(Provider::FedEx).await {
+    let saved = match admin
+        .store
+        .read::<SavedFedExSettings>(Provider::FedEx)
+        .await
+    {
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
@@ -430,11 +447,7 @@ fn ups_to_public(row: Option<(Uuid, &SavedUpsSettings)>) -> UpsConfigurationResp
         (status = 503, description = "Storage unavailable", body = ApiErrorResponse)
     )
 )]
-pub async fn get_ups(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Response {
+pub async fn get_ups(State(state): State<Arc<AppState>>, headers: HeaderMap, uri: Uri) -> Response {
     let (admin, _) = match require_admin(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(e) => return e,
@@ -486,10 +499,8 @@ pub async fn put_ups(
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let expected = match verify_expected_revision(
-        &req.revision,
-        previous.as_ref().map(|(r, _)| *r),
-    ) {
+    let expected = match verify_expected_revision(&req.revision, previous.as_ref().map(|(r, _)| *r))
+    {
         Ok(rev) => rev,
         Err(resp) => return resp,
     };
@@ -685,7 +696,11 @@ pub async fn get_yuntu(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let row = match admin.store.read::<SavedYunTuSettings>(Provider::YunTu).await {
+    let row = match admin
+        .store
+        .read::<SavedYunTuSettings>(Provider::YunTu)
+        .await
+    {
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
@@ -727,14 +742,16 @@ pub async fn put_yuntu(
         return invalid();
     }
     let _guard = admin.yuntu_write.lock().await;
-    let previous = match admin.store.read::<SavedYunTuSettings>(Provider::YunTu).await {
+    let previous = match admin
+        .store
+        .read::<SavedYunTuSettings>(Provider::YunTu)
+        .await
+    {
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let expected = match verify_expected_revision(
-        &req.revision,
-        previous.as_ref().map(|(r, _)| *r),
-    ) {
+    let expected = match verify_expected_revision(&req.revision, previous.as_ref().map(|(r, _)| *r))
+    {
         Ok(rev) => rev,
         Err(resp) => return resp,
     };
@@ -789,8 +806,15 @@ pub async fn put_yuntu(
         last_error,
     };
 
-    match admin.store.write(Provider::YunTu, expected, &candidate).await {
-        Ok(Some(new_rev)) => json_ok(StatusCode::OK, &yuntu_to_public(Some((new_rev, &candidate)))),
+    match admin
+        .store
+        .write(Provider::YunTu, expected, &candidate)
+        .await
+    {
+        Ok(Some(new_rev)) => json_ok(
+            StatusCode::OK,
+            &yuntu_to_public(Some((new_rev, &candidate))),
+        ),
         Ok(None) => changed(),
         Err(_) => unavailable(),
     }
@@ -822,14 +846,19 @@ pub async fn test_yuntu(
     let Ok(req) = parse_json_body::<YunTuTestRequest>(&headers, &body, MAX_CONFIG_BYTES) else {
         return invalid();
     };
-    let saved = match admin.store.read::<SavedYunTuSettings>(Provider::YunTu).await {
+    let saved = match admin
+        .store
+        .read::<SavedYunTuSettings>(Provider::YunTu)
+        .await
+    {
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
     let prev = saved.as_ref().map(|(_, c)| c);
     let app_id = normal_text(req.app_id).or_else(|| prev.map(|c| c.app_id.clone()));
     let app_secret = normal_text(req.app_secret).or_else(|| prev.map(|c| c.app_secret.clone()));
-    let source_key = normal_text(req.source_key).or_else(|| prev.and_then(|c| c.source_key.clone()));
+    let source_key =
+        normal_text(req.source_key).or_else(|| prev.and_then(|c| c.source_key.clone()));
 
     let (Some(app_id), Some(app_secret)) = (app_id, app_secret) else {
         return json_ok(
@@ -915,7 +944,7 @@ fn map_carrier_outcome(res: CarrierQuoteResult) -> ShippingCarrierQuoteOutcome {
 
 #[utoipa::path(
     post,
-    path = "/api/integrations/shipping/rates",
+    path = "/api/account/integrations/shipping/rates",
     operation_id = "shippingQuoteRates",
     request_body = ShippingRateQuoteRequest,
     responses(

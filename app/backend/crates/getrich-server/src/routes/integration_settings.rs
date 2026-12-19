@@ -1538,7 +1538,9 @@ pub async fn patch_integration_enabled(
             let _guard = admin.amazon_sp_write.lock().await;
             let row = match admin
                 .store
-                .read::<crate::integration_settings::SavedAmazonSpApiSettings>(Provider::AmazonSpApi)
+                .read::<crate::integration_settings::SavedAmazonSpApiSettings>(
+                    Provider::AmazonSpApi,
+                )
                 .await
             {
                 Ok(Some(row)) => row,
@@ -1555,7 +1557,11 @@ pub async fn patch_integration_enabled(
                 }
             }
             updated.enabled = req.enabled;
-            match admin.store.write(Provider::AmazonSpApi, Some(current_rev), &updated).await {
+            match admin
+                .store
+                .write(Provider::AmazonSpApi, Some(current_rev), &updated)
+                .await
+            {
                 Ok(Some(new_rev)) => json_ok(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
@@ -1591,7 +1597,11 @@ pub async fn patch_integration_enabled(
                 }
             }
             updated.enabled = req.enabled;
-            match admin.store.write(Provider::AmazonAds, Some(current_rev), &updated).await {
+            match admin
+                .store
+                .write(Provider::AmazonAds, Some(current_rev), &updated)
+                .await
+            {
                 Ok(Some(new_rev)) => json_ok(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
@@ -1627,7 +1637,11 @@ pub async fn patch_integration_enabled(
                 }
             }
             updated.enabled = req.enabled;
-            match admin.store.write(Provider::Etsy, Some(current_rev), &updated).await {
+            match admin
+                .store
+                .write(Provider::Etsy, Some(current_rev), &updated)
+                .await
+            {
                 Ok(Some(new_rev)) => json_ok(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
@@ -1663,7 +1677,11 @@ pub async fn patch_integration_enabled(
                 }
             }
             updated.enabled = req.enabled;
-            match admin.store.write(Provider::Medusa, Some(current_rev), &updated).await {
+            match admin
+                .store
+                .write(Provider::Medusa, Some(current_rev), &updated)
+                .await
+            {
                 Ok(Some(new_rev)) => json_ok(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
@@ -1699,7 +1717,11 @@ pub async fn patch_integration_enabled(
                 }
             }
             updated.enabled = req.enabled;
-            match admin.store.write(Provider::FedEx, Some(current_rev), &updated).await {
+            match admin
+                .store
+                .write(Provider::FedEx, Some(current_rev), &updated)
+                .await
+            {
                 Ok(Some(new_rev)) => json_ok(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
@@ -1735,7 +1757,11 @@ pub async fn patch_integration_enabled(
                 }
             }
             updated.enabled = req.enabled;
-            match admin.store.write(Provider::Ups, Some(current_rev), &updated).await {
+            match admin
+                .store
+                .write(Provider::Ups, Some(current_rev), &updated)
+                .await
+            {
                 Ok(Some(new_rev)) => json_ok(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
@@ -1771,7 +1797,11 @@ pub async fn patch_integration_enabled(
                 }
             }
             updated.enabled = req.enabled;
-            match admin.store.write(Provider::YunTu, Some(current_rev), &updated).await {
+            match admin
+                .store
+                .write(Provider::YunTu, Some(current_rev), &updated)
+                .await
+            {
                 Ok(Some(new_rev)) => json_ok(
                     StatusCode::OK,
                     &IntegrationToggleResponse {

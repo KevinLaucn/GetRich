@@ -260,7 +260,9 @@ pub async fn fetch_etsy_shops(
     }
 
     let Some(user_id) = user_id else {
-        return Err(EtsyApiError::Unavailable("无法识别 Etsy 用户 ID。".to_owned()));
+        return Err(EtsyApiError::Unavailable(
+            "无法识别 Etsy 用户 ID。".to_owned(),
+        ));
     };
 
     let shops_res = client
@@ -276,9 +278,9 @@ pub async fn fetch_etsy_shops(
             StatusCode::UNAUTHORIZED => {
                 EtsyApiError::InvalidCredentials("Etsy 访问令牌已失效，请重新授权。".to_owned())
             }
-            StatusCode::FORBIDDEN => {
-                EtsyApiError::InsufficientAccess("缺少读取 Etsy 店铺的只读权限 (shops_r)。".to_owned())
-            }
+            StatusCode::FORBIDDEN => EtsyApiError::InsufficientAccess(
+                "缺少读取 Etsy 店铺的只读权限 (shops_r)。".to_owned(),
+            ),
             StatusCode::TOO_MANY_REQUESTS => EtsyApiError::RateLimited,
             _ => EtsyApiError::Unavailable(format!("Etsy 店铺接口返回状态 {shops_status}。")),
         });

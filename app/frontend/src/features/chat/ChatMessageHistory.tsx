@@ -8,7 +8,7 @@ import {
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
-} from '@/components/reui/popover';
+} from '@/components/ui/popover';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';

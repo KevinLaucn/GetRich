@@ -342,7 +342,10 @@ pub async fn query_fedex_rates(
         serde_json::Value::String(input.origin_country.clone()),
     );
     if let Some(ref pc) = input.origin_postal_code {
-        shipper_addr.insert("postalCode".to_owned(), serde_json::Value::String(pc.clone()));
+        shipper_addr.insert(
+            "postalCode".to_owned(),
+            serde_json::Value::String(pc.clone()),
+        );
     }
     if let Some(ref city) = input.origin_city {
         shipper_addr.insert("city".to_owned(), serde_json::Value::String(city.clone()));
@@ -354,7 +357,10 @@ pub async fn query_fedex_rates(
         serde_json::Value::String(input.destination_country.clone()),
     );
     if let Some(ref pc) = input.destination_postal_code {
-        recipient_addr.insert("postalCode".to_owned(), serde_json::Value::String(pc.clone()));
+        recipient_addr.insert(
+            "postalCode".to_owned(),
+            serde_json::Value::String(pc.clone()),
+        );
     }
     if let Some(ref city) = input.destination_city {
         recipient_addr.insert("city".to_owned(), serde_json::Value::String(city.clone()));
@@ -474,7 +480,10 @@ pub async fn query_fedex_rates(
                 })
                 .or_else(|| rated.first());
 
-            let rate_kind = match chosen.and_then(|d| d.get("rateType")).and_then(|v| v.as_str()) {
+            let rate_kind = match chosen
+                .and_then(|d| d.get("rateType"))
+                .and_then(|v| v.as_str())
+            {
                 Some("PREFERRED" | "ACCOUNT") => "negotiated",
                 Some("LIST") => "public",
                 _ => "unknown",
@@ -694,7 +703,10 @@ pub async fn query_ups_rates(
         serde_json::Value::String(input.origin_country.clone()),
     );
     if let Some(ref pc) = input.origin_postal_code {
-        ship_from.insert("PostalCode".to_owned(), serde_json::Value::String(pc.clone()));
+        ship_from.insert(
+            "PostalCode".to_owned(),
+            serde_json::Value::String(pc.clone()),
+        );
     }
     if let Some(ref city) = input.origin_city {
         ship_from.insert("City".to_owned(), serde_json::Value::String(city.clone()));
@@ -706,7 +718,10 @@ pub async fn query_ups_rates(
         serde_json::Value::String(input.destination_country.clone()),
     );
     if let Some(ref pc) = input.destination_postal_code {
-        ship_to.insert("PostalCode".to_owned(), serde_json::Value::String(pc.clone()));
+        ship_to.insert(
+            "PostalCode".to_owned(),
+            serde_json::Value::String(pc.clone()),
+        );
     }
     if let Some(ref city) = input.destination_city {
         ship_to.insert("City".to_owned(), serde_json::Value::String(city.clone()));
@@ -857,7 +872,9 @@ pub async fn query_ups_rates(
                 .and_then(format_money);
 
             let mut surcharges = Vec::new();
-            if let Some(base_amt) = parse_money_value(row.pointer("/TransportationCharges/MonetaryValue")) {
+            if let Some(base_amt) =
+                parse_money_value(row.pointer("/TransportationCharges/MonetaryValue"))
+            {
                 surcharges.push(FeeLine {
                     label: "基础运费".to_owned(),
                     amount: format_money(base_amt),
@@ -868,7 +885,8 @@ pub async fn query_ups_rates(
                     .or_else(|| currency.clone()),
                 });
             }
-            if let Some(opt_amt) = parse_money_value(row.pointer("/ServiceOptionsCharges/MonetaryValue"))
+            if let Some(opt_amt) =
+                parse_money_value(row.pointer("/ServiceOptionsCharges/MonetaryValue"))
                 && opt_amt > 0.0
             {
                 surcharges.push(FeeLine {
@@ -1025,8 +1043,8 @@ pub async fn fetch_yuntu_token(
 }
 
 fn yuntu_sign(app_secret: &str, date_ms: &str, uri: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(app_secret.as_bytes())
-        .expect("HMAC accepts any key size");
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(app_secret.as_bytes()).expect("HMAC accepts any key size");
     let message = format!("date={date_ms}&method=GET&uri={uri}");
     mac.update(message.as_bytes());
     STANDARD.encode(mac.finalize().into_bytes())
@@ -1111,14 +1129,14 @@ pub async fn query_yuntu_rates(
                 let st = r.status();
                 let body: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
                 let err_code = body.get("code").and_then(|v| v.as_str());
-                if attempt == 1 && st == StatusCode::UNAUTHORIZED && err_code == Some("0200401002")
-                {
-                    if let Ok(refreshed) =
+                if attempt == 1
+                    && st == StatusCode::UNAUTHORIZED
+                    && err_code == Some("0200401002")
+                    && let Ok(refreshed) =
                         fetch_yuntu_token(client, cache, creds, origin_override, true).await
-                    {
-                        token = refreshed;
-                        continue;
-                    }
+                {
+                    token = refreshed;
+                    continue;
                 }
                 break (st, body);
             }
@@ -1178,7 +1196,8 @@ pub async fn query_yuntu_rates(
 
     let mut groups: Vec<(String, Vec<serde_json::Value>, Option<String>)> = Vec::new();
     for row in rows {
-        let convert_currency = normalize_currency(row.get("convert_currency").and_then(|v| v.as_str()));
+        let convert_currency =
+            normalize_currency(row.get("convert_currency").and_then(|v| v.as_str()));
         let currency = convert_currency
             .clone()
             .or_else(|| normalize_currency(row.get("currency").and_then(|v| v.as_str())));

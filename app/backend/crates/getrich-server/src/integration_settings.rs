@@ -357,8 +357,7 @@ impl IntegrationAdministration {
         };
         let isolated_test_mode =
             std::env::var("GETRICH_ISOLATED_TEST_MODE").ok().as_deref() == Some("1");
-        let allow_test_override =
-            isolated_test_mode || std::env::var("FACAI_TEST_DB_URL").is_ok();
+        let allow_test_override = isolated_test_mode || std::env::var("FACAI_TEST_DB_URL").is_ok();
         let nylas_origin_override = resolve_isolated_test_nylas_origin(
             isolated_test_mode,
             read_origin("GETRICH_TEST_NYLAS_API_ORIGIN").as_deref(),

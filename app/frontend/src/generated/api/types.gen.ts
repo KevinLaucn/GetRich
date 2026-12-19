@@ -3986,6 +3986,55 @@ export type GoogleTranslateConfigTestResponses = {
 
 export type GoogleTranslateConfigTestResponse = GoogleTranslateConfigTestResponses[keyof GoogleTranslateConfigTestResponses];
 
+export type GoogleTranslateTextsData = {
+    body: GoogleTranslateTextRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/google-translate/translate';
+};
+
+export type GoogleTranslateTextsErrors = {
+    /**
+     * Invalid input or batch limit exceeded
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin session required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Google Translate is not configured or disabled
+     */
+    409: ApiErrorResponse;
+    /**
+     * Upstream rate or quota limit exceeded
+     */
+    429: ApiErrorResponse;
+    /**
+     * Upstream translation error
+     */
+    502: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type GoogleTranslateTextsError = GoogleTranslateTextsErrors[keyof GoogleTranslateTextsErrors];
+
+export type GoogleTranslateTextsResponses = {
+    /**
+     * Translated text segments
+     */
+    200: GoogleTranslateTextResponse;
+};
+
+export type GoogleTranslateTextsResponse = GoogleTranslateTextsResponses[keyof GoogleTranslateTextsResponses];
+
 export type IntegrationLifecycleListData = {
     body?: never;
     path?: never;
@@ -4241,6 +4290,43 @@ export type NylasConfigurationTestResponses = {
 };
 
 export type NylasConfigurationTestResponse = NylasConfigurationTestResponses[keyof NylasConfigurationTestResponses];
+
+export type ShippingQuoteRatesData = {
+    body: ShippingRateQuoteRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/shipping/rates';
+};
+
+export type ShippingQuoteRatesErrors = {
+    /**
+     * Invalid parcel or destination parameters
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin session required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type ShippingQuoteRatesError = ShippingQuoteRatesErrors[keyof ShippingQuoteRatesErrors];
+
+export type ShippingQuoteRatesResponses = {
+    /**
+     * Per-carrier shipping rate quotes (partial failures isolated)
+     */
+    200: ShippingRateQuoteResponse;
+};
+
+export type ShippingQuoteRatesResponse = ShippingQuoteRatesResponses[keyof ShippingQuoteRatesResponses];
 
 export type UpsConfigGetData = {
     body?: never;
@@ -5157,55 +5243,6 @@ export type TasksUpdateStatusResponses = {
 
 export type TasksUpdateStatusResponse = TasksUpdateStatusResponses[keyof TasksUpdateStatusResponses];
 
-export type GoogleTranslateTextsData = {
-    body: GoogleTranslateTextRequest;
-    path?: never;
-    query?: never;
-    url: '/api/integrations/google-translate/translate';
-};
-
-export type GoogleTranslateTextsErrors = {
-    /**
-     * Invalid input or batch limit exceeded
-     */
-    400: ApiErrorResponse;
-    /**
-     * Login required
-     */
-    401: ApiErrorResponse;
-    /**
-     * Same-origin session required
-     */
-    403: ApiErrorResponse;
-    /**
-     * Google Translate is not configured or disabled
-     */
-    409: ApiErrorResponse;
-    /**
-     * Upstream rate or quota limit exceeded
-     */
-    429: ApiErrorResponse;
-    /**
-     * Upstream translation error
-     */
-    502: ApiErrorResponse;
-    /**
-     * Storage unavailable
-     */
-    503: ApiErrorResponse;
-};
-
-export type GoogleTranslateTextsError = GoogleTranslateTextsErrors[keyof GoogleTranslateTextsErrors];
-
-export type GoogleTranslateTextsResponses = {
-    /**
-     * Translated text segments
-     */
-    200: GoogleTranslateTextResponse;
-};
-
-export type GoogleTranslateTextsResponse = GoogleTranslateTextsResponses[keyof GoogleTranslateTextsResponses];
-
 export type NylasAuthorizeData = {
     body: NylasAuthorizeRequest;
     path?: never;
@@ -5900,43 +5937,6 @@ export type NylasTestResponses = {
 };
 
 export type NylasTestResponse2 = NylasTestResponses[keyof NylasTestResponses];
-
-export type ShippingQuoteRatesData = {
-    body: ShippingRateQuoteRequest;
-    path?: never;
-    query?: never;
-    url: '/api/integrations/shipping/rates';
-};
-
-export type ShippingQuoteRatesErrors = {
-    /**
-     * Invalid parcel or destination parameters
-     */
-    400: ApiErrorResponse;
-    /**
-     * Login required
-     */
-    401: ApiErrorResponse;
-    /**
-     * Same-origin session required
-     */
-    403: ApiErrorResponse;
-    /**
-     * Storage unavailable
-     */
-    503: ApiErrorResponse;
-};
-
-export type ShippingQuoteRatesError = ShippingQuoteRatesErrors[keyof ShippingQuoteRatesErrors];
-
-export type ShippingQuoteRatesResponses = {
-    /**
-     * Per-carrier shipping rate quotes (partial failures isolated)
-     */
-    200: ShippingRateQuoteResponse;
-};
-
-export type ShippingQuoteRatesResponse = ShippingQuoteRatesResponses[keyof ShippingQuoteRatesResponses];
 
 export type SystemCapabilitiesData = {
     body?: never;

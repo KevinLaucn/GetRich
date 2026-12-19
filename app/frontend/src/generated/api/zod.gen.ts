@@ -2725,6 +2725,13 @@ export const zGoogleTranslateConfigTestBody = zGoogleTranslateTestRequest;
  */
 export const zGoogleTranslateConfigTestResponse = zGoogleTranslateTestResponse;
 
+export const zGoogleTranslateTextsBody = zGoogleTranslateTextRequest;
+
+/**
+ * Translated text segments
+ */
+export const zGoogleTranslateTextsResponse = zGoogleTranslateTextResponse;
+
 /**
  * Unified lifecycle status for implemented integrations
  */
@@ -2774,6 +2781,13 @@ export const zNylasConfigurationTestBody = zIntegrationNylasDraftWritable;
  * Read-only candidate check
  */
 export const zNylasConfigurationTestResponse = zNylasIntegrationTestResponse;
+
+export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
+
+/**
+ * Per-carrier shipping rate quotes (partial failures isolated)
+ */
+export const zShippingQuoteRatesResponse = zShippingRateQuoteResponse;
 
 /**
  * UPS configuration summary
@@ -3060,13 +3074,6 @@ export const zTasksUpdateStatusPath = z.object({
  * 更新任务状态
  */
 export const zTasksUpdateStatusResponse = zTaskRecord;
-
-export const zGoogleTranslateTextsBody = zGoogleTranslateTextRequest;
-
-/**
- * Translated text segments
- */
-export const zGoogleTranslateTextsResponse = zGoogleTranslateTextResponse;
 
 export const zNylasAuthorizeBody = zNylasAuthorizeRequest;
 
@@ -3429,12 +3436,5 @@ export const zNylasTestBody = zNylasTestRequest;
  * nylasTest
  */
 export const zNylasTestResponse2 = zNylasTestResponse;
-
-export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
-
-/**
- * Per-carrier shipping rate quotes (partial failures isolated)
- */
-export const zShippingQuoteRatesResponse = zShippingRateQuoteResponse;
 
 export const zSystemCapabilitiesResponse2 = zSystemCapabilitiesResponse;

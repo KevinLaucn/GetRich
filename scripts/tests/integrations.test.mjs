@@ -81,7 +81,7 @@ test('an active provider cannot keep an expired sibling on disk usable', async (
 
 test('integration directory contains each service once, including Nylas', () => {
   const all = listIntegrationCatalog();
-  assert.equal(all.length, 13);
+  assert.equal(all.length, 15);
   assert.equal(all.find(({ id }) => id === 'nylas')?.category, 'social');
   assert.equal(new Set(all.map(({ id }) => id)).size, all.length);
   assert.ok(all.every((app) => !Object.hasOwn(app, 'setup') && !Object.hasOwn(app, 'connectionStatus')));
@@ -109,6 +109,14 @@ test('the directory retains category filtering', () => {
   assert.deepEqual(
     listIntegrationCatalog('tools').map(({ id }) => id),
     ['google-translate', 'frankfurter'],
+  );
+  assert.deepEqual(
+    listIntegrationCatalog('commerce').map(({ id }) => id),
+    ['etsy', 'amazon-sp-api', 'amazon-ads', 'medusa'],
+  );
+  assert.deepEqual(
+    listIntegrationCatalog('shipping').map(({ id }) => id),
+    ['fedex', 'ups', 'yuntu'],
   );
   assert.equal(integrationCategoryFromLocation('connections', '?category=invalid'), 'all');
 });

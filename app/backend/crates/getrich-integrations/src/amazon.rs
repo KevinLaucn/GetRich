@@ -130,7 +130,8 @@ pub async fn exchange_lwa_authorization_code(
     if !status.is_success() {
         let err = serde_json::from_slice::<LwaErrorResponse>(&bytes).ok();
         let code = err.as_ref().and_then(|e| e.error.as_deref()).unwrap_or("");
-        if status == StatusCode::UNAUTHORIZED || code == "invalid_client" || code == "invalid_grant" {
+        if status == StatusCode::UNAUTHORIZED || code == "invalid_client" || code == "invalid_grant"
+        {
             return Err(AmazonApiError::InvalidCredentials(
                 "Amazon LWA 授权码或应用凭据无效。".to_owned(),
             ));
@@ -144,11 +145,15 @@ pub async fn exchange_lwa_authorization_code(
     let access_token = parsed
         .access_token
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| AmazonApiError::Unavailable("Amazon LWA 未返回 access_token。".to_owned()))?;
+        .ok_or_else(|| {
+            AmazonApiError::Unavailable("Amazon LWA 未返回 access_token。".to_owned())
+        })?;
     let refresh_token = parsed
         .refresh_token
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| AmazonApiError::Unavailable("Amazon LWA 未返回 refresh_token。".to_owned()))?;
+        .ok_or_else(|| {
+            AmazonApiError::Unavailable("Amazon LWA 未返回 refresh_token。".to_owned())
+        })?;
     Ok((access_token, refresh_token))
 }
 
@@ -186,13 +191,14 @@ pub async fn refresh_lwa_access_token(
             .and_then(|e| e.error_description.as_deref())
             .unwrap_or("");
         if status == StatusCode::BAD_REQUEST || status == StatusCode::UNAUTHORIZED {
-            return Err(AmazonApiError::InvalidCredentials(
-                if detail.is_empty() {
-                    "Amazon LWA Client ID、Client Secret 或 Refresh Token 无效。".to_owned()
-                } else {
-                    format!("Amazon LWA 拒绝凭据：{}", detail.chars().take(120).collect::<String>())
-                },
-            ));
+            return Err(AmazonApiError::InvalidCredentials(if detail.is_empty() {
+                "Amazon LWA Client ID、Client Secret 或 Refresh Token 无效。".to_owned()
+            } else {
+                format!(
+                    "Amazon LWA 拒绝凭据：{}",
+                    detail.chars().take(120).collect::<String>()
+                )
+            }));
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(AmazonApiError::RateLimited);
@@ -333,9 +339,9 @@ pub async fn fetch_ads_profiles(
             StatusCode::UNAUTHORIZED => {
                 AmazonApiError::InvalidCredentials("Amazon Ads 授权令牌无效或已过期。".to_owned())
             }
-            StatusCode::FORBIDDEN => {
-                AmazonApiError::InsufficientAccess("Amazon Ads 应用缺少 Profile 只读权限。".to_owned())
-            }
+            StatusCode::FORBIDDEN => AmazonApiError::InsufficientAccess(
+                "Amazon Ads 应用缺少 Profile 只读权限。".to_owned(),
+            ),
             StatusCode::TOO_MANY_REQUESTS => AmazonApiError::RateLimited,
             _ => AmazonApiError::Unavailable(format!("Amazon Ads API 返回状态 {status}。")),
         });

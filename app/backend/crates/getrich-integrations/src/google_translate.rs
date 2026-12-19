@@ -30,13 +30,17 @@ impl GoogleTranslateError {
 
     pub fn message(&self) -> String {
         match self {
-            Self::InvalidKey => "Google Cloud Translation API Key 无效或未启用 Cloud Translation API。".to_owned(),
+            Self::InvalidKey => {
+                "Google Cloud Translation API Key 无效或未启用 Cloud Translation API。".to_owned()
+            }
             Self::InsufficientAccess => "此 API Key 权限不足或受来源/API 限制拦截。".to_owned(),
             Self::RateLimited(detail) => detail
                 .as_deref()
                 .filter(|d| !d.is_empty())
                 .map(|d| format!("Google Cloud Translation 上游限额已触发：{d}"))
-                .unwrap_or_else(|| "Google Cloud Translation 请求过于频繁或配额已达上限，请稍后重试。".to_owned()),
+                .unwrap_or_else(|| {
+                    "Google Cloud Translation 请求过于频繁或配额已达上限，请稍后重试。".to_owned()
+                }),
             Self::InvalidRequest(detail) => detail.clone(),
             Self::Unavailable(detail) => detail.clone(),
         }
@@ -151,9 +155,7 @@ pub async fn translate_v2(
             "目标语言代码格式无效。".to_owned(),
         ));
     }
-    let source_trimmed = source
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let source_trimmed = source.map(str::trim).filter(|value| !value.is_empty());
     if let Some(src) = source_trimmed
         && !validate_language_code(src)
     {
@@ -185,7 +187,9 @@ pub async fn translate_v2(
             if err.is_timeout() {
                 GoogleTranslateError::Unavailable("连接 Google Cloud Translation 超时。".to_owned())
             } else {
-                GoogleTranslateError::Unavailable("无法连接 Google Cloud Translation 服务。".to_owned())
+                GoogleTranslateError::Unavailable(
+                    "无法连接 Google Cloud Translation 服务。".to_owned(),
+                )
             }
         })?;
 
@@ -248,7 +252,10 @@ fn classify_error(status: StatusCode, error: Option<V2ErrorBody>) -> GoogleTrans
     }
 
     if status == StatusCode::BAD_REQUEST
-        && (reason == "keyInvalid" || detail_msg.to_ascii_lowercase().contains("api key not valid"))
+        && (reason == "keyInvalid"
+            || detail_msg
+                .to_ascii_lowercase()
+                .contains("api key not valid"))
     {
         return GoogleTranslateError::InvalidKey;
     }
@@ -258,7 +265,11 @@ fn classify_error(status: StatusCode, error: Option<V2ErrorBody>) -> GoogleTrans
     }
 
     if status == StatusCode::FORBIDDEN {
-        if reason == "accessNotConfigured" || detail_msg.to_ascii_lowercase().contains("has not been used") {
+        if reason == "accessNotConfigured"
+            || detail_msg
+                .to_ascii_lowercase()
+                .contains("has not been used")
+        {
             return GoogleTranslateError::InsufficientAccess;
         }
         if reason == "keyInvalid" {
@@ -268,13 +279,11 @@ fn classify_error(status: StatusCode, error: Option<V2ErrorBody>) -> GoogleTrans
     }
 
     if status == StatusCode::BAD_REQUEST {
-        return GoogleTranslateError::InvalidRequest(
-            if detail_msg.is_empty() {
-                "Google Cloud Translation 拒绝了请求参数。".to_owned()
-            } else {
-                detail_msg.chars().take(180).collect()
-            },
-        );
+        return GoogleTranslateError::InvalidRequest(if detail_msg.is_empty() {
+            "Google Cloud Translation 拒绝了请求参数。".to_owned()
+        } else {
+            detail_msg.chars().take(180).collect()
+        });
     }
 
     GoogleTranslateError::Unavailable(format!("Google Cloud Translation 返回状态 {status}。"))

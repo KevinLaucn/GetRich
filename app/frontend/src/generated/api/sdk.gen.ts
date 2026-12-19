@@ -390,6 +390,15 @@ export const googleTranslateConfigTest = <ThrowOnError extends boolean = false>(
     }
 });
 
+export const googleTranslateTexts = <ThrowOnError extends boolean = false>(options: Options<GoogleTranslateTextsData, ThrowOnError>): RequestResult<GoogleTranslateTextsResponses, GoogleTranslateTextsErrors, ThrowOnError> => (options.client ?? client).post<GoogleTranslateTextsResponses, GoogleTranslateTextsErrors, ThrowOnError>({
+    url: '/api/account/integrations/google-translate/translate',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
 export const integrationLifecycleList = <ThrowOnError extends boolean = false>(options?: Options<IntegrationLifecycleListData, ThrowOnError>): RequestResult<IntegrationLifecycleListResponses, IntegrationLifecycleListErrors, ThrowOnError> => (options?.client ?? client).get<IntegrationLifecycleListResponses, IntegrationLifecycleListErrors, ThrowOnError>({ url: '/api/account/integrations/lifecycle', ...options });
 
 export const medusaConfigGet = <ThrowOnError extends boolean = false>(options?: Options<MedusaConfigGetData, ThrowOnError>): RequestResult<MedusaConfigGetResponses, MedusaConfigGetErrors, ThrowOnError> => (options?.client ?? client).get<MedusaConfigGetResponses, MedusaConfigGetErrors, ThrowOnError>({ url: '/api/account/integrations/medusa', ...options });
@@ -434,6 +443,15 @@ export const nylasConfigurationDisable = <ThrowOnError extends boolean = false>(
 
 export const nylasConfigurationTest = <ThrowOnError extends boolean = false>(options: Options<NylasConfigurationTestData, ThrowOnError>): RequestResult<NylasConfigurationTestResponses, NylasConfigurationTestErrors, ThrowOnError> => (options.client ?? client).post<NylasConfigurationTestResponses, NylasConfigurationTestErrors, ThrowOnError>({
     url: '/api/account/integrations/nylas/test',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const shippingQuoteRates = <ThrowOnError extends boolean = false>(options: Options<ShippingQuoteRatesData, ThrowOnError>): RequestResult<ShippingQuoteRatesResponses, ShippingQuoteRatesErrors, ThrowOnError> => (options.client ?? client).post<ShippingQuoteRatesResponses, ShippingQuoteRatesErrors, ThrowOnError>({
+    url: '/api/account/integrations/shipping/rates',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -651,15 +669,6 @@ export const tasksUpdateStatus = <ThrowOnError extends boolean = false>(options:
     }
 });
 
-export const googleTranslateTexts = <ThrowOnError extends boolean = false>(options: Options<GoogleTranslateTextsData, ThrowOnError>): RequestResult<GoogleTranslateTextsResponses, GoogleTranslateTextsErrors, ThrowOnError> => (options.client ?? client).post<GoogleTranslateTextsResponses, GoogleTranslateTextsErrors, ThrowOnError>({
-    url: '/api/integrations/google-translate/translate',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
 export const nylasAuthorize = <ThrowOnError extends boolean = false>(options: Options<NylasAuthorizeData, ThrowOnError>): RequestResult<NylasAuthorizeResponses, unknown, ThrowOnError> => (options.client ?? client).post<NylasAuthorizeResponses, unknown, ThrowOnError>({
     url: '/api/integrations/nylas/authorize',
     ...options,
@@ -825,15 +834,6 @@ export const nylasStatus = <ThrowOnError extends boolean = false>(options?: Opti
 
 export const nylasTest = <ThrowOnError extends boolean = false>(options: Options<NylasTestData, ThrowOnError>): RequestResult<NylasTestResponses, unknown, ThrowOnError> => (options.client ?? client).post<NylasTestResponses, unknown, ThrowOnError>({
     url: '/api/integrations/nylas/test',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-export const shippingQuoteRates = <ThrowOnError extends boolean = false>(options: Options<ShippingQuoteRatesData, ThrowOnError>): RequestResult<ShippingQuoteRatesResponses, ShippingQuoteRatesErrors, ThrowOnError> => (options.client ?? client).post<ShippingQuoteRatesResponses, ShippingQuoteRatesErrors, ThrowOnError>({
-    url: '/api/integrations/shipping/rates',
     ...options,
     headers: {
         'Content-Type': 'application/json',

@@ -94,9 +94,7 @@ fn redirect_settings_response(
         .header(header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::empty())
         .unwrap_or_else(|_| StatusCode::FOUND.into_response_fallback());
-    if clear_cookie
-        && let Some(val) = oauth_cookie_header("", 0, origin.starts_with("https://"))
-    {
+    if clear_cookie && let Some(val) = oauth_cookie_header("", 0, origin.starts_with("https://")) {
         res.headers_mut().append(header::SET_COOKIE, val);
     }
     res
@@ -111,26 +109,28 @@ impl IntoFallback for StatusCode {
     }
 }
 
-fn lifecycle_summary(
-    provider_id: &str,
+struct LifecycleInput<'a> {
+    provider_id: &'a str,
     configured: bool,
     enabled: bool,
-    health: Option<&str>,
-    last_checked_at: Option<&str>,
+    health: Option<&'a str>,
+    last_checked_at: Option<&'a str>,
     connected_accounts: Option<i64>,
     revision: Option<Uuid>,
     can_authorize: bool,
-) -> IntegrationLifecycleSummary {
-    let effective_health = if !configured {
+}
+
+fn lifecycle_summary(input: LifecycleInput<'_>) -> IntegrationLifecycleSummary {
+    let effective_health = if !input.configured {
         "not_connected".to_owned()
-    } else if !enabled {
+    } else if !input.enabled {
         "disabled".to_owned()
     } else {
-        health.unwrap_or("unverified").to_owned()
+        input.health.unwrap_or("unverified").to_owned()
     };
-    let runtime_state = if !configured {
+    let runtime_state = if !input.configured {
         "not_configured".to_owned()
-    } else if !enabled {
+    } else if !input.enabled {
         "disabled".to_owned()
     } else if effective_health == "healthy" {
         "connected".to_owned()
@@ -138,19 +138,19 @@ fn lifecycle_summary(
         effective_health.clone()
     };
     IntegrationLifecycleSummary {
-        provider_id: provider_id.to_owned(),
-        enabled,
-        configured,
+        provider_id: input.provider_id.to_owned(),
+        enabled: input.enabled,
+        configured: input.configured,
         health: effective_health,
         runtime_state,
-        connected_accounts,
-        last_checked_at: last_checked_at.map(str::to_owned),
+        connected_accounts: input.connected_accounts,
+        last_checked_at: input.last_checked_at.map(str::to_owned),
         updated_at: None,
-        revision: revision.map(|r| r.to_string()),
+        revision: input.revision.map(|r| r.to_string()),
         capabilities: IntegrationCapabilities {
             can_configure: true,
             can_toggle: true,
-            can_authorize,
+            can_authorize: input.can_authorize,
             can_sync: false,
             can_webhook: false,
             can_health_check: true,
@@ -162,17 +162,26 @@ pub(super) fn amazon_sp_lifecycle_summary(
     row: Option<(Uuid, &SavedAmazonSpApiSettings)>,
 ) -> IntegrationLifecycleSummary {
     match row {
-        Some((rev, cfg)) => lifecycle_summary(
-            "amazon-sp-api",
-            true,
-            cfg.enabled,
-            cfg.last_health.as_deref(),
-            cfg.last_checked_at.as_deref(),
-            cfg.selected_marketplace_id.as_ref().map(|_| 1),
-            Some(rev),
-            false,
-        ),
-        None => lifecycle_summary("amazon-sp-api", false, false, None, None, None, None, false),
+        Some((rev, cfg)) => lifecycle_summary(LifecycleInput {
+            provider_id: "amazon-sp-api",
+            configured: true,
+            enabled: cfg.enabled,
+            health: cfg.last_health.as_deref(),
+            last_checked_at: cfg.last_checked_at.as_deref(),
+            connected_accounts: cfg.selected_marketplace_id.as_ref().map(|_| 1),
+            revision: Some(rev),
+            can_authorize: false,
+        }),
+        None => lifecycle_summary(LifecycleInput {
+            provider_id: "amazon-sp-api",
+            configured: false,
+            enabled: false,
+            health: None,
+            last_checked_at: None,
+            connected_accounts: None,
+            revision: None,
+            can_authorize: false,
+        }),
     }
 }
 
@@ -187,18 +196,27 @@ pub(super) fn amazon_ads_lifecycle_summary(
             } else {
                 cfg.last_health.as_deref()
             };
-            lifecycle_summary(
-                "amazon-ads",
-                true,
-                cfg.enabled,
+            lifecycle_summary(LifecycleInput {
+                provider_id: "amazon-ads",
+                configured: true,
+                enabled: cfg.enabled,
                 health,
-                cfg.last_checked_at.as_deref(),
-                cfg.selected_profile_id.as_ref().map(|_| 1),
-                Some(rev),
-                true,
-            )
+                last_checked_at: cfg.last_checked_at.as_deref(),
+                connected_accounts: cfg.selected_profile_id.as_ref().map(|_| 1),
+                revision: Some(rev),
+                can_authorize: true,
+            })
         }
-        None => lifecycle_summary("amazon-ads", false, false, None, None, None, None, true),
+        None => lifecycle_summary(LifecycleInput {
+            provider_id: "amazon-ads",
+            configured: false,
+            enabled: false,
+            health: None,
+            last_checked_at: None,
+            connected_accounts: None,
+            revision: None,
+            can_authorize: true,
+        }),
     }
 }
 
@@ -213,18 +231,27 @@ pub(super) fn etsy_lifecycle_summary(
             } else {
                 cfg.last_health.as_deref()
             };
-            lifecycle_summary(
-                "etsy",
-                true,
-                cfg.enabled,
+            lifecycle_summary(LifecycleInput {
+                provider_id: "etsy",
+                configured: true,
+                enabled: cfg.enabled,
                 health,
-                cfg.last_checked_at.as_deref(),
-                cfg.selected_shop_id.as_ref().map(|_| 1),
-                Some(rev),
-                true,
-            )
+                last_checked_at: cfg.last_checked_at.as_deref(),
+                connected_accounts: cfg.selected_shop_id.as_ref().map(|_| 1),
+                revision: Some(rev),
+                can_authorize: true,
+            })
         }
-        None => lifecycle_summary("etsy", false, false, None, None, None, None, true),
+        None => lifecycle_summary(LifecycleInput {
+            provider_id: "etsy",
+            configured: false,
+            enabled: false,
+            health: None,
+            last_checked_at: None,
+            connected_accounts: None,
+            revision: None,
+            can_authorize: true,
+        }),
     }
 }
 
@@ -232,20 +259,30 @@ pub(super) fn medusa_lifecycle_summary(
     row: Option<(Uuid, &SavedMedusaSettings)>,
 ) -> IntegrationLifecycleSummary {
     match row {
-        Some((rev, cfg)) => lifecycle_summary(
-            "medusa",
-            true,
-            cfg.enabled,
-            cfg.last_health.as_deref(),
-            cfg.last_checked_at.as_deref(),
-            cfg.selected_store_id
+        Some((rev, cfg)) => lifecycle_summary(LifecycleInput {
+            provider_id: "medusa",
+            configured: true,
+            enabled: cfg.enabled,
+            health: cfg.last_health.as_deref(),
+            last_checked_at: cfg.last_checked_at.as_deref(),
+            connected_accounts: cfg
+                .selected_store_id
                 .as_ref()
                 .map(|_| 1)
                 .or_else(|| (!cfg.stores.is_empty()).then_some(cfg.stores.len() as i64)),
-            Some(rev),
-            false,
-        ),
-        None => lifecycle_summary("medusa", false, false, None, None, None, None, false),
+            revision: Some(rev),
+            can_authorize: false,
+        }),
+        None => lifecycle_summary(LifecycleInput {
+            provider_id: "medusa",
+            configured: false,
+            enabled: false,
+            health: None,
+            last_checked_at: None,
+            connected_accounts: None,
+            revision: None,
+            can_authorize: false,
+        }),
     }
 }
 
@@ -369,10 +406,8 @@ pub async fn put_amazon_sp_api(
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let expected = match verify_expected_revision(
-        &req.revision,
-        previous.as_ref().map(|(r, _)| *r),
-    ) {
+    let expected = match verify_expected_revision(&req.revision, previous.as_ref().map(|(r, _)| *r))
+    {
         Ok(rev) => rev,
         Err(resp) => return resp,
     };
@@ -426,10 +461,12 @@ pub async fn put_amazon_sp_api(
         Err(err) => return json_error(StatusCode::BAD_REQUEST, err.code()),
     };
 
-    let requested_mp = normal_text(req.selected_marketplace_id)
-        .filter(|id| valid_ident(id) || id.len() <= 32);
+    let requested_mp =
+        normal_text(req.selected_marketplace_id).filter(|id| valid_ident(id) || id.len() <= 32);
     let selected_marketplace_id = requested_mp
-        .filter(|id| marketplaces.is_empty() || marketplaces.iter().any(|m| &m.marketplace_id == id))
+        .filter(|id| {
+            marketplaces.is_empty() || marketplaces.iter().any(|m| &m.marketplace_id == id)
+        })
         .or_else(|| {
             same_scope
                 .and_then(|c| c.selected_marketplace_id.clone())
@@ -511,7 +548,9 @@ pub async fn test_amazon_sp_api(
             &AmazonSpApiTestResponse {
                 state: "not_configured".to_owned(),
                 marketplaces: Vec::new(),
-                message: Some("请先填写 LWA Client ID、Client Secret 与 Refresh Token。".to_owned()),
+                message: Some(
+                    "请先填写 LWA Client ID、Client Secret 与 Refresh Token。".to_owned(),
+                ),
             },
         );
     };
@@ -561,7 +600,10 @@ pub async fn test_amazon_sp_api(
                 StatusCode::OK,
                 &AmazonSpApiTestResponse {
                     state: "verified".to_owned(),
-                    message: Some(format!("只读验证通过，发现 {} 个站点。", marketplaces.len())),
+                    message: Some(format!(
+                        "只读验证通过，发现 {} 个站点。",
+                        marketplaces.len()
+                    )),
                     marketplaces,
                 },
             )
@@ -706,10 +748,8 @@ pub async fn put_amazon_ads(
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let expected = match verify_expected_revision(
-        &req.revision,
-        previous.as_ref().map(|(r, _)| *r),
-    ) {
+    let expected = match verify_expected_revision(&req.revision, previous.as_ref().map(|(r, _)| *r))
+    {
         Ok(rev) => rev,
         Err(resp) => return resp,
     };
@@ -722,21 +762,20 @@ pub async fn put_amazon_ads(
     else {
         return invalid();
     };
-    let refresh_token = normal_text(req.refresh_token)
-        .or_else(|| same_scope.and_then(|c| c.refresh_token.clone()));
+    let refresh_token =
+        normal_text(req.refresh_token).or_else(|| same_scope.and_then(|c| c.refresh_token.clone()));
     if refresh_token.as_deref().is_some_and(|v| !valid_key(v)) {
         return invalid();
     }
 
-    let mut profiles = same_scope
-        .map(|c| c.profiles.clone())
-        .unwrap_or_default();
+    let mut profiles = same_scope.map(|c| c.profiles.clone()).unwrap_or_default();
     let mut last_health = same_scope.and_then(|c| c.last_health.clone());
     let mut last_checked_at = same_scope.and_then(|c| c.last_checked_at.clone());
     let mut last_error = same_scope.and_then(|c| c.last_error.clone());
 
     if let Some(ref rt) = refresh_token
-        && (same_scope.is_none() || same_scope.and_then(|c| c.refresh_token.as_deref()) != Some(rt.as_str()))
+        && (same_scope.is_none()
+            || same_scope.and_then(|c| c.refresh_token.as_deref()) != Some(rt.as_str()))
     {
         let token = match refresh_lwa_access_token(
             &state.http_client,
@@ -969,21 +1008,24 @@ pub async fn amazon_ads_oauth_callback(
 ) -> Response {
     let fallback_origin = resolve_allowed_origin(&headers, &state.config)
         .unwrap_or_else(|| "http://localhost".to_owned());
-    let (origin, pending) = match verify_oauth_callback_session(
-        &state,
-        &headers,
-        "amazon-ads",
-        query.state.as_deref(),
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(reason) => return redirect_settings_response(&fallback_origin, "amazon-ads", &reason, true),
-    };
+    let (origin, pending) =
+        match verify_oauth_callback_session(&state, &headers, "amazon-ads", query.state.as_deref())
+            .await
+        {
+            Ok(v) => v,
+            Err(reason) => {
+                return redirect_settings_response(&fallback_origin, "amazon-ads", &reason, true);
+            }
+        };
     if query.error.is_some() {
         return redirect_settings_response(&origin, "amazon-ads", "denied", true);
     }
-    let Some(code) = query.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(code) = query
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return redirect_settings_response(&origin, "amazon-ads", "missing_code", true);
     };
     let Some(admin) = state.integrations.as_ref() else {
@@ -1045,7 +1087,11 @@ pub async fn amazon_ads_oauth_callback(
     cfg.last_checked_at = Some(Utc::now().to_rfc3339());
     cfg.last_error = None;
 
-    match admin.store.write(Provider::AmazonAds, Some(rev), &cfg).await {
+    match admin
+        .store
+        .write(Provider::AmazonAds, Some(rev), &cfg)
+        .await
+    {
         Ok(Some(_)) => redirect_settings_response(&origin, "amazon-ads", "connected", true),
         _ => redirect_settings_response(&origin, "amazon-ads", "save_conflict", true),
     }
@@ -1108,7 +1154,10 @@ pub async fn verify_amazon_ads(
             cfg.last_health = Some("error".to_owned());
             cfg.last_checked_at = Some(Utc::now().to_rfc3339());
             cfg.last_error = Some(err.message().to_owned());
-            let _ = admin.store.write(Provider::AmazonAds, Some(rev), &cfg).await;
+            let _ = admin
+                .store
+                .write(Provider::AmazonAds, Some(rev), &cfg)
+                .await;
             return json_ok(
                 StatusCode::OK,
                 &AmazonAdsVerifyResponse {
@@ -1152,7 +1201,10 @@ pub async fn verify_amazon_ads(
             cfg.last_health = Some("healthy".to_owned());
             cfg.last_checked_at = Some(Utc::now().to_rfc3339());
             cfg.last_error = None;
-            let _ = admin.store.write(Provider::AmazonAds, Some(rev), &cfg).await;
+            let _ = admin
+                .store
+                .write(Provider::AmazonAds, Some(rev), &cfg)
+                .await;
             json_ok(
                 StatusCode::OK,
                 &AmazonAdsVerifyResponse {
@@ -1166,7 +1218,10 @@ pub async fn verify_amazon_ads(
             cfg.last_health = Some("error".to_owned());
             cfg.last_checked_at = Some(Utc::now().to_rfc3339());
             cfg.last_error = Some(err.message().to_owned());
-            let _ = admin.store.write(Provider::AmazonAds, Some(rev), &cfg).await;
+            let _ = admin
+                .store
+                .write(Provider::AmazonAds, Some(rev), &cfg)
+                .await;
             json_ok(
                 StatusCode::OK,
                 &AmazonAdsVerifyResponse {
@@ -1218,12 +1273,17 @@ pub async fn disconnect_amazon_ads(
     cfg.profiles.clear();
     cfg.last_health = Some("unverified".to_owned());
     cfg.last_error = None;
-    match admin.store.write(Provider::AmazonAds, Some(rev), &cfg).await {
+    match admin
+        .store
+        .write(Provider::AmazonAds, Some(rev), &cfg)
+        .await
+    {
         Ok(Some(_)) => json_ok(
             StatusCode::OK,
             &IntegrationDisconnectResponse {
                 disconnected: true,
-                message: "已断开本地 Amazon Ads 授权连接（未撤销 Amazon 账户侧的应用授权）。".to_owned(),
+                message: "已断开本地 Amazon Ads 授权连接（未撤销 Amazon 账户侧的应用授权）。"
+                    .to_owned(),
             },
         ),
         Ok(None) => changed(),
@@ -1314,11 +1374,7 @@ pub async fn get_etsy(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let row = match admin
-        .store
-        .read::<SavedEtsySettings>(Provider::Etsy)
-        .await
-    {
+    let row = match admin.store.read::<SavedEtsySettings>(Provider::Etsy).await {
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
@@ -1360,25 +1416,19 @@ pub async fn put_etsy(
         return invalid();
     }
     let _guard = admin.etsy_write.lock().await;
-    let previous = match admin
-        .store
-        .read::<SavedEtsySettings>(Provider::Etsy)
-        .await
-    {
+    let previous = match admin.store.read::<SavedEtsySettings>(Provider::Etsy).await {
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let expected = match verify_expected_revision(
-        &req.revision,
-        previous.as_ref().map(|(r, _)| *r),
-    ) {
+    let expected = match verify_expected_revision(&req.revision, previous.as_ref().map(|(r, _)| *r))
+    {
         Ok(rev) => rev,
         Err(resp) => return resp,
     };
     let prev_cfg = previous.as_ref().map(|(_, c)| c);
     let same_app = prev_cfg.filter(|c| c.keystring == keystring);
-    let shared_secret = normal_text(req.shared_secret)
-        .or_else(|| same_app.and_then(|c| c.shared_secret.clone()));
+    let shared_secret =
+        normal_text(req.shared_secret).or_else(|| same_app.and_then(|c| c.shared_secret.clone()));
     if shared_secret.as_deref().is_some_and(|v| !valid_key(v)) {
         return invalid();
     }
@@ -1414,7 +1464,11 @@ pub async fn put_etsy(
         last_error: same_app.and_then(|c| c.last_error.clone()),
     };
 
-    match admin.store.write(Provider::Etsy, expected, &candidate).await {
+    match admin
+        .store
+        .write(Provider::Etsy, expected, &candidate)
+        .await
+    {
         Ok(Some(new_rev)) => json_ok(
             StatusCode::OK,
             &etsy_to_public(&state, &origin, Some((new_rev, &candidate))),
@@ -1450,11 +1504,7 @@ pub async fn start_etsy_oauth(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let saved = match admin
-        .store
-        .read::<SavedEtsySettings>(Provider::Etsy)
-        .await
-    {
+    let saved = match admin.store.read::<SavedEtsySettings>(Provider::Etsy).await {
         Ok(Some((_, cfg))) => cfg,
         Ok(None) => return json_error(StatusCode::CONFLICT, "missing_configuration"),
         Err(_) => return unavailable(),
@@ -1526,12 +1576,19 @@ pub async fn etsy_oauth_callback(
         match verify_oauth_callback_session(&state, &headers, "etsy", query.state.as_deref()).await
         {
             Ok(v) => v,
-            Err(reason) => return redirect_settings_response(&fallback_origin, "etsy", &reason, true),
+            Err(reason) => {
+                return redirect_settings_response(&fallback_origin, "etsy", &reason, true);
+            }
         };
     if query.error.is_some() {
         return redirect_settings_response(&origin, "etsy", "denied", true);
     }
-    let Some(code) = query.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(code) = query
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return redirect_settings_response(&origin, "etsy", "missing_code", true);
     };
     let Some(verifier) = pending.code_verifier.as_deref() else {
@@ -1541,10 +1598,7 @@ pub async fn etsy_oauth_callback(
         return redirect_settings_response(&origin, "etsy", "storage_unavailable", true);
     };
     let _guard = admin.etsy_write.lock().await;
-    let Ok(Some((rev, mut cfg))) = admin
-        .store
-        .read::<SavedEtsySettings>(Provider::Etsy)
-        .await
+    let Ok(Some((rev, mut cfg))) = admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
     else {
         return redirect_settings_response(&origin, "etsy", "missing_configuration", true);
     };
@@ -1624,10 +1678,7 @@ pub async fn verify_etsy(
         Err(e) => return e,
     };
     let _guard = admin.etsy_write.lock().await;
-    let Ok(Some((rev, mut cfg))) = admin
-        .store
-        .read::<SavedEtsySettings>(Provider::Etsy)
-        .await
+    let Ok(Some((rev, mut cfg))) = admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
     else {
         return json_error(StatusCode::CONFLICT, "missing_configuration");
     };
@@ -1769,10 +1820,7 @@ pub async fn disconnect_etsy(
         Err(e) => return e,
     };
     let _guard = admin.etsy_write.lock().await;
-    let Ok(Some((rev, mut cfg))) = admin
-        .store
-        .read::<SavedEtsySettings>(Provider::Etsy)
-        .await
+    let Ok(Some((rev, mut cfg))) = admin.store.read::<SavedEtsySettings>(Provider::Etsy).await
     else {
         return json_ok(
             StatusCode::OK,
@@ -1913,10 +1961,8 @@ pub async fn put_medusa(
         Ok(r) => r,
         Err(_) => return unavailable(),
     };
-    let expected = match verify_expected_revision(
-        &req.revision,
-        previous.as_ref().map(|(r, _)| *r),
-    ) {
+    let expected = match verify_expected_revision(&req.revision, previous.as_ref().map(|(r, _)| *r))
+    {
         Ok(rev) => rev,
         Err(resp) => return resp,
     };
@@ -1977,8 +2023,15 @@ pub async fn put_medusa(
         last_error: None,
     };
 
-    match admin.store.write(Provider::Medusa, expected, &candidate).await {
-        Ok(Some(new_rev)) => json_ok(StatusCode::OK, &medusa_to_public(Some((new_rev, &candidate)))),
+    match admin
+        .store
+        .write(Provider::Medusa, expected, &candidate)
+        .await
+    {
+        Ok(Some(new_rev)) => json_ok(
+            StatusCode::OK,
+            &medusa_to_public(Some((new_rev, &candidate))),
+        ),
         Ok(None) => changed(),
         Err(_) => unavailable(),
     }
