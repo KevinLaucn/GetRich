@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-19
+
+### 修复
+
+- 修正邮件归档预加载的查询校验写法，使其通过新版 Rust Clippy；归档读取与分页游标的互斥规则不变。本版重新构建服务端镜像，不新增数据库迁移。
+
 ## [0.1.19] - 2026-12-19
 
 ### 新增

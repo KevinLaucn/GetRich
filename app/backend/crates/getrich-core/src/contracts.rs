@@ -2502,10 +2502,7 @@ impl MailThreadQuery {
         {
             return false;
         }
-        if self.cache.is_some() && self.cursor.is_some() {
-            return false;
-        }
-        true
+        !(self.cache.is_some() && self.cursor.is_some())
     }
 }
 
