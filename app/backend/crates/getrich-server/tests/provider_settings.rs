@@ -740,6 +740,14 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         )
         .await
         .unwrap();
+    let total_path = format!("/api/integrations/nylas/mail/total-count?account={account_id}");
+    let (status, empty_total) = request(&app, "GET", &total_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        empty_total,
+        json!({"totalCount":null}),
+        "an empty archive without sync checkpoint has no mailbox total"
+    );
     archive
         .write_message(
             "fixture-app",
@@ -770,14 +778,13 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .await
         .unwrap();
     let token_bytes = "local-tracking-token-fixture-00000000000001";
-    let total_path = format!("/api/integrations/nylas/mail/total-count?account={account_id}");
     let (status, partial_total) =
         request(&app, "GET", &total_path, cookie, ORIGIN, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         partial_total,
-        json!({"totalCount":null}),
-        "a partial archive is not a mailbox total"
+        json!({"totalCount":1}),
+        "committed visible inbox messages report totalCount even before initial checkpoint"
     );
     archive.write_message(
         "fixture-app", "us", "fixture-grant", Some("ops@example.test"),
