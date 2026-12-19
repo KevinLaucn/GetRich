@@ -292,13 +292,20 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
       typeof (error as { error?: unknown }).error === 'string'
         ? (error as { error: string }).error
         : 'connection_request_failed';
-    throw invalid(response?.status ?? 502, errorCode);
+    const err = invalid(response?.status ?? 502, errorCode) as ApiContractError & { retryAfter?: number };
+    const retryHeader = response?.headers.get('Retry-After');
+    if (retryHeader && /^\d+$/.test(retryHeader.trim())) {
+      err.retryAfter = Number(retryHeader.trim());
+    }
+    throw err;
   }
   if (!responseSchema.safeParse(data).success) {
     throw invalid(502, 'invalid_response');
   }
   return data as AccountOperationResponse<K>;
 }
+
+export const requestGeneratedOperation = requestAccountOperation;
 
 export async function requestAgentRunStream(
   body: unknown,

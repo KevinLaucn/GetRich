@@ -22,7 +22,7 @@ use getrich_core::contracts::{
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
-use getrich_core::validation::is_valid_content_id;
+use getrich_core::validation::{is_inline_only_mail_part, is_valid_content_id};
 use getrich_db::nylas_bindings::StoredNylasAccount;
 use getrich_integrations::nylas::{NylasError, NylasSettings};
 use hmac::{Hmac, Mac};
@@ -169,7 +169,7 @@ pub(super) async fn resolve_scoped_account(
     Err(json_error(StatusCode::CONFLICT, "mail_not_connected"))
 }
 
-fn parse_mail_body<T: serde::de::DeserializeOwned>(
+pub(super) fn parse_mail_body<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: &Bytes,
     limit: usize,
@@ -194,18 +194,18 @@ fn parse_mail_body<T: serde::de::DeserializeOwned>(
     serde_json::from_slice::<T>(body).map_err(|_| json_error(StatusCode::BAD_REQUEST, error_code))
 }
 
-fn trunc_text(val: Option<&Value>, max_chars: usize) -> String {
+pub(super) fn trunc_text(val: Option<&Value>, max_chars: usize) -> String {
     val.and_then(|v| v.as_str())
         .map(|s| s.chars().take(max_chars).collect())
         .unwrap_or_default()
 }
 
-fn valid_ts(val: Option<&Value>) -> Option<u64> {
+pub(super) fn valid_ts(val: Option<&Value>) -> Option<u64> {
     val.and_then(|v| v.as_u64())
         .filter(|&v| v > 0 && v < 253_402_300_800)
 }
 
-fn parse_contacts(val: Option<&Value>, max: usize) -> Vec<MailContact> {
+pub(super) fn parse_contacts(val: Option<&Value>, max: usize) -> Vec<MailContact> {
     val.and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
@@ -224,7 +224,7 @@ fn parse_contacts(val: Option<&Value>, max: usize) -> Vec<MailContact> {
         .unwrap_or_default()
 }
 
-fn parse_participant_lists(val: Option<&Value>, max: usize) -> Vec<MailContact> {
+pub(super) fn parse_participant_lists(val: Option<&Value>, max: usize) -> Vec<MailContact> {
     let Some(lists) = val.and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -381,6 +381,46 @@ async fn resolve_thread_ref(
     Err(NylasError::new("mail_cursor_expired", None))
 }
 
+async fn resolve_action_provider_threads(
+    nylas: &NylasRuntime,
+    cfg: &LoadedNylasConfig,
+    scope: &str,
+    account_grant: &str,
+    thread_or_conv_id: &str,
+) -> Result<Vec<String>, NylasError> {
+    if let Some(ref archive) = nylas.archive {
+        let store =
+            getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
+        let target = super::mail_conversations::resolve_target_string(
+            nylas,
+            scope,
+            thread_or_conv_id,
+        );
+        if let Ok(Some(meta_val)) = store
+            .get_meta(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                account_grant,
+                &target,
+            )
+            .await
+        {
+            let meta = super::mail_conversations::parse_conversation_meta(&meta_val);
+            let refs: Vec<String> = meta
+                .threads
+                .into_iter()
+                .map(|t| t.provider_thread_id)
+                .collect();
+            if !refs.is_empty() {
+                return Ok(refs);
+            }
+        }
+    }
+    resolve_thread_ref(nylas, cfg, scope, account_grant, thread_or_conv_id)
+        .await
+        .map(|t| vec![t])
+}
+
 pub(super) async fn resolve_message_ref(
     nylas: &NylasRuntime,
     cfg: &LoadedNylasConfig,
@@ -403,6 +443,99 @@ pub(super) async fn resolve_message_ref(
         return Ok((provider_id, h_thread));
     }
     Err(NylasError::new("mail_cursor_expired", None))
+}
+
+/// The same attachment policy drives reader metadata, download authorization and
+/// desktop snapshots. A Content-ID is an address, not a disposition.
+struct ReaderAttachment<'a> {
+    entry: &'a Value,
+    id: &'a str,
+    cid: Option<&'a str>,
+    inline_only: bool,
+    content_type: String,
+    byte_size: Option<u64>,
+}
+
+fn attachment_header(value: &str) -> &str {
+    value.split(';').next().unwrap_or_default().trim()
+}
+
+impl<'a> ReaderAttachment<'a> {
+    fn parse(entry: &'a Value, desktop: bool) -> Option<Self> {
+        let id = entry.get("id")?.as_str()?;
+        if id.is_empty() || id.len() > 1024 {
+            return None;
+        }
+        let field = |live, cached| entry.get(if desktop { cached } else { live });
+        let cid = field("content_id", "contentId")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'))
+            .filter(|s| is_valid_content_id(s));
+        let disposition =
+            field("content_disposition", "contentDisposition").and_then(Value::as_str);
+        let inline_flag = field("is_inline", "isInline").and_then(Value::as_bool);
+        let inline_only = is_inline_only_mail_part(disposition, inline_flag, cid);
+        let content_type = field("content_type", "contentType")
+            .and_then(Value::as_str)
+            .map(attachment_header)
+            .filter(|mime| mime.len() <= 128 && MIME_TYPE_RE.is_match(mime))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        Some(Self {
+            entry,
+            id,
+            cid,
+            inline_only,
+            content_type,
+            byte_size: field("size", "byteSize").and_then(Value::as_u64),
+        })
+    }
+
+    fn filename(&self) -> String {
+        let filename = trunc_text(self.entry.get("filename"), 255);
+        if filename.is_empty() {
+            "attachment".into()
+        } else {
+            filename
+        }
+    }
+}
+
+fn reader_attachments(row: &Value, desktop: bool) -> impl Iterator<Item = ReaderAttachment<'_>> {
+    row.get("attachments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(move |entry| ReaderAttachment::parse(entry, desktop))
+}
+
+fn project_reader_attachments(
+    nylas: &NylasRuntime,
+    scope: &str,
+    message: &str,
+    row: &Value,
+    desktop: bool,
+) -> (Vec<String>, Vec<MailAttachmentMeta>, Vec<String>) {
+    let mut inline_ids = Vec::new();
+    let mut attachments = Vec::new();
+    let mut files = Vec::new();
+
+    for att in reader_attachments(row, desktop) {
+        if let Some(cid) = att.cid {
+            inline_ids.push(cid.to_string());
+        }
+        if !att.inline_only {
+            let filename = att.filename();
+            files.push(filename.clone());
+            attachments.push(MailAttachmentMeta {
+                id: nylas.opaque_handle(&["attachment", scope, message, att.id]),
+                filename,
+                content_type: att.content_type,
+                byte_size: att.byte_size,
+            });
+        }
+    }
+    (inline_ids, attachments, files)
 }
 
 async fn project_message(
@@ -440,44 +573,8 @@ async fn project_message(
         full_body.to_string()
     };
 
-    let mut inline_ids = Vec::new();
-    let mut attachments = Vec::new();
-    let mut files = Vec::new();
-
-    if let Some(arr) = row.get("attachments").and_then(|v| v.as_array()) {
-        for att in arr {
-            let att_id = att.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if att_id.is_empty() || att_id.len() > 1024 {
-                continue;
-            }
-            let cid = att
-                .get("content_id")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'))
-                .unwrap_or("");
-            let is_inline =
-                att.get("is_inline").and_then(|v| v.as_bool()) == Some(true) || !cid.is_empty();
-            if is_inline {
-                if is_valid_content_id(cid) {
-                    inline_ids.push(cid.to_string());
-                }
-                continue;
-            }
-            let filename = trunc_text(att.get("filename"), 255);
-            let display_name = if filename.is_empty() {
-                "attachment".to_string()
-            } else {
-                filename
-            };
-            files.push(display_name.clone());
-            attachments.push(MailAttachmentMeta {
-                id: nylas.opaque_handle(&["attachment", scope, msg_provider_id, att_id]),
-                filename: display_name,
-                content_type: trunc_text(att.get("content_type"), 128),
-                byte_size: att.get("size").and_then(|v| v.as_u64()),
-            });
-        }
-    }
+    let (inline_ids, attachments, files) =
+        project_reader_attachments(nylas, scope, msg_provider_id, row, false);
 
     MailMessageDetail {
         id: opaque_msg_id,
@@ -504,6 +601,14 @@ async fn project_message(
         inline_ids,
         attachments,
         files,
+        original_thread_id: row
+            .get("originalThreadId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        conversation_id: row
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
     }
 }
 
@@ -539,8 +644,8 @@ async fn projects_message_with_inline_content_ids_and_regular_attachment() {
     assert!(!projected.body_missing);
     assert_eq!(projected.body, row["body"].as_str().unwrap());
     assert_eq!(projected.inline_ids, ["image.1@example.test"]);
-    assert_eq!(projected.attachments.len(), 1);
-    assert_eq!(projected.attachments[0].filename, "fixture.pdf");
+    // Invalid CIDs cannot be loaded in the body, but must not hide the file.
+    assert_eq!(projected.files, ["attachment", "attachment", "fixture.pdf"]);
     assert_eq!(projected.sent, Some(false));
     let mut sent = row;
     sent["folders"] = serde_json::json!(["SENT", "INBOX"]);
@@ -551,6 +656,49 @@ async fn projects_message_with_inline_content_ids_and_regular_attachment() {
     sent["sent"] = serde_json::json!(true);
     let normalized = project_message(&nylas, "scope", &sent, "fixture-thread", None, false).await;
     assert_eq!(normalized.sent, Some(true));
+}
+
+#[test]
+fn attachment_content_ids_do_not_override_mime_disposition() {
+    let message = serde_json::json!({"attachments": [
+        {"id": "logo", "content_id": "<logo@example.test>", "is_inline": true,
+            "content_disposition": "  Attachment; filename=logo.svg", "content_type": "image/svg+xml"},
+        {"id": "qr", "content_id": "<qr@example.test>", "is_inline": false,
+            "content_disposition": "attachment", "content_type": " IMAGE/PNG ; name=qr.png", "size": 68},
+        {"id": "signature", "content_id": "<signature@example.test>",
+            "content_disposition": "Inline; filename=sign.png", "content_type": "image/png"},
+        {"id": "explicit-file", "content_id": "<file@example.test>", "is_inline": false},
+        {"id": "unknown-cid", "is_inline": true, "content_type": "application/pdf; name=proof.pdf"}
+    ]});
+    let parts: Vec<_> = reader_attachments(&message, false).collect();
+    let downloadable: Vec<_> = parts
+        .iter()
+        .filter(|part| !part.inline_only)
+        .map(|part| part.id)
+        .collect();
+    assert_eq!(downloadable, ["logo", "qr", "explicit-file", "unknown-cid"]);
+    assert_eq!(parts[1].content_type, "image/png");
+    assert_eq!(parts[1].byte_size, Some(68));
+    assert_eq!(parts[2].cid, Some("signature@example.test"));
+    assert_eq!(parts[4].content_type, "application/pdf");
+
+    // The desktop archive serializes the normalized inline flag and camelCase fields.
+    let desktop = serde_json::json!({"attachments": [
+        {"id": "logo", "contentId": "<logo@example.test>", "isInline": false, "contentType": "image/svg+xml"},
+        {"id": "qr", "contentId": "qr@example.test", "isInline": false, "contentType": "image/png", "byteSize": 68},
+        {"id": "signature", "contentId": "signature@example.test", "isInline": true, "contentType": "image/png"}
+    ]});
+    let formats: Vec<_> = reader_attachments(&desktop, true)
+        .map(|part| (part.id, part.inline_only, part.content_type))
+        .collect();
+    assert_eq!(
+        formats,
+        [
+            ("logo", false, "image/svg+xml".into()),
+            ("qr", false, "image/png".into()),
+            ("signature", true, "image/png".into()),
+        ]
+    );
 }
 
 pub(crate) async fn find_folder_id(
@@ -914,17 +1062,20 @@ pub async fn get_inbox(
         }
     }
 
-    // Try archive first
+    // Try archive first (logical conversation projection)
     if (q.cursor.is_none() || prev_before.is_some())
         && let Some(ref archive) = nylas.archive
     {
+        let conv_store =
+            getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
         let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
-        match archive
-            .list_threads(
+        match conv_store
+            .list_conversations(
                 &cfg.settings.application_id,
                 cfg.settings.region_str(),
                 &acc.id,
                 view_str,
+                q.search.as_deref(),
                 b_sort,
                 b_id.as_deref(),
             )
@@ -1008,6 +1159,19 @@ pub async fn get_inbox(
                             timestamp: valid_ts(item.get("date")),
                             count: item.get("count").and_then(|v| v.as_u64()),
                             tracking,
+                            conversation_id: item
+                                .get("conversationId")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            is_merged: item.get("isMerged").and_then(Value::as_bool),
+                            provider_thread_count: item
+                                .get("providerThreadCount")
+                                .and_then(Value::as_u64)
+                                .map(|n| n as u32),
+                            custom_subject: item
+                                .get("customSubject")
+                                .and_then(Value::as_str)
+                                .map(|s| s.chars().take(1024).collect()),
                         }
                     })
                     .collect();
@@ -1159,6 +1323,10 @@ pub async fn get_inbox(
                 .and_then(|v| v.as_array())
                 .map(|a| a.len() as u64),
             tracking: tracking_map.get(pid).copied(),
+            conversation_id: None,
+            is_merged: None,
+            provider_thread_count: None,
+            custom_subject: None,
         });
     }
 
@@ -1229,9 +1397,9 @@ pub async fn get_thread(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &q.thread).await {
-        Ok(t) => t,
-        Err(e) => return nylas_error_response(e),
+    let scope_mode = match q.scope {
+        Some(getrich_core::contracts::MailThreadScopeMode::OriginalThread) => "original_thread",
+        _ => "conversation",
     };
 
     let archive_only = q.cache == Some(MailThreadCacheMode::Archive);
@@ -1265,15 +1433,19 @@ pub async fn get_thread(
     if (q.cursor.is_none() || prev_before.is_some())
         && let Some(ref archive) = nylas.archive
     {
+        let conv_store =
+            getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
+        let target_str = super::mail_conversations::resolve_target_string(&nylas, &scope, &q.thread);
         let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
-        match archive
-            .thread_page(
+        match conv_store
+            .read_conversation_page(
                 &cfg.settings.application_id,
                 cfg.settings.region_str(),
                 &acc.id,
-                &provider_thread,
+                &target_str,
                 b_sort,
                 b_id.as_deref(),
+                scope_mode,
             )
             .await
         {
@@ -1342,11 +1514,15 @@ pub async fn get_thread(
                             .get("id")
                             .and_then(|v| v.as_str())
                             .and_then(|id| tracking_map.get(id).copied());
+                        let row_provider_thread = row
+                            .get("thread_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&target_str);
                         let mut message = project_message(
                             &nylas,
                             &scope,
                             row,
-                            &provider_thread,
+                            row_provider_thread,
                             tracking,
                             is_gmail_account(&acc),
                         )
@@ -1356,6 +1532,21 @@ pub async fn get_thread(
                         }
                         messages.push(message);
                     }
+                    let conversation = if q.cursor.is_none() && !archive_only {
+                        conv_store
+                            .get_meta(
+                                &cfg.settings.application_id,
+                                cfg.settings.region_str(),
+                                &acc.id,
+                                &target_str,
+                            )
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|val| super::mail_conversations::parse_conversation_meta(&val))
+                    } else {
+                        None
+                    };
                     return json_ok(
                         StatusCode::OK,
                         &MailThreadResponse {
@@ -1363,6 +1554,7 @@ pub async fn get_thread(
                             next_cursor,
                             source: Some("archive".to_string()),
                             refreshing: None,
+                            conversation,
                         },
                     );
                 }
@@ -1381,6 +1573,11 @@ pub async fn get_thread(
     if archive_only {
         return json_error(StatusCode::NOT_FOUND, "mail_cache_miss");
     }
+
+    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &q.thread).await {
+        Ok(t) => t,
+        Err(e) => return nylas_error_response(e),
+    };
 
     if let Err(err) = require_nylas_enabled(&cfg) {
         return err;
@@ -1481,6 +1678,7 @@ pub async fn get_thread(
             next_cursor,
             source: None,
             refreshing: None,
+            conversation: None,
         },
     )
 }
@@ -1691,42 +1889,24 @@ pub async fn get_inline_image(
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
     };
-    let att = data
-        .get("attachments")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter().find(|entry| {
-                entry
-                    .get("content_id")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'))
-                    == Some(q.cid.as_str())
-            })
-        });
-    let Some(att) = att else {
+    let Some(att) = reader_attachments(&data, false).find(|part| part.cid == Some(q.cid.as_str()))
+    else {
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     };
-    let mime = att
-        .get("content_type")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let mime = att.content_type;
     if !matches!(
         mime.as_str(),
         "image/png" | "image/gif" | "image/jpeg" | "image/webp"
     ) {
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     }
-    let Some(att_id) = att.get("id").and_then(|v| v.as_str()) else {
-        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
-    };
     let limit = 768 * 1024;
-    if att.get("size").and_then(|v| v.as_u64()).unwrap_or(0) > limit as u64 {
+    if att.byte_size.unwrap_or(0) > limit as u64 {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
     }
     let bytes = match nylas
         .client
-        .download_attachment(&cfg.settings, &acc.id, &pid, att_id, limit)
+        .download_attachment(&cfg.settings, &acc.id, &pid, att.id, limit)
         .await
     {
         Ok(b) => b,
@@ -1837,48 +2017,26 @@ pub async fn get_attachment(
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
     };
-    let file = data
-        .get("attachments")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter().find(|entry| {
-                let Some(eid) = entry.get("id").and_then(|v| v.as_str()) else {
-                    return false;
-                };
-                if eid.is_empty() || eid.len() > 1024 {
-                    return false;
-                }
-                let is_inline = entry.get("is_inline").and_then(|v| v.as_bool()) == Some(true)
-                    || entry
-                        .get("content_id")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|s| !s.is_empty());
-                !is_inline
-                    && nylas.opaque_handle(&["attachment", &scope, &pid, eid]) == q.attachment
-            })
-        });
-    let Some(file) = file else {
+    let Some(file) = reader_attachments(&data, false).find(|part| {
+        !part.inline_only
+            && nylas.opaque_handle(&["attachment", &scope, &pid, part.id]) == q.attachment
+    }) else {
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     };
     let preview = q.preview.as_deref() == Some("pdf");
-    if preview
-        && !file["content_type"]
-            .as_str()
-            .is_some_and(|mime| mime.eq_ignore_ascii_case("application/pdf"))
-    {
+    if preview && file.content_type != "application/pdf" {
         return json_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "attachment_preview_unavailable",
         );
     }
-    let att_id = file.get("id").and_then(|v| v.as_str()).unwrap();
     let limit = 32 * 1024 * 1024;
-    if file.get("size").and_then(|v| v.as_u64()).unwrap_or(0) > limit as u64 {
+    if file.byte_size.unwrap_or(0) > limit as u64 {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
     }
     let bytes = match nylas
         .client
-        .download_attachment(&cfg.settings, &acc.id, &pid, att_id, limit)
+        .download_attachment(&cfg.settings, &acc.id, &pid, file.id, limit)
         .await
     {
         Ok(b) => b,
@@ -1890,11 +2048,8 @@ pub async fn get_attachment(
             "attachment_preview_unavailable",
         );
     }
-    let filename = trunc_text(file.get("filename"), 255);
-    let safe_name: String = if filename.is_empty() {
-        "attachment".to_string()
-    } else {
-        filename
+    let safe_name: String = {
+        file.filename()
             .chars()
             .map(|c| {
                 if c.is_control() || c == '/' || c == '\\' {
@@ -2603,33 +2758,35 @@ pub async fn post_unread(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &req.thread).await
-    {
-        Ok(t) => t,
-        Err(e) => return nylas_error_response(e),
-    };
+    let provider_threads =
+        match resolve_action_provider_threads(&nylas, &cfg, &scope, &acc.id, &req.thread).await {
+            Ok(t) => t,
+            Err(e) => return nylas_error_response(e),
+        };
     if let Err(err) = require_nylas_enabled(&cfg) {
         return err;
     }
-    if let Err(e) = nylas
-        .client
-        .update_unread(&cfg.settings, &acc.id, &provider_thread, req.unread)
-        .await
-    {
-        return nylas_error_response(e);
-    }
-    if let Some(ref archive) = nylas.archive {
-        let _ = archive
-            .patch_thread(
-                &cfg.settings.application_id,
-                cfg.settings.region_str(),
-                &acc.id,
-                &provider_thread,
-                Utc::now(),
-                Some(req.unread),
-                None,
-            )
-            .await;
+    for provider_thread in &provider_threads {
+        if let Err(e) = nylas
+            .client
+            .update_unread(&cfg.settings, &acc.id, provider_thread, req.unread)
+            .await
+        {
+            return nylas_error_response(e);
+        }
+        if let Some(ref archive) = nylas.archive {
+            let _ = archive
+                .patch_thread(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                    provider_thread,
+                    Utc::now(),
+                    Some(req.unread),
+                    None,
+                )
+                .await;
+        }
     }
     json_ok(StatusCode::OK, &MailUnreadResponse { unread: req.unread })
 }
@@ -2673,49 +2830,51 @@ pub async fn post_archive(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &req.thread).await
-    {
-        Ok(t) => t,
-        Err(e) => return nylas_error_response(e),
-    };
+    let provider_threads =
+        match resolve_action_provider_threads(&nylas, &cfg, &scope, &acc.id, &req.thread).await {
+            Ok(t) => t,
+            Err(e) => return nylas_error_response(e),
+        };
     let gmail = is_gmail_account(&acc);
     let inbox_id = match find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox").await {
         Ok(id) => Some(id),
         Err(e) if gmail => return nylas_error_response(e),
         Err(_) => None,
     };
-    let archived = if let Some(id) = inbox_id.as_deref().filter(|_| gmail) {
-        nylas
-            .client
-            .archive_gmail_thread(&cfg.settings, &acc.id, &provider_thread, id)
-            .await
-    } else {
-        nylas
-            .client
-            .archive_thread(
-                &cfg.settings,
-                &acc.id,
-                &provider_thread,
-                inbox_id.as_deref(),
-            )
-            .await
-            .map(|_| ())
-    };
-    if let Err(e) = archived {
-        return nylas_error_response(e);
-    }
-    if let Some(ref archive) = nylas.archive {
-        let _ = archive
-            .patch_thread(
-                &cfg.settings.application_id,
-                cfg.settings.region_str(),
-                &acc.id,
-                &provider_thread,
-                Utc::now(),
-                None,
-                inbox_id.as_deref(),
-            )
-            .await;
+    for provider_thread in &provider_threads {
+        let archived = if let Some(id) = inbox_id.as_deref().filter(|_| gmail) {
+            nylas
+                .client
+                .archive_gmail_thread(&cfg.settings, &acc.id, provider_thread, id)
+                .await
+        } else {
+            nylas
+                .client
+                .archive_thread(
+                    &cfg.settings,
+                    &acc.id,
+                    provider_thread,
+                    inbox_id.as_deref(),
+                )
+                .await
+                .map(|_| ())
+        };
+        if let Err(e) = archived {
+            return nylas_error_response(e);
+        }
+        if let Some(ref archive) = nylas.archive {
+            let _ = archive
+                .patch_thread(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                    provider_thread,
+                    Utc::now(),
+                    None,
+                    inbox_id.as_deref(),
+                )
+                .await;
+        }
     }
     json_ok(StatusCode::OK, &MailArchivedResponse { archived: true })
 }
@@ -2756,11 +2915,11 @@ pub async fn post_spam(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &req.thread).await
-    {
-        Ok(t) => t,
-        Err(e) => return nylas_error_response(e),
-    };
+    let provider_threads =
+        match resolve_action_provider_threads(&nylas, &cfg, &scope, &acc.id, &req.thread).await {
+            Ok(t) => t,
+            Err(e) => return nylas_error_response(e),
+        };
     if let Err(err) = require_nylas_enabled(&cfg) {
         return err;
     }
@@ -2768,12 +2927,14 @@ pub async fn post_spam(
         Ok(id) => id,
         Err(e) => return nylas_error_response(e),
     };
-    if let Err(e) = nylas
-        .client
-        .move_thread_to_folder(&cfg.settings, &acc.id, &provider_thread, &junk_id)
-        .await
-    {
-        return nylas_error_response(e);
+    for provider_thread in &provider_threads {
+        if let Err(e) = nylas
+            .client
+            .move_thread_to_folder(&cfg.settings, &acc.id, provider_thread, &junk_id)
+            .await
+        {
+            return nylas_error_response(e);
+        }
     }
     json_ok(StatusCode::OK, &MailSpammedResponse { spammed: true })
 }
@@ -2817,11 +2978,11 @@ pub async fn post_trash(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    let provider_thread = match resolve_thread_ref(&nylas, &cfg, &scope, &acc.id, &req.thread).await
-    {
-        Ok(t) => t,
-        Err(e) => return nylas_error_response(e),
-    };
+    let provider_threads =
+        match resolve_action_provider_threads(&nylas, &cfg, &scope, &acc.id, &req.thread).await {
+            Ok(t) => t,
+            Err(e) => return nylas_error_response(e),
+        };
     if let Err(err) = require_nylas_enabled(&cfg) {
         return err;
     }
@@ -2834,12 +2995,14 @@ pub async fn post_trash(
         Ok(id) => id,
         Err(e) => return nylas_error_response(e),
     };
-    if let Err(e) = nylas
-        .client
-        .move_thread_to_folder(&cfg.settings, &acc.id, &provider_thread, &folder_id)
-        .await
-    {
-        return nylas_error_response(e);
+    for provider_thread in &provider_threads {
+        if let Err(e) = nylas
+            .client
+            .move_thread_to_folder(&cfg.settings, &acc.id, provider_thread, &folder_id)
+            .await
+        {
+            return nylas_error_response(e);
+        }
     }
     if req.restore == Some(true) {
         json_ok(
@@ -3019,6 +3182,7 @@ pub async fn post_send(
     }
 
     let mut archive_target = None;
+    let mut reply_source: Option<(String, String)> = None;
     if req.kind != MailSendKind::New {
         let (Some(msg_id), Some(thread_id)) = (req.message.as_deref(), req.thread.as_deref())
         else {
@@ -3040,6 +3204,7 @@ pub async fn post_send(
             return json_error(StatusCode::NOT_FOUND, "provider_not_found");
         }
         if req.kind == MailSendKind::Reply {
+            reply_source = Some((pthread.clone(), pid.clone()));
             if req.archive_after_send == Some(true) {
                 let inbox_folder =
                     match find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox").await {
@@ -3158,6 +3323,23 @@ pub async fn post_send(
             .chars()
             .take(180)
             .collect();
+        if let Some((ref src_thread, ref src_msg)) = reply_source {
+            let conv_store =
+                getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
+            if let Err(err) = conv_store
+                .record_send_intent(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                    &req.request_key,
+                    src_thread,
+                    Some(src_msg),
+                )
+                .await
+            {
+                tracing::warn!("Failed to record mail send conversation intent: {err}");
+            }
+        }
         let job_payload = crate::mail_worker::MailSendPayload {
             account_id: acc.id.clone(),
             app_id: cfg.settings.application_id.clone(),
@@ -3166,6 +3348,8 @@ pub async fn post_send(
             payload: payload_val,
             prepared_digest,
             archive_target,
+            source_thread: reply_source.as_ref().map(|(t, _)| t.clone()),
+            source_message: reply_source.as_ref().map(|(_, m)| m.clone()),
         };
         let payload_json = match serde_json::to_value(&job_payload) {
             Ok(v) => v,
@@ -3348,14 +3532,34 @@ pub async fn post_send_cancel(
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
     };
     match queue.cancel(id).await {
-        Ok(Some(job)) => json_ok(
-            StatusCode::OK,
-            &getrich_core::contracts::MailSendCancelResponse {
-                job_id: job.id.to_string(),
-                cancelled: true,
-                state: map_mail_send_state(&job.status),
-            },
-        ),
+        Ok(Some(job)) => {
+            if let Some(send_job) = job
+                .payload
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<crate::mail_worker::MailSendPayload>(v.clone()).ok())
+                && send_job.source_thread.is_some()
+            {
+                let conv_store = getrich_db::mail_conversations::MailConversationStore::new(
+                    archive.pool().clone(),
+                );
+                let _ = conv_store
+                    .cancel_send_intent(
+                        &send_job.app_id,
+                        &send_job.region,
+                        &send_job.account_id,
+                        &send_job.request_key,
+                    )
+                    .await;
+            }
+            json_ok(
+                StatusCode::OK,
+                &getrich_core::contracts::MailSendCancelResponse {
+                    job_id: job.id.to_string(),
+                    cancelled: true,
+                    state: map_mail_send_state(&job.status),
+                },
+            )
+        }
         Ok(None) => {
             let Ok(Some(existing)) = queue.get(id).await else {
                 return json_error(StatusCode::NOT_FOUND, "not_found");
@@ -3776,43 +3980,8 @@ pub async fn get_desktop_sync(
             }
         });
 
-        let mut inline_ids = Vec::new();
-        let mut attachments = Vec::new();
-        let mut files = Vec::new();
-        if let Some(arr) = row.get("attachments").and_then(Value::as_array) {
-            for att in arr {
-                let att_id = att.get("id").and_then(Value::as_str).unwrap_or("");
-                if att_id.is_empty() || att_id.len() > 1024 {
-                    continue;
-                }
-                let cid = att
-                    .get("contentId")
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'))
-                    .unwrap_or("");
-                let is_inline =
-                    att.get("isInline").and_then(Value::as_bool) == Some(true) || !cid.is_empty();
-                if is_inline {
-                    if is_valid_content_id(cid) {
-                        inline_ids.push(cid.to_string());
-                    }
-                    continue;
-                }
-                let filename = trunc_text(att.get("filename"), 255);
-                let display_name = if filename.is_empty() {
-                    "attachment".to_string()
-                } else {
-                    filename
-                };
-                files.push(display_name.clone());
-                attachments.push(MailAttachmentMeta {
-                    id: nylas.opaque_handle(&["attachment", &scope, provider_msg, att_id]),
-                    filename: display_name,
-                    content_type: trunc_text(att.get("contentType"), 128),
-                    byte_size: att.get("byteSize").and_then(Value::as_u64),
-                });
-            }
-        }
+        let (inline_ids, attachments, files) =
+            project_reader_attachments(&nylas, &scope, provider_msg, &row, true);
 
         let folders = row
             .get("folders")
@@ -3827,6 +3996,14 @@ pub async fn get_desktop_sync(
         items.push(DesktopMailSyncItem {
             message_id,
             thread_id,
+            conversation_id: row
+                .get("conversationId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            custom_subject: row
+                .get("customSubject")
+                .and_then(Value::as_str)
+                .map(|s| s.chars().take(1024).collect()),
             thread_subject: trunc_text(row.get("threadSubject"), 2048),
             thread_last_activity_at: valid_ts(row.get("threadLastActivityAt")),
             timestamp: valid_ts(row.get("timestamp")),

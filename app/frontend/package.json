@@ -1,6 +1,6 @@
 {
   "name": "@getrich/frontend",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "private": true,
   "type": "module",
   "scripts": {
@@ -30,6 +30,7 @@
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "date-fns": "4.4.0",
+    "fflate": "0.8.2",
     "lexical": "0.45.0",
     "linkify-it": "6.1.0",
     "lucide-react": "0.468.0",

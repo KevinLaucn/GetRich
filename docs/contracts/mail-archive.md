@@ -49,3 +49,17 @@
 ### 邮件正文预热
 
 列表只有在读取本地邮箱归档或桌面 SQLite 数据时才启用预热。鼠标停留、键盘聚焦或设备空闲可以请求 `GET /api/integrations/nylas/mail/thread`，附 `cache=archive`（仅首页，不接受分页游标）。此模式沿用常规会话、邮箱和线程鉴权，只可读取服务端已有归档；归档缺失、正文体积超出预热预算时返回 `404 mail_cache_miss`，不请求 Nylas、不启动同步。已完成的页面进入与点击读取共用的内存 Query；退出、切换范围或取消意图不会将迟到结果写入新范围。缺失正文只在实际展开时读取，预热不标记已读，不请求外链图片、跟踪像素或附件，也不写入浏览器持久化缓存。
+
+## 内部逻辑会话归并层（Logical Mail Conversation）
+
+- **三层隔离与真实性边界**：`facai.mail_threads` 与 `facai.mail_messages` 永久保持服务商原始线程与原始邮件的真实结构；内部逻辑会话仅持久化在 `facai.mail_conversations`、`facai.mail_conversation_threads`、`facai.mail_conversation_unlinks` 和 `facai.mail_conversation_pending_links` 中，不修改原始 `thread_id` 或 `message_id`，不向上游同步内部归并关系。
+- **统计与对账隔离**：`local_mail_archive_visible_total` 与所有同步/补拉对账任务继续严格统计原始邮件与原始线程数量（`message_count` / `provider_thread_count`），不得使用内部逻辑会话数量（`conversation_count`）与 Nylas 或 Gmail 对账。
+- **自动归并及补偿**：在回复发信时记录 `request_key` 与 `source_thread_id` 意图；发信确认拿到 `sent_provider_message_id` 与可选 `sent_provider_thread_id` 后，若产生新线程则自动归并至同一逻辑会话；若服务商未立即返回 `thread_id`，保留 `pending` 状态并在后续归档写入/同步对账时由 `reconcile_pending_mail_links` 自动补全。归并写入失败绝不重试发送邮件。
+- **可逆性与防重连**：支持手动归并（`POST /api/integrations/nylas/mail/conversations/merge`）、解除单个线程关联（`POST /api/integrations/nylas/mail/conversations/unlink`）、拆分会话（`POST /api/integrations/nylas/mail/conversations/split`）及修改内部标题（`PATCH /api/integrations/nylas/mail/conversations/subject`）。用户主动解除归并后记录 `mail_conversation_unlinks`，历史同步与旧发送回执不得重新建立已解除的关系。
+- **统一后端聚合与单封真实身份**：`list_local_mail_conversations` 在数据库层先聚合再排序分页，垃圾邮件与废纸篓严格隔离；`read_local_mail_conversation_page` 返回每封邮件的真实 `originalThreadId`，前端回复、转发、原文查看、附件下载与翻译均使用真实原始线程身份，绝不将内部 `conversationId` 传给 Nylas 原始线程接口。
+
+## 邮件正文独立文档渲染与样式保真
+
+- **Shadow DOM 彻底隔离**：`MailReaderDocument` 通过 Shadow DOM（`:host { all: initial; color-scheme: light; }`）将收件正文、发件正文、历史引用与纯文本正文完全隔离于应用全局 CSS、Tailwind Preflight 及暗黑模式主题变量之外。
+- **完整文档解析与安全清洗**：通过惰性 `DOMParser` 解析完整 HTML 文档（保留 `<html>` / `<body>` 的 `style`、`bgcolor`、`text`、`dir`、`class`、`id` 与 `<head>` 中的 `<style>` 样式表），经由只读标签/属性白名单与 CSSOM 安全声明过滤（放行现代 Flex/Grid/渐变/圆角与传统表格属性，严禁脚本、事件处理器、`url()`、`expression()`、`var()` 与 `:host` 逃逸）后渲染，原始数据库正文永不被清洗结果覆盖。
+- **性能与防跳动**：保留 `MailReaderPreparationCache`、CID 与外链隐私策略、图片尺寸预计算占位及 `WeakMap` 挂载去重，避免展开动画期间发生二次高度跳动。

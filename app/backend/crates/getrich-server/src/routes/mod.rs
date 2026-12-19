@@ -6,6 +6,7 @@ pub mod crm;
 pub mod google_translate;
 pub mod integration_settings;
 pub mod mail;
+pub mod mail_conversations;
 mod mail_translation;
 pub mod nylas;
 mod openai_translate;
@@ -295,7 +296,13 @@ pub fn build_openapi_router(
             .routes(routes!(mail::post_sender_name))
             .routes(routes!(mail::post_signature))
             .routes(routes!(mail::post_sender_defaults))
-            .routes(routes!(mail::post_disconnect));
+            .routes(routes!(mail::post_disconnect))
+            .routes(routes!(mail_conversations::get_conversation_meta))
+            .routes(routes!(mail_conversations::search_conversations_for_merge))
+            .routes(routes!(mail_conversations::post_merge_conversations))
+            .routes(routes!(mail_conversations::post_unlink_thread))
+            .routes(routes!(mail_conversations::post_split_conversation))
+            .routes(routes!(mail_conversations::patch_conversation_subject));
     }
 
     router

@@ -327,8 +327,16 @@ export const queryKeys = {
       ] as const,
     threads: mailThreadsPrefix,
     thread: mailThreadPrefix,
-    threadPage: (scope: string, accountId: string, threadId: string, revision: string | null) =>
-      [...mailThreadPrefix(accountId, threadId), 'pages', scope, revision] as const,
+    threadPage: (
+      scope: string,
+      accountId: string,
+      threadId: string,
+      revision: string | null,
+      scopeMode = 'conversation',
+    ) =>
+      [...mailThreadPrefix(accountId, threadId), 'pages', scope, revision, scopeMode] as const,
+    conversationMeta: (accountId: string, targetId: string) =>
+      ['mail', accountId, 'conversationMeta', targetId] as const,
     messageBody: (scope: string, accountId: string, threadId: string, messageId: string, revision: string | null) =>
       [...mailThreadPrefix(accountId, threadId), 'body', scope, messageId, revision] as const,
     unreadCount: (accountId: string) => ['mail', accountId, 'unreadCount'] as const,

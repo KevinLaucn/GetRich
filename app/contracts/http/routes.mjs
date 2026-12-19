@@ -372,12 +372,12 @@ export const routes = Object.freeze({
   mailInbox: mailRead(
     'inbox',
     z.strictObject({ threads: z.array(thread), ...page }),
-    account.extend({ cursor: opaqueId.optional(), view: view.optional() }),
+    account.extend({ cursor: opaqueId.optional(), view: view.optional(), search: s.max(200).optional() }),
   ),
   mailThread: mailRead(
     'thread',
     z.strictObject({ messages: z.array(message), ...page, refreshing: optBool }),
-    account.extend({ thread: threadId, cursor: opaqueId.optional(), cache: z.literal('archive').optional() }),
+    account.extend({ thread: threadId, cursor: opaqueId.optional(), cache: z.literal('archive').optional(), scope: z.enum(['conversation', 'original_thread']).optional() }),
   ),
   mailThreadRoute: mailRead(
     'thread-route',

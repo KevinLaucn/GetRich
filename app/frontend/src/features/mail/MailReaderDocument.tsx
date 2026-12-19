@@ -12,8 +12,14 @@ import readerStyles from './mail-reader-document.css?raw';
 
 export const MailReaderPreparationContext = createContext<MailReaderPreparationCache<PreparedMailReaderDocument> | null>(null);
 
+const mountedReaderState = new WeakMap<ShadowRoot, { content: HTMLElement; css: string }>();
+
 function renderReader(element: HTMLDivElement, content: HTMLElement, css: string): void {
   const shadow = element.shadowRoot ?? element.attachShadow({ mode: 'open' });
+  const prev = mountedReaderState.get(shadow);
+  if (prev && prev.content === content && prev.css === css) {
+    return;
+  }
   const layout = document.createElement('style');
   layout.textContent = readerStyles;
   const senderFormatting = document.createElement('style');
@@ -32,6 +38,7 @@ function renderReader(element: HTMLDivElement, content: HTMLElement, css: string
     }, { once: true });
   });
   shadow.replaceChildren(layout, senderFormatting, rendered);
+  mountedReaderState.set(shadow, { content, css });
 }
 
 export interface MailReaderDocumentProps {

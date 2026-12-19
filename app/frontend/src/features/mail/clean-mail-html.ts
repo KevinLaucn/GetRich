@@ -42,7 +42,33 @@ function isEmailTrackerImage(element: Element): boolean {
   return tinyDimension(styleW) && tinyDimension(styleH);
 }
 
-const alignedLayoutTags = new Set<string>([...mailLayoutTags, 'CENTER']);
+const alignedLayoutTags = new Set<string>([
+  ...mailLayoutTags,
+  'CENTER',
+  'FONT',
+  'COLGROUP',
+  'COL',
+  'SUB',
+  'SUP',
+  'ABBR',
+  'CITE',
+  'Q',
+  'SMALL',
+  'BIG',
+  'DL',
+  'DT',
+  'DD',
+  'FIGURE',
+  'FIGCAPTION',
+  'HEADER',
+  'FOOTER',
+  'MAIN',
+  'SECTION',
+  'ARTICLE',
+  'NAV',
+  'ASIDE',
+  'ADDRESS',
+]);
 const ownOpenPixel = /\/mail-open\/[A-Za-z0-9_-]{43}\.png(?:[?#]|$)/;
 
 export interface CleanMailHtmlOptions {
@@ -50,6 +76,7 @@ export interface CleanMailHtmlOptions {
   blockTrackers?: boolean;
   unavailableImage?: (source: Element) => HTMLElement | null;
   decorateMailElement?: (source: Element, target: HTMLElement, src?: string) => void;
+  fullDocument?: boolean;
 }
 
 export interface CleanMailHtmlResult extends CleanRichHtmlResult {
@@ -58,12 +85,13 @@ export interface CleanMailHtmlResult extends CleanRichHtmlResult {
 
 export function cleanMailHtml(
   html: string,
-  { imageSource, blockTrackers = true, decorateMailElement, unavailableImage }: CleanMailHtmlOptions = {},
+  { imageSource, blockTrackers = true, decorateMailElement, unavailableImage, fullDocument = false }: CleanMailHtmlOptions = {},
 ): CleanMailHtmlResult {
   const preserveAlignment = Boolean(decorateMailElement);
   let blockedTrackers = 0;
   const result = cleanRichHtml(html, {
     imageSource,
+    fullDocument,
     layout: {
       allowedTags: preserveAlignment ? alignedLayoutTags : mailLayoutTags,
       mapTag: (tag: string) => (tag === 'CENTER' && !preserveAlignment ? 'DIV' : tag),
@@ -77,14 +105,20 @@ export function cleanMailHtml(
       unavailableImage,
       decorateImage(source: Element, image: HTMLImageElement, src: string) {
         image.setAttribute('alt', (source.getAttribute('alt') ?? '').slice(0, 300));
-        safeMailStyle(source, image, { preserveAlignment });
-        if (decorateMailElement) decorateMailElement(source, image, src);
-        else image.setAttribute('src', src);
+        if (decorateMailElement) {
+          decorateMailElement(source, image, src);
+        } else {
+          safeMailStyle(source, image, { preserveAlignment });
+          image.setAttribute('src', src);
+        }
       },
       decorateElement(source: Element, element: HTMLElement) {
-        if (source.tagName === 'CENTER' && !preserveAlignment) element.style.textAlign = 'center';
-        safeMailStyle(source, element, { preserveAlignment });
-        decorateMailElement?.(source, element);
+        if (decorateMailElement) {
+          decorateMailElement(source, element);
+        } else {
+          if (source.tagName === 'CENTER') element.style.textAlign = 'center';
+          safeMailStyle(source, element, { preserveAlignment });
+        }
         if (!['TD', 'TH'].includes(element.tagName)) return;
         for (const attribute of ['colspan', 'rowspan']) {
           const span = source.getAttribute(attribute);

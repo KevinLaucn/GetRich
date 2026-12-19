@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useMailBlockSender } from './useMailBlockSender';
 import { ariaShortcut, mailDetailBindings, shortcutHint } from '@/lib/shortcuts/bindings';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
@@ -249,6 +249,7 @@ export interface MailActionMenuItemsProps {
   onRequestBlock?: (sender: ResolvedBlockSender) => void;
   onUnblock?: (sender: ResolvedBlockSender) => void | Promise<void>;
   onTrash?: () => void;
+  onMergeConversation?: () => void;
 }
 
 export function MailActionMenuItems({
@@ -278,6 +279,7 @@ export function MailActionMenuItems({
   onRequestBlock,
   onUnblock,
   onTrash,
+  onMergeConversation,
 }: MailActionMenuItemsProps) {
   const trashed = message?.folder === '废纸篓';
   const isSenderBlocked = Boolean(
@@ -320,17 +322,27 @@ export function MailActionMenuItems({
       Icon: Copy,
       onClick: onCopySubject ?? (() => copyText(subjectText)),
     },
-    ...(canPopout
-      ? [
-          {
-            id: 'popout',
-            label: popoutLabel,
-            Icon: SquareArrowOutUpRight,
-            shortcut: popoutShortcut,
-            onClick: onPopout,
-          },
-        ]
-      : []),
+      ...(canPopout
+        ? [
+            {
+              id: 'popout',
+              label: popoutLabel,
+              Icon: SquareArrowOutUpRight,
+              shortcut: popoutShortcut,
+              onClick: onPopout,
+            },
+          ]
+        : []),
+      ...(onMergeConversation
+        ? [
+            {
+              id: 'mergeConversation',
+              label: '归并会话',
+              Icon: Link2,
+              onClick: onMergeConversation,
+            },
+          ]
+        : []),
   ];
 
   const exportItems: MenuItemSpec[] = [
@@ -590,6 +602,8 @@ export interface MailThreadHeaderProps {
   onUnblockSender?: (sender: ResolvedBlockSender) => void | Promise<void>;
   readSource?: ReadMailSourceFn;
   mailSource?: ReturnType<typeof useMailSource>;
+  conversationSlot?: ReactNode;
+  onMergeConversation?: () => void;
 }
 
 export function MailThreadHeader({
@@ -613,6 +627,8 @@ export function MailThreadHeader({
   onUnblockSender,
   readSource,
   mailSource,
+  conversationSlot,
+  onMergeConversation,
 }: MailThreadHeaderProps) {
   const canDo = (id: string) => Boolean((!readOnly || allowedActions.includes(id)) && onAction);
   const participants = extractThreadParticipants(messages, ownAddress);
@@ -660,6 +676,7 @@ export function MailThreadHeader({
               onRequestBlock={onBlockSender ? (sender) => setBlockTarget(sender) : undefined}
               onUnblock={onUnblockSender}
               onTrash={() => onAction?.('trash')}
+              onMergeConversation={onMergeConversation}
             />
           </WorkspaceMenuContent>
         </DropdownMenu>
@@ -742,6 +759,7 @@ export function MailThreadHeader({
             />
           );
         })}
+        {conversationSlot && <div className="ms-auto flex items-center">{conversationSlot}</div>}
       </div>
     </div>
   );

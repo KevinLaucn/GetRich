@@ -673,6 +673,8 @@ export type DesktopMailSyncItem = {
     body?: string | null;
     bodyMissing: boolean;
     cc: Array<MailContact>;
+    conversationId?: string | null;
+    customSubject?: string | null;
     deletedAt?: string | null;
     files: Array<string>;
     folders: Array<string>;
@@ -1055,6 +1057,79 @@ export type MailContactPictureResponse = {
     url?: string | null;
 };
 
+export type MailConversationLinkSource = 'automatic_reply' | 'manual' | 'message_reference';
+
+export type MailConversationMergeRequest = {
+    account: string;
+    preferredConversationId?: string | null;
+    targets: Array<string>;
+};
+
+export type MailConversationMeta = {
+    conversationId?: string | null;
+    customSubject?: string | null;
+    isMerged: boolean;
+    messageCount: number;
+    pendingLinkCount: number;
+    providerThreadCount: number;
+    threads: Array<MailConversationThreadInfo>;
+};
+
+export type MailConversationRenameRequest = {
+    account: string;
+    conversationId: string;
+    customSubject?: string | null;
+};
+
+export type MailConversationSearchItem = {
+    conversationId?: string | null;
+    isMerged: boolean;
+    lastActivityAt?: number | null;
+    messageCount: number;
+    participants: Array<MailContact>;
+    providerThreadId: string;
+    snippet?: string | null;
+    subject?: string | null;
+    targetId: string;
+    threadId: string;
+};
+
+export type MailConversationSearchResponse = {
+    items: Array<MailConversationSearchItem>;
+};
+
+export type MailConversationSplitRequest = {
+    account: string;
+    conversationId: string;
+};
+
+export type MailConversationSplitResponse = {
+    conversationId: string;
+    dissolved: boolean;
+};
+
+export type MailConversationThreadInfo = {
+    lastActivityAt?: number | null;
+    linkSource?: null | MailConversationLinkSource;
+    linkedAt?: string | null;
+    messageCount: number;
+    providerThreadId: string;
+    subject?: string | null;
+    threadId: string;
+};
+
+export type MailConversationUnlinkRequest = {
+    account: string;
+    conversationId: string;
+    threadId: string;
+};
+
+export type MailConversationUnlinkResponse = {
+    conversationId: string;
+    dissolved: boolean;
+    remainingThreadCount: number;
+};
+
 export type MailDisconnectRequest = {
     confirmEmail: string;
 };
@@ -1068,6 +1143,7 @@ export type MailHealthState = 'connected' | 'reauthorize' | 'unknown';
 export type MailInboxQuery = {
     account: string;
     cursor?: string | null;
+    search?: string | null;
     view?: null | MailView;
 };
 
@@ -1093,10 +1169,12 @@ export type MailMessageDetail = {
     body: string;
     bodyMissing: boolean;
     cc: Array<MailContact>;
+    conversationId?: string | null;
     files: Array<string>;
     from: Array<MailContact>;
     id: string;
     inlineIds: Array<string>;
+    originalThreadId?: string | null;
     replyTo: Array<MailContact>;
     /**
      * Confirmed membership in this mailbox's Sent folder, not inferred from From.
@@ -1278,10 +1356,14 @@ export type MailSyncStatus = {
 };
 
 export type MailThread = {
+    conversationId?: string | null;
     count?: number | null;
+    customSubject?: string | null;
     hasAttachments: boolean;
     id: string;
+    isMerged?: boolean | null;
     participants: Array<MailContact>;
+    providerThreadCount?: number | null;
     representativeFrom?: Array<MailContact> | null;
     representativeTo?: Array<MailContact> | null;
     snippet: string;
@@ -1302,10 +1384,12 @@ export type MailThreadQuery = {
     account: string;
     cache?: null | MailThreadCacheMode;
     cursor?: string | null;
+    scope?: null | MailThreadScopeMode;
     thread: string;
 };
 
 export type MailThreadResponse = {
+    conversation?: null | MailConversationMeta;
     messages: Array<MailMessageDetail>;
     nextCursor?: string | null;
     refreshing?: boolean | null;
@@ -1320,6 +1404,8 @@ export type MailThreadRouteResponse = {
     account: string;
     thread: BaseThread;
 };
+
+export type MailThreadScopeMode = 'conversation' | 'original_thread';
 
 export type MailTotalCountResponse = {
     totalCount?: number | null;
@@ -5704,6 +5790,110 @@ export type MailContactPictureResponses = {
 
 export type MailContactPictureResponse2 = MailContactPictureResponses[keyof MailContactPictureResponses];
 
+export type MailConversationMetaData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        target: string;
+    };
+    url: '/api/integrations/nylas/mail/conversation';
+};
+
+export type MailConversationMetaResponses = {
+    /**
+     * mailConversationMeta
+     */
+    200: MailConversationMeta;
+};
+
+export type MailConversationMetaResponse = MailConversationMetaResponses[keyof MailConversationMetaResponses];
+
+export type MailConversationMergeData = {
+    body: MailConversationMergeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/nylas/mail/conversations/merge';
+};
+
+export type MailConversationMergeResponses = {
+    /**
+     * mailConversationMerge
+     */
+    200: MailConversationMeta;
+};
+
+export type MailConversationMergeResponse = MailConversationMergeResponses[keyof MailConversationMergeResponses];
+
+export type MailConversationSearchData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        q?: string | null;
+        exclude?: string | null;
+        limit?: number | null;
+    };
+    url: '/api/integrations/nylas/mail/conversations/search';
+};
+
+export type MailConversationSearchResponses = {
+    /**
+     * mailConversationSearch
+     */
+    200: MailConversationSearchResponse;
+};
+
+export type MailConversationSearchResponse2 = MailConversationSearchResponses[keyof MailConversationSearchResponses];
+
+export type MailConversationSplitData = {
+    body: MailConversationSplitRequest;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/nylas/mail/conversations/split';
+};
+
+export type MailConversationSplitResponses = {
+    /**
+     * mailConversationSplit
+     */
+    200: MailConversationSplitResponse;
+};
+
+export type MailConversationSplitResponse2 = MailConversationSplitResponses[keyof MailConversationSplitResponses];
+
+export type MailConversationRenameData = {
+    body: MailConversationRenameRequest;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/nylas/mail/conversations/subject';
+};
+
+export type MailConversationRenameResponses = {
+    /**
+     * mailConversationRename
+     */
+    200: MailConversationMeta;
+};
+
+export type MailConversationRenameResponse = MailConversationRenameResponses[keyof MailConversationRenameResponses];
+
+export type MailConversationUnlinkData = {
+    body: MailConversationUnlinkRequest;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/nylas/mail/conversations/unlink';
+};
+
+export type MailConversationUnlinkResponses = {
+    /**
+     * mailConversationUnlink
+     */
+    200: MailConversationUnlinkResponse;
+};
+
+export type MailConversationUnlinkResponse2 = MailConversationUnlinkResponses[keyof MailConversationUnlinkResponses];
+
 export type MailDesktopSyncData = {
     body?: never;
     path?: never;
@@ -5752,6 +5942,7 @@ export type MailInboxData = {
         account: string;
         cursor?: string | null;
         view?: null | MailView;
+        search?: string | null;
     };
     url: '/api/integrations/nylas/mail/inbox';
 };
@@ -6051,6 +6242,7 @@ export type MailThreadData = {
          * Only read the local archive; never fall back to an external provider.
          */
         cache?: null | MailThreadCacheMode;
+        scope?: null | MailThreadScopeMode;
     };
     url: '/api/integrations/nylas/mail/thread';
 };

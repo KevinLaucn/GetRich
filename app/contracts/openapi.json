@@ -6230,6 +6230,211 @@
         }
       }
     },
+    "/api/integrations/nylas/mail/conversation": {
+      "get": {
+        "operationId": "mailConversationMeta",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailConversationMeta",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConversationMeta"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/conversations/merge": {
+      "post": {
+        "operationId": "mailConversationMerge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailConversationMergeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailConversationMerge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConversationMeta"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/conversations/search": {
+      "get": {
+        "operationId": "mailConversationSearch",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "exclude",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailConversationSearch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConversationSearchResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/conversations/split": {
+      "post": {
+        "operationId": "mailConversationSplit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailConversationSplitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailConversationSplit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConversationSplitResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/conversations/subject": {
+      "patch": {
+        "operationId": "mailConversationRename",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailConversationRenameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailConversationRename",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConversationMeta"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/conversations/unlink": {
+      "post": {
+        "operationId": "mailConversationUnlink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailConversationUnlinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailConversationUnlink",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailConversationUnlinkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/nylas/mail/desktop-sync": {
       "get": {
         "operationId": "mailDesktopSync",
@@ -6386,6 +6591,17 @@
                 {
                   "$ref": "#/components/schemas/MailView"
                 }
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
               ]
             }
           }
@@ -6961,6 +7177,21 @@
                 },
                 {
                   "$ref": "#/components/schemas/MailThreadCacheMode"
+                }
+              ]
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/MailThreadScopeMode"
                 }
               ]
             }
@@ -10245,6 +10476,18 @@
               "$ref": "#/components/schemas/MailContact"
             }
           },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customSubject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "deletedAt": {
             "type": [
               "string",
@@ -11855,6 +12098,314 @@
         },
         "additionalProperties": false
       },
+      "MailConversationLinkSource": {
+        "type": "string",
+        "enum": [
+          "automatic_reply",
+          "manual",
+          "message_reference"
+        ]
+      },
+      "MailConversationMergeRequest": {
+        "type": "object",
+        "required": [
+          "account",
+          "targets"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "preferredConversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationMeta": {
+        "type": "object",
+        "required": [
+          "isMerged",
+          "providerThreadCount",
+          "messageCount",
+          "pendingLinkCount",
+          "threads"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customSubject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isMerged": {
+            "type": "boolean"
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pendingLinkCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "providerThreadCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailConversationThreadInfo"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationRenameRequest": {
+        "type": "object",
+        "required": [
+          "account",
+          "conversationId"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "conversationId": {
+            "type": "string"
+          },
+          "customSubject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationSearchItem": {
+        "type": "object",
+        "required": [
+          "targetId",
+          "threadId",
+          "providerThreadId",
+          "messageCount",
+          "isMerged",
+          "participants"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isMerged": {
+            "type": "boolean"
+          },
+          "lastActivityAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "providerThreadId": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationSearchResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailConversationSearchItem"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationSplitRequest": {
+        "type": "object",
+        "required": [
+          "account",
+          "conversationId"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "conversationId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationSplitResponse": {
+        "type": "object",
+        "required": [
+          "conversationId",
+          "dissolved"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": "string"
+          },
+          "dissolved": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationThreadInfo": {
+        "type": "object",
+        "required": [
+          "threadId",
+          "providerThreadId",
+          "messageCount"
+        ],
+        "properties": {
+          "lastActivityAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "linkSource": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailConversationLinkSource"
+              }
+            ]
+          },
+          "linkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "providerThreadId": {
+            "type": "string"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationUnlinkRequest": {
+        "type": "object",
+        "required": [
+          "account",
+          "conversationId",
+          "threadId"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "conversationId": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailConversationUnlinkResponse": {
+        "type": "object",
+        "required": [
+          "conversationId",
+          "dissolved",
+          "remainingThreadCount"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": "string"
+          },
+          "dissolved": {
+            "type": "boolean"
+          },
+          "remainingThreadCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "MailDisconnectRequest": {
         "type": "object",
         "required": [
@@ -11897,6 +12448,12 @@
             "type": "string"
           },
           "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "search": {
             "type": [
               "string",
               "null"
@@ -12014,6 +12571,12 @@
               "$ref": "#/components/schemas/MailContact"
             }
           },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "files": {
             "type": "array",
             "items": {
@@ -12034,6 +12597,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "originalThreadId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "replyTo": {
             "type": "array",
@@ -12824,6 +13393,12 @@
           "hasAttachments"
         ],
         "properties": {
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "count": {
             "type": [
               "integer",
@@ -12832,17 +13407,37 @@
             "format": "int64",
             "minimum": 0
           },
+          "customSubject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "hasAttachments": {
             "type": "boolean"
           },
           "id": {
             "type": "string"
           },
+          "isMerged": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "participants": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MailContact"
             }
+          },
+          "providerThreadCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           },
           "representativeFrom": {
             "type": [
@@ -12940,6 +13535,16 @@
               "null"
             ]
           },
+          "scope": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailThreadScopeMode"
+              }
+            ]
+          },
           "thread": {
             "type": "string"
           }
@@ -12952,6 +13557,16 @@
           "messages"
         ],
         "properties": {
+          "conversation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailConversationMeta"
+              }
+            ]
+          },
           "messages": {
             "type": "array",
             "items": {
@@ -13006,6 +13621,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "MailThreadScopeMode": {
+        "type": "string",
+        "enum": [
+          "conversation",
+          "original_thread"
+        ]
       },
       "MailTotalCountResponse": {
         "type": "object",

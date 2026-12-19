@@ -480,6 +480,10 @@ pub struct MailSendPayload {
     pub prepared_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_target: Option<ReplyArchiveTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -688,9 +692,9 @@ async fn execute_mail_send_job(
                     .await;
                 return;
             };
-            if let Some(ref digest) = send_job.prepared_digest {
-                let sent_thread = send_res.pointer("/data/thread_id").and_then(|v| v.as_str());
-                if archive
+            let sent_thread = send_res.pointer("/data/thread_id").and_then(|v| v.as_str());
+            if let Some(ref digest) = send_job.prepared_digest
+                && archive
                     .confirm_receipt(
                         &send_job.app_id,
                         &send_job.region,
@@ -701,17 +705,35 @@ async fn execute_mail_send_job(
                     )
                     .await
                     .is_err()
+            {
+                let _ = queue
+                    .finish(
+                        job.id,
+                        lease_token,
+                        "blocked",
+                        Some("send_unconfirmed"),
+                        None,
+                    )
+                    .await;
+                return;
+            }
+            if send_job.source_thread.is_some() {
+                let conv_store =
+                    getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
+                if let Err(err) = conv_store
+                    .complete_send_link(
+                        &send_job.app_id,
+                        &send_job.region,
+                        &send_job.account_id,
+                        &send_job.request_key,
+                        sent_id,
+                        sent_thread,
+                    )
+                    .await
                 {
-                    let _ = queue
-                        .finish(
-                            job.id,
-                            lease_token,
-                            "blocked",
-                            Some("send_unconfirmed"),
-                            None,
-                        )
-                        .await;
-                    return;
+                    tracing::warn!(
+                        "Mail send confirmed but logical conversation link deferred for reconciliation: {err}"
+                    );
                 }
             }
             let archive_warning = if let Some(target) = &send_job.archive_target {

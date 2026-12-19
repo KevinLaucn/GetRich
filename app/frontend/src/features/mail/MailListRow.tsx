@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { Check, Mail, MailOpen, Paperclip, Star } from 'lucide-react';
+import { Check, Link2, Mail, MailOpen, Paperclip, Star } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { MailDate, MailOpenTrackingIndicator } from './MailMessageMeta';
 import { MailRowMenu } from './MailRowMenu';
@@ -27,6 +27,7 @@ export interface MailListRowProps {
   unread: boolean;
   showUnreadDot?: boolean;
   count: number;
+  mergedThreadCount?: number;
   hasAttachments?: boolean;
   picked?: boolean;
   selecting?: boolean;
@@ -56,6 +57,7 @@ export function MailListRow({
   unread,
   showUnreadDot = true,
   count,
+  mergedThreadCount,
   hasAttachments,
   picked,
   selecting,
@@ -151,6 +153,12 @@ export function MailListRow({
                 <span>{message.body}</span>
               </span>
               <span className="mx-end">
+                {mergedThreadCount && mergedThreadCount > 1 && (
+                  <Link2
+                    className="size-3.25 text-muted-foreground"
+                    aria-label={`已归并 ${mergedThreadCount} 个原始线程`}
+                  />
+                )}
                 {message.star && <Star className="size-3.25 mx-star" aria-label="已收藏" />}
                 {hasAttachments && <Paperclip className="size-3.25" aria-label="有附件" />}
                 {showTracking && <MailOpenTrackingIndicator tracking={message.tracking} />}

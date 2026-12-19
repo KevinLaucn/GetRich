@@ -1,7 +1,7 @@
 import { queryOptions } from '@tanstack/react-query';
 import { appQueryClient, cachePolicies, getMemoryCacheScope, queryKeys } from '@/lib/query-client';
 import { readNylasMessage, readNylasThread } from '@/services/integrations/nylas';
-import type { MailThreadResponse } from '@/services/http-client';
+import type { MailThreadResponse, MailThreadScopeMode } from '@/services/http-client';
 
 export type MailThreadRevision = { timestamp?: number | null; count?: number | null };
 
@@ -19,15 +19,24 @@ export function mailThreadQuery(
   thread: string,
   revision: string | null,
   archiveOnly = false,
+  scopeMode: MailThreadScopeMode = 'conversation',
 ) {
   return {
-    queryKey: queryKeys.mail.threadPage(scope, account, thread, revision),
+    queryKey: queryKeys.mail.threadPage(scope, account, thread, revision, scopeMode),
     ...cachePolicies.mailDetail,
     initialPageParam: null as string | null,
     getNextPageParam: (page: MailThreadResponse) => page.nextCursor ?? null,
     queryFn: async ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) => {
       signal.throwIfAborted();
-      const result = await readNylasThread(account, thread, pageParam, signal, undefined, archiveOnly);
+      const result = await readNylasThread(
+        account,
+        thread,
+        pageParam,
+        signal,
+        undefined,
+        archiveOnly,
+        scopeMode,
+      );
       signal.throwIfAborted();
       if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
       return result;

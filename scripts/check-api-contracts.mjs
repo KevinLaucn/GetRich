@@ -11,6 +11,11 @@ const generatedAccountOperations = new Set(
     path.startsWith('/api/account/') ? Object.values(methods).map((operation) => operation.operationId).filter(Boolean) : [],
   ),
 );
+const generatedOpenApiOperations = new Set(
+  Object.values(openapi.paths).flatMap((methods) =>
+    Object.values(methods).map((operation) => operation.operationId).filter(Boolean),
+  ),
+);
 const seen = new Set();
 for (const [id, route] of Object.entries(routes)) {
   const key = route.method + ' ' + route.path;
@@ -72,6 +77,10 @@ function scan(node, file, parent) {
     if (node.type === 'StringLiteral' && parent?.callee?.name === 'requestAccountOperation' &&
         parent.arguments?.[0] === node) {
       assert(generatedAccountOperations.has(value), here + ': unknown Rust account operation: ' + value);
+    }
+    if (node.type === 'StringLiteral' && parent?.callee?.name === 'requestGeneratedOperation' &&
+        parent.arguments?.[0] === node) {
+      assert(generatedOpenApiOperations.has(value), here + ': unknown OpenAPI operation: ' + value);
     }
     if (
       node.type === 'StringLiteral' &&

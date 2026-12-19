@@ -81,11 +81,16 @@ import {
   readNylasAttachment,
   nylasPdfPreviewHref,
   cancelNylasSend,
+  mergeNylasMailConversations,
+  readNylasMailConversationMeta,
   readNylasRawMessage,
   readNylasSendStatus,
+  renameNylasMailConversation,
   sendNylasMessage,
   spamNylasThread,
+  splitNylasMailConversation,
   trashNylasThread,
+  unlinkNylasMailThread,
   updateNylasUnread,
 } from '@/services/integrations/nylas';
 import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
@@ -109,6 +114,8 @@ import { MailThreadReader, type MailThreadReaderMessage } from './MailThreadRead
 import { useMailSource } from './use-mail-source';
 import { resolveMailBlockSender, type ResolvedBlockSender } from './mail-block-sender';
 import { MailDetailActions, MailThreadHeader } from './MailDetailActions';
+import { MailConversationPopover } from './MailConversationPopover';
+import { MailConversationMergeDialog } from './MailConversationMergeDialog';
 import { MailReaderDocument } from './MailReaderDocument';
 import { MailFiles } from './MailMessageMeta';
 import {
@@ -310,6 +317,8 @@ interface LiveReaderMessageExtra extends MailThreadReaderMessage {
   bodyRevision?: string | null;
   inlineIds?: string[];
   attachments?: MailAttachmentMeta[];
+  originalThreadId?: string | null;
+  conversationId?: string | null;
 }
 
 function LiveProviderBody({
@@ -366,43 +375,48 @@ function LiveProviderBody({
     return () => controller.abort();
   }, [account, thread, message.id, pendingInlineIds]);
 
+  const attachments = (
+    <MailFiles
+      readOnly
+      files={loaded?.files ?? message.files}
+      providerAttachments={loaded?.attachments ?? message.attachments}
+      loadAttachment={(id, signal) => readNylasAttachment(account, thread, message.id, id, signal)}
+      pdfPreviewHref={(id) => nylasPdfPreviewHref(account, thread, message.id, id)}
+    />
+  );
+  let body;
   if (message.bodyMissing && bodyQuery.isError && !loaded) {
-    return <MailReadError error={bodyQuery.error} retry={() => void bodyQuery.refetch()} />;
-  }
-  if (message.bodyMissing && !loaded) return <MailLoading />;
-  if (loaded?.bodyMissing) {
-    return (
+    body = <MailReadError error={bodyQuery.error} retry={() => void bodyQuery.refetch()} />;
+  } else if (message.bodyMissing && !loaded) {
+    body = <MailLoading />;
+  } else if (loaded?.bodyMissing) {
+    body = (
       <MailState
         title="此邮件正文暂不可用"
         description="该邮件的正文尚未缓存到本地，请联网后重试。"
         action={<Button type="button" variant="outline" onClick={() => void bodyQuery.refetch()}>重试</Button>}
       />
     );
+  } else {
+    body = (
+      <>
+        {translation}
+        <div hidden={Boolean(translation)}>
+          <MailReaderDocument
+            body={html}
+            inlineImages={inline}
+            snippet={loaded?.snippet || message.body}
+            truncated={loaded?.truncated ?? message.truncated}
+            remoteImages={remoteImages}
+            sent={(loaded?.sent ?? message.sent) === true}
+            pendingInlineIds={pendingInlineIds}
+            blockTrackers={blockTrackers}
+          />
+        </div>
+      </>
+    );
   }
-  return (
-    <>
-      {translation}
-      <div hidden={Boolean(translation)}>
-        <MailReaderDocument
-          body={html}
-          inlineImages={inline}
-          snippet={loaded?.snippet || message.body}
-          truncated={loaded?.truncated ?? message.truncated}
-          remoteImages={remoteImages}
-          sent={(loaded?.sent ?? message.sent) === true}
-          pendingInlineIds={pendingInlineIds}
-          blockTrackers={blockTrackers}
-        />
-      </div>
-      <MailFiles
-        readOnly
-        files={loaded?.files ?? message.files}
-        providerAttachments={loaded?.attachments ?? message.attachments}
-        loadAttachment={(id, signal) => readNylasAttachment(account, thread, message.id, id, signal)}
-        pdfPreviewHref={(id) => nylasPdfPreviewHref(account, thread, message.id, id)}
-      />
-    </>
-  );
+  return <>{body}{attachments}</>;
 }
 
 async function readLatestMailSource(account: string, threadId: string, signal: AbortSignal) {
@@ -467,17 +481,133 @@ function LiveThread({
   const mailSource = useMailSource();
   const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const revision = mailThreadRevision(thread);
+  const [activeOriginalThreadId, setActiveOriginalThreadId] = useState<string | null>(null);
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
+  const [convBusy, setConvBusy] = useState(false);
+
+  useEffect(() => {
+    setActiveOriginalThreadId(null);
+    setMergeDialogOpen(false);
+  }, [thread.id]);
+
+  const effectiveThreadTarget = activeOriginalThreadId ?? thread.id;
+  const effectiveScopeMode = activeOriginalThreadId ? 'original_thread' : 'conversation';
+
   const activeThreadQuery = useMemo(
-    () => mailThreadQuery(scope, account, thread.id, revision),
-    [scope, account, thread.id, revision],
+    () =>
+      mailThreadQuery(
+        scope,
+        account,
+        effectiveThreadTarget,
+        revision,
+        false,
+        effectiveScopeMode,
+      ),
+    [scope, account, effectiveThreadTarget, revision, effectiveScopeMode],
   );
   const fetchPage = useCallback<FetchLiveMailPage<LiveMessageDetail, 'messages'>>(
     (pageParam, signal) => activeThreadQuery.queryFn({ pageParam, signal }),
     [activeThreadQuery],
   );
   const page = useLiveMailPage(activeThreadQuery.queryKey, fetchPage, 'messages', activeThreadQuery);
+
+  const convMetaQuery = useQuery({
+    queryKey: queryKeys.mail.conversationMeta(account, thread.id),
+    queryFn: ({ signal }) => readNylasMailConversationMeta(account, thread.id, signal),
+    enabled: Boolean(account && thread.id),
+    staleTime: cachePolicies.mailDetail.staleTime,
+    gcTime: cachePolicies.mailDetail.gcTime,
+  });
+
+  const invalidateConversationQueries = useCallback(async () => {
+    await Promise.all([
+      appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account) }),
+      appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.threads(account) }),
+      appQueryClient.invalidateQueries({
+        queryKey: queryKeys.mail.conversationMeta(account, thread.id),
+      }),
+    ]);
+  }, [account, thread.id]);
+
+  const handleMergeConversations = useCallback(
+    async (targets: string[]) => {
+      setConvBusy(true);
+      try {
+        await mergeNylasMailConversations(account, targets);
+        toast.success('会话已归并。');
+        await invalidateConversationQueries();
+      } catch (err: unknown) {
+        toast.error(getErrorInfo(err).message);
+      } finally {
+        setConvBusy(false);
+      }
+    },
+    [account, invalidateConversationQueries],
+  );
+
+  const handleUnlinkThread = useCallback(
+    async (targetThreadId: string) => {
+      const convId = convMetaQuery.data?.conversationId;
+      if (!convId) return;
+      setConvBusy(true);
+      try {
+        const res = await unlinkNylasMailThread(account, convId, targetThreadId);
+        if (activeOriginalThreadId === targetThreadId || res.dissolved) {
+          setActiveOriginalThreadId(null);
+        }
+        toast.success(res.dissolved ? '已解除关联并恢复独立线程。' : '已解除该线程关联。');
+        await invalidateConversationQueries();
+      } catch (err: unknown) {
+        toast.error(getErrorInfo(err).message);
+      } finally {
+        setConvBusy(false);
+      }
+    },
+    [account, activeOriginalThreadId, convMetaQuery.data?.conversationId, invalidateConversationQueries],
+  );
+
+  const handleSplitConversation = useCallback(async () => {
+    const convId = convMetaQuery.data?.conversationId;
+    if (!convId) return;
+    setConvBusy(true);
+    try {
+      await splitNylasMailConversation(account, convId);
+      setActiveOriginalThreadId(null);
+      toast.success('已拆分内部会话，各原始线程已恢复独立展示。');
+      await invalidateConversationQueries();
+    } catch (err: unknown) {
+      toast.error(getErrorInfo(err).message);
+    } finally {
+      setConvBusy(false);
+    }
+  }, [account, convMetaQuery.data?.conversationId, invalidateConversationQueries]);
+
+  const handleRenameConversation = useCallback(
+    async (customSubject: string | null) => {
+      const convId = convMetaQuery.data?.conversationId;
+      if (!convId) return;
+      setConvBusy(true);
+      try {
+        await renameNylasMailConversation(account, convId, customSubject);
+        toast.success(customSubject ? '已更新内部会话标题。' : '已恢复默认邮件标题。');
+        await invalidateConversationQueries();
+      } catch (err: unknown) {
+        toast.error(getErrorInfo(err).message);
+      } finally {
+        setConvBusy(false);
+      }
+    },
+    [account, convMetaQuery.data?.conversationId, invalidateConversationQueries],
+  );
+
   const bodyOptions = (message: MailThreadReaderMessage) =>
-    mailBodyQuery(scope, account, thread.id, message.id, (message as LiveReaderMessageExtra).bodyRevision ?? null);
+    mailBodyQuery(
+      scope,
+      account,
+      (message as LiveReaderMessageExtra).originalThreadId ?? thread.id,
+      message.id,
+      (message as LiveReaderMessageExtra).bodyRevision ?? null,
+    );
   const { status: syncStatus } = useMailSyncStatus(account);
   const syncedAt = syncStatus?.enabled ? lastSyncTimestamp(syncStatus) : null;
   const previousSync = useRef<string | null>(null);
@@ -574,10 +704,14 @@ function LiveThread({
     });
   }
 
-  async function respond(action: string, message: { id: string } | undefined = latest): Promise<void> {
+  async function respond(
+    action: string,
+    message: { id: string; originalThreadId?: string | null } | undefined = latest,
+  ): Promise<void> {
     if (!canWrite || !message || prepare.current || (action !== 'reply' && action !== 'forward')) {
       return;
     }
+    const targetThreadId = message.originalThreadId ?? thread.id;
     const controller = new AbortController();
     prepare.current = controller;
     setPreparing(true);
@@ -585,7 +719,7 @@ function LiveThread({
     try {
       const { message: original } = (await readNylasMessage(
         account,
-        thread.id,
+        targetThreadId,
         message.id,
         controller.signal,
       )) as { message: LiveMessageDetail };
@@ -596,7 +730,7 @@ function LiveThread({
       }
       onCompose({
         kind: action,
-        thread: thread.id,
+        thread: targetThreadId,
         original: original as LiveMailOriginalMessage,
       });
     } catch (error: unknown) {
@@ -666,7 +800,7 @@ function LiveThread({
         }}
       />
       <MailThreadHeader
-        title={subject(thread)}
+        title={convMetaQuery.data?.customSubject || subject(thread)}
         message={{ ...thread, star: thread.starred, folder }}
         messages={messages.map((m) => ({
           ...m,
@@ -697,7 +831,29 @@ function LiveThread({
         onBlockSender={onBlockSender ? (payload) => onBlockSender(thread, payload) : undefined}
         onUnblockSender={onUnblockSender}
         mailSource={mailSource}
-        readSource={(signal) => readLatestMailSource(account, thread.id, signal)}
+        readSource={(signal) =>
+          readLatestMailSource(
+            account,
+            latest?.originalThreadId ?? thread.id,
+            signal,
+          )
+        }
+        onMergeConversation={() => setMergeDialogOpen(true)}
+        conversationSlot={
+          convMetaQuery.data ? (
+            <MailConversationPopover
+              meta={convMetaQuery.data}
+              activeOriginalThreadId={activeOriginalThreadId}
+              busy={convBusy}
+              onSelectOriginalThread={(tid) => setActiveOriginalThreadId(tid)}
+              onReturnToFullConversation={() => setActiveOriginalThreadId(null)}
+              onOpenMergeDialog={() => setMergeDialogOpen(true)}
+              onUnlinkThread={handleUnlinkThread}
+              onSplitConversation={handleSplitConversation}
+              onRenameConversation={handleRenameConversation}
+            />
+          ) : undefined
+        }
       />
       {composeError && <p role="alert">{composeError}</p>}
       {page.error != null && (
@@ -739,11 +895,18 @@ function LiveThread({
               openMailTaskDialog(message);
               return;
             }
-            void respond(action, message);
+            const rawMsg = messages.find((m) => m.id === message.id);
+            void respond(action, rawMsg ?? message);
           }}
           onViewSource={(message) =>
             void mailSource.open(
-              (signal) => readNylasRawMessage(account, thread.id, message.id, signal),
+              (signal) =>
+                readNylasRawMessage(
+                  account,
+                  (message as LiveReaderMessageExtra).originalThreadId ?? thread.id,
+                  message.id,
+                  signal,
+                ),
               message.name,
             )
           }
@@ -753,7 +916,7 @@ function LiveThread({
               key={JSON.stringify(bodyOptions(message).queryKey)}
               scope={scope}
               account={account}
-              thread={thread.id}
+              thread={(message as LiveReaderMessageExtra).originalThreadId ?? thread.id}
               message={message as LiveReaderMessageExtra}
               translation={translation}
               remoteImages={remoteImages}
@@ -793,6 +956,8 @@ function LiveThread({
               truncated: message.truncated,
               files: message.files,
               attachments: message.attachments,
+              originalThreadId: message.originalThreadId,
+              conversationId: message.conversationId,
             } as LiveReaderMessageExtra;
           })}
         />
@@ -807,6 +972,15 @@ function LiveThread({
           await createTaskWithFeedback(payload);
         }}
         onCreated={() => void linkedTasksQuery.refetch()}
+      />
+      <MailConversationMergeDialog
+        open={mergeDialogOpen}
+        accountId={account}
+        baseTargetId={thread.id}
+        baseSubject={convMetaQuery.data?.customSubject || subject(thread)}
+        busy={convBusy}
+        onClose={() => setMergeDialogOpen(false)}
+        onConfirmMerge={handleMergeConversations}
       />
     </article>
   );
@@ -1353,6 +1527,7 @@ function LiveInbox({
                   unread={item.unread}
                   showUnreadDot={showUnreadDot}
                   count={item.count ?? 1}
+                  mergedThreadCount={item.isMerged ? (item.providerThreadCount ?? undefined) : undefined}
                   hasAttachments={item.hasAttachments}
                   blockedSenders={blockedSenders.map((b) => b.email)}
                   loadBlockSender={

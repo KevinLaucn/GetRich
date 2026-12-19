@@ -769,6 +769,8 @@ export const zDesktopMailSyncItem = z.object({
     body: z.string().nullish(),
     bodyMissing: z.boolean(),
     cc: z.array(zMailContact),
+    conversationId: z.string().nullish(),
+    customSubject: z.string().nullish(),
     deletedAt: z.string().nullish(),
     files: z.array(z.string()),
     folders: z.array(z.string()),
@@ -805,6 +807,83 @@ export const zMailContactPictureQuery = z.object({
 export const zMailContactPictureResponse = z.object({
     source: z.string().nullish(),
     url: z.string().nullish()
+});
+
+export const zMailConversationLinkSource = z.enum([
+    'automatic_reply',
+    'manual',
+    'message_reference'
+]);
+
+export const zMailConversationMergeRequest = z.object({
+    account: z.string(),
+    preferredConversationId: z.string().nullish(),
+    targets: z.array(z.string())
+});
+
+export const zMailConversationRenameRequest = z.object({
+    account: z.string(),
+    conversationId: z.string(),
+    customSubject: z.string().nullish()
+});
+
+export const zMailConversationSearchItem = z.object({
+    conversationId: z.string().nullish(),
+    isMerged: z.boolean(),
+    lastActivityAt: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    messageCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    participants: z.array(zMailContact),
+    providerThreadId: z.string(),
+    snippet: z.string().nullish(),
+    subject: z.string().nullish(),
+    targetId: z.string(),
+    threadId: z.string()
+});
+
+export const zMailConversationSearchResponse = z.object({
+    items: z.array(zMailConversationSearchItem)
+});
+
+export const zMailConversationSplitRequest = z.object({
+    account: z.string(),
+    conversationId: z.string()
+});
+
+export const zMailConversationSplitResponse = z.object({
+    conversationId: z.string(),
+    dissolved: z.boolean()
+});
+
+export const zMailConversationThreadInfo = z.object({
+    lastActivityAt: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    linkSource: zMailConversationLinkSource.nullish(),
+    linkedAt: z.string().nullish(),
+    messageCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    providerThreadId: z.string(),
+    subject: z.string().nullish(),
+    threadId: z.string()
+});
+
+export const zMailConversationMeta = z.object({
+    conversationId: z.string().nullish(),
+    customSubject: z.string().nullish(),
+    isMerged: z.boolean(),
+    messageCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    pendingLinkCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    providerThreadCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    threads: z.array(zMailConversationThreadInfo)
+});
+
+export const zMailConversationUnlinkRequest = z.object({
+    account: z.string(),
+    conversationId: z.string(),
+    threadId: z.string()
+});
+
+export const zMailConversationUnlinkResponse = z.object({
+    conversationId: z.string(),
+    dissolved: z.boolean(),
+    remainingThreadCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
 });
 
 export const zMailDisconnectRequest = z.object({
@@ -987,13 +1066,6 @@ export const zMailThreadActionRequest = z.object({
 
 export const zMailThreadCacheMode = z.enum(['archive']);
 
-export const zMailThreadQuery = z.object({
-    account: z.string(),
-    cache: zMailThreadCacheMode.nullish(),
-    cursor: z.string().nullish(),
-    thread: z.string()
-});
-
 export const zMailThreadRouteQuery = z.object({
     thread: z.string()
 });
@@ -1001,6 +1073,16 @@ export const zMailThreadRouteQuery = z.object({
 export const zMailThreadRouteResponse = z.object({
     account: z.string(),
     thread: zBaseThread
+});
+
+export const zMailThreadScopeMode = z.enum(['conversation', 'original_thread']);
+
+export const zMailThreadQuery = z.object({
+    account: z.string(),
+    cache: zMailThreadCacheMode.nullish(),
+    cursor: z.string().nullish(),
+    scope: zMailThreadScopeMode.nullish(),
+    thread: z.string()
 });
 
 export const zMailTotalCountResponse = z.object({
@@ -1014,10 +1096,12 @@ export const zMailMessageDetail = z.object({
     body: z.string(),
     bodyMissing: z.boolean(),
     cc: z.array(zMailContact),
+    conversationId: z.string().nullish(),
     files: z.array(z.string()),
     from: z.array(zMailContact),
     id: z.string(),
     inlineIds: z.array(z.string()),
+    originalThreadId: z.string().nullish(),
     replyTo: z.array(zMailContact),
     sent: z.boolean().nullish(),
     snippet: z.string(),
@@ -1033,10 +1117,14 @@ export const zMailMessageResponse = z.object({
 });
 
 export const zMailThread = z.object({
+    conversationId: z.string().nullish(),
     count: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    customSubject: z.string().nullish(),
     hasAttachments: z.boolean(),
     id: z.string(),
+    isMerged: z.boolean().nullish(),
     participants: z.array(zMailContact),
+    providerThreadCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     representativeFrom: z.array(zMailContact).nullish(),
     representativeTo: z.array(zMailContact).nullish(),
     snippet: z.string(),
@@ -1065,6 +1153,7 @@ export const zMailInboxResponse = z.object({
 });
 
 export const zMailThreadResponse = z.object({
+    conversation: zMailConversationMeta.nullish(),
     messages: z.array(zMailMessageDetail),
     nextCursor: z.string().nullish(),
     refreshing: z.boolean().nullish(),
@@ -1145,6 +1234,7 @@ export const zMailView = z.enum([
 export const zMailInboxQuery = z.object({
     account: z.string(),
     cursor: z.string().nullish(),
+    search: z.string().nullish(),
     view: zMailView.nullish()
 });
 
@@ -3251,6 +3341,56 @@ export const zMailContactPictureQuery2 = z.object({
  */
 export const zMailContactPictureResponse2 = zMailContactPictureResponse;
 
+export const zMailConversationMetaQuery = z.object({
+    account: z.string(),
+    target: z.string()
+});
+
+/**
+ * mailConversationMeta
+ */
+export const zMailConversationMetaResponse = zMailConversationMeta;
+
+export const zMailConversationMergeBody = zMailConversationMergeRequest;
+
+/**
+ * mailConversationMerge
+ */
+export const zMailConversationMergeResponse = zMailConversationMeta;
+
+export const zMailConversationSearchQuery = z.object({
+    account: z.string(),
+    q: z.string().nullish(),
+    exclude: z.string().nullish(),
+    limit: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
+});
+
+/**
+ * mailConversationSearch
+ */
+export const zMailConversationSearchResponse2 = zMailConversationSearchResponse;
+
+export const zMailConversationSplitBody = zMailConversationSplitRequest;
+
+/**
+ * mailConversationSplit
+ */
+export const zMailConversationSplitResponse2 = zMailConversationSplitResponse;
+
+export const zMailConversationRenameBody = zMailConversationRenameRequest;
+
+/**
+ * mailConversationRename
+ */
+export const zMailConversationRenameResponse = zMailConversationMeta;
+
+export const zMailConversationUnlinkBody = zMailConversationUnlinkRequest;
+
+/**
+ * mailConversationUnlink
+ */
+export const zMailConversationUnlinkResponse2 = zMailConversationUnlinkResponse;
+
 export const zMailDesktopSyncQuery = z.object({
     account: z.string(),
     sinceAt: z.string().nullish(),
@@ -3279,7 +3419,8 @@ export const zMailDisconnectResponse = zMailDisconnectedResponse;
 export const zMailInboxQuery2 = z.object({
     account: z.string(),
     cursor: z.string().nullish(),
-    view: zMailView.nullish()
+    view: zMailView.nullish(),
+    search: z.string().nullish()
 });
 
 /**
@@ -3441,7 +3582,8 @@ export const zMailThreadQuery2 = z.object({
     account: z.string(),
     thread: z.string(),
     cursor: z.string().nullish(),
-    cache: zMailThreadCacheMode.nullish()
+    cache: zMailThreadCacheMode.nullish(),
+    scope: zMailThreadScopeMode.nullish()
 });
 
 /**

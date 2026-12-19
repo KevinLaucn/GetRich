@@ -101,6 +101,7 @@ regression: try {
  const message=${JSON.stringify(messageId)};
  const attachment=${JSON.stringify(attachmentId)};
  const picture='e'.repeat(64);
+ const vector='f'.repeat(64);
  const attachmentAudit=${process.argv.includes('--attachments-only')};
  sessionStorage.setItem('fcj-demo-session-v1',JSON.stringify({email}));
  const key='fcj-account-profile:'+email;
@@ -112,7 +113,7 @@ regression: try {
  window.threadActions=[];
  const clickAnchor=HTMLAnchorElement.prototype.click;
  HTMLAnchorElement.prototype.click=function() {
-   if (this.download && this.href.startsWith('blob:')) { window.savedAttachment=this.download; return; }
+   if (this.download && this.href.startsWith('blob:')) { window.savedAttachment=this.download; window.savedAttachmentUrl=this.href; return; }
    return clickAnchor.apply(this,arguments);
  };
  const native=window.fetch;
@@ -210,7 +211,10 @@ regression: try {
        ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
        : null}));
    const original={id:message,sent:sessionStorage.getItem('reader-sent')==='yes',bodyMissing:false,truncated:false,from:[{email:sessionStorage.getItem('reader-from-self')?'first@example.test':'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test',name:''}],cc:[],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:['logo@example.test'],body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
-   if (attachmentAudit) original.attachments.push({id:picture,filename:'design.png',contentType:'image/png',byteSize:68});
+   if (attachmentAudit) original.attachments.push(
+     {id:picture,filename:'design.png',contentType:'image/png',byteSize:68},
+     {id:vector,filename:'brand.svg',contentType:'image/svg+xml',byteSize:4},
+   );
    if(u.pathname.endsWith('/mail/thread-route'))return Promise.resolve(Response.json({account,thread:{id:thread,subject:'Fixture',unread:true,starred:false}}));
    if(u.pathname.endsWith('/mail/sync-status'))return Promise.resolve(Response.json({enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null}));
    if(u.pathname.endsWith('/mail/thread'))return Promise.resolve(Response.json({messages:[{...original,body:'',bodyMissing:true}],nextCursor:null}));
@@ -220,7 +224,7 @@ regression: try {
    if(u.pathname.endsWith('/mail/inline-image'))return Promise.resolve(Response.json({url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='}));
    if(u.pathname.endsWith('/mail/attachment')){
      const file=u.searchParams.get('attachment');
-     if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message || ![attachment,picture].includes(file)) throw Error('Attachment scope mismatch');
+     if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message || ![attachment,picture,vector].includes(file)) throw Error('Attachment scope mismatch');
      window.attachmentRequests++;
      if(file===picture){
        if (window.failImage) return Promise.resolve(Response.json({error:'provider_unavailable'},{status:502}));
@@ -320,7 +324,7 @@ regression: try {
     assert.equal(await evaluate(`!!${visibleTranslation}?.querySelector('strong')`), false, 'translation renders as text');
     assert.equal(await evaluate('window.translationRequests.length'), 0, 'prepared translation used no provider POST');
     assert.equal(await evaluate(reader + ".host.parentElement.hidden"), true);
-    assert.equal(await evaluate("!!document.querySelector('.mx-file-chips')"), true, 'attachments remain available');
+    assert.equal(await evaluate("!!document.querySelector('.mx-file-chips, .mail-attachment-gallery')"), true, 'attachments remain available');
     await click(sourceToggle);
     assert.equal(await evaluate(reader + ".host.parentElement.hidden"), false);
     await click(translationToggle);
@@ -647,7 +651,10 @@ regression: try {
     })()`);
     const lightbox = '[data-image-lightbox][data-open]';
     const preview = '[aria-label="预览图片：design.png"]';
-    assert.equal(await evaluate('window.attachmentRequests'), 0);
+    await check("document.querySelector('.mail-attachment-gallery img')?.naturalWidth===1");
+    await check("document.querySelector('.mail-attachment-gallery').textContent.includes('3 个附件 · 76 B')");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.mail-attachment-gallery [data-slot=attachment-media]')).aspectRatio"), '3 / 2');
+    assert.equal(await evaluate('window.attachmentRequests'), 1, 'only the raster thumbnail is fetched automatically');
     await click(preview);
     await check(`document.querySelector('${lightbox} img')?.naturalWidth===1`);
     assert.equal(await evaluate('window.attachmentRequests'), 1);
@@ -659,6 +666,10 @@ regression: try {
     await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await check("!document.querySelector('[data-image-lightbox]')");
+    await click('[aria-label="下载附件：brand.svg"]');
+    await check("window.savedAttachment==='brand.svg'");
+    assert.equal(await evaluate('window.attachmentRequests'), 2);
+    assert.equal(await evaluate("!!document.querySelector('[data-image-lightbox]')"), false);
     const pdf = 'a[aria-label="在新标签页预览 PDF：proof.pdf"]';
     await check(`!!document.querySelector(${JSON.stringify(pdf)})`);
     const link = await evaluate(`(() => {
@@ -692,20 +703,30 @@ regression: try {
     assert.ok(pdfTab, `opens the PDF URL in a separate browser tab: ${tabs?.map((tab) => tab.url).join(', ')}`);
     await fetch(devtools + '/json/close/' + pdfTab.id);
     await call('Network.setBlockedURLs', { urls: ['*://*/api/*', 'https://*/*'] });
-    assert.equal(await evaluate('window.attachmentRequests'), 1, 'preview navigates directly instead of downloading in the web app');
+    assert.equal(await evaluate('window.attachmentRequests'), 2, 'preview navigates directly instead of downloading in the web app');
     await click('[aria-label="下载附件：proof.pdf"]');
     await check("window.savedAttachment==='proof.pdf'");
-    assert.equal(await evaluate('window.attachmentRequests'), 2);
+    assert.equal(await evaluate('window.attachmentRequests'), 3);
     await call('Emulation.setDeviceMetricsOverride', { width:390, height:844, deviceScaleFactor:1, mobile:false });
     await click(preview);
     await check(`document.querySelector('${lightbox} img')?.naturalWidth===1`);
     await check(`document.querySelector('${lightbox}')?.getBoundingClientRect().right <= innerWidth`);
     await click('[aria-label="关闭大图"]');
     await check(`!document.querySelector('${lightbox}')`);
-    await evaluate('window.failImage=true');
-    await click(preview);
-    await check(`document.querySelector('${lightbox} [role=status]')?.textContent === '无法预览这张图片。'`);
-    console.log('PDF tab navigation, image lightbox, attachment downloads, failure, Escape and narrow layout verified.');
+    await click('[aria-label="下载附件：design.png"]');
+    await check("window.savedAttachment==='design.png'");
+    await click('[aria-label="全部下载"]');
+    await check("window.savedAttachment==='邮件附件.zip'");
+    const zipBytes = await evaluate("fetch(window.savedAttachmentUrl).then(r=>r.arrayBuffer()).then(b=>Array.from(new Uint8Array(b)))");
+    const { unzipSync } = await import('fflate');
+    const zipped = unzipSync(Uint8Array.from(zipBytes));
+    assert.deepEqual(Object.keys(zipped).sort(), ['brand.svg', 'design.png', 'proof.pdf']);
+    assert.equal(Buffer.from(zipped['proof.pdf']).toString(), 'test');
+    await evaluate('window.failImage=true;window.savedAttachment=null');
+    await click('[aria-label="全部下载"]');
+    await check("!!document.querySelector('.mail-attachment-gallery [role=alert]')");
+    assert.equal(await evaluate('window.savedAttachment'), null, 'no partial archive is silently saved');
+    console.log('3:2 thumbnail, summary, image lightbox, individual download, native PDF tab, ZIP and failure verified.');
     break regression;
   }
 

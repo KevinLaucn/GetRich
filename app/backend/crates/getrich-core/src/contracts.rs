@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 pub use crate::crm_contracts::*;
+pub use crate::mail_conversation_contracts::*;
 
 use crate::validation::{
     CONTACT_EMAIL_RE, NYLAS_API_KEY_RE, is_opaque_id, is_preference_text, is_thread_id, is_uuid,
@@ -1815,6 +1816,14 @@ pub struct MailThread {
     pub count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<MailTrackingState>,
+    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(rename = "isMerged", default, skip_serializing_if = "Option::is_none")]
+    pub is_merged: Option<bool>,
+    #[serde(rename = "providerThreadCount", default, skip_serializing_if = "Option::is_none")]
+    pub provider_thread_count: Option<u32>,
+    #[serde(rename = "customSubject", default, skip_serializing_if = "Option::is_none")]
+    pub custom_subject: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1863,6 +1872,10 @@ pub struct MailMessageDetail {
     pub inline_ids: Vec<String>,
     pub attachments: Vec<MailAttachmentMeta>,
     pub files: Vec<String>,
+    #[serde(rename = "originalThreadId", default, skip_serializing_if = "Option::is_none")]
+    pub original_thread_id: Option<String>,
+    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1875,6 +1888,8 @@ pub struct MailThreadResponse {
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refreshing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<MailConversationMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1897,6 +1912,10 @@ pub struct DesktopMailSyncItem {
     pub message_id: String,
     #[serde(rename = "threadId")]
     pub thread_id: String,
+    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(rename = "customSubject", default, skip_serializing_if = "Option::is_none")]
+    pub custom_subject: Option<String>,
     #[serde(rename = "threadSubject")]
     pub thread_subject: String,
     #[serde(rename = "threadLastActivityAt")]
@@ -2423,6 +2442,8 @@ pub struct MailInboxQuery {
     pub account: String,
     pub cursor: Option<String>,
     pub view: Option<MailView>,
+    #[serde(default)]
+    pub search: Option<String>,
 }
 
 impl MailInboxQuery {
@@ -2432,6 +2453,11 @@ impl MailInboxQuery {
         }
         if let Some(ref cursor) = self.cursor
             && !is_opaque_id(cursor)
+        {
+            return false;
+        }
+        if let Some(ref search) = self.search
+            && (search.len() > 200 || search.chars().any(|c| c.is_control()))
         {
             return false;
         }
@@ -2447,6 +2473,8 @@ pub struct MailThreadQuery {
     pub cursor: Option<String>,
     /// Only read the local archive; never fall back to an external provider.
     pub cache: Option<MailThreadCacheMode>,
+    #[serde(default)]
+    pub scope: Option<MailThreadScopeMode>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema, PartialEq, Eq)]

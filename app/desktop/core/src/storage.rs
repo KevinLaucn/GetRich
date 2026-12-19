@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -74,6 +74,10 @@ pub struct DesktopMailSyncAttachment {
 pub struct DesktopMailSyncItemPayload {
     pub message_id: String,
     pub thread_id: String,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub custom_subject: Option<String>,
     pub thread_subject: String,
     pub thread_last_activity_at: Option<u64>,
     pub timestamp: Option<u64>,
@@ -272,6 +276,20 @@ impl LocalDatabase {
             tx.commit()?;
         }
 
+        if current < 3 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE mail_messages_cache ADD COLUMN conversation_id TEXT;
+                 CREATE INDEX IF NOT EXISTS idx_mail_messages_conv
+                    ON mail_messages_cache(account_id, conversation_id);",
+            )?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![3i64, Utc::now().to_rfc3339()],
+            )?;
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -460,10 +478,33 @@ impl LocalDatabase {
     ) -> Result<MailSyncStats, StorageError> {
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
-        let mut touched_threads: BTreeSet<String> = BTreeSet::new();
+        let mut touched_logical_ids: BTreeSet<String> = BTreeSet::new();
+        let mut cleanup_row_ids: BTreeSet<String> = BTreeSet::new();
 
         for item in items {
-            touched_threads.insert(item.thread_id.clone());
+            let prev_conv: Option<String> = tx
+                .query_row(
+                    "SELECT conversation_id FROM mail_messages_cache
+                     WHERE account_id = ?1 AND thread_id = ?2 LIMIT 1",
+                    params![mail_account_id, item.thread_id],
+                    |r| r.get(0),
+                )
+                .ok()
+                .flatten();
+            if let Some(old_conv) = prev_conv
+                && item.conversation_id.as_deref() != Some(old_conv.as_str())
+            {
+                touched_logical_ids.insert(old_conv.clone());
+                cleanup_row_ids.insert(old_conv);
+            }
+            cleanup_row_ids.insert(item.thread_id.clone());
+            let logical_id = item
+                .conversation_id
+                .clone()
+                .unwrap_or_else(|| item.thread_id.clone());
+            touched_logical_ids.insert(logical_id.clone());
+            cleanup_row_ids.insert(logical_id);
+
             if item.deleted_at.is_some() {
                 tx.execute(
                     "DELETE FROM mail_messages_cache
@@ -480,12 +521,20 @@ impl LocalDatabase {
 
             let payload_json = serde_json::to_string(item).unwrap_or_else(|_| "{}".to_string());
             tx.execute(
-                "INSERT INTO mail_messages_cache (account_id, thread_id, message_id, payload_json, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO mail_messages_cache (account_id, thread_id, message_id, conversation_id, payload_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(account_id, thread_id, message_id) DO UPDATE SET
+                   conversation_id = excluded.conversation_id,
                    payload_json = excluded.payload_json,
                    updated_at = excluded.updated_at",
-                params![mail_account_id, item.thread_id, item.message_id, payload_json, now],
+                params![
+                    mail_account_id,
+                    item.thread_id,
+                    item.message_id,
+                    item.conversation_id,
+                    payload_json,
+                    now
+                ],
             )?;
 
             tx.execute(
@@ -513,10 +562,22 @@ impl LocalDatabase {
             }
         }
 
-        for thread_id in touched_threads {
+        for stale_id in &cleanup_row_ids {
+            tx.execute(
+                "DELETE FROM mail_threads_cache WHERE account_id = ?1 AND thread_id = ?2",
+                params![mail_account_id, stale_id],
+            )?;
+            tx.execute(
+                "DELETE FROM fts_items WHERE item_id = ?1 AND kind = 'mail' AND account_id = ?2",
+                params![stale_id, mail_account_id],
+            )?;
+        }
+
+        for thread_id in touched_logical_ids {
             let mut stmt = tx.prepare(
                 "SELECT payload_json FROM mail_messages_cache
-                 WHERE account_id = ?1 AND thread_id = ?2",
+                 WHERE account_id = ?1
+                   AND (conversation_id = ?2 OR (conversation_id IS NULL AND thread_id = ?2))",
             )?;
             let rows = stmt.query_map(params![mail_account_id, thread_id], |r| {
                 r.get::<_, String>(0)
@@ -531,15 +592,6 @@ impl LocalDatabase {
             }
             drop(stmt);
 
-            tx.execute(
-                "DELETE FROM mail_threads_cache WHERE account_id = ?1 AND thread_id = ?2",
-                params![mail_account_id, thread_id],
-            )?;
-            tx.execute(
-                "DELETE FROM fts_items WHERE item_id = ?1 AND kind = 'mail' AND account_id = ?2",
-                params![thread_id, mail_account_id],
-            )?;
-
             if msgs.is_empty() {
                 continue;
             }
@@ -553,7 +605,16 @@ impl LocalDatabase {
                 .thread_last_activity_at
                 .or(latest.timestamp)
                 .unwrap_or(0) as i64;
-            let subject = if !latest.subject.is_empty() {
+            let raw_threads: HashSet<&str> = msgs.iter().map(|m| m.thread_id.as_str()).collect();
+            let provider_thread_count = raw_threads.len() as u32;
+            let conv_id = msgs.iter().find_map(|m| m.conversation_id.clone());
+            let custom_subject = msgs.iter().find_map(|m| m.custom_subject.clone());
+            let is_merged = conv_id.is_some() && provider_thread_count > 1;
+            let subject = if let Some(ref custom) = custom_subject
+                && !custom.is_empty()
+            {
+                custom.clone()
+            } else if !latest.subject.is_empty() {
                 latest.subject.clone()
             } else {
                 latest.thread_subject.clone()
@@ -613,6 +674,10 @@ impl LocalDatabase {
                 "hasAttachments": has_attachments,
                 "timestamp": latest.timestamp,
                 "count": msgs.len() as u64,
+                "conversationId": conv_id,
+                "isMerged": is_merged,
+                "providerThreadCount": provider_thread_count,
+                "customSubject": custom_subject,
             })
             .to_string();
 
@@ -849,7 +914,7 @@ impl LocalDatabase {
     ) -> Result<Option<Value>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT payload_json FROM mail_messages_cache
-             WHERE account_id = ?1 AND thread_id = ?2",
+             WHERE account_id = ?1 AND (thread_id = ?2 OR conversation_id = ?2)",
         )?;
         let rows = stmt.query_map(params![mail_account_id, thread_id], |r| {
             r.get::<_, String>(0)
@@ -885,6 +950,8 @@ impl LocalDatabase {
                     "inlineIds": m.inline_ids,
                     "attachments": m.attachments,
                     "files": m.files,
+                    "originalThreadId": m.thread_id,
+                    "conversationId": m.conversation_id,
                 })
             })
             .collect();
@@ -1012,6 +1079,8 @@ mod tests {
         let msg1 = DesktopMailSyncItemPayload {
             message_id: "msg-1".into(),
             thread_id: "thr-1".into(),
+            conversation_id: None,
+            custom_subject: None,
             thread_subject: "Hello 90d".into(),
             thread_last_activity_at: Some(1_700_000_100),
             timestamp: Some(1_700_000_100),
@@ -1108,5 +1177,87 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn mail_sync_merges_and_splits_logical_conversations_in_sqlite() {
+        let temp = tempdir().unwrap();
+        let db_path = temp.path().join("conv_mail.db");
+        let mut db = LocalDatabase::open(&db_path).unwrap();
+
+        let base_msg = |msg_id: &str, thr_id: &str, conv_id: Option<&str>, ts: u64, subj: &str| {
+            DesktopMailSyncItemPayload {
+                message_id: msg_id.into(),
+                thread_id: thr_id.into(),
+                conversation_id: conv_id.map(ToString::to_string),
+                custom_subject: conv_id.map(|_| "Internal Topic".to_string()),
+                thread_subject: subj.into(),
+                thread_last_activity_at: Some(ts),
+                timestamp: Some(ts),
+                subject: subj.into(),
+                snippet: subj.into(),
+                from: vec![DesktopMailSyncContact {
+                    name: Some("Alice".into()),
+                    email: "alice@example.com".into(),
+                }],
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                reply_to: vec![],
+                unread: false,
+                starred: false,
+                deleted_at: None,
+                body: Some("<p>Body</p>".into()),
+                body_missing: false,
+                truncated: false,
+                folders: vec!["inbox".into()],
+                inline_ids: vec![],
+                attachments: vec![],
+                files: vec![],
+            }
+        };
+
+        let m1 = base_msg("m1", "thr-a", Some("conv-1"), 1_700_000_100, "Order #1");
+        let m2 = base_msg("m2", "thr-b", Some("conv-1"), 1_700_000_200, "Updated Artwork");
+        db.apply_mail_sync_batch("acc-1", &[m1.clone(), m2.clone()], "acc-1:days90", None)
+            .unwrap();
+
+        let inbox = db
+            .read_mail_inbox_local("acc-1", "inbox", None, None, 15)
+            .unwrap()
+            .unwrap();
+        let threads = inbox["threads"].as_array().unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0]["id"], "conv-1");
+        assert_eq!(threads[0]["subject"], "Internal Topic");
+        assert_eq!(threads[0]["isMerged"], true);
+        assert_eq!(threads[0]["providerThreadCount"], 2);
+        assert_eq!(threads[0]["count"], 2);
+
+        let detail = db
+            .read_mail_thread_local("acc-1", "conv-1")
+            .unwrap()
+            .unwrap();
+        let msgs = detail["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["originalThreadId"], "thr-a");
+        assert_eq!(msgs[1]["originalThreadId"], "thr-b");
+
+        // Unlink / split: both threads now arrive with conversation_id = None
+        let m1_unlinked = base_msg("m1", "thr-a", None, 1_700_000_100, "Order #1");
+        let m2_unlinked = base_msg("m2", "thr-b", None, 1_700_000_200, "Updated Artwork");
+        db.apply_mail_sync_batch(
+            "acc-1",
+            &[m1_unlinked, m2_unlinked],
+            "acc-1:days90",
+            None,
+        )
+        .unwrap();
+
+        let inbox_split = db
+            .read_mail_inbox_local("acc-1", "inbox", None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(inbox_split["threads"].as_array().unwrap().len(), 2);
     }
 }

@@ -13,12 +13,14 @@ export interface CleanRichHtmlOptions {
   imageSource?: RichHtmlImageSource;
   keepChecklist?: boolean;
   layout?: RichHtmlLayout;
+  fullDocument?: boolean;
 }
 
 export interface CleanRichHtmlResult {
   clean: Document;
   omittedImage: boolean;
   source: DocumentFragment;
+  sourceDocument?: Document;
 }
 
 const richTags = new Set([
@@ -59,13 +61,24 @@ export function safeRichLink(value: string): string | null {
 
 export function cleanRichHtml(
   html: string,
-  { imageSource, keepChecklist = false, layout }: CleanRichHtmlOptions = {},
+  { imageSource, keepChecklist = false, layout, fullDocument = false }: CleanRichHtmlOptions = {},
 ): CleanRichHtmlResult {
-  // Parse into an inert fragment; only pass freshly created, allowed elements
-  // and validated links downstream. Pasted markup cannot load external assets.
-  const template = document.createElement('template');
-  template.innerHTML = html;
+  // Parse into an inert fragment or inert HTMLDocument; only pass freshly created,
+  // allowed elements and validated links downstream. Never load external assets.
   const clean = document.implementation.createHTMLDocument('');
+  let sourceFragment: DocumentFragment;
+  let sourceDocument: Document | undefined;
+  if (fullDocument && typeof DOMParser !== 'undefined') {
+    sourceDocument = new DOMParser().parseFromString(html, 'text/html');
+    sourceFragment = document.createDocumentFragment();
+    if (sourceDocument.body) {
+      layout?.decorateElement(sourceDocument.body, clean.body);
+    }
+  } else {
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    sourceFragment = template.content;
+  }
   let omittedImage = false;
   function append(parent: ParentNode, source: Node) {
     if (source.nodeType === Node.TEXT_NODE) {
@@ -140,6 +153,7 @@ export function cleanRichHtml(
     }
     sourceEl.childNodes.forEach((child) => append(target, child));
   }
-  template.content.childNodes.forEach((child) => append(clean.body, child));
-  return { clean, omittedImage, source: template.content };
+  const rootChildren = sourceDocument?.body ? sourceDocument.body.childNodes : sourceFragment.childNodes;
+  rootChildren.forEach((child) => append(clean.body, child));
+  return { clean, omittedImage, source: sourceFragment, sourceDocument };
 }

@@ -19,6 +19,22 @@ static CID_CHARS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\w.@+-]+
 pub fn is_valid_content_id(value: &str) -> bool {
     value.chars().take(257).count() <= 256 && CID_CHARS_RE.is_match(value)
 }
+/// Whether the reader should render a MIME part only inside the body.
+/// An explicit attachment disposition wins over provider flags and Content-ID.
+pub fn is_inline_only_mail_part(
+    disposition: Option<&str>,
+    provider_inline: Option<bool>,
+    content_id: Option<&str>,
+) -> bool {
+    let disposition = disposition
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default()
+        .trim();
+    content_id.is_some_and(is_valid_content_id)
+        && !disposition.eq_ignore_ascii_case("attachment")
+        && (disposition.eq_ignore_ascii_case("inline") || provider_inline.unwrap_or(true))
+}
+
 pub static NYLAS_API_KEY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\x21-\x7e]{1,4096}$").unwrap());
 

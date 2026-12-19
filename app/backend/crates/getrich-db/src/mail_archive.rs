@@ -407,6 +407,12 @@ impl MailArchiveStore {
             .bind(sweep)
             .execute(&self.pool)
             .await?;
+        let _ = sqlx::query("SELECT facai.reconcile_pending_mail_links($1,$2,$3)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .execute(&self.pool)
+            .await;
         Ok(())
     }
 
@@ -558,18 +564,18 @@ pub fn sanitize_archive_message_row(
                     m.insert("size".to_string(), Value::Number(sz.into()));
                 }
                 let disp = clean_text(entry.get("content_disposition"));
-                let is_inline = entry.get("is_inline").and_then(|v| v.as_bool()) == Some(true)
-                    || disp
-                        .as_deref()
-                        .map(|d| {
-                            let lower = d.to_ascii_lowercase();
-                            lower == "inline" || lower.starts_with("inline;")
-                        })
-                        .unwrap_or(false);
+                let cid = clean_text(entry.get("content_id"));
+                let cid = cid
+                    .as_deref()
+                    .map(|s| s.trim().trim_start_matches('<').trim_end_matches('>'));
+                let is_inline = getrich_core::validation::is_inline_only_mail_part(
+                    disp.as_deref(),
+                    entry.get("is_inline").and_then(Value::as_bool),
+                    cid,
+                );
                 m.insert("is_inline".to_string(), Value::Bool(is_inline));
-                if let Some(cid) = clean_text(entry.get("content_id")) {
-                    let trimmed = cid.trim().trim_start_matches('<').trim_end_matches('>');
-                    m.insert("content_id".to_string(), Value::String(trimmed.to_string()));
+                if let Some(cid) = cid {
+                    m.insert("content_id".to_string(), Value::String(cid.to_string()));
                 }
                 if let Some(d) = disp {
                     m.insert("content_disposition".to_string(), Value::String(d));

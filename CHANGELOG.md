@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-20
+
+### 新增
+
+- **邮件内部逻辑会话归并系统（Logical Mail Conversation）**：新增数据库迁移 `0052_mail_conversations.sql` 与独立逻辑会话层，回复邮件修改 Subject 产生新线程时自动归并至同一内部会话（支持发送意图记录、回执缺失 `thread_id` 补偿与防旧回执重连），严守原始邮件与上游对账隔离。
+- **可逆管理与多端同步**：详情页联系人行右侧新增归并状态入口与管理浮层（查看原始线程、返回完整会话、手动归并搜索弹窗、解除单线程关联、拆分会话、修改内部自定义标题），并同步扩展桌面端 SQLite 缓存与增量投影。
+
+### 改善
+
+- **邮件正文独立文档渲染与原始样式保真**：阅读器 Shadow DOM 启用 `all: initial` 与 `color-scheme: light` 彻底隔离宿主样式及暗黑模式文字渗透；改用惰性 `DOMParser` 解析完整 HTML 文档，保留 `<body>` 与 `<head><style>` 样式、传统排版属性及现代 Flex/Grid/渐变布局；纯文本邮件纳入 Shadow DOM 独立渲染，历史引用保留原根样式上下文。
+
+### 部署
+
+- 本版新增数据库迁移 `0052_mail_conversations.sql`，并包含桌面端 SQLite 本地缓存 Schema v3 自动升级。
+
 ## [0.1.21] - 2026-12-19
 
 ### 修复

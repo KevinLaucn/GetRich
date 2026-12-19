@@ -5,13 +5,36 @@ import {
   mailImageLayoutDimensions,
   type MailImageDimensions,
 } from './mail-image-dimensions';
-import { safeMailStyle } from './safe-mail-style';
 
 // Reading and composing intentionally use different policies. CSS rules are
 // parsed while detached, then only formatting declarations reach the shadow.
 const formatting =
-  /^(?:color|opacity|background-color|display|visibility|direction|float|clear|white-space|word-break|overflow-wrap|vertical-align|line-height|letter-spacing|word-spacing|box-sizing|width|min-width|max-width|height|min-height|max-height|table-layout|border-collapse|border-spacing|(?:margin|padding)(?:-(?:top|bottom|left|right|inline|block))?|border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?|border-radius|font(?:-(?:family|weight|size|style|variant))?|text-(?:align|decoration(?:-line|-color|-style)?|indent|transform)|list-style-(?:position|type)|mso-hide)$/;
-const valueFunctions = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'calc', 'clamp', 'min', 'max']);
+  /^(?:color|opacity|background(?:-color|-image|-position|-size|-repeat)?|display|visibility|direction|float|clear|white-space|word-break|overflow-wrap|word-wrap|overflow(?:-[xy])?|text-overflow|vertical-align|line-height|letter-spacing|word-spacing|box-sizing|width|min-width|max-width|height|min-height|max-height|inline-size|min-inline-size|max-inline-size|block-size|aspect-ratio|object-fit|flex(?:-(?:direction|wrap|grow|shrink|basis))?|justify-content|align-(?:items|self|content)|(?:row-|column-)?gap|grid-template-columns|grid-gap|table-layout|border-collapse|border-spacing|empty-cells|caption-side|(?:margin|padding)(?:-(?:top|bottom|left|right|inline|block|inline-start|inline-end|block-start|block-end))?|border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?|border-(?:(?:top|bottom)-(?:left|right)-)?radius|box-shadow|font(?:-(?:family|weight|size|style|variant|stretch|feature-settings))?|text-(?:align|decoration(?:-line|-color|-style)?|indent|transform)|list-style(?:-(?:position|type))?|mso-hide)$/;
+const valueFunctions = new Set([
+  'rgb',
+  'rgba',
+  'hsl',
+  'hsla',
+  'calc',
+  'clamp',
+  'min',
+  'max',
+  'linear-gradient',
+  'radial-gradient',
+  'repeating-linear-gradient',
+  'fit-content',
+]);
+const safeColorAttr = /^(?:#[a-f\d]{3,8}|[a-z]{3,24}|rgba?\([\d\s,.%]+\)|hsla?\([\d\s,.%]+\))$/i;
+const safeLegacySize = /^\d{1,4}(?:\.\d{1,2})?(?:px|%)?$/i;
+const fontLegacySizeMap: Record<string, string> = {
+  '1': '10px',
+  '2': '13px',
+  '3': '16px',
+  '4': '18px',
+  '5': '24px',
+  '6': '32px',
+  '7': '48px',
+};
 const inlineImage = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/]+=*$/i;
 function isInlineMailImage(src: string): boolean {
   return src.length <= 2_800_000 && inlineImage.test(src);
@@ -41,6 +64,8 @@ function cssValue(value: string): boolean {
   // could resolve in the host or indirectly cause an extra network request.
   return (
     !/[\\@{};<>]/.test(value) &&
+    !/\burl\s*\(/i.test(value) &&
+    !/\bexpression\s*\(/i.test(value) &&
     [...value.matchAll(/([\w-]+)\s*\(/g)].every((match) =>
       valueFunctions.has(match[1].toLowerCase()),
     ) &&
@@ -57,6 +82,11 @@ function copyFormatting(from: CSSStyleDeclaration, to: CSSStyleDeclaration): voi
   }
 }
 
+function normalizeEmailSelector(selector: string): string {
+  // Map `html` root selectors onto `body` inside the Shadow DOM document root.
+  return selector.replace(/(^|[\s,>+~])html(?=[\s.:#[{,>+~]|$)/gi, '$1body');
+}
+
 function safeRules(source: string): string {
   const sheet = new CSSStyleSheet();
   // Constructed stylesheets ignore @import and are never adopted raw.
@@ -68,10 +98,11 @@ function safeRules(source: string): string {
     for (const rule of list) {
       if (budget-- <= 0) break;
       if (rule instanceof CSSStyleRule) {
-        const selector = rule.selectorText;
+        const rawSelector = rule.selectorText;
         // Limit selectors to ordinary HTML selector syntax plus common pseudo
         // states. In particular, never select the host, parts or slotted nodes.
-        if (selector.length > 512 || /[\\&{}<]|:host|::|:has\s*\(/i.test(selector)) continue;
+        if (rawSelector.length > 512 || /[\\&{}<]|:host|::|:has\s*\(/i.test(rawSelector)) continue;
+        const selector = normalizeEmailSelector(rawSelector);
         const style = document.createElement('span').style;
         copyFormatting(rule.style, style);
         if (style.length) css += selector + '{' + style.cssText + '}\n';
@@ -114,6 +145,60 @@ function safeExternalImage(src: string): string | null {
   }
 }
 
+function applyLegacyHtmlAttributes(source: Element, target: HTMLElement): void {
+  const setIfEmpty = (prop: string, val: string) => {
+    if (!target.style.getPropertyValue(prop)) target.style.setProperty(prop, val);
+  };
+
+  const bgcolor = source.getAttribute('bgcolor')?.trim();
+  if (bgcolor && safeColorAttr.test(bgcolor)) setIfEmpty('background-color', bgcolor);
+
+  const textColor = source.getAttribute('text')?.trim();
+  if (target.tagName === 'BODY' && textColor && safeColorAttr.test(textColor)) {
+    setIfEmpty('color', textColor);
+  }
+
+  const valign = source.getAttribute('valign')?.trim().toLowerCase();
+  if (valign && /^(?:top|middle|bottom|baseline)$/.test(valign)) {
+    setIfEmpty('vertical-align', valign);
+  }
+
+  const align = source.getAttribute('align')?.trim().toLowerCase();
+  if (align) {
+    if (target.tagName === 'TABLE' && align === 'center') {
+      setIfEmpty('margin-inline', 'auto');
+    } else if (/^(?:left|center|right|justify)$/.test(align)) {
+      setIfEmpty('text-align', align);
+    }
+  }
+
+  if (target.tagName !== 'IMG') {
+    for (const dim of ['width', 'height'] as const) {
+      const raw = source.getAttribute(dim)?.trim();
+      if (raw && safeLegacySize.test(raw)) {
+        setIfEmpty(dim, /^\d+(?:\.\d+)?$/.test(raw) ? `${raw}px` : raw);
+      }
+    }
+  }
+
+  if (target.tagName === 'FONT') {
+    const color = source.getAttribute('color')?.trim();
+    if (color && safeColorAttr.test(color)) setIfEmpty('color', color);
+    const face = source.getAttribute('face')?.trim();
+    if (face && /^[\w\s,"'-]{1,120}$/i.test(face)) setIfEmpty('font-family', face);
+    const size = source.getAttribute('size')?.trim();
+    if (size && Object.hasOwn(fontLegacySizeMap, size)) setIfEmpty('font-size', fontLegacySizeMap[size]);
+  }
+
+  if ((target.tagName === 'TD' || target.tagName === 'TH') && source.hasAttribute('nowrap')) {
+    setIfEmpty('white-space', 'nowrap');
+  }
+
+  if (target.tagName === 'CENTER') {
+    setIfEmpty('text-align', 'center');
+  }
+}
+
 function decorate(source: Element, target: HTMLElement, imageUrl?: string): void {
   for (const name of ['class', 'id']) {
     const value = source.getAttribute(name);
@@ -128,12 +213,17 @@ function decorate(source: Element, target: HTMLElement, imageUrl?: string): void
   if (source instanceof HTMLElement && source.style?.length) {
     copyFormatting(source.style, target.style);
   }
+  applyLegacyHtmlAttributes(source, target);
 
   if (target.tagName === 'TABLE') {
     for (const name of ['cellpadding', 'cellspacing', 'border']) {
       const value = source.getAttribute(name);
       if (value && /^\d{1,3}$/.test(value)) target.setAttribute(name, value);
     }
+  }
+  if (target.tagName === 'COL' || target.tagName === 'COLGROUP') {
+    const span = source.getAttribute('span');
+    if (span && /^[1-9]\d?$/.test(span)) target.setAttribute('span', span);
   }
   if (target instanceof HTMLAnchorElement) {
     target.target = '_blank';
@@ -195,7 +285,6 @@ export function rememberDecodedMailImage(
 
 function reservedPlaceholder(source: Element): HTMLSpanElement | null {
   const box = source.ownerDocument.createElement('span');
-  safeMailStyle(source, box, { preserveAlignment: true });
   decorate(source, box);
   if (!reserveImageLayout(source, box)) return null;
   box.setAttribute('aria-hidden', 'true');
@@ -266,8 +355,49 @@ function extractHistoryQuotes(
   );
   if (!remainder.nextNode()) return null;
   const history = content.ownerDocument.createElement('body');
+  for (const attr of ['class', 'id', 'dir', 'style']) {
+    const val = content.getAttribute(attr);
+    if (val !== null) history.setAttribute(attr, val);
+  }
   history.append(...roots);
   return history;
+}
+
+const plainUrlPattern = /(https?:\/\/[^\s<>"')]+|mailto:[^\s<>"')]+)/gi;
+
+function wrapPlainTextBody(body: HTMLElement): void {
+  const raw = body.textContent ?? '';
+  if (!raw.trim()) return;
+  const container = body.ownerDocument.createElement('div');
+  container.setAttribute('data-mail-plain', '');
+  let lastIndex = 0;
+  for (const match of raw.matchAll(plainUrlPattern)) {
+    const idx = match.index ?? 0;
+    if (idx > lastIndex) {
+      container.append(body.ownerDocument.createTextNode(raw.slice(lastIndex, idx)));
+    }
+    const href = match[0];
+    try {
+      const parsed = new URL(href);
+      if (['https:', 'http:', 'mailto:'].includes(parsed.protocol)) {
+        const anchor = body.ownerDocument.createElement('a');
+        anchor.href = parsed.href;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.textContent = href;
+        container.append(anchor);
+      } else {
+        container.append(body.ownerDocument.createTextNode(href));
+      }
+    } catch {
+      container.append(body.ownerDocument.createTextNode(href));
+    }
+    lastIndex = idx + href.length;
+  }
+  if (lastIndex < raw.length) {
+    container.append(body.ownerDocument.createTextNode(raw.slice(lastIndex)));
+  }
+  body.replaceChildren(container);
 }
 
 export interface PrepareMailReaderOptions {
@@ -290,8 +420,9 @@ export function prepareMailReaderDocument(
 ): PreparedMailReaderDocument {
   const candidates: Array<[HTMLElement, QuoteKind]> = [];
   let withheldExternalImages = false;
-  const { clean, source } = cleanMailHtml(body || '', {
+  const { clean, source, sourceDocument } = cleanMailHtml(body || '', {
     blockTrackers,
+    fullDocument: true,
     decorateMailElement: (sourceElement, target, imageUrl) => {
       decorate(sourceElement, target, imageUrl);
       const kind = historyQuoteKind(sourceElement);
@@ -322,15 +453,22 @@ export function prepareMailReaderDocument(
     },
   });
   let authoredCss = '';
-  for (const element of source.querySelectorAll('style')) {
+  const styleNodes = sourceDocument
+    ? sourceDocument.querySelectorAll('style')
+    : source.querySelectorAll('style');
+  for (const element of styleNodes) {
     authoredCss += (element.textContent ?? '').slice(0, cssBudget - authoredCss.length) + '\n';
     if (authoredCss.length >= cssBudget) break;
   }
+  const safeCss = safeRules(authoredCss);
   const history = extractHistoryQuotes(clean.body, candidates);
+  if (!clean.body.childElementCount && !safeCss && (clean.body.textContent ?? '').trim()) {
+    wrapPlainTextBody(clean.body);
+  }
   return {
     content: clean.body,
     history,
-    css: safeRules(authoredCss),
+    css: safeCss,
     withheldExternalImages,
   };
 }

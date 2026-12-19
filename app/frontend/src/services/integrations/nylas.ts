@@ -1,5 +1,5 @@
 import { desktopPlatform, isDesktopRuntime, withDesktopCache } from '../../lib/platform/index.ts';
-import { requestApi, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailDisconnectedResponse, type MailMessageResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailTotalCountResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
+import { requestApi, requestGeneratedOperation, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailConversationMeta, type MailConversationSearchResponse, type MailConversationSplitResponse, type MailConversationUnlinkResponse, type MailDisconnectedResponse, type MailMessageResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailThreadScopeMode, type MailTotalCountResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
 import { usesLocalAccountApi } from '../auth/account-session.ts';
 import { binaryApiHref } from '../http-client.ts';
 
@@ -333,10 +333,12 @@ export const readNylasInbox = (
       : () => desktopPlatform.readMailInboxLocal(account, view, cursor),
     onBackgroundRefresh,
     fetcher: () =>
-      request<unknown>(
-        'mailInbox',
-        { account, view, ...(cursor ? { cursor } : {}) },
-        null,
+      retryMailRead(
+        () =>
+          requestGeneratedOperation('mailInbox', {
+            query: { account, view, ...(cursor ? { cursor } : {}) },
+            signal,
+          }),
         signal,
       ),
     onFetched: (data) => {
@@ -383,27 +385,119 @@ export const readNylasThread = (
   signal?: AbortSignal,
   onBackgroundRefresh?: (fresh: MailThreadResponse) => void,
   archiveOnly = false,
+  scope?: MailThreadScopeMode,
 ): Promise<MailThreadResponse> =>
   archiveOnly
-    ? requestOnce<MailThreadResponse>('mailThread', { account, thread, cache: 'archive' }, null, signal)
+    ? requestGeneratedOperation('mailThread', {
+        query: { account, thread, cache: 'archive', ...(scope ? { scope } : {}) },
+        signal,
+      })
     : withDesktopCache({
         namespace: 'mail-thread',
-        cacheKey: `mail:thread:${account}:${thread}:${cursor ?? 'first'}`,
+        cacheKey: `mail:thread:${account}:${thread}:${scope ?? 'conversation'}:${cursor ?? 'first'}`,
         signal,
-        localFirst: !cursor,
+        localFirst: !cursor && scope !== 'original_thread',
         localReader: () =>
-          cursor
+          cursor || scope === 'original_thread'
             ? Promise.resolve(null)
             : (desktopPlatform.readMailThreadLocal(account, thread) as Promise<MailThreadResponse | null>),
         onBackgroundRefresh,
         fetcher: () =>
-          request<MailThreadResponse>(
-            'mailThread',
-            { account, thread, ...(cursor ? { cursor } : {}) },
-            null,
+          retryMailRead(
+            () =>
+              requestGeneratedOperation('mailThread', {
+                query: {
+                  account,
+                  thread,
+                  ...(cursor ? { cursor } : {}),
+                  ...(scope ? { scope } : {}),
+                },
+                signal,
+              }),
             signal,
           ),
       });
+
+export const readNylasMailConversationMeta = (
+  account: string,
+  target: string,
+  signal?: AbortSignal,
+): Promise<MailConversationMeta> =>
+  retryMailRead(
+    () => requestGeneratedOperation('mailConversationMeta', { query: { account, target }, signal }),
+    signal,
+  );
+
+export const searchNylasMailConversations = (
+  account: string,
+  q?: string,
+  exclude?: string,
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<MailConversationSearchResponse> =>
+  retryMailRead(
+    () =>
+      requestGeneratedOperation('mailConversationSearch', {
+        query: {
+          account,
+          ...(q?.trim() ? { q: q.trim() } : {}),
+          ...(exclude ? { exclude } : {}),
+          limit,
+        },
+        signal,
+      }),
+    signal,
+  );
+
+export const mergeNylasMailConversations = (
+  account: string,
+  targets: string[],
+  preferredConversationId?: string,
+): Promise<MailConversationMeta> =>
+  requestGeneratedOperation('mailConversationMerge', {
+    body: {
+      account,
+      targets,
+      ...(preferredConversationId ? { preferredConversationId } : {}),
+    },
+  });
+
+export const unlinkNylasMailThread = (
+  account: string,
+  conversationId: string,
+  threadId: string,
+): Promise<MailConversationUnlinkResponse> =>
+  requestGeneratedOperation('mailConversationUnlink', {
+    body: {
+      account,
+      conversationId,
+      threadId,
+    },
+  });
+
+export const splitNylasMailConversation = (
+  account: string,
+  conversationId: string,
+): Promise<MailConversationSplitResponse> =>
+  requestGeneratedOperation('mailConversationSplit', {
+    body: {
+      account,
+      conversationId,
+    },
+  });
+
+export const renameNylasMailConversation = (
+  account: string,
+  conversationId: string,
+  customSubject: string | null,
+): Promise<MailConversationMeta> =>
+  requestGeneratedOperation('mailConversationRename', {
+    body: {
+      account,
+      conversationId,
+      customSubject,
+    },
+  });
 
 export const readNylasMessage = (
   account: string,
