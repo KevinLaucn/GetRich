@@ -234,6 +234,7 @@ export function AmazonSpApiSettingsDialog({
       tokenReveal.clear();
       setSelectedMarketplaceId(updated.selectedMarketplaceId ?? '');
       setSavedNotice(true);
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -561,6 +562,7 @@ export function AmazonAdsSettingsDialog({
       setClientSecret('');
       secretReveal.clear();
       setNotice('Amazon Ads 应用配置已保存。');
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -591,6 +593,7 @@ export function AmazonAdsSettingsDialog({
       const res = await commerceIntegrationsApi.verifyAmazonAds();
       setVerifyResult(res);
       loadConfig();
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -610,6 +613,7 @@ export function AmazonAdsSettingsDialog({
       setVerifyResult(null);
       setSelectedProfileId('');
       loadConfig();
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('断开本地授权失败。');
@@ -927,6 +931,7 @@ export function EtsySettingsDialog({
       setSharedSecret('');
       secretReveal.clear();
       setNotice('Etsy 应用配置已保存。');
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -957,6 +962,7 @@ export function EtsySettingsDialog({
       const res = await commerceIntegrationsApi.verifyEtsy();
       setVerifyResult(res);
       loadConfig();
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -976,6 +982,7 @@ export function EtsySettingsDialog({
       setVerifyResult(null);
       setSelectedShopId('');
       loadConfig();
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('断开本地 Etsy 连接失败。');
@@ -1311,6 +1318,7 @@ export function MedusaSettingsDialog({
       setSecretKey('');
       keyReveal.clear();
       setSavedNotice(true);
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';

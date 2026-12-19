@@ -155,6 +155,7 @@ export function GoogleTranslateSettingsDialog({
       });
       setTestResult(res);
       if (!apiKeyDraft.trim()) {
+        integrationStatuses.invalidate('lifecycle');
         void integrationStatuses.refresh('lifecycle', { force: true });
       }
     } catch (err) {
@@ -183,6 +184,7 @@ export function GoogleTranslateSettingsDialog({
       setApiKeyDraft('');
       clearRevealed();
       setSavedNotice(true);
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';

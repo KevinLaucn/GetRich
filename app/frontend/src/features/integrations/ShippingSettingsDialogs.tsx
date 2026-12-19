@@ -483,6 +483,7 @@ export function FedExSettingsDialog({
       apiReveal.clear();
       secretReveal.clear();
       setSavedNotice(true);
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('保存 FedEx 配置失败，请检查字段格式。');
@@ -756,6 +757,7 @@ export function UpsSettingsDialog({
       setClientSecret('');
       secretReveal.clear();
       setSavedNotice(true);
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('保存 UPS 配置失败。');
@@ -1020,6 +1022,7 @@ export function YunTuSettingsDialog({
       setAppSecret('');
       secretReveal.clear();
       setSavedNotice(true);
+      integrationStatuses.invalidate('lifecycle');
       await integrationStatuses.refresh('lifecycle', { force: true });
     } catch {
       setError('保存云途配置失败。');

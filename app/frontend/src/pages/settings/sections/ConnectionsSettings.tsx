@@ -256,6 +256,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
 
   useEffect(() => {
     if (!live || legacyMailbox) return;
+    integrationStatuses.invalidate('lifecycle');
     void integrationStatuses.refresh('lifecycle', { force: true });
     void integrationStatuses.refresh('frankfurter');
     if (isSuperAdmin) {

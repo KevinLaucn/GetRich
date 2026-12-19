@@ -60,6 +60,7 @@ export interface IntegrationStatusStore<TMap extends Record<string, unknown>> {
     id: K,
     options?: { force?: boolean },
   ) => Promise<IntegrationStatusEntry<TMap[K]> | undefined>;
+  invalidate: <K extends keyof TMap>(id: K) => void;
   reset: (options?: { clearPersisted?: boolean }) => void;
 }
 
@@ -224,11 +225,7 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
     refresh<K extends keyof TMap>(id: K, { force = false }: { force?: boolean } = {}) {
       ensureScopeHydrated();
       const existing = requests.get(id) as PendingIntegrationRequest<TMap[K]> | undefined;
-      if (existing?.promise) {
-        if (!force) return existing.promise;
-        existing.controller.abort();
-        requests.delete(id);
-      }
+      if (existing?.promise) return existing.promise;
       const previous = snapshot[id];
       if (
         !force &&
@@ -272,6 +269,15 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
         pending: true,
       });
       return current.promise;
+    },
+    invalidate<K extends keyof TMap>(id: K) {
+      ensureScopeHydrated();
+      requests.get(id)?.controller.abort();
+      requests.delete(id);
+      const prev = snapshot[id];
+      if (prev) {
+        snapshot = { ...snapshot, [id]: { ...prev, checkedAt: undefined } };
+      }
     },
     reset({ clearPersisted = true } = {}) {
       generation++;
