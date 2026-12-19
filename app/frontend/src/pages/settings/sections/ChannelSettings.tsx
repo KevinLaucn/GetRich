@@ -6,7 +6,6 @@ import { chatChannelNames } from '@/config/chat-channels';
 import { socialInboxError, useSocialInboxConfiguration } from '@/features/chat/useSocialInbox';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { navigateTo } from '@/lib/browser-navigation';
-import { appQueryClient, queryKeys } from '@/lib/query-client';
 import { usesLocalAccountApi } from '@/services/auth/account-session';
 import {
   requestAccountOperation,
@@ -77,6 +76,7 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
     loading: configLoading,
     error: configError,
     setCachedConfig: setConfig,
+    commitConfig,
     reload: reloadCachedConfig,
   } = useSocialInboxConfiguration(managed && !needsZernioSetup);
   const [activeChannel, setActiveChannel] = useState<ChannelMeta | null>(null);
@@ -93,10 +93,9 @@ export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuper
   }, [managed, reloadCachedConfig]);
 
   const handleUpdated = useCallback((next: SocialInboxConfiguration) => {
-    setConfig(next);
-    void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.inbox('default') });
+    commitConfig(next);
     void integrationStatuses.refresh('zernio');
-  }, [setConfig]);
+  }, [commitConfig]);
 
   async function handleToggleChannel(channelId: SocialInboxChannel, nextEnabled: boolean) {
     if (!config?.revision || toggleBusy[channelId]) return;

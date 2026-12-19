@@ -11,7 +11,7 @@ export function SocialInboxSettings() {
   const {
     config,
     error: queryError,
-    setCachedConfig,
+    commitConfig,
     reload: reloadConfig,
   } = useSocialInboxConfiguration(true);
   const [selection, setSelection] = useState<string[]>(() => config?.selectedAccountIds ?? []);
@@ -44,7 +44,7 @@ export function SocialInboxSettings() {
       const next = await requestAccountOperation('socialInboxConfigurationUpdate', {
         body: { revision: config.revision, accountIds: selection },
       });
-      setCachedConfig(next);
+      commitConfig(next);
       setSelection(next.selectedAccountIds);
       setSaved(true);
       if (!next.accounts.length) reload();

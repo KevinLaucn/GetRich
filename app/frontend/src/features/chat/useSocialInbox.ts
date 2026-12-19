@@ -57,10 +57,21 @@ export function useSocialInboxConfiguration(enabled = true) {
 
   const setCachedConfig = useCallback(
     (next: SocialInboxConfiguration) => {
+      if (scopeKey !== (getActiveCacheScopeKey() || 'default')) return;
       writePersistentCache('socialInboxConfig', scopeKey, next, getCacheSessionGeneration());
       queryClient.setQueryData(queryKey, next);
     },
     [queryClient, queryKey, scopeKey],
+  );
+
+  const commitConfig = useCallback(
+    (next: SocialInboxConfiguration) => {
+      if (scopeKey !== (getActiveCacheScopeKey() || 'default')) return;
+      setCachedConfig(next);
+      // A changed subscription invalidates the existing account list, including cached empty results.
+      void queryClient.resetQueries({ queryKey: queryKeys.social.inbox(scopeKey), exact: true });
+    },
+    [queryClient, scopeKey, setCachedConfig],
   );
 
   const reload = useCallback(() => query.refetch(), [query]);
@@ -70,6 +81,7 @@ export function useSocialInboxConfiguration(enabled = true) {
     loading: enabled && query.isPending && !query.data,
     error: enabled && query.error && !query.data ? socialInboxError(query.error) : '',
     setCachedConfig,
+    commitConfig,
     reload,
   };
 }

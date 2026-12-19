@@ -25,7 +25,7 @@ import { useSocialInbox } from '@/features/chat/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { contactDetailPath, workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
-import { setActiveCacheScope } from '@/lib/query-client';
+import { formatCacheScopeKey, setActiveCacheScope } from '@/lib/query-client';
 import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
 import { navigateTo } from '@/lib/browser-navigation';
 import { workspaceBindings } from '@/lib/shortcuts/bindings';
@@ -191,13 +191,15 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     profile,
   );
   useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesLocalAccountApi, isSuperAdmin, accountEmail });
+  const cacheServerOrigin = isDesktopRuntime() ? getActiveDesktopServer() || 'desktop' : window.location.origin;
+  const cacheDataSource = normalizeDataSource(profile.dataSource);
+  const cacheScope = useMemo(
+    () => ({ serverOrigin: cacheServerOrigin, accountEmail, dataSource: cacheDataSource }),
+    [accountEmail, cacheDataSource, cacheServerOrigin],
+  );
   useLayoutEffect(() => {
-    setActiveCacheScope({
-      serverOrigin: isDesktopRuntime() ? getActiveDesktopServer() || 'desktop' : window.location.origin,
-      accountEmail,
-      dataSource: normalizeDataSource(profile.dataSource),
-    });
-  }, [accountEmail, profile.dataSource]);
+    setActiveCacheScope(cacheScope);
+  }, [cacheScope]);
   useLayoutEffect(() => {
     setDateTimePreferences({
       timeZone: profile.timeZone || 'device',
@@ -264,7 +266,8 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   );
   const socialInbox = useSocialInbox(
     route === 'chat' && usesLiveData(profile) && usesLocalAccountApi && isSuperAdmin
-      ? accountEmail : null,
+      ? formatCacheScopeKey(cacheScope)
+      : null,
   );
   const visibleTabs = route === 'chat' ? ['网站消息'] : views[route];
   const selectedTab = selections[route];
