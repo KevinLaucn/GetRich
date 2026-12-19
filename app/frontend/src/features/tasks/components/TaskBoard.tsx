@@ -215,6 +215,13 @@ function BoardColumn({
             <Skeleton className="h-20 w-full rounded-lg" />
             <Skeleton className="h-20 w-full rounded-lg" />
           </div>
+        ) : enabled && !demoTasks && query.isError && mergedItems.length === 0 ? (
+          <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground">
+            <p>暂时无法加载待办</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void query.refetch()}>
+              重试
+            </Button>
+          </div>
         ) : mergedItems.length === 0 ? (
           <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
             拖放待办至此列，或点击右上角 + 新建

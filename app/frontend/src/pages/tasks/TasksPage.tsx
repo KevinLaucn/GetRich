@@ -13,11 +13,10 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { WorkspaceDirectory } from '@/components/common/WorkspaceDirectory';
-import { normalizeDataSource, usesLiveData } from '@/config/data-source';
+import { normalizeDataSource } from '@/config/data-source';
 import { taskDetailPath, taskIdFromLocation, workspacePaths } from '@/config/page-paths';
 import { navigateTo, readLocationKey, subscribeToPath } from '@/lib/browser-navigation';
 import { getUiViewState, setUiViewState } from '@/lib/query-client';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
 import type {
   CreateTaskRequest,
   TaskActivityRecord,
@@ -140,7 +139,9 @@ export function TasksPage({
 }: WorkspacePageProps) {
   const dataSourceMode = normalizeDataSource(profile?.dataSource);
   const isEmptyMode = dataSourceMode === 'empty';
-  const liveMode = usesLiveData(profile) && usesLocalAccountApi;
+  // Data-source selection is independent of transport and availability. The
+  // shared API client selects the desktop bridge when running in Tauri.
+  const liveMode = dataSourceMode === 'live';
   const scope = `${accountEmail}:${liveMode ? 'live' : dataSourceMode}`;
   const uiStateKey = `tasks-center:${scope}`;
 

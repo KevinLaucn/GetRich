@@ -16,12 +16,12 @@ use serde::Deserialize;
 use utoipa::IntoParams;
 use uuid::Uuid;
 
-use crate::routes::account::require_auth_and_origin;
+use crate::routes::account::{require_auth_and_origin, require_auth_and_origin_with_query};
 use crate::routes::{json_error, json_ok};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TasksListQuery {
     pub search: Option<String>,
     pub status: Option<TaskStatus>,
@@ -40,13 +40,13 @@ pub struct TasksListQuery {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TasksSummaryQuery {
     pub tz_offset_minutes: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskActivitiesQuery {
     pub cursor: Option<String>,
     pub limit: Option<i64>,
@@ -90,14 +90,14 @@ fn parse_uuid(raw: &str, label: &str) -> Result<Uuid, Response> {
 pub async fn list_tasks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: Uri,
-    Query(query): Query<TasksListQuery>,
+    query: Query<TasksListQuery>,
 ) -> Response {
     let (_origin, session, _, _) =
-        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
+    let Query(query) = query;
     let store = match require_task_store(&state) {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -139,14 +139,14 @@ pub async fn list_tasks(
 pub async fn get_tasks_summary(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: Uri,
-    Query(query): Query<TasksSummaryQuery>,
+    query: Query<TasksSummaryQuery>,
 ) -> Response {
     let (_origin, session, _, _) =
-        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
+    let Query(query) = query;
     let store = match require_task_store(&state) {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -357,15 +357,15 @@ pub async fn add_task_note(
 pub async fn list_task_activities(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: Uri,
     Path(task_id_raw): Path<String>,
-    Query(query): Query<TaskActivitiesQuery>,
+    query: Query<TaskActivitiesQuery>,
 ) -> Response {
     let (_origin, session, _, _) =
-        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
+    let Query(query) = query;
     let store = match require_task_store(&state) {
         Ok(s) => s,
         Err(resp) => return resp,

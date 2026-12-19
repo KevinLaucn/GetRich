@@ -24,24 +24,24 @@ use tokio_stream::wrappers::ReceiverStream;
 use utoipa::IntoParams;
 use uuid::Uuid;
 
-use crate::routes::account::require_auth_and_origin;
+use crate::routes::account::{require_auth_and_origin, require_auth_and_origin_with_query};
 use crate::routes::{json_error, json_ok};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentModelsQuery {
     pub provider_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSessionsQuery {
     pub limit: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentMessagesQuery {
     pub cursor: Option<String>,
     pub limit: Option<i64>,
@@ -93,14 +93,14 @@ pub async fn list_providers(
 pub async fn list_models(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: Uri,
-    Query(query): Query<AgentModelsQuery>,
+    query: Query<AgentModelsQuery>,
 ) -> Response {
     let (_origin, session, _, _) =
-        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
+    let Query(query) = query;
     match state
         .agent_runtime
         .models(&session.email, query.provider_id.as_deref())
@@ -184,14 +184,14 @@ pub async fn patch_preferences(
 pub async fn list_sessions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: Uri,
-    Query(query): Query<AgentSessionsQuery>,
+    query: Query<AgentSessionsQuery>,
 ) -> Response {
     let (_origin, session, _, _) =
-        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
+    let Query(query) = query;
     let store = match require_agent_store(&state) {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -353,15 +353,15 @@ pub async fn delete_session(
 pub async fn list_messages(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: Uri,
     Path(session_id_raw): Path<String>,
-    Query(query): Query<AgentMessagesQuery>,
+    query: Query<AgentMessagesQuery>,
 ) -> Response {
     let (_origin, session, _, _) =
-        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
+    let Query(query) = query;
     let store = match require_agent_store(&state) {
         Ok(s) => s,
         Err(resp) => return resp,

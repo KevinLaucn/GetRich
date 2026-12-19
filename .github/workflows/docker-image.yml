@@ -55,6 +55,26 @@ jobs:
           bash scripts/check-db-migrations.sh "$PWD/target/debug/getrich-bootstrap"
       - name: Run all Rust integration regressions on isolated PostgreSQL
         run: bash app/backend/tests/run-rust-postgres.sh
+      - name: Reclaim host Rust build space before the Docker build
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h -- "$GITHUB_WORKSPACE"
+          df -i -- "$GITHUB_WORKSPACE"
+          docker system df || true
+          # All host Cargo consumers have finished; the Dockerfile builds Rust
+          # separately and does not use the checkout's target directory.
+          target_dir="$GITHUB_WORKSPACE/target"
+          if [[ -L "$target_dir" ]]; then
+            echo "::error::Refusing to clean a symlinked host Cargo target"
+            exit 1
+          fi
+          if [[ -d "$target_dir" ]]; then
+            du -sh -- "$target_dir"
+            cargo clean --locked --target-dir "$target_dir"
+          fi
+          df -h -- "$GITHUB_WORKSPACE"
+          df -i -- "$GITHUB_WORKSPACE"
       - uses: docker/setup-buildx-action@v4
       - name: Build production image for smoke test
         uses: docker/build-push-action@v7
@@ -72,6 +92,12 @@ jobs:
         run: node scripts/check-release-image.mjs getrich:ci
       - name: Smoke-test production administrator authentication
         run: node scripts/check-admin-image.mjs getrich:ci
+      - name: Check runner and Docker disk usage before HTTPS validation
+        shell: bash
+        run: |
+          df -h -- "$GITHUB_WORKSPACE"
+          df -i -- "$GITHUB_WORKSPACE"
+          docker system df || true
       - name: Smoke-test HTTPS reverse proxy and simulated Nylas OAuth
         run: node scripts/check-https-image.mjs getrich:ci
 

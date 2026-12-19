@@ -42,6 +42,25 @@ pub(crate) async fn require_auth_and_origin(
     method: &str,
     uri: &Uri,
 ) -> Result<(String, SessionEntry, Option<String>, Option<String>), Response> {
+    require_auth_and_origin_inner(state, headers, method, Some(uri)).await
+}
+
+/// Only for routes that have already extracted their declared, typed query.
+pub(crate) async fn require_auth_and_origin_with_query<T>(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &str,
+    _query: &axum::extract::Query<T>,
+) -> Result<(String, SessionEntry, Option<String>, Option<String>), Response> {
+    require_auth_and_origin_inner(state, headers, method, None).await
+}
+
+async fn require_auth_and_origin_inner(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &str,
+    uri_without_query: Option<&Uri>,
+) -> Result<(String, SessionEntry, Option<String>, Option<String>), Response> {
     let Some(origin) = resolve_allowed_origin(headers, &state.config) else {
         return Err(json_error(StatusCode::FORBIDDEN, "request_not_allowed"));
     };
@@ -60,7 +79,10 @@ pub(crate) async fn require_auth_and_origin(
             "account_api_unavailable",
         ));
     }
-    if uri.query().is_some_and(|q| !q.is_empty()) {
+    if uri_without_query
+        .and_then(Uri::query)
+        .is_some_and(|q| !q.is_empty())
+    {
         return Err(json_error(StatusCode::BAD_REQUEST, "invalid_request"));
     }
     let token = sessions.read_session_cookie(headers);

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use utoipa::IntoParams;
 use uuid::Uuid;
 
-use crate::routes::account::require_auth_and_origin;
+use crate::routes::account::{require_auth_and_origin, require_auth_and_origin_with_query};
 use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
 use crate::state::AppState;
 
@@ -25,14 +25,14 @@ const CRM_BODY_LIMIT: usize = 512 * 1024;
 pub(crate) const CRM_UPLOAD_BODY_LIMIT: usize = MAX_CRM_FILE_BYTES * 4 / 3 + 16384;
 
 #[derive(Debug, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CrmIdentityLookupQuery {
     pub channel: String,
     pub value: String,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CrmContactMailQuery {
     pub account_id: Option<String>,
     pub search: Option<String>,
@@ -41,7 +41,7 @@ pub struct CrmContactMailQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CrmTaskListQuery {
     pub contact_id: Option<String>,
     pub company_id: Option<String>,
@@ -49,7 +49,7 @@ pub struct CrmTaskListQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CrmFileListQuery {
     pub search: Option<String>,
     pub channel: Option<String>,
@@ -107,15 +107,16 @@ pub async fn crm_get_snapshot(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let store = match require_crm_store(&state) {
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.read_snapshot(&subject).await {
+    match store.read_snapshot(&session.email).await {
         Ok(snap) => json_ok(StatusCode::OK, &snap),
         Err(err) => map_crm_error(err),
     }
@@ -138,10 +139,11 @@ pub async fn crm_import_snapshot(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let req: CrmImportSnapshotRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT * 4) {
         Ok(r) => r,
         Err(res) => return res,
@@ -150,7 +152,7 @@ pub async fn crm_import_snapshot(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.import_snapshot(&subject, &req).await {
+    match store.import_snapshot(&session.email, &req).await {
         Ok(resp) => json_ok(StatusCode::OK, &resp),
         Err(err) => map_crm_error(err),
     }
@@ -173,10 +175,11 @@ pub async fn crm_create_record(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let req: CrmRecordCreateRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
         Ok(r) => r,
         Err(res) => return res,
@@ -185,7 +188,7 @@ pub async fn crm_create_record(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.create_record(&subject, &req).await {
+    match store.create_record(&session.email, &req).await {
         Ok(rec) => json_ok(StatusCode::CREATED, &rec),
         Err(err) => map_crm_error(err),
     }
@@ -213,10 +216,11 @@ pub async fn crm_patch_record(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let req: CrmRecordPatchRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
         Ok(r) => r,
         Err(res) => return res,
@@ -225,7 +229,7 @@ pub async fn crm_patch_record(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.patch_record(&subject, &kind, &id, &req).await {
+    match store.patch_record(&session.email, &kind, &id, &req).await {
         Ok(rec) => json_ok(StatusCode::OK, &rec),
         Err(err) => map_crm_error(err),
     }
@@ -250,15 +254,16 @@ pub async fn crm_delete_record(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let store = match require_crm_store(&state) {
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.delete_record(&subject, &kind, &id).await {
+    match store.delete_record(&session.email, &kind, &id).await {
         Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
         Err(err) => map_crm_error(err),
     }
@@ -280,10 +285,11 @@ pub async fn crm_bulk_patch(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let req: CrmBulkPatchRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
         Ok(r) => r,
         Err(res) => return res,
@@ -292,7 +298,7 @@ pub async fn crm_bulk_patch(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.bulk_patch(&subject, &req).await {
+    match store.bulk_patch(&session.email, &req).await {
         Ok(resp) => json_ok(StatusCode::OK, &resp),
         Err(err) => map_crm_error(err),
     }
@@ -317,15 +323,16 @@ pub async fn crm_get_detail(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let store = match require_crm_store(&state) {
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.read_detail(&subject, &kind, &id).await {
+    match store.read_detail(&session.email, &kind, &id).await {
         Ok(detail) => json_ok(StatusCode::OK, &detail),
         Err(err) => map_crm_error(err),
     }
@@ -348,21 +355,22 @@ pub async fn crm_get_detail(
 pub async fn crm_list_contact_mail(
     State(state): State<Arc<AppState>>,
     Path((kind, id)): Path<(String, String)>,
-    Query(query): Query<CrmContactMailQuery>,
+    query: Query<CrmContactMailQuery>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
+    let Query(query) = query;
     let store = match require_crm_store(&state) {
         Ok(s) => s,
         Err(res) => return res,
     };
     match store
         .list_contact_mail(
-            &subject,
+            &session.email,
             &kind,
             &id,
             query.account_id.as_deref(),
@@ -394,21 +402,22 @@ pub async fn crm_list_contact_mail(
 pub async fn crm_list_files(
     State(state): State<Arc<AppState>>,
     Path((kind, id)): Path<(String, String)>,
-    Query(query): Query<CrmFileListQuery>,
+    query: Query<CrmFileListQuery>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
+    let Query(query) = query;
     let store = match require_crm_store(&state) {
         Ok(s) => s,
         Err(res) => return res,
     };
     match store
         .list_files(
-            &subject,
+            &session.email,
             &kind,
             &id,
             query.search.as_deref(),
@@ -439,10 +448,11 @@ pub async fn crm_create_classification(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let req: CrmClassificationCreateRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
         Ok(r) => r,
         Err(res) => return res,
@@ -451,7 +461,7 @@ pub async fn crm_create_classification(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.create_classification(&subject, &req).await {
+    match store.create_classification(&session.email, &req).await {
         Ok(item) => json_ok(StatusCode::CREATED, &item),
         Err(err) => map_crm_error(err),
     }
@@ -582,20 +592,21 @@ pub async fn crm_reorder_classifications(
 )]
 pub async fn crm_lookup_identity(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<CrmIdentityLookupQuery>,
+    query: Query<CrmIdentityLookupQuery>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
+    let Query(query) = query;
     let store = match require_crm_store(&state) {
         Ok(s) => s,
         Err(res) => return res,
     };
     match store
-        .lookup_identity(&subject, &query.channel, &query.value)
+        .lookup_identity(&session.email, &query.channel, &query.value)
         .await
     {
         Ok(resp) => json_ok(StatusCode::OK, &resp),
@@ -620,10 +631,11 @@ pub async fn crm_add_identity(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let req: CrmIdentityInput = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
         Ok(r) => r,
         Err(res) => return res,
@@ -632,7 +644,7 @@ pub async fn crm_add_identity(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.add_identity(&subject, &id, &req).await {
+    match store.add_identity(&session.email, &id, &req).await {
         Ok(resp) => json_ok(StatusCode::CREATED, &resp),
         Err(err) => map_crm_error(err),
     }
@@ -656,10 +668,11 @@ pub async fn crm_remove_identity(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let uuid = match Uuid::parse_str(&identity_id) {
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_identity_id"),
@@ -668,7 +681,7 @@ pub async fn crm_remove_identity(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.remove_identity(&subject, &id, uuid).await {
+    match store.remove_identity(&session.email, &id, uuid).await {
         Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
         Err(err) => map_crm_error(err),
     }
@@ -692,10 +705,11 @@ pub async fn crm_set_primary_identity(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let uuid = match Uuid::parse_str(&identity_id) {
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_identity_id"),
@@ -704,7 +718,7 @@ pub async fn crm_set_primary_identity(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.set_primary_identity(&subject, &id, uuid).await {
+    match store.set_primary_identity(&session.email, &id, uuid).await {
         Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
         Err(err) => map_crm_error(err),
     }
@@ -721,21 +735,22 @@ pub async fn crm_set_primary_identity(
 )]
 pub async fn crm_list_tasks(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<CrmTaskListQuery>,
+    query: Query<CrmTaskListQuery>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
+    let Query(query) = query;
     let store = match require_crm_store(&state) {
         Ok(s) => s,
         Err(res) => return res,
     };
     match store
         .list_tasks(
-            &subject,
+            &session.email,
             query.contact_id.as_deref(),
             query.company_id.as_deref(),
             query.status.as_deref(),
@@ -762,10 +777,11 @@ pub async fn crm_create_task(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let req: CrmTaskCreateRequest = match parse_json(&headers, &body, CRM_BODY_LIMIT) {
         Ok(r) => r,
         Err(res) => return res,
@@ -774,7 +790,7 @@ pub async fn crm_create_task(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.create_task(&subject, &req).await {
+    match store.create_task(&session.email, &req).await {
         Ok(task) => json_ok(StatusCode::CREATED, &task),
         Err(err) => map_crm_error(err),
     }
@@ -797,10 +813,11 @@ pub async fn crm_patch_task(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "PATCH", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let uuid = match Uuid::parse_str(&id) {
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_task_id"),
@@ -813,7 +830,7 @@ pub async fn crm_patch_task(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.patch_task(&subject, uuid, &req).await {
+    match store.patch_task(&session.email, uuid, &req).await {
         Ok(task) => json_ok(StatusCode::OK, &task),
         Err(err) => map_crm_error(err),
     }
@@ -834,10 +851,11 @@ pub async fn crm_delete_task(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let uuid = match Uuid::parse_str(&id) {
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_task_id"),
@@ -846,7 +864,7 @@ pub async fn crm_delete_task(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.delete_task(&subject, uuid).await {
+    match store.delete_task(&session.email, uuid).await {
         Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
         Err(err) => map_crm_error(err),
     }
@@ -867,10 +885,11 @@ pub async fn crm_upload_file(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let req: CrmFileUploadRequest = match parse_json(&headers, &body, CRM_UPLOAD_BODY_LIMIT) {
         Ok(r) => r,
         Err(res) => return res,
@@ -879,7 +898,7 @@ pub async fn crm_upload_file(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.upload_file(&subject, &req).await {
+    match store.upload_file(&session.email, &req).await {
         Ok(file) => json_ok(StatusCode::CREATED, &file),
         Err(err) => map_crm_error(err),
     }
@@ -900,10 +919,11 @@ pub async fn crm_delete_file(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "DELETE", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let uuid = match Uuid::parse_str(&id) {
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_file_id"),
@@ -912,7 +932,7 @@ pub async fn crm_delete_file(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.delete_file(&subject, uuid).await {
+    match store.delete_file(&session.email, uuid).await {
         Ok(()) => json_ok(StatusCode::OK, &EmptyObject {}),
         Err(err) => map_crm_error(err),
     }
@@ -924,10 +944,11 @@ pub async fn crm_download_file(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (subject, _, _, _) = match require_auth_and_origin(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin(&state, &headers, "GET", &uri).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
     let uuid = match Uuid::parse_str(&id) {
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_file_id"),
@@ -936,7 +957,7 @@ pub async fn crm_download_file(
         Ok(s) => s,
         Err(res) => return res,
     };
-    match store.read_file_blob(&subject, uuid).await {
+    match store.read_file_blob(&session.email, uuid).await {
         Ok((filename, mime_type, bytes)) => {
             let mut res = (StatusCode::OK, bytes).into_response();
             apply_api_headers(res.headers_mut());

@@ -984,3 +984,225 @@ async fn desktop_device_restores_after_restart_and_logout_revokes_access_and_dev
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
+async fn authenticated_routes_share_crm_tasks_for_the_session_account() {
+    use getrich_db::{agent::AgentStore, crm::CrmStore, pool::open_url_pool, tasks::TaskStore};
+    use serde_json::{Value, json};
+
+    let db_url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL")
+        .expect("run against the disposable PostgreSQL fixture");
+    let pool = open_url_pool(&db_url, 5).await.expect("open fixture pool");
+    let make_app = |email: &str, verifier: &str| {
+        let mut shared = test_state(std::env::temp_dir());
+        let state = Arc::get_mut(&mut shared).expect("test state is uniquely owned");
+        state.config.admin_email = Some(email.into());
+        state.config.admin_verifier = Some(verifier.into());
+        state.sessions = Some(Arc::new(AccountSessionStore::new(
+            Some(verifier.into()),
+            Some(email.into()),
+            true,
+            state.config.public_port,
+        )));
+        state.crm_store = Some(CrmStore::new(pool.clone()));
+        state.tasks = Some(TaskStore::new(pool.clone()));
+        state.agent_store = Some(AgentStore::new(pool.clone()));
+        build_router(shared)
+    };
+
+    fn req(method: &str, path: &str, cookie: Option<&str>, body: Option<Value>) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "127.0.0.1:4180")
+            .header(header::ORIGIN, "http://127.0.0.1:4180");
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        builder
+            .body(body.map_or_else(Body::empty, |json| Body::from(json.to_string())))
+            .unwrap()
+    }
+
+    async fn parsed(app: &axum::Router, request: Request<Body>, expected: StatusCode) -> Value {
+        let path = request.uri().to_string();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(
+            status,
+            expected,
+            "{path}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn sign_in(app: &axum::Router, email: &str, password: &str) -> String {
+        let response = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/api/account/login",
+                None,
+                Some(json!({"email": email, "password": password})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    // Fixed synthetic test credentials. The routers share their data stores and HTTP origin.
+    const ACCOUNT_A: &str = "admin@example.test";
+    const PASSWORD_A: &str = "correct-horse-battery-staple";
+    const VERIFIER_A: &str = "0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036";
+    const ACCOUNT_B: &str = "other-crm-http@example.test";
+    const PASSWORD_B: &str = "only-used-by-the-test-fixture";
+    const VERIFIER_B: &str = "0123456789abcdef0123456789abcdef:688e65dcbb36a46c17194c26b738160ab7ed652517454ba9b48f6763f5959f89";
+    let app = make_app(ACCOUNT_A, VERIFIER_A);
+    let cookie = sign_in(&app, ACCOUNT_A, PASSWORD_A).await;
+    let tasks_list = "/api/account/tasks?tzOffsetMinutes=480&limit=40";
+
+    for path in [
+        tasks_list,
+        "/api/account/tasks/summary?tzOffsetMinutes=480",
+        "/api/account/agent/sessions?limit=30",
+        "/api/account/crm/tasks?status=pending",
+    ] {
+        parsed(&app, req("GET", path, Some(&cookie), None), StatusCode::OK).await;
+    }
+    parsed(
+        &app,
+        req("GET", tasks_list, None, None),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let mut mismatched_origin = req("GET", tasks_list, Some(&cookie), None);
+    mismatched_origin.headers_mut().insert(
+        header::ORIGIN,
+        header::HeaderValue::from_static("https://other-origin.example.test"),
+    );
+    parsed(&app, mismatched_origin, StatusCode::FORBIDDEN).await;
+    parsed(
+        &app,
+        req(
+            "GET",
+            "/api/account/session?unexpected=1",
+            Some(&cookie),
+            None,
+        ),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let unknown_query = app
+        .clone()
+        .oneshot(req(
+            "GET",
+            "/api/account/tasks?unexpected=1",
+            Some(&cookie),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(unknown_query.status(), StatusCode::BAD_REQUEST);
+
+    let contact = parsed(
+        &app,
+        req(
+            "POST",
+            "/api/account/crm/records",
+            Some(&cookie),
+            Some(json!({"type":"contact", "name":"HTTP regression customer"})),
+        ),
+        StatusCode::CREATED,
+    )
+    .await;
+    let contact_id = contact["id"].as_str().unwrap();
+    let title = format!("CRM linked task {}", uuid::Uuid::new_v4());
+    let task = parsed(
+        &app,
+        req(
+            "POST",
+            "/api/account/crm/tasks",
+            Some(&cookie),
+            Some(json!({"contactId":contact_id, "title":title})),
+        ),
+        StatusCode::CREATED,
+    )
+    .await;
+    let task_id = task["id"].as_str().unwrap();
+    let crm_path = format!("/api/account/crm/tasks?contactId={contact_id}&status=pending");
+    let crm_tasks = parsed(
+        &app,
+        req("GET", &crm_path, Some(&cookie), None),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(crm_tasks["tasks"][0]["id"], task_id);
+
+    // Reopen the app and sign in again: both entries read a shared, persisted task.
+    drop(app);
+    let reopened = make_app(ACCOUNT_A, VERIFIER_A);
+    let cookie = sign_in(&reopened, ACCOUNT_A, PASSWORD_A).await;
+    let tasks = parsed(
+        &reopened,
+        req("GET", tasks_list, Some(&cookie), None),
+        StatusCode::OK,
+    )
+    .await;
+    let persisted = tasks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == task_id)
+        .expect("CRM-created task in task center");
+    assert_eq!(persisted["title"], title);
+    assert_eq!(persisted["createdBy"], ACCOUNT_A);
+    assert!(
+        persisted["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["entityRef"] == contact_id)
+    );
+
+    let other = make_app(ACCOUNT_B, VERIFIER_B);
+    let cookie = sign_in(&other, ACCOUNT_B, PASSWORD_B).await;
+    let tasks = parsed(
+        &other,
+        req("GET", tasks_list, Some(&cookie), None),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        !tasks["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == task_id)
+    );
+    let crm = parsed(
+        &other,
+        req("GET", "/api/account/crm/snapshot", Some(&cookie), None),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        !crm["contacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == contact_id)
+    );
+}
