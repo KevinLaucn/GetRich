@@ -25,7 +25,7 @@ import {
   type GoogleTranslateConfigurationResponse,
   type GoogleTranslateTestResponse,
 } from '@/services/http-client';
-import { integrationStatuses } from '@/services/integrations/connection-state';
+import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import {
   getGoogleTranslateConfig,
   saveGoogleTranslateConfig,
@@ -155,8 +155,7 @@ export function GoogleTranslateSettingsDialog({
       });
       setTestResult(res);
       if (!apiKeyDraft.trim()) {
-        integrationStatuses.invalidate('lifecycle');
-        void integrationStatuses.refresh('lifecycle', { force: true });
+        void refreshIntegrationAfterWrite('lifecycle');
       }
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
@@ -184,8 +183,7 @@ export function GoogleTranslateSettingsDialog({
       setApiKeyDraft('');
       clearRevealed();
       setSavedNotice(true);
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(testErrorMessages[code] ?? '保存配置失败，请检查输入后重试。');

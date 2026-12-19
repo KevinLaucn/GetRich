@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import { CheckCheck, Download, Languages, Paperclip, RotateCcw, ScanEye, X } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
@@ -18,7 +18,6 @@ import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import { downloadLocalAttachment, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { DateTimeText } from '@/components/common/datetime';
 import { Spinner } from '@/components/ui/spinner';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
 import type { ApiContractError } from '@/services/http-client';
 import { translateTexts } from '@/services/integrations/google-translate';
 import { mailListTimestamp, mailTimestamp, type MailTimestampInput } from './mail-time';
@@ -236,8 +235,10 @@ export function MailTrackingBadge({
 
 export function MailTranslateButton({
   message,
+  readText,
 }: {
-  message: { id?: string; body?: string | null; folder?: string; translationZh?: string | null };
+  message: { body?: string | null; html?: string | null; folder?: string; translationZh?: string | null };
+  readText?: (signal: AbortSignal) => Promise<string>;
 }) {
   const [translated, setTranslated] = useState<string | null>(null);
   const [detectedSource, setDetectedSource] = useState<string | null>(null);
@@ -245,9 +246,8 @@ export function MailTranslateButton({
   const [error, setError] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
-  const messageKey = `${message.id ?? ''}\n${message.body ?? ''}`;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     seqRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
@@ -260,16 +260,15 @@ export function MailTranslateButton({
       abortRef.current?.abort();
       abortRef.current = null;
     };
-  }, [messageKey]);
+  }, [message.body, message.html, message.folder]);
 
-  if (!message.body?.trim() || message.folder === '草稿') return null;
+  if ((!readText && !message.translationZh) || message.folder === '草稿') return null;
 
-  const demoTranslation = message.translationZh;
+  const demoTranslation = readText ? null : message.translationZh;
   const activeTranslation = translated ?? demoTranslation;
 
   async function handleTranslate() {
-    const raw = message.body?.trim();
-    if (!raw || loading) return;
+    if (!readText || loading) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -277,6 +276,12 @@ export function MailTranslateButton({
     setLoading(true);
     setError('');
     try {
+      const raw = (await readText(controller.signal)).trim();
+      if (controller.signal.aborted || seqRef.current !== seq) return;
+      if (!raw) {
+        setError('没有可翻译的邮件正文。');
+        return;
+      }
       const res = await translateTexts({ texts: [raw] }, controller.signal);
       if (controller.signal.aborted || seqRef.current !== seq) return;
       const first = res.translations[0];
@@ -345,7 +350,7 @@ export function MailTranslateButton({
             {error}
           </p>
         ) : null}
-        {usesLocalAccountApi && !demoTranslation ? (
+        {readText ? (
           <div className="mt-2 flex items-center justify-end">
             <Button
               type="button"

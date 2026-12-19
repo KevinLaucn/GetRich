@@ -66,7 +66,7 @@ regression: try {
   };
   await call('Page.enable');
   await call('Network.enable');
-  await call('Network.setBlockedURLs', { urls: ['*://*/api/*', 'https://*/*'] });
+  await call('Network.setBlockedURLs', { urls: [new URL('/api/*', origin).href, 'https://*/*'] });
   await call('Emulation.setDeviceMetricsOverride', {
     width: 2300,
     height: 900,
@@ -75,7 +75,7 @@ regression: try {
   });
   // Every API response is synthetic. CDN requests are blocked even when images are enabled.
   const replyFixture = process.argv.some((arg) =>
-    ['--signature-only', '--quotes-only'].includes(arg),
+    ['--signature-only', '--quotes-only', '--translation-only'].includes(arg),
   )
     ? '<blockquote id="editorial-quote">Current editorial quote</blockquote><div class="gmail_quote"><blockquote type="cite">Historical quote fixture<script>throw Error("Unsafe fixture")</script><a href="javascript:alert(1)">Unsafe link</a></blockquote></div>'
     : '';
@@ -102,6 +102,7 @@ regression: try {
  const key='fcj-account-profile:'+email;
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
  window.attachmentRequests=0;
+ window.translationRequests=[];
  window.signatureSends=[];
  window.threadActions=[];
  const clickAnchor=HTMLAnchorElement.prototype.click;
@@ -120,6 +121,18 @@ regression: try {
    const readPayload=async () => init?.body ? JSON.parse(init.body) : uri.clone().json();
    const u=new URL(uri instanceof Request ? uri.url : uri,location.origin);
    if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:false}));
+   if(u.pathname==='/api/account/integrations/google-translate/translate') {
+     if(method!=='POST') throw Error('Unexpected translation method');
+     window.translationRequests.push(await readPayload());
+     if(window.holdTranslation) {
+       const signal=init?.signal ?? uri.signal;
+       window.translationWasAborted=false;
+       signal?.addEventListener('abort', () => { window.translationWasAborted=true; }, {once:true});
+       await new Promise(resolve => { window.releaseTranslation=resolve; });
+       return Response.json({targetLanguage:'zh-CN',translations:[{translatedText:'迟到译文',detectedSourceLanguage:'en'}]});
+     }
+     return Response.json({targetLanguage:'zh-CN',translations:[{translatedText:'隔离译文',detectedSourceLanguage:'en'}]});
+   }
    if(u.pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
    if(u.pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({
      mailRemoteImagesEnabled: sessionStorage.getItem('reader-images')==='on',
@@ -221,6 +234,34 @@ regression: try {
     await click('.mx-thread-trigger');
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
+
+  if (process.argv.includes('--translation-only')) {
+    await openLetter();
+    assert.equal(await evaluate('window.translationRequests.length'), 0);
+    await click('button[aria-label="翻译成中文"]');
+    await check("!![...document.querySelectorAll('button')].find(x => x.textContent.trim()==='翻译')");
+    assert.equal(await evaluate('window.translationRequests.length'), 0);
+    await evaluate("[...document.querySelectorAll('button')].find(x => x.textContent.trim()==='翻译').click()");
+    await check("document.body.innerText.includes('隔离译文')");
+    const [payload] = await evaluate('window.translationRequests');
+    assert.equal(payload.texts.length, 1);
+    assert.match(payload.texts[0], /Shine by design[\t ]*\n+Full content\n+Current editorial quote/);
+    assert.doesNotMatch(payload.texts[0], /Preview|Historical quote fixture|Unsafe fixture|Logo|https?:\/\//);
+    assert.match(await evaluate(reader + '.textContent'), /Full content/);
+    await evaluate("window.holdTranslation=true;[...document.querySelectorAll('button')].find(x => x.textContent.trim()==='重新翻译').click()");
+    await check('typeof window.releaseTranslation === "function"');
+    await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}))");
+    await click('button[aria-label="返回列表"]');
+    await check("!!document.querySelector('.mx-row') && window.translationWasAborted");
+    await evaluate('window.releaseTranslation()');
+    await click('.mx-row');
+    await click('.mx-thread-trigger');
+    await click('button[aria-label="翻译成中文"]');
+    await check("!![...document.querySelectorAll('button')].find(x => x.textContent.trim()==='翻译')");
+    assert.equal(await evaluate("document.body.innerText.includes('迟到译文')"), false);
+    console.log('Live mail translation: click-only full plaintext excludes quote history/images; original retained; late request aborted on navigation.');
+    break regression;
+  }
 
   if (process.argv.includes('--list-skeleton-only')) {
     await openPath('/app/mail');

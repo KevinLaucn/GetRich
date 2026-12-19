@@ -37,7 +37,7 @@ import {
   type MedusaTestResponse,
 } from '@/services/http-client';
 import { commerceIntegrationsApi } from '@/services/integrations/commerce';
-import { integrationStatuses } from '@/services/integrations/connection-state';
+import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import type { IntegrationCardApp } from './IntegrationCard';
 import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
 
@@ -234,8 +234,7 @@ export function AmazonSpApiSettingsDialog({
       tokenReveal.clear();
       setSelectedMarketplaceId(updated.selectedMarketplaceId ?? '');
       setSavedNotice(true);
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '保存配置失败，请检查凭据与区域设置。');
@@ -562,8 +561,7 @@ export function AmazonAdsSettingsDialog({
       setClientSecret('');
       secretReveal.clear();
       setNotice('Amazon Ads 应用配置已保存。');
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '保存配置失败。');
@@ -593,8 +591,7 @@ export function AmazonAdsSettingsDialog({
       const res = await commerceIntegrationsApi.verifyAmazonAds();
       setVerifyResult(res);
       loadConfig();
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '验证广告 Profile 失败。');
@@ -613,8 +610,7 @@ export function AmazonAdsSettingsDialog({
       setVerifyResult(null);
       setSelectedProfileId('');
       loadConfig();
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch {
       setError('断开本地授权失败。');
     } finally {
@@ -866,7 +862,8 @@ export function EtsySettingsDialog({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const secretReveal = useCredentialReveal('etsy_shared_secret', config?.revision);
+  const keystringChanged = keystring.trim() !== (config?.keystring ?? '');
+  const needsSharedSecret = !config?.hasSharedSecret || keystringChanged;
 
   const loadConfig = (signal?: AbortSignal) => {
     setLoading(true);
@@ -895,7 +892,6 @@ export function EtsySettingsDialog({
     setNotice('');
     setVerifyResult(null);
     setSharedSecret('');
-    secretReveal.clear();
     loadConfig(controller.signal);
     return () => controller.abort();
   }, [open, canManage]);
@@ -916,6 +912,10 @@ export function EtsySettingsDialog({
       setError('请填写 Etsy App Keystring (Client ID)。');
       return;
     }
+    if (needsSharedSecret && !sharedSecret.trim()) {
+      setError('请填写与此 Etsy Keystring 对应的 Shared Secret。');
+      return;
+    }
     setBusy('save');
     setError('');
     setNotice('');
@@ -929,10 +929,8 @@ export function EtsySettingsDialog({
       });
       setConfig(updated);
       setSharedSecret('');
-      secretReveal.clear();
       setNotice('Etsy 应用配置已保存。');
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '保存 Etsy 配置失败。');
@@ -962,8 +960,7 @@ export function EtsySettingsDialog({
       const res = await commerceIntegrationsApi.verifyEtsy();
       setVerifyResult(res);
       loadConfig();
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '验证 Etsy 店铺失败。');
@@ -982,8 +979,7 @@ export function EtsySettingsDialog({
       setVerifyResult(null);
       setSelectedShopId('');
       loadConfig();
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch {
       setError('断开本地 Etsy 连接失败。');
     } finally {
@@ -998,10 +994,7 @@ export function EtsySettingsDialog({
       </Button>
       {canManage && open ? (
         <Modal
-          close={() => {
-            secretReveal.clear();
-            setOpen(false);
-          }}
+          close={() => setOpen(false)}
           width="wide"
           title={
             <IntegrationDialogIdentity
@@ -1014,14 +1007,14 @@ export function EtsySettingsDialog({
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex flex-wrap items-center gap-2">
-                {config?.configured ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={handleStartOAuth}>
+                {config?.configured && config.hasSharedSecret ? (
+                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || keystringChanged || !!sharedSecret.trim()} onClick={handleStartOAuth}>
                     {busy === 'oauth' ? <Spinner className="mr-1.5 size-3.5" /> : <ExternalLink className="mr-1.5 size-3.5" />}
                     {config.authorized ? '重新 PKCE 授权' : 'OAuth 2.0 PKCE 授权'}
                   </Button>
                 ) : null}
-                {config?.authorized ? (
-                  <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={handleVerify}>
+                {config?.authorized && config.hasSharedSecret ? (
+                  <Button type="button" variant="outline" size="sm" disabled={busy !== null || keystringChanged || !!sharedSecret.trim()} onClick={handleVerify}>
                     {busy === 'verify' ? <Spinner className="mr-1.5 size-3.5" /> : <RefreshCw className="mr-1.5 size-3.5" />}
                     验证与识别店铺
                   </Button>
@@ -1071,31 +1064,17 @@ export function EtsySettingsDialog({
 
                     <div className="grid gap-1.5">
                       <label htmlFor="etsy-shared-secret" className="text-sm font-medium">
-                        Shared Secret（可选）
+                        Etsy Shared Secret
                       </label>
-                      <InputGroup>
-                        <InputGroupInput
-                          id="etsy-shared-secret"
-                          type={secretReveal.revealed !== null ? 'text' : 'password'}
-                          value={secretReveal.revealed !== null ? secretReveal.revealed : sharedSecret}
-                          readOnly={secretReveal.revealed !== null}
-                          placeholder={config?.hasSharedSecret ? '已保存，留空保留旧值' : 'PKCE 授权可留空'}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSharedSecret(e.target.value)}
-                        />
-                        {config?.hasSharedSecret ? (
-                          <InputGroupAddon align="inline-end">
-                            <InputGroupButton
-                              type="button"
-                              size="icon-xs"
-                              aria-label="查看或隐藏 Shared Secret"
-                              disabled={secretReveal.busy}
-                              onClick={secretReveal.toggle}
-                            >
-                              {secretReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                            </InputGroupButton>
-                          </InputGroupAddon>
-                        ) : null}
-                      </InputGroup>
+                      <Input
+                        id="etsy-shared-secret"
+                        type="password"
+                        value={sharedSecret}
+                        autoComplete="new-password"
+                        required={needsSharedSecret}
+                        placeholder={needsSharedSecret ? '输入 Etsy 应用 Shared Secret' : '已保存，留空保留旧值'}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSharedSecret(e.target.value)}
+                      />
                     </div>
 
                     <div className="grid gap-2">
@@ -1198,10 +1177,10 @@ export function EtsySettingsDialog({
               </Alert>
             ) : null}
 
-            {error || secretReveal.revealError ? (
+            {error ? (
               <Alert variant="error">
                 <CircleAlert className="size-4" />
-                <AlertDescription>{error || secretReveal.revealError}</AlertDescription>
+                <AlertDescription>{error}</AlertDescription>
               </Alert>
             ) : null}
           </div>
@@ -1318,8 +1297,7 @@ export function MedusaSettingsDialog({
       setSecretKey('');
       keyReveal.clear();
       setSavedNotice(true);
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch (err) {
       const code = (err as ApiContractError)?.code ?? '';
       setError(commerceErrorMessages[code] ?? '保存 Medusa 配置失败。');

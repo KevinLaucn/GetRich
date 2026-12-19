@@ -72,6 +72,11 @@ export interface MailThreadReaderMessage extends MailThreadItem {
   clock?: string;
 }
 
+interface MailTranslationSource {
+  scope: string;
+  readText: (message: MailThreadReaderMessage, signal: AbortSignal) => Promise<string>;
+}
+
 function useCardDisclosureMotion(open: boolean, metadataOpen: boolean) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -139,6 +144,7 @@ interface MailThreadCardProps {
   renderBody?: (message: MailThreadReaderMessage) => ReactNode;
   showTracking?: boolean;
   onViewSource?: (message: MailThreadReaderMessage) => void;
+  translationSource?: MailTranslationSource;
 }
 
 function MailThreadCard({
@@ -152,6 +158,7 @@ function MailThreadCard({
   renderBody,
   showTracking,
   onViewSource,
+  translationSource,
 }: MailThreadCardProps) {
   const metadataId = useId();
   const disclosureRef = useRef<HTMLButtonElement | null>(null);
@@ -286,7 +293,13 @@ function MailThreadCard({
             />
           )}
           <div className="mx-thread-header-meta">
-            {!readOnly && <MailTranslateButton key={message.id} message={message} />}
+            {(translationSource || message.translationZh) && (
+              <MailTranslateButton
+                key={JSON.stringify([translationSource?.scope, message.id])}
+                message={message}
+                readText={translationSource ? (signal) => translationSource.readText(message, signal) : undefined}
+              />
+            )}
             {replyActions.map(({ action, label, Icon }) => (
               <ActionTooltip
                 key={action}
@@ -409,6 +422,7 @@ export interface MailThreadReaderProps {
   renderBody?: (message: MailThreadReaderMessage) => ReactNode;
   showTracking?: boolean;
   onViewSource?: (message: MailThreadReaderMessage) => void;
+  translationSource?: MailTranslationSource;
 }
 
 export function MailThreadReader({
@@ -422,6 +436,7 @@ export function MailThreadReader({
   renderBody,
   showTracking,
   onViewSource,
+  translationSource,
 }: MailThreadReaderProps) {
   const [openedIds] = useState(() => new Set(messages.map(({ id }) => id)));
   const { first, middle, last } = splitThreadCards(messages, openedIds);
@@ -437,6 +452,7 @@ export function MailThreadReader({
       renderBody={renderBody}
       showTracking={showTracking}
       onViewSource={onViewSource}
+      translationSource={translationSource}
       onAction={onAction}
       onOpened={(opened) => onOpened?.(opened)}
     />

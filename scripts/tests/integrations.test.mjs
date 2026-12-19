@@ -7,7 +7,7 @@ import {
 } from '../../app/frontend/src/config/integrations/index.ts';
 import {
   createIntegrationStatusStore, integrationStatuses, mapFrankfurterStatus, summarizeIntegration,
-  readFrankfurterConfig, updateFrankfurterConfig,
+  readFrankfurterConfig, setIntegrationEnabled, updateFrankfurterConfig,
 } from '../../app/frontend/src/services/integrations/connection-state.ts';
 import { mapZernioStatus } from '../../app/frontend/src/services/integrations/zernio.ts';
 import { resetPersistentCacheScopeForTests, setActiveCacheScope } from '../../app/frontend/src/lib/query-client.ts';
@@ -77,6 +77,92 @@ test('an active provider cannot keep an expired sibling on disk usable', async (
   const restored = create().getSnapshot();
   assert.equal(restored.lifecycle, undefined);
   assert.equal(restored.frankfurter.data.enabled, true);
+});
+
+test('invalidation rejects a pre-save lifecycle response even if the reader ignores abort', async (t) => {
+  persistentStoreFixture(t);
+  const reads = [];
+  const store = createIntegrationStatusStore({
+    lifecycle: {
+      read: (signal) => new Promise((resolve) => reads.push({ signal, resolve })),
+      map: () => 'healthy',
+    },
+  }, Date.now, 'integrationStatuses');
+  store.set('lifecycle', { integrations: ['old'] });
+  const beforeSave = store.refresh('lifecycle', { force: true });
+  await Promise.resolve();
+  store.invalidate('lifecycle');
+  assert.equal(store.getSnapshot().lifecycle.pending, false);
+  assert.equal(reads[0].signal.aborted, true);
+  const afterSave = store.refresh('lifecycle');
+  await Promise.resolve();
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ integrations: ['new'] });
+  await afterSave;
+  reads[0].resolve({ integrations: ['stale'] });
+  assert.equal(await beforeSave, undefined);
+  assert.deepEqual(store.getSnapshot().lifecycle.data, { integrations: ['new'] });
+});
+
+test('a late lifecycle response cannot publish after account or data mode changes', async (t) => {
+  persistentStoreFixture(t);
+  const reads = [];
+  const store = createIntegrationStatusStore({
+    lifecycle: {
+      read: (signal) => new Promise((resolve) => reads.push({ signal, resolve })),
+      map: () => 'healthy',
+    },
+  }, Date.now, 'integrationStatuses');
+  const accountA = store.getGeneration();
+  const first = store.refresh('lifecycle');
+  await Promise.resolve();
+  setActiveCacheScope({ accountEmail: 'other@example.test' });
+  // No subscriber needs to read the new scope before the prior request settles.
+  reads[0].resolve({ integrations: ['account-a'] });
+  assert.equal(await first, undefined);
+  assert.equal(store.set('lifecycle', { integrations: ['account-a'] }, accountA), undefined);
+  assert.deepEqual(store.getSnapshot(), {});
+
+  const second = store.refresh('lifecycle');
+  await Promise.resolve();
+  setActiveCacheScope({ accountEmail: 'other@example.test', dataSource: 'demo' });
+  reads[1].resolve({ integrations: ['live'] });
+  assert.equal(await second, undefined);
+  assert.deepEqual(store.getSnapshot(), {});
+});
+
+test('a rejected service toggle does not roll back a different successful service', async (t) => {
+  persistentStoreFixture(t);
+  integrationStatuses.reset();
+  t.after(() => integrationStatuses.reset());
+  const capabilities = {
+    canAuthorize: false, canConfigure: true, canHealthCheck: true,
+    canSync: false, canToggle: true, canWebhook: false,
+  };
+  const summary = (providerId, enabled = true) => ({
+    providerId, enabled, configured: true, capabilities,
+    health: enabled ? 'healthy' : 'disabled', runtimeState: enabled ? 'active' : 'paused',
+  });
+  const google = summary('google-translate');
+  const medusa = summary('medusa');
+  const updatedMedusa = summary('medusa', false);
+  integrationStatuses.set('lifecycle', { integrations: [google, medusa] });
+  let rejectGoogle;
+  t.mock.method(globalThis, 'fetch', (request) => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/google-translate/enabled'))
+      return new Promise((resolve) => { rejectGoogle = resolve; });
+    if (path.endsWith('/medusa/enabled'))
+      return Promise.resolve(Response.json({ integration: updatedMedusa }));
+    if (path.endsWith('/lifecycle'))
+      return Promise.resolve(Response.json({ integrations: [google, updatedMedusa] }));
+    throw new Error('Unexpected integration request');
+  });
+  const failed = assert.rejects(setIntegrationEnabled('google-translate', false), { code: 'provider_unavailable' });
+  await setIntegrationEnabled('medusa', false);
+  rejectGoogle(Response.json({ error: 'provider_unavailable' }, { status: 503 }));
+  await failed;
+  assert.deepEqual(integrationStatuses.getSnapshot().lifecycle.data.integrations, [google, updatedMedusa]);
 });
 
 test('integration directory contains each service once, including Nylas', () => {

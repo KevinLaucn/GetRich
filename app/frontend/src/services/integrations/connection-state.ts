@@ -122,6 +122,7 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
   persistPolicyId?: PersistentCachePolicyId,
 ): IntegrationStatusStore<TMap> {
   let hydratedScopeKey = '';
+  let hydratedCacheGeneration = getCacheSessionGeneration();
   let snapshot: IntegrationStatusSnapshot<TMap> = {};
   let generation = 0;
   const listeners = new Set<() => void>();
@@ -130,15 +131,17 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
   function ensureScopeHydrated(): void {
     if (!persistPolicyId) return;
     const scopeKey = getActiveCacheScopeKey();
+    const cacheGeneration = getCacheSessionGeneration();
+    if (hydratedScopeKey === scopeKey && hydratedCacheGeneration === cacheGeneration) return;
+    generation++;
+    for (const { controller } of requests.values()) controller.abort();
+    requests.clear();
+    hydratedScopeKey = scopeKey;
+    hydratedCacheGeneration = cacheGeneration;
     if (!scopeKey) {
-      if (hydratedScopeKey) {
-        hydratedScopeKey = '';
-        snapshot = {};
-      }
+      snapshot = {};
       return;
     }
-    if (hydratedScopeKey === scopeKey) return;
-    hydratedScopeKey = scopeKey;
     const restored = readPersistentCache<Record<string, PersistedStatusEntry>>(
       persistPolicyId,
       scopeKey,
@@ -203,15 +206,19 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
       ensureScopeHydrated();
       return snapshot;
     },
-    getGeneration: () => generation,
+    getGeneration: () => {
+      ensureScopeHydrated();
+      return generation;
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
       };
     },
-    set<K extends keyof TMap>(id: K, data: TMap[K], expectedGeneration: number = generation) {
-      if (expectedGeneration !== generation) return;
+    set<K extends keyof TMap>(id: K, data: TMap[K], expectedGeneration?: number) {
+      ensureScopeHydrated();
+      if (expectedGeneration !== undefined && expectedGeneration !== generation) return;
       requests.get(id)?.controller.abort();
       requests.delete(id);
       return publish(id, {
@@ -253,6 +260,7 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
           }),
         )
         .then((entry) => {
+          ensureScopeHydrated();
           if (currentGeneration !== generation || requests.get(id) !== current) return;
           requests.delete(id);
           return publish(
@@ -276,7 +284,7 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
       requests.delete(id);
       const prev = snapshot[id];
       if (prev) {
-        snapshot = { ...snapshot, [id]: { ...prev, checkedAt: undefined } };
+        publish(id, { ...prev, checkedAt: undefined, pending: false });
       }
     },
     reset({ clearPersisted = true } = {}) {
@@ -314,6 +322,12 @@ export const integrationStatuses = createIntegrationStatusStore<BuiltinIntegrati
   },
 }, Date.now, 'integrationStatuses');
 
+// A completed write makes any pre-write snapshot (including an outstanding read) obsolete.
+export function refreshIntegrationAfterWrite<K extends keyof BuiltinIntegrationDataMap>(id: K) {
+  integrationStatuses.invalidate(id);
+  return integrationStatuses.refresh(id);
+}
+
 export function getLifecycleSummary(
   snapshot: { lifecycle?: IntegrationStatusEntry<IntegrationLifecycleListResponse> },
   providerId: string,
@@ -335,25 +349,25 @@ export async function setIntegrationEnabled(
   const hasBuiltinReader =
     providerId === 'nylas' || providerId === 'zernio' || providerId === 'frankfurter';
   const previous = hasBuiltinReader ? snap[providerId] : undefined;
-  const prevLifecycle = snap.lifecycle;
+  const previousLifecycle = getLifecycleSummary(snap, providerId);
 
-  if (prevLifecycle?.data?.integrations) {
+  function replaceLifecycleEntry(update: IntegrationLifecycleSummary) {
+    const latest = integrationStatuses.getSnapshot().lifecycle?.data?.integrations;
+    if (!latest?.some((item) => item.providerId === providerId)) return;
     integrationStatuses.set(
       'lifecycle',
-      {
-        integrations: prevLifecycle.data.integrations.map((item) =>
-          item.providerId === providerId
-            ? {
-                ...item,
-                enabled,
-                runtimeState: enabled ? 'active' : 'paused',
-                health: enabled ? (item.health === 'disabled' ? 'unverified' : item.health) : 'disabled',
-              }
-            : item,
-        ),
-      },
+      { integrations: latest.map((item) => item.providerId === providerId ? update : item) },
       generation,
     );
+  }
+
+  if (previousLifecycle) {
+    replaceLifecycleEntry({
+      ...previousLifecycle,
+      enabled,
+      runtimeState: enabled ? 'active' : 'paused',
+      health: enabled ? (previousLifecycle.health === 'disabled' ? 'unverified' : previousLifecycle.health) : 'disabled',
+    });
   }
   if (providerId === 'nylas' && previous?.data && typeof previous.data === 'object') {
     integrationStatuses.set(
@@ -384,34 +398,27 @@ export async function setIntegrationEnabled(
     ) {
       return;
     }
-    const latestLifecycle = integrationStatuses.getSnapshot().lifecycle;
-    if (latestLifecycle?.data?.integrations) {
-      integrationStatuses.set(
-        'lifecycle',
-        {
-          integrations: latestLifecycle.data.integrations.map((item) =>
-            item.providerId === providerId ? result.integration : item,
-          ),
-        },
-        generation,
-      );
-    }
+    replaceLifecycleEntry(result.integration);
     if (hasBuiltinReader) {
       await Promise.allSettled([
-        integrationStatuses.refresh('lifecycle', { force: true }),
-        integrationStatuses.refresh(providerId, { force: true }),
+        refreshIntegrationAfterWrite('lifecycle'),
+        refreshIntegrationAfterWrite(providerId),
       ]);
     } else {
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     }
   } catch (error) {
     if (generation === integrationStatuses.getGeneration() && toggleSequence.get(providerId) === seq) {
-      if (prevLifecycle?.data !== undefined) {
-        integrationStatuses.set('lifecycle', prevLifecycle.data as never, generation);
+      if (previousLifecycle) {
+        // A failed mutation can only roll back its own card, not other providers.
+        replaceLifecycleEntry(previousLifecycle);
       }
       if (hasBuiltinReader && previous?.data !== undefined) {
         integrationStatuses.set(providerId, previous.data as never, generation);
       }
+      // Conflicts mean another client owns the latest state; reload before retrying.
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+      if (code === 'integration_changed') void refreshIntegrationAfterWrite('lifecycle');
     }
     throw error;
   }

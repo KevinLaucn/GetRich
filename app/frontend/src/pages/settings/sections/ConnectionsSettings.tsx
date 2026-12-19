@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertCircle, Blocks, CheckCircle2, Link2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
   Empty,
@@ -21,6 +22,7 @@ import { integrationCategories, integrationCategoryFromLocation, listIntegration
 import {
   getLifecycleSummary,
   integrationStatuses,
+  refreshIntegrationAfterWrite,
   setIntegrationEnabled,
   summarizeIntegration,
   type IntegrationStatusEntry,
@@ -190,11 +192,15 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const [frankfurterBusy, setFrankfurterBusy] = useState<boolean>(false);
   const [frankfurterError, setFrankfurterError] = useState<string>('');
   const [codexBusy, setCodexBusy] = useState<boolean>(false);
-  const [toggleBusyId, setToggleBusyId] = useState<string>('');
+  const busyToggles = useRef(new Set<string>());
+  const [toggleBusyIds, setToggleBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const frankfurterConfig = live ? snapshot.frankfurter?.data ?? null : null;
   const zernioEntry = live && isSuperAdmin ? snapshot.zernio : undefined;
   const nylasEntry = live && isSuperAdmin ? snapshot.nylas : undefined;
   const targetService = new URLSearchParams(search).get('service');
+  const oauthOutcome = (targetService === 'etsy' || targetService === 'amazon-ads')
+    ? new URLSearchParams(search).get('oauth')
+    : null;
   const nylasDetail = nylasEntry?.error ? '无法读取配置'
     : nylasEntry?.pending ? '正在读取配置…'
     : nylasEntry?.data?.configured
@@ -245,6 +251,26 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     }
   }
 
+  async function toggleService(providerId: string, enabled: boolean): Promise<void> {
+    if (!live || !isSuperAdmin || busyToggles.current.has(providerId)) return;
+    const generation = integrationStatuses.getGeneration();
+    busyToggles.current.add(providerId);
+    setToggleBusyIds(new Set(busyToggles.current));
+    try {
+      const current = getLifecycleSummary(integrationStatuses.getSnapshot(), providerId);
+      await setIntegrationEnabled(providerId, enabled, current?.revision);
+    } catch (error) {
+      if (generation !== integrationStatuses.getGeneration()) return;
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+      toast.error(code === 'integration_changed'
+        ? '配置已在其他窗口更新，请核对当前状态后重试。'
+        : '未能更新服务启用状态，请重试。');
+    } finally {
+      busyToggles.current.delete(providerId);
+      setToggleBusyIds(new Set(busyToggles.current));
+    }
+  }
+
   useEffect(() => {
     if (!legacyMailbox) return;
     const outcome = readNylasAuthOutcome(search);
@@ -256,14 +282,35 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
 
   useEffect(() => {
     if (!live || legacyMailbox) return;
-    integrationStatuses.invalidate('lifecycle');
-    void integrationStatuses.refresh('lifecycle', { force: true });
+    void integrationStatuses.refresh('lifecycle');
     void integrationStatuses.refresh('frankfurter');
     if (isSuperAdmin) {
       void integrationStatuses.refresh('nylas');
       void integrationStatuses.refresh('zernio');
     }
   }, [live, legacyMailbox, isSuperAdmin]);
+
+  useEffect(() => {
+    if (!live || !isSuperAdmin || !oauthOutcome) return;
+    void refreshIntegrationAfterWrite('lifecycle');
+    const provider = targetService === 'etsy' ? 'Etsy' : 'Amazon Ads';
+    if (oauthOutcome === 'connected') {
+      toast.success(`${provider} 授权已完成。`, { id: 'integration-oauth-result' });
+    } else {
+      let detail = '授权或账号验证未完成，请检查配置，或在弹窗中重新验证。';
+      if (oauthOutcome === 'denied') detail = '授权已取消，可重新发起授权。';
+      else if (oauthOutcome === 'state_expired') detail = '授权请求已过期，请重新发起授权。';
+      else if (oauthOutcome === 'save_conflict') detail = '授权期间配置已变更，请核对后重新授权。';
+      else if (oauthOutcome === 'insufficient_access') detail = '账号权限不足，请核对授权范围。';
+      else if (oauthOutcome === 'unavailable' || oauthOutcome === 'rate_limited') {
+        detail = '服务暂时无法完成授权或验证，请稍后重试。';
+      }
+      toast.error(`${provider}：${detail}`, { id: 'integration-oauth-result' });
+    }
+    const location = new URL(window.location.href);
+    location.searchParams.delete('oauth');
+    navigateTo(location.pathname + location.search + location.hash, { replace: true });
+  }, [isSuperAdmin, live, oauthOutcome, targetService]);
 
   const selected = integrationCategoryFromLocation(section, search);
   const allApps: IntegrationAppSummary[] = listIntegrationCatalog().map((app: { id: string }) =>
@@ -459,7 +506,9 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                                   setCodexBusy(true);
                                   try {
                                     await setCodexIntegrationEnabled(checked);
-                                    await integrationStatuses.refresh('lifecycle');
+                                    await refreshIntegrationAfterWrite('lifecycle');
+                                  } catch {
+                                    toast.error('未能更新服务启用状态，请重试。');
                                   } finally {
                                     setCodexBusy(false);
                                   }
@@ -523,16 +572,8 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                             {live && isSuperAdmin && app.configured ? (
                               <Switch
                                 checked={app.enabled !== false}
-                                disabled={toggleBusyId === app.id}
-                                onCheckedChange={async (checked: boolean) => {
-                                  setToggleBusyId(app.id);
-                                  try {
-                                    const lc = getLifecycleSummary(snapshot, app.id);
-                                    await setIntegrationEnabled(app.id, checked, lc?.revision);
-                                  } finally {
-                                    setToggleBusyId('');
-                                  }
-                                }}
+                                disabled={toggleBusyIds.has(app.id)}
+                                onCheckedChange={(checked: boolean) => void toggleService(app.id, checked)}
                                 aria-label="启用 Google Translate"
                               />
                             ) : null}
@@ -592,16 +633,8 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                             {live && isSuperAdmin && app.configured ? (
                               <Switch
                                 checked={app.enabled !== false}
-                                disabled={toggleBusyId === app.id}
-                                onCheckedChange={async (checked: boolean) => {
-                                  setToggleBusyId(app.id);
-                                  try {
-                                    const lc = getLifecycleSummary(snapshot, app.id);
-                                    await setIntegrationEnabled(app.id, checked, lc?.revision);
-                                  } finally {
-                                    setToggleBusyId('');
-                                  }
-                                }}
+                                disabled={toggleBusyIds.has(app.id)}
+                                onCheckedChange={(checked: boolean) => void toggleService(app.id, checked)}
                                 aria-label={`启用 ${app.name ?? app.id}`}
                               />
                             ) : null}
@@ -657,16 +690,8 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                             {live && isSuperAdmin && app.configured ? (
                               <Switch
                                 checked={app.enabled !== false}
-                                disabled={toggleBusyId === app.id}
-                                onCheckedChange={async (checked: boolean) => {
-                                  setToggleBusyId(app.id);
-                                  try {
-                                    const lc = getLifecycleSummary(snapshot, app.id);
-                                    await setIntegrationEnabled(app.id, checked, lc?.revision);
-                                  } finally {
-                                    setToggleBusyId('');
-                                  }
-                                }}
+                                disabled={toggleBusyIds.has(app.id)}
+                                onCheckedChange={(checked: boolean) => void toggleService(app.id, checked)}
                                 aria-label={`启用 ${app.name ?? app.id}`}
                               />
                             ) : null}

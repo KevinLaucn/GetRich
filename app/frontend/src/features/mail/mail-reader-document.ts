@@ -261,3 +261,23 @@ export function prepareMailReaderDocument(
     withheldExternalImages,
   };
 }
+
+// Translate only the current reader body; quoted history and image URLs are not sent.
+export function mailReaderTranslationText(body: string | null | undefined): string {
+  if (!body?.trim()) return '';
+  const { content } = prepareMailReaderDocument(body);
+  const blocks = new Set(['BLOCKQUOTE', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'P', 'PRE', 'TR']);
+  function read(node: Node): string {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+    if (!(node instanceof HTMLElement)) return '';
+    if (
+      node.style.display === 'none' || node.style.visibility === 'hidden' || node.hidden ||
+      node.hasAttribute('data-mail-image-unavailable')
+    ) return '';
+    if (node.tagName === 'BR') return '\n';
+    const children = Array.from(node.childNodes, read).join('');
+    return blocks.has(node.tagName) ? `\n${children}\n`
+      : node.tagName === 'TD' || node.tagName === 'TH' ? `${children}\t` : children;
+  }
+  return read(content).replace(/\n[\t ]*\n(?:[\t ]*\n)*/g, '\n\n').trim();
+}

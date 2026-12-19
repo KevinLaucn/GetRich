@@ -20,6 +20,7 @@ import {
 import {
   getLifecycleSummary,
   integrationStatuses,
+  refreshIntegrationAfterWrite,
   setIntegrationEnabled,
 } from '@/services/integrations/connection-state';
 import { IntegrationCard, type IntegrationCardApp } from './IntegrationCard';
@@ -465,8 +466,8 @@ function ProviderConnectionDialog({
           probe.callbackState !== nylas.callbackState &&
           generation === integrationStatuses.getGeneration()
         ) {
-          void integrationStatuses.refresh(provider, { force: true });
-          void integrationStatuses.refresh('lifecycle', { force: true });
+          void refreshIntegrationAfterWrite(provider);
+          void refreshIntegrationAfterWrite('lifecycle');
         }
       } else {
         const revision = config.revision ?? null;
@@ -495,8 +496,8 @@ function ProviderConnectionDialog({
         setRemoveZernioWebhook(false);
         setResult({ ok: true, message: '已保存配置。' });
         if (generation === integrationStatuses.getGeneration()) {
-          void integrationStatuses.refresh(provider, { force: true });
-          void integrationStatuses.refresh('lifecycle', { force: true });
+          void refreshIntegrationAfterWrite(provider);
+          void refreshIntegrationAfterWrite('lifecycle');
         }
       }
     } catch (reason: unknown) {
@@ -532,8 +533,8 @@ function ProviderConnectionDialog({
       });
       setResult({ ok: true, message: '已停用对应运行开关（无需连接 Nylas）。' });
       if (generation === integrationStatuses.getGeneration()) {
-        void integrationStatuses.refresh(provider, { force: true });
-        void integrationStatuses.refresh('lifecycle', { force: true });
+        void refreshIntegrationAfterWrite(provider);
+        void refreshIntegrationAfterWrite('lifecycle');
       }
     } catch (reason: unknown) {
       applyFailure(reason, '停用运行开关失败，请重试。');

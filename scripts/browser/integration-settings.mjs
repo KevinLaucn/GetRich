@@ -34,7 +34,7 @@ const chrome = spawn(
   { stdio: 'ignore' },
 );
 let ws;
-try {
+integrationAudit: try {
   let dev;
   for (let n = 0; n < 50; n++) {
     try {
@@ -131,11 +131,17 @@ try {
       window.frankfurter={apiUrl:'https://api.frankfurter.dev/v2',enabled:false,baseCurrency:'CNY',enabledAssets:['USD','EUR'],syncFrequency:'hourly',lastStatus:'unverified',lastCheckedAt:null};
       window.nylas={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookState:'disabled',webhookEnabled:false,syncEnabled:false,trackingEnabled:false,trackingAvailable:false,callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
       window.zernio={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookUrl:'https://test.example.test/webhooks/zernio'};
+      window.googleTranslate={configured:false,enabled:true,revision:null,health:'not_connected',defaultTargetLanguage:'zh-CN'};
+      window.etsy={configured:false,enabled:true,authorized:false,hasSharedSecret:false,health:'not_connected',revision:null,scopes:['shops_r'],shops:[],callbackUrl:'https://test.example.test/api/integrations/etsy/callback'};
+      window.etsyWrites=[];
       const caps={canConfigure:true,canToggle:true,canAuthorize:true,canSync:true,canWebhook:true,canHealthCheck:true};
+      const summary=(providerId, cfg)=>({providerId,enabled:cfg.enabled,configured:cfg.configured,health:cfg.health,runtimeState:!cfg.configured?'unconfigured':cfg.enabled?'active':'paused',revision:cfg.revision,capabilities:{...caps,canToggle:cfg.configured}});
       const lifecycleList=()=>({integrations:[
         {providerId:'nylas',enabled:window.nylas.enabled,configured:window.nylas.configured,health:window.nylas.configured?(window.nylas.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.nylas.configured?(window.nylas.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.nylas.configured?0:null,lastCheckedAt:null,updatedAt:null,revision:window.nylas.revision,capabilities:{...caps,canToggle:window.nylas.configured}},
         {providerId:'zernio',enabled:window.zernio.enabled,configured:window.zernio.configured,health:window.zernio.configured?(window.zernio.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.zernio.configured?(window.zernio.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.zernio.configured?2:null,lastCheckedAt:null,updatedAt:null,revision:window.zernio.revision,capabilities:{...caps,canSync:false,canToggle:window.zernio.configured}},
         {providerId:'frankfurter',enabled:window.frankfurter.enabled,configured:true,health:window.frankfurter.enabled?'healthy':'disabled',runtimeState:window.frankfurter.enabled?'active':'paused',connectedAccounts:null,lastCheckedAt:window.frankfurter.lastCheckedAt,updatedAt:null,revision:null,capabilities:{...caps,canAuthorize:false,canSync:false,canWebhook:false}},
+        summary('google-translate',window.googleTranslate),
+        summary('etsy',window.etsy),
       ]});
       const now='2026-12-14T07:20:00.000Z';
       window.fetch=async (uri,init) => {
@@ -239,6 +245,25 @@ try {
         if(pathname==='/api/account/integrations/lifecycle'){
           return Promise.resolve(Response.json(lifecycleList()));
         }
+        if(pathname==='/api/account/integrations/google-translate'){
+          if(method==='PUT'){
+            const input=await readBody();
+            if(input.apiKey!=='synthetic-google-key') throw Error('Wrong Google draft');
+            window.googleTranslate={...window.googleTranslate,configured:true,revision:'gt1',health:'unverified'};
+          }
+          return Response.json(window.googleTranslate);
+        }
+        if(pathname==='/api/account/integrations/etsy'){
+          if(method==='PUT'){
+            const input=await readBody();
+            const hasSecret=typeof input.sharedSecret==='string' && input.sharedSecret.length>0;
+            window.etsyWrites.push({keystring:input.keystring,hasSecret});
+            if((!window.etsy.hasSharedSecret||window.etsy.keystring!==input.keystring)&&!hasSecret)
+              return Response.json({error:'invalid_request'},{status:422});
+            window.etsy={...window.etsy,configured:true,hasSharedSecret:true,keystring:input.keystring,revision:'et1',health:'unverified'};
+          }
+          return Response.json(window.etsy);
+        }
         if(pathname.startsWith('/api/account/integrations/') && pathname.endsWith('/enabled') && method==='PATCH'){
           const providerId=pathname.split('/')[4];
           const input=await readBody();
@@ -247,6 +272,7 @@ try {
           if(providerId==='nylas'){ window.nylas={...window.nylas,enabled:input.enabled}; }
           if(providerId==='zernio'){ window.zernio={...window.zernio,enabled:input.enabled}; window.zernioStatus=input.enabled?{state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,authorizedAccounts:[],channels:{}}: {state:'disabled'}; }
           if(providerId==='frankfurter'){ window.frankfurter={...window.frankfurter,enabled:input.enabled,lastStatus:input.enabled?'healthy':'unverified',lastCheckedAt:input.enabled?now:null}; }
+          if(providerId==='google-translate'){ window.googleTranslate={...window.googleTranslate,enabled:input.enabled,health:input.enabled?'unverified':'disabled'}; }
           const integration=lifecycleList().integrations.find(x=>x.providerId===providerId);
           return Promise.resolve(Response.json({integration}));
         }
@@ -326,6 +352,47 @@ try {
     await check(input + "?.type==='password' && " + input + ".value===''");
   };
   const connectionHeading = "[...document.querySelectorAll('[role=dialog] [data-slot=frame-panel-title]')].some(title => title.textContent === '连接配置')";
+  if (process.argv.includes('--new-services-only')) {
+    await call('Page.navigate', { url: base + '/app/settings/connections?category=tools&service=google-translate' });
+    await check("!!document.querySelector('#gt-api-key')");
+    assert.equal(await evaluate("!!document.querySelector('[role=switch][aria-label=\"启用 Google Translate\"]')"), false);
+    await enter('#gt-api-key', 'synthetic-google-key');
+    await evaluate(saveButton + '.click()');
+    const googleSwitch = "document.querySelector('[role=switch][aria-label=\"启用 Google Translate\"]')";
+    await check(googleSwitch + "?.getAttribute('aria-checked')==='true'");
+    await evaluate("document.querySelector('[role=dialog] button[aria-label=关闭]').click()");
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await evaluate('window.failNextToggle=true;' + googleSwitch + '.click()');
+    await check("document.body.textContent.includes('配置已在其他窗口更新') && " + googleSwitch + "?.getAttribute('aria-checked')==='true'");
+    await evaluate(googleSwitch + '.click()');
+    await check(googleSwitch + "?.getAttribute('aria-checked')==='false'");
+    assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-google-key')"), false);
+
+    await call('Page.navigate', { url: base + '/app/settings/connections?category=commerce&service=etsy&oauth=denied' });
+    await check("!!document.querySelector('#etsy-keystring') && document.body.textContent.includes('授权已取消')");
+    await check("!new URLSearchParams(location.search).has('oauth')");
+    await enter('#etsy-keystring', 'first-fixture');
+    await evaluate(saveButton + '.click()');
+    await check("document.querySelector('[role=dialog]').textContent.includes('请填写与此 Etsy Keystring 对应的 Shared Secret')");
+    assert.deepEqual(await evaluate('window.etsyWrites'), []);
+    await enter('#etsy-shared-secret', 'synthetic-etsy-secret');
+    await evaluate(saveButton + '.click()');
+    await check("document.querySelector('[role=dialog]').textContent.includes('Etsy 应用配置已保存')");
+    await check("document.querySelector('#etsy-shared-secret').type==='password' && document.querySelector('#etsy-shared-secret').value===''");
+    await evaluate(saveButton + '.click()');
+    await check('window.etsyWrites.length===2');
+    assert.deepEqual(await evaluate('window.etsyWrites'), [
+      { keystring: 'first-fixture', hasSecret: true },
+      { keystring: 'first-fixture', hasSecret: false },
+    ]);
+    await enter('#etsy-keystring', 'replacement-fixture');
+    await evaluate(saveButton + '.click()');
+    await check("document.querySelector('[role=dialog]').textContent.includes('请填写与此 Etsy Keystring 对应的 Shared Secret')");
+    assert.equal(await evaluate('window.etsyWrites.length'), 2);
+    assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-etsy-secret')"), false);
+    console.log('Live integration cards: Google save immediately enables the switch, failed toggle rolls back with feedback; Etsy secret and OAuth feedback validated.');
+    break integrationAudit;
+  }
   await call('Page.navigate', { url: base + '/app/settings/mail' });
   await check("window.isSecureContext && document.body.textContent.includes('先连接 Nylas')");
   assert.equal(

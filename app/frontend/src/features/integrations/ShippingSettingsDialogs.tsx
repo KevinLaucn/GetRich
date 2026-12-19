@@ -34,7 +34,7 @@ import {
   type UpsConfigurationResponse,
   type YunTuConfigurationResponse,
 } from '@/services/http-client';
-import { integrationStatuses } from '@/services/integrations/connection-state';
+import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import { shippingIntegrationsApi } from '@/services/integrations/shipping';
 import type { IntegrationCardApp } from './IntegrationCard';
 import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
@@ -483,8 +483,7 @@ export function FedExSettingsDialog({
       apiReveal.clear();
       secretReveal.clear();
       setSavedNotice(true);
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch {
       setError('保存 FedEx 配置失败，请检查字段格式。');
     } finally {
@@ -757,8 +756,7 @@ export function UpsSettingsDialog({
       setClientSecret('');
       secretReveal.clear();
       setSavedNotice(true);
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch {
       setError('保存 UPS 配置失败。');
     } finally {
@@ -1022,8 +1020,7 @@ export function YunTuSettingsDialog({
       setAppSecret('');
       secretReveal.clear();
       setSavedNotice(true);
-      integrationStatuses.invalidate('lifecycle');
-      await integrationStatuses.refresh('lifecycle', { force: true });
+      await refreshIntegrationAfterWrite('lifecycle');
     } catch {
       setError('保存云途配置失败。');
     } finally {

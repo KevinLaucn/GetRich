@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CheckCheck, Languages } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import {
@@ -12,7 +12,6 @@ import {
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
 import type { ApiContractError } from '@/services/http-client';
 import { translateTexts } from '@/services/integrations/google-translate';
 import { Message, MessageAvatar, MessageContent, MessageGroup, MessageHeader } from '@/components/ui/message';
@@ -62,7 +61,7 @@ function ChatMessageTranslateAction({ text }: { text: string }) {
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     seqRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
@@ -76,7 +75,7 @@ function ChatMessageTranslateAction({ text }: { text: string }) {
     };
   }, [text]);
 
-  if (!usesLocalAccountApi || !text.trim()) return null;
+  if (!text.trim()) return null;
 
   async function handleTranslate() {
     if (loading) return;

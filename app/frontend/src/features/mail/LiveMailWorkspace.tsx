@@ -102,6 +102,7 @@ import {
 import { defaultMailView } from '@/config/mail-views';
 import { MailSidebar } from './MailSidebar';
 import { MailThreadReader, type MailThreadReaderMessage } from './MailThreadReader';
+import { mailReaderTranslationText } from './mail-reader-document';
 import { useMailSource } from './use-mail-source';
 import { resolveMailBlockSender, type ResolvedBlockSender } from './mail-block-sender';
 import { MailDetailActions, MailThreadHeader } from './MailDetailActions';
@@ -721,6 +722,16 @@ function LiveThread({
       {messages.length > 0 && (
         <MailThreadReader
           readOnly
+          translationSource={{
+            scope: JSON.stringify([account, thread.id]),
+            async readText(message, signal) {
+              const entry = message as LiveReaderMessageExtra;
+              if (entry.html && !entry.bodyMissing) return mailReaderTranslationText(entry.html);
+              const { message: detail } = await readNylasMessage(account, thread.id, message.id, signal) as { message: LiveMessageDetail };
+              signal.throwIfAborted();
+              return detail.bodyMissing ? '' : mailReaderTranslationText(detail.body);
+            },
+          }}
           canRespond={canWrite && !preparing}
           onAction={(action, message) => {
             if (action === 'task') {
