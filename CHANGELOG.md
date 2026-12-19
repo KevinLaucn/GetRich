@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-12-20
+
+### 修复
+
+- 统一全量 Rust 代码 `cargo fmt` 格式，确保服务端 Docker 镜像构建与桌面端打包流水线通过格式门禁校验；功能与数据库结构与 `v0.1.22` 一致。
+
 ## [0.1.22] - 2026-12-20
 
 ### 新增

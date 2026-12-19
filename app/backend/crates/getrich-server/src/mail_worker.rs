@@ -718,8 +718,9 @@ async fn execute_mail_send_job(
                 return;
             }
             if send_job.source_thread.is_some() {
-                let conv_store =
-                    getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
+                let conv_store = getrich_db::mail_conversations::MailConversationStore::new(
+                    archive.pool().clone(),
+                );
                 if let Err(err) = conv_store
                     .complete_send_link(
                         &send_job.app_id,

@@ -1816,13 +1816,25 @@ pub struct MailThread {
     pub count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<MailTrackingState>,
-    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "conversationId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub conversation_id: Option<String>,
     #[serde(rename = "isMerged", default, skip_serializing_if = "Option::is_none")]
     pub is_merged: Option<bool>,
-    #[serde(rename = "providerThreadCount", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "providerThreadCount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub provider_thread_count: Option<u32>,
-    #[serde(rename = "customSubject", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "customSubject",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub custom_subject: Option<String>,
 }
 
@@ -1872,9 +1884,17 @@ pub struct MailMessageDetail {
     pub inline_ids: Vec<String>,
     pub attachments: Vec<MailAttachmentMeta>,
     pub files: Vec<String>,
-    #[serde(rename = "originalThreadId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "originalThreadId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub original_thread_id: Option<String>,
-    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "conversationId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub conversation_id: Option<String>,
 }
 
@@ -1912,9 +1932,17 @@ pub struct DesktopMailSyncItem {
     pub message_id: String,
     #[serde(rename = "threadId")]
     pub thread_id: String,
-    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "conversationId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub conversation_id: Option<String>,
-    #[serde(rename = "customSubject", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "customSubject",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub custom_subject: Option<String>,
     #[serde(rename = "threadSubject")]
     pub thread_subject: String,

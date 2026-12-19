@@ -23,11 +23,7 @@ use crate::state::{AppState, HandleEntry, NylasRuntime};
 
 const MAX_CONVERSATION_JSON_BYTES: usize = 32 * 1024;
 
-pub(super) fn resolve_target_string(
-    nylas: &NylasRuntime,
-    scope: &str,
-    raw: &str,
-) -> String {
+pub(super) fn resolve_target_string(nylas: &NylasRuntime, scope: &str, raw: &str) -> String {
     let now = chrono::Utc::now().timestamp_millis();
     if let Some(HandleEntry::Thread {
         scope: h_scope,
@@ -98,10 +94,7 @@ pub(super) fn parse_conversation_meta(val: &Value) -> MailConversationMeta {
             .get("providerThreadCount")
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32,
-        message_count: val
-            .get("messageCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as u32,
+        message_count: val.get("messageCount").and_then(Value::as_u64).unwrap_or(0) as u32,
         pending_link_count: val
             .get("pendingLinkCount")
             .and_then(Value::as_u64)
@@ -247,7 +240,10 @@ pub async fn search_conversations_for_merge(
                 .unwrap_or_default();
             json_ok(StatusCode::OK, &MailConversationSearchResponse { items })
         }
-        Ok(None) => json_ok(StatusCode::OK, &MailConversationSearchResponse { items: vec![] }),
+        Ok(None) => json_ok(
+            StatusCode::OK,
+            &MailConversationSearchResponse { items: vec![] },
+        ),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     }
 }
@@ -310,8 +306,7 @@ pub async fn post_merge_conversations(
         Ok(Some(val)) => json_ok(StatusCode::OK, &parse_conversation_meta(&val)),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(getrich_db::pool::DbError::Sqlx(sqlx::Error::Database(db_err)))
-            if db_err.message().contains("not found")
-                || db_err.message().contains("required") =>
+            if db_err.message().contains("not found") || db_err.message().contains("required") =>
         {
             json_error(StatusCode::BAD_REQUEST, "invalid_input")
         }

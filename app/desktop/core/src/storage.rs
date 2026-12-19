@@ -1218,7 +1218,13 @@ mod tests {
         };
 
         let m1 = base_msg("m1", "thr-a", Some("conv-1"), 1_700_000_100, "Order #1");
-        let m2 = base_msg("m2", "thr-b", Some("conv-1"), 1_700_000_200, "Updated Artwork");
+        let m2 = base_msg(
+            "m2",
+            "thr-b",
+            Some("conv-1"),
+            1_700_000_200,
+            "Updated Artwork",
+        );
         db.apply_mail_sync_batch("acc-1", &[m1.clone(), m2.clone()], "acc-1:days90", None)
             .unwrap();
 
@@ -1246,13 +1252,8 @@ mod tests {
         // Unlink / split: both threads now arrive with conversation_id = None
         let m1_unlinked = base_msg("m1", "thr-a", None, 1_700_000_100, "Order #1");
         let m2_unlinked = base_msg("m2", "thr-b", None, 1_700_000_200, "Updated Artwork");
-        db.apply_mail_sync_batch(
-            "acc-1",
-            &[m1_unlinked, m2_unlinked],
-            "acc-1:days90",
-            None,
-        )
-        .unwrap();
+        db.apply_mail_sync_batch("acc-1", &[m1_unlinked, m2_unlinked], "acc-1:days90", None)
+            .unwrap();
 
         let inbox_split = db
             .read_mail_inbox_local("acc-1", "inbox", None, None, 15)

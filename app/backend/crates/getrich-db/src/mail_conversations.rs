@@ -143,12 +143,11 @@ impl MailConversationStore {
         grant_id: &str,
         target_ref: &str,
     ) -> Result<Option<Value>, DbError> {
-        let q =
-            sqlx::query("SELECT facai.get_local_mail_conversation_meta($1,$2,$3,$4) AS value")
-                .bind(app_id)
-                .bind(region)
-                .bind(grant_id)
-                .bind(target_ref);
+        let q = sqlx::query("SELECT facai.get_local_mail_conversation_meta($1,$2,$3,$4) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(target_ref);
         self.compatible(q).await
     }
 
@@ -161,15 +160,14 @@ impl MailConversationStore {
         actor_user_id: Option<Uuid>,
         preferred_conversation_id: Option<Uuid>,
     ) -> Result<Option<Value>, DbError> {
-        let q = sqlx::query(
-            "SELECT facai.merge_local_mail_conversations($1,$2,$3,$4,$5,$6) AS value",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .bind(targets)
-        .bind(actor_user_id)
-        .bind(preferred_conversation_id);
+        let q =
+            sqlx::query("SELECT facai.merge_local_mail_conversations($1,$2,$3,$4,$5,$6) AS value")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .bind(targets)
+                .bind(actor_user_id)
+                .bind(preferred_conversation_id);
         self.compatible(q).await
     }
 
@@ -182,14 +180,13 @@ impl MailConversationStore {
         thread_id: Uuid,
         actor_user_id: Option<Uuid>,
     ) -> Result<Option<Value>, DbError> {
-        let q =
-            sqlx::query("SELECT facai.unlink_local_mail_thread($1,$2,$3,$4,$5,$6) AS value")
-                .bind(app_id)
-                .bind(region)
-                .bind(grant_id)
-                .bind(conversation_id)
-                .bind(thread_id)
-                .bind(actor_user_id);
+        let q = sqlx::query("SELECT facai.unlink_local_mail_thread($1,$2,$3,$4,$5,$6) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(conversation_id)
+            .bind(thread_id)
+            .bind(actor_user_id);
         self.compatible(q).await
     }
 
@@ -201,13 +198,12 @@ impl MailConversationStore {
         conversation_id: Uuid,
         actor_user_id: Option<Uuid>,
     ) -> Result<Option<Value>, DbError> {
-        let q =
-            sqlx::query("SELECT facai.split_local_mail_conversation($1,$2,$3,$4,$5) AS value")
-                .bind(app_id)
-                .bind(region)
-                .bind(grant_id)
-                .bind(conversation_id)
-                .bind(actor_user_id);
+        let q = sqlx::query("SELECT facai.split_local_mail_conversation($1,$2,$3,$4,$5) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(conversation_id)
+            .bind(actor_user_id);
         self.compatible(q).await
     }
 
@@ -219,14 +215,12 @@ impl MailConversationStore {
         conversation_id: Uuid,
         custom_subject: Option<&str>,
     ) -> Result<Option<Value>, DbError> {
-        let q = sqlx::query(
-            "SELECT facai.rename_local_mail_conversation($1,$2,$3,$4,$5) AS value",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .bind(conversation_id)
-        .bind(custom_subject);
+        let q = sqlx::query("SELECT facai.rename_local_mail_conversation($1,$2,$3,$4,$5) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(conversation_id)
+            .bind(custom_subject);
         self.compatible(q).await
     }
 
@@ -332,14 +326,13 @@ impl MailConversationStore {
         region: &str,
         grant_id: &str,
     ) -> Result<i32, DbError> {
-        let row = sqlx::query_scalar::<_, i32>(
-            "SELECT facai.reconcile_pending_mail_links($1,$2,$3)",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .fetch_optional(&self.pool)
-        .await;
+        let row =
+            sqlx::query_scalar::<_, i32>("SELECT facai.reconcile_pending_mail_links($1,$2,$3)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .fetch_optional(&self.pool)
+                .await;
         match row {
             Ok(Some(cnt)) => Ok(cnt),
             Ok(None) => Ok(0),

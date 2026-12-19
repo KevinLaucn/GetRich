@@ -391,11 +391,8 @@ async fn resolve_action_provider_threads(
     if let Some(ref archive) = nylas.archive {
         let store =
             getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
-        let target = super::mail_conversations::resolve_target_string(
-            nylas,
-            scope,
-            thread_or_conv_id,
-        );
+        let target =
+            super::mail_conversations::resolve_target_string(nylas, scope, thread_or_conv_id);
         if let Ok(Some(meta_val)) = store
             .get_meta(
                 &cfg.settings.application_id,
@@ -1435,7 +1432,8 @@ pub async fn get_thread(
     {
         let conv_store =
             getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
-        let target_str = super::mail_conversations::resolve_target_string(&nylas, &scope, &q.thread);
+        let target_str =
+            super::mail_conversations::resolve_target_string(&nylas, &scope, &q.thread);
         let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
         match conv_store
             .read_conversation_page(
@@ -2850,12 +2848,7 @@ pub async fn post_archive(
         } else {
             nylas
                 .client
-                .archive_thread(
-                    &cfg.settings,
-                    &acc.id,
-                    provider_thread,
-                    inbox_id.as_deref(),
-                )
+                .archive_thread(&cfg.settings, &acc.id, provider_thread, inbox_id.as_deref())
                 .await
                 .map(|_| ())
         };
@@ -3533,11 +3526,9 @@ pub async fn post_send_cancel(
     };
     match queue.cancel(id).await {
         Ok(Some(job)) => {
-            if let Some(send_job) = job
-                .payload
-                .as_ref()
-                .and_then(|v| serde_json::from_value::<crate::mail_worker::MailSendPayload>(v.clone()).ok())
-                && send_job.source_thread.is_some()
+            if let Some(send_job) = job.payload.as_ref().and_then(|v| {
+                serde_json::from_value::<crate::mail_worker::MailSendPayload>(v.clone()).ok()
+            }) && send_job.source_thread.is_some()
             {
                 let conv_store = getrich_db::mail_conversations::MailConversationStore::new(
                     archive.pool().clone(),
