@@ -188,11 +188,6 @@ async fn parse_token_response(res: reqwest::Response) -> Result<EtsyTokenBundle,
 }
 
 #[derive(Deserialize)]
-struct EtsyUserMe {
-    user_id: Option<serde_json::Value>,
-}
-
-#[derive(Deserialize)]
 struct EtsyUserShopsEnvelope {
     results: Option<Vec<EtsyShopRaw>>,
     #[serde(flatten)]
@@ -219,6 +214,7 @@ pub async fn fetch_etsy_shops(
     client: &reqwest::Client,
     api_origin_override: Option<&str>,
     keystring: &str,
+    shared_secret: &str,
     access_token: &str,
 ) -> Result<Vec<EtsyShopSummary>, EtsyApiError> {
     let base = api_origin_override
@@ -226,40 +222,11 @@ pub async fn fetch_etsy_shops(
         .filter(|s| !s.is_empty())
         .unwrap_or(ETSY_API_DEFAULT_ORIGIN);
 
-    // Etsy v3 access tokens carry the numeric user_id prefix (`{user_id}.xxx`), and `/users/me` confirms it.
-    let mut user_id = access_token
-        .split('.')
-        .next()
-        .filter(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
-        .map(str::to_owned);
-
-    let me_res = client
-        .get(format!("{base}/v3/application/users/me"))
-        .header("x-api-key", keystring)
-        .bearer_auth(access_token)
-        .send()
-        .await
-        .map_err(|_| EtsyApiError::Unavailable("无法连接 Etsy API。".to_owned()))?;
-    let me_status = me_res.status();
-    if !me_status.is_success() {
-        return Err(match me_status {
-            StatusCode::UNAUTHORIZED => {
-                EtsyApiError::InvalidCredentials("Etsy 访问令牌已失效，请重新授权。".to_owned())
-            }
-            StatusCode::FORBIDDEN => {
-                EtsyApiError::InsufficientAccess("Etsy 应用或令牌缺少只读权限。".to_owned())
-            }
-            StatusCode::TOO_MANY_REQUESTS => EtsyApiError::RateLimited,
-            _ => EtsyApiError::Unavailable(format!("Etsy API 返回状态 {me_status}。")),
-        });
-    }
-    if let Ok(me) = me_res.json::<EtsyUserMe>().await
-        && let Some(uid) = json_id_string(me.user_id.as_ref())
-    {
-        user_id = Some(uid);
-    }
-
-    let Some(user_id) = user_id else {
+    // The OAuth bearer token already identifies the consenting Etsy user.
+    // Resolve their shop directly without requesting a profile scope.
+    let Some((user_id, _)) = access_token.split_once('.').filter(|(id, token)| {
+        !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) && !token.is_empty()
+    }) else {
         return Err(EtsyApiError::Unavailable(
             "无法识别 Etsy 用户 ID。".to_owned(),
         ));
@@ -267,7 +234,7 @@ pub async fn fetch_etsy_shops(
 
     let shops_res = client
         .get(format!("{base}/v3/application/users/{user_id}/shops"))
-        .header("x-api-key", keystring)
+        .header("x-api-key", format!("{keystring}:{shared_secret}"))
         .bearer_auth(access_token)
         .send()
         .await

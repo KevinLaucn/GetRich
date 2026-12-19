@@ -81,7 +81,10 @@ struct MockCounters {
     ups_missing_amount: AtomicBool,
     ups_rate_calls: AtomicUsize,
     fedex_oauth_calls: AtomicUsize,
-    etsy_token_refreshed: AtomicBool,
+    etsy_refresh_calls: AtomicUsize,
+    etsy_refresh_rate_limited: AtomicBool,
+    medusa_store_calls: AtomicUsize,
+    ads_profiles_unavailable: AtomicBool,
 }
 
 #[tokio::test]
@@ -172,13 +175,22 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         // Amazon Ads
         .route(
             "/v2/profiles",
-            get(|| async move {
-                Json(json!([{
-                    "profileId": 99887766,
-                    "countryCode": "US",
-                    "currencyCode": "USD",
-                    "accountInfo": {"name": "GetRich Brand Ads", "type": "seller"}
-                }]))
+            get({
+                let mc = Arc::clone(&mc);
+                move || {
+                    let mc = Arc::clone(&mc);
+                    async move {
+                        if mc.ads_profiles_unavailable.load(Ordering::SeqCst) {
+                            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                        }
+                        (StatusCode::OK, Json(json!([{
+                            "profileId": 99887766,
+                            "countryCode": "US",
+                            "currencyCode": "USD",
+                            "accountInfo": {"name": "GetRich Brand Ads", "type": "seller"}
+                        }])))
+                    }
+                }
             }),
         )
         // Etsy OAuth Token
@@ -190,7 +202,10 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                     let mc = Arc::clone(&mc);
                     async move {
                         if body.contains("grant_type=refresh_token") {
-                            mc.etsy_token_refreshed.store(true, Ordering::SeqCst);
+                            mc.etsy_refresh_calls.fetch_add(1, Ordering::SeqCst);
+                            if mc.etsy_refresh_rate_limited.load(Ordering::SeqCst) {
+                                return (StatusCode::TOO_MANY_REQUESTS, Json(json!({})));
+                            }
                             return (
                                 StatusCode::OK,
                                 Json(json!({
@@ -208,7 +223,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                             Json(json!({
                                 "access_token": "12345.etsy-access-1",
                                 "refresh_token": "12345.etsy-refresh-1",
-                                "expires_in": 3600
+                                "expires_in": 60
                             })),
                         )
                     }
@@ -216,26 +231,32 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             }),
         )
         .route(
-            "/v3/application/users/me",
-            get(|| async move { Json(json!({"user_id": 12345})) }),
-        )
-        .route(
             "/v3/application/users/12345/shops",
-            get(|| async move {
-                Json(json!({
+            get(|headers: HeaderMap| async move {
+                if headers.get("x-api-key").and_then(|value| value.to_str().ok()) != Some("etsy-key-001:etsy-shared-fixture")
+                    || headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).is_none_or(|header| !header.starts_with("Bearer 12345.etsy-access-"))
+                {
+                    return (StatusCode::FORBIDDEN, Json(json!({})));
+                }
+                (StatusCode::OK, Json(json!({
                     "results": [{
                         "shop_id": 777001,
                         "shop_name": "GetRichCraftShop",
                         "currency_code": "USD",
                         "url": "https://www.etsy.com/shop/GetRichCraftShop"
                     }]
-                }))
+                })))
             }),
         )
         // Medusa v2 Admin
         .route(
             "/admin/stores",
-            get(|headers: HeaderMap| async move {
+            get({
+                let mc = Arc::clone(&mc);
+                move |headers: HeaderMap| {
+                    let mc = Arc::clone(&mc);
+                    async move {
+                mc.medusa_store_calls.fetch_add(1, Ordering::SeqCst);
                 let expected = format!("Basic {}", STANDARD.encode("sk_medusa_valid:"));
                 if headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(&expected) {
                     return (StatusCode::UNAUTHORIZED, Json(json!({})));
@@ -246,6 +267,8 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
                         "stores": [{"id": "store_01", "name": "GetRich Store", "default_currency_code": "usd"}]
                     })),
                 )
+                    }
+                }
             }),
         )
         // FedEx
@@ -580,13 +603,135 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(ads_cfg["authorized"], true);
     assert_eq!(ads_cfg["selectedProfileId"], "99887766");
 
+    // Profiles can temporarily fail after authorization succeeds. Persist the
+    // credential, but do not present this as a verified connection.
+    counters
+        .ads_profiles_unavailable
+        .store(true, Ordering::SeqCst);
+    let (st, headers, started) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/amazon-ads/oauth/start",
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let auth_url = Url::parse(started["authorizationUrl"].as_str().unwrap()).unwrap();
+    let state = auth_url
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let oauth = headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let combined = format!("{session_cookie}; {oauth}");
+    let (st, headers) = req_get_raw(
+        &app,
+        &format!("/api/integrations/amazon-ads/callback?code=ads-code-2&state={state}"),
+        Some(&combined),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert!(
+        headers[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("oauth=unavailable")
+    );
+    let (st, _, ads_cfg) = req_json(
+        &app,
+        "GET",
+        "/api/account/integrations/amazon-ads",
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ads_cfg["authorized"], true);
+    assert_eq!(ads_cfg["health"], "error");
+    counters
+        .ads_profiles_unavailable
+        .store(false, Ordering::SeqCst);
+
+    // An earlier pending authorization cannot reconnect after disconnect.
+    let (st, headers, started) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/amazon-ads/oauth/start",
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let auth_url = Url::parse(started["authorizationUrl"].as_str().unwrap()).unwrap();
+    let state = auth_url
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let oauth = headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let combined = format!("{session_cookie}; {oauth}");
+    let (st, _, _) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/amazon-ads/disconnect",
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, headers) = req_get_raw(
+        &app,
+        &format!("/api/integrations/amazon-ads/callback?code=ads-code-3&state={state}"),
+        Some(&combined),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert!(
+        headers[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("oauth=save_conflict")
+    );
+    let (st, _, ads_cfg) = req_json(
+        &app,
+        "GET",
+        "/api/account/integrations/amazon-ads",
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ads_cfg["authorized"], false);
+
     // 3. Etsy PKCE + State Replay Guard + Disconnect
     let (st, _, _) = req_json(
         &app,
         "PUT",
         "/api/account/integrations/etsy",
         cookie,
-        Some(json!({"keystring": "etsy-key-001", "scopes": ["shops_r"]})),
+        Some(json!({"keystring":"etsy-key-001","scopes":["shops_r"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = req_json(
+        &app,
+        "PUT",
+        "/api/account/integrations/etsy",
+        cookie,
+        Some(json!({"keystring": "etsy-key-001", "sharedSecret": "etsy-shared-fixture", "scopes": ["shops_r"]})),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -653,6 +798,51 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
             .contains("oauth=connected")
     );
 
+    counters
+        .etsy_refresh_rate_limited
+        .store(true, Ordering::SeqCst);
+    let (st, _, throttled) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/etsy/verify",
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(throttled["state"], "rate_limited");
+    let (st, _, cfg) = req_json(&app, "GET", "/api/account/integrations/etsy", cookie, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cfg["health"], "error");
+    assert_eq!(cfg["authorized"], true);
+
+    counters
+        .etsy_refresh_rate_limited
+        .store(false, Ordering::SeqCst);
+    let (st, _, refreshed) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/etsy/verify",
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(refreshed["state"], "verified");
+    assert_eq!(refreshed["refreshed"], true);
+    let (st, _, reused) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/etsy/verify",
+        cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reused["state"], "verified");
+    assert_eq!(reused["refreshed"], false);
+    assert_eq!(counters.etsy_refresh_calls.load(Ordering::SeqCst), 2);
+
     let (st, _, etsy_disc) = req_json(
         &app,
         "POST",
@@ -690,6 +880,44 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(med_ok["selectedStoreId"], "store_01");
     assert_eq!(med_ok["baseUrl"], "https://shop.example.com");
+    let medusa_calls = counters.medusa_store_calls.load(Ordering::SeqCst);
+    let (st, _, no_key) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/medusa/test",
+        cookie,
+        Some(json!({"baseUrl":"https://new-shop.example.com"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(no_key["state"], "not_configured");
+    let (st, _, _) = req_json(
+        &app,
+        "PUT",
+        "/api/account/integrations/medusa",
+        cookie,
+        Some(json!({"baseUrl":"https://new-shop.example.com", "revision":med_ok["revision"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        counters.medusa_store_calls.load(Ordering::SeqCst),
+        medusa_calls
+    );
+    let (st, _, same_origin) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/medusa/test",
+        cookie,
+        Some(json!({"baseUrl":"https://SHOP.example.com/"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(same_origin["state"], "verified");
+    assert_eq!(
+        counters.medusa_store_calls.load(Ordering::SeqCst),
+        medusa_calls + 1
+    );
 
     // 5. Shipping (FedEx, UPS, YunTu)
     let (st, _, _) = req_json(

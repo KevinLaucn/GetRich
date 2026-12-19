@@ -1,7 +1,8 @@
+use axum::http::StatusCode;
 use getrich_core::contracts::{
-    AmazonAdsProfileInfo, AmazonMarketplaceInfo, CommerceAmazonRegion, EtsyShopInfo,
-    IntegrationCallbackState, IntegrationWebhookState, MedusaStoreInfo, NylasRegion,
-    ShippingEnvironment,
+    AmazonAdsProfileInfo, AmazonAdsVerifyResponse, AmazonMarketplaceInfo, CommerceAmazonRegion,
+    EtsyShopInfo, EtsyVerifyResponse, IntegrationCallbackState, IntegrationWebhookState,
+    MedusaStoreInfo, NylasRegion, ShippingEnvironment,
 };
 use getrich_db::integration_settings::{
     IntegrationSettingsError, IntegrationSettingsStore, Provider,
@@ -9,8 +10,13 @@ use getrich_db::integration_settings::{
 use getrich_integrations::nylas::{NylasSettings, resolve_isolated_test_nylas_origin};
 use getrich_integrations::shipping::ShippingTokenCache;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use tokio::sync::{Mutex, watch};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Weak},
+};
+use tokio::sync::{Mutex, OnceCell, watch};
+use uuid::Uuid;
 
 fn default_true() -> bool {
     true
@@ -297,6 +303,7 @@ pub struct SavedYunTuSettings {
 #[derive(Clone)]
 pub struct PendingCommerceOAuth {
     pub provider: &'static str,
+    pub configuration_revision: Uuid,
     pub state: String,
     pub session_email: String,
     pub session_id: Option<String>,
@@ -305,6 +312,39 @@ pub struct PendingCommerceOAuth {
     pub code_verifier: Option<String>,
     pub scopes: Vec<String>,
     pub expires_ms: i64,
+}
+
+pub type CommerceVerifyResult<T> = Result<T, (StatusCode, &'static str)>;
+
+/// Share only concurrent results, with no persistent freshness window. The
+/// settings lock is never held while a provider call is in progress.
+pub struct CommerceVerificationFlight<T> {
+    active: Mutex<Weak<OnceCell<CommerceVerifyResult<T>>>>,
+}
+
+impl<T> Default for CommerceVerificationFlight<T> {
+    fn default() -> Self {
+        Self {
+            active: Mutex::new(Weak::new()),
+        }
+    }
+}
+
+impl<T: Clone> CommerceVerificationFlight<T> {
+    pub async fn run(
+        &self,
+        operation: impl Future<Output = CommerceVerifyResult<T>>,
+    ) -> CommerceVerifyResult<T> {
+        let flight = {
+            let mut active = self.active.lock().await;
+            active.upgrade().unwrap_or_else(|| {
+                let flight = Arc::new(OnceCell::new());
+                *active = Arc::downgrade(&flight);
+                flight
+            })
+        };
+        flight.get_or_init(|| operation).await.clone()
+    }
 }
 
 /// The stored record is authoritative. A watch snapshot fans committed changes
@@ -317,9 +357,9 @@ pub struct IntegrationAdministration {
     pub google_translate_write: Mutex<()>,
     pub amazon_sp_write: Mutex<()>,
     pub amazon_ads_write: Mutex<()>,
-    pub amazon_ads_refresh_flight: Mutex<()>,
+    pub amazon_ads_refresh_flight: CommerceVerificationFlight<AmazonAdsVerifyResponse>,
     pub etsy_write: Mutex<()>,
-    pub etsy_refresh_flight: Mutex<()>,
+    pub etsy_refresh_flight: CommerceVerificationFlight<EtsyVerifyResponse>,
     pub medusa_write: Mutex<()>,
     pub fedex_write: Mutex<()>,
     pub ups_write: Mutex<()>,
@@ -373,9 +413,9 @@ impl IntegrationAdministration {
             google_translate_write: Mutex::new(()),
             amazon_sp_write: Mutex::new(()),
             amazon_ads_write: Mutex::new(()),
-            amazon_ads_refresh_flight: Mutex::new(()),
+            amazon_ads_refresh_flight: CommerceVerificationFlight::default(),
             etsy_write: Mutex::new(()),
-            etsy_refresh_flight: Mutex::new(()),
+            etsy_refresh_flight: CommerceVerificationFlight::default(),
             medusa_write: Mutex::new(()),
             fedex_write: Mutex::new(()),
             ups_write: Mutex::new(()),
@@ -566,6 +606,24 @@ async fn read_secret(direct: &str, file: &str) -> Result<Option<String>, &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn overlapping_commerce_verifications_share_one_operation_only() {
+        let flight = CommerceVerificationFlight::default();
+        let (complete, waiting) = tokio::sync::oneshot::channel();
+        let first = flight.run(async {
+            waiting.await.unwrap();
+            Ok(1)
+        });
+        let second = flight.run(async { panic!("overlapping verification must reuse the result") });
+        let release = async {
+            complete.send(()).unwrap();
+        };
+        let (first, second, _) = tokio::join!(biased; first, second, release);
+        assert_eq!(first, Ok(1));
+        assert_eq!(second, Ok(1));
+        assert_eq!(flight.run(async { Ok(2) }).await, Ok(2));
+    }
 
     #[test]
     fn readiness_is_scoped_to_the_checked_callback() {
