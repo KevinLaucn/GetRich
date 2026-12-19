@@ -50,6 +50,7 @@ export function useSocialInboxConfiguration(enabled = true) {
     queryFn: async ({ signal }) => {
       const generation = getCacheSessionGeneration();
       const fresh = await requestAccountOperation('socialInboxConfigurationRead', { signal });
+      signal.throwIfAborted();
       writePersistentCache('socialInboxConfig', scopeKey, fresh, generation);
       return fresh;
     },
@@ -67,11 +68,12 @@ export function useSocialInboxConfiguration(enabled = true) {
   const commitConfig = useCallback(
     (next: SocialInboxConfiguration) => {
       if (scopeKey !== (getActiveCacheScopeKey() || 'default')) return;
+      void queryClient.cancelQueries({ queryKey, exact: true }, { revert: false, silent: true });
       setCachedConfig(next);
       // A changed subscription invalidates the existing account list, including cached empty results.
       void queryClient.resetQueries({ queryKey: queryKeys.social.inbox(scopeKey), exact: true });
     },
-    [queryClient, scopeKey, setCachedConfig],
+    [queryClient, queryKey, scopeKey, setCachedConfig],
   );
 
   const reload = useCallback(() => query.refetch(), [query]);
