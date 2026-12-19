@@ -7,6 +7,12 @@ on:
       - 'app/frontend/**'
       - 'app/contracts/**'
       - 'scripts/release/**'
+      - 'rust-toolchain.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.nvmrc'
       - 'VERSION'
       - 'CHANGELOG.md'
       - '.github/workflows/desktop-windows.yml'
@@ -42,9 +48,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install and verify pinned Rust toolchain
+        run: node scripts/release/rust-preflight.mjs install
       - run: npm install --global npm@11.12.1
       - run: npm ci
       - name: Verify native installer compiler and plug-in exports
@@ -61,9 +66,9 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: cargo test --locked -p getrich-desktop-core -p getrich-desktop-updates
-      - run: cargo clippy --locked -p getrich-desktop-core -p getrich-desktop-updates -p getrich-desktop-windows --all-targets -- -D warnings
-      - name: Compile real unsigned NSIS installer (PR only)
-        if: github.event_name == 'pull_request'
+      - name: Clippy (desktop crates)
+        run: node scripts/release/rust-preflight.mjs desktop
+      - name: Compile real unsigned NSIS installer for verification
         working-directory: app/desktop/windows/src-tauri
         shell: pwsh
         run: |
@@ -71,11 +76,10 @@ jobs:
           '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8
           npm exec -- tauri build --bundles nsis --config $config
       - name: Launch installer and check collapsed and expanded windows
-        if: github.event_name == 'pull_request'
         shell: pwsh
         run: ./scripts/release/check-installer-window.ps1
       - name: Upload installer window captures
-        if: always() && github.event_name == 'pull_request'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: getrich-installer-screenshots
@@ -104,7 +108,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install and verify pinned Rust toolchain
+        run: node scripts/release/rust-preflight.mjs install
       - run: npm install --global npm@11.12.1
       - run: npm ci
       - run: npm run build

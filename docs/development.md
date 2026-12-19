@@ -159,3 +159,7 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
   同一隔离 Chromium 长图文样例：旧实现先展开到加载态 250px 再跳至 1,632px（1,382px 跳变）；新实现加载时卡片保持 50px，首次动画目标和结束高度均为 1,632px（240ms，二次跳变 0px）。样例重复打开的正文请求由 2 次降为 1 次。不把隔离样例结果等同于真实邮件、弱网或 Windows WebView 的性能。
 - 前端与仓库工具测试：`npm test`。旧测试若直接启动 Node 后端，不再计入现行覆盖；以 Rust 实际接口和隔离数据库回归为准。
 - Rust 格式、Lint 与测试：`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+## 发布前 Rust 检查
+
+Rust 版本由根目录 `rust-toolchain.toml` 固定。运行 `node scripts/release/rust-preflight.mjs install` 安装并核对 Cargo、Rust 和 Clippy；即使 PATH 中已有 Homebrew Cargo，预检也使用指定的 Rustup 工具链。服务端用 `node scripts/release/rust-preflight.mjs server`；Windows 实机或 CI 用 `node scripts/release/rust-preflight.mjs desktop`。升级 Rust 时同时更新 Dockerfile 中对应版本的官方镜像摘要，再跑两端预检。

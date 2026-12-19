@@ -14,7 +14,7 @@ COPY app/contracts/openapi.json ./app/contracts/openapi.json
 RUN FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1 npm run build --workspace @getrich/frontend
 
 # Rust workspace release build (zero Node runtime in production)
-FROM rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS rust-builder
+FROM rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd AS rust-builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY app/backend/crates ./app/backend/crates

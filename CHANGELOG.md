@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.21] - 2026-12-19
+
+### 修复
+
+- 修正新版 Clippy 对 IPv6 地址校验的报错，保留现有地址拦截边界。
+- 固定 Docker、Windows 和本地预检的 Rust 版本，并校验实际调用的 Cargo、Rust 和 Clippy，避免 PATH 误选旧检查器。
+- 直接推送 main 也会先构建并检查 Windows 安装程序，再进入正式打包。不新增数据库迁移。
+
 ## [0.1.20] - 2026-12-19
 
 ### 修复

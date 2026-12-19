@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -30,9 +30,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install and verify pinned Rust toolchain
+        run: node scripts/release/rust-preflight.mjs install
       - run: npm install --global npm@11.12.1
       - run: node scripts/release/check-version-consistency.mjs
       - run: npm ci
@@ -44,7 +43,7 @@ jobs:
       - run: npm test
       - run: cargo fmt --check
       - name: Clippy (server crates)
-        run: cargo clippy --locked -p getrich-core -p getrich-db -p getrich-agent -p getrich-integrations -p getrich-server --all-targets -- -D warnings
+        run: node scripts/release/rust-preflight.mjs server
       - name: Test server crates
         run: cargo test --locked -p getrich-core -p getrich-db -p getrich-agent -p getrich-integrations -p getrich-server
       - name: Validate production Compose

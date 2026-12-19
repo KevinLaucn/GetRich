@@ -83,10 +83,7 @@ fn is_safe_ipv6(ip: Ipv6Addr) -> bool {
     }
     // 2001:db8::/32 documentation
     let segs = ip.segments();
-    if segs[0] == 0x2001 && segs[1] == 0x0db8 {
-        return false;
-    }
-    true
+    !(segs[0] == 0x2001 && segs[1] == 0x0db8)
 }
 
 pub fn normalize_strict_https_origin(raw: &str) -> Result<(String, String), OutboundUrlError> {
