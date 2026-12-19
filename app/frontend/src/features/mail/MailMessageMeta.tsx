@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
-import { CheckCheck, Download, Languages, Paperclip, ScanEye, X } from 'lucide-react';
+import { CheckCheck, Download, Languages, Paperclip, RotateCcw, ScanEye, X } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { ImageLightbox } from '@/components/common/ImageLightbox';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
@@ -17,6 +17,10 @@ import { isPreviewableRasterImage } from '@/lib/image-preview';
 import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import { downloadLocalAttachment, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { DateTimeText } from '@/components/common/datetime';
+import { Spinner } from '@/components/ui/spinner';
+import { usesLocalAccountApi } from '@/services/auth/account-session';
+import type { ApiContractError } from '@/services/http-client';
+import { translateTexts } from '@/services/integrations/google-translate';
 import { mailListTimestamp, mailTimestamp, type MailTimestampInput } from './mail-time';
 
 export interface ProviderAttachmentEntry {
@@ -235,8 +239,46 @@ export function MailTranslateButton({
 }: {
   message: { body?: string | null; folder?: string; translationZh?: string | null };
 }) {
+  const [translated, setTranslated] = useState<string | null>(null);
+  const [detectedSource, setDetectedSource] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
   if (!message.body?.trim() || message.folder === '草稿') return null;
-  const translation = message.translationZh;
+
+  const demoTranslation = message.translationZh;
+  const activeTranslation = translated ?? demoTranslation;
+
+  async function handleTranslate() {
+    const raw = message.body?.trim();
+    if (!raw || loading) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await translateTexts({ texts: [raw] });
+      const first = res.translations[0];
+      if (!first?.translatedText) {
+        setError('翻译服务未返回译文，原文已保留。');
+      } else {
+        setTranslated(first.translatedText);
+        setDetectedSource(first.detectedSourceLanguage ?? null);
+      }
+    } catch (err) {
+      const code = (err as ApiContractError)?.code ?? '';
+      setError(
+        code === 'missing_configuration'
+          ? '尚未配置 Google Translate，请前往服务连接完成配置。'
+          : code === 'integration_disabled'
+            ? 'Google Translate 已停用，请先启用服务。'
+            : code === 'rate_limited'
+              ? 'Google Translate 上游限额已触发，请稍后重试。'
+              : '翻译失败，原文已保留不变。',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
   return (
     <ReuiPopover>
       <ActionTooltip
@@ -256,16 +298,47 @@ export function MailTranslateButton({
           </PopoverTrigger>
         }
       />
-      <PopoverContent align="end" className="max-w-[calc(100vw-2rem)]">
+      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)]">
         <PopoverHeader>
-          <PopoverTitle>中文翻译</PopoverTitle>
+          <PopoverTitle>文本翻译</PopoverTitle>
           <PopoverDescription>
-            {translation
-              ? '本地演示译文 · 原邮件保持不变'
-              : '尚未连接翻译服务，此邮件没有本地译文。'}
+            {translated
+              ? `译文${detectedSource ? `（源语言：${detectedSource}）` : ''} · 原文保持可见`
+              : demoTranslation
+                ? '本地演示译文 · 原邮件保持不变'
+                : '手动触发翻译，不自动上传邮件正文。'}
           </PopoverDescription>
         </PopoverHeader>
-        {translation && <div className="whitespace-pre-wrap">{translation}</div>}
+        {activeTranslation ? (
+          <div className="max-h-60 overflow-y-auto whitespace-pre-wrap text-sm">
+            {activeTranslation}
+          </div>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+        {usesLocalAccountApi && !demoTranslation ? (
+          <div className="mt-2 flex items-center justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={loading}
+              onClick={handleTranslate}
+            >
+              {loading ? (
+                <Spinner className="mr-1 size-3" />
+              ) : translated ? (
+                <RotateCcw className="mr-1 size-3" />
+              ) : (
+                <Languages className="mr-1 size-3" />
+              )}
+              {translated ? '重新翻译' : '翻译'}
+            </Button>
+          </div>
+        ) : null}
       </PopoverContent>
     </ReuiPopover>
   );

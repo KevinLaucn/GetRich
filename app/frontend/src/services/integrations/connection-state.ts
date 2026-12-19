@@ -314,7 +314,7 @@ export function getLifecycleSummary(
 const toggleSequence = new Map<string, number>();
 
 export async function setIntegrationEnabled(
-  providerId: 'nylas' | 'zernio' | 'frankfurter',
+  providerId: string,
   enabled: boolean,
   revision?: string | null,
 ): Promise<void> {
@@ -322,7 +322,9 @@ export async function setIntegrationEnabled(
   const seq = (toggleSequence.get(providerId) ?? 0) + 1;
   toggleSequence.set(providerId, seq);
   const snap = integrationStatuses.getSnapshot();
-  const previous = snap[providerId];
+  const hasBuiltinReader =
+    providerId === 'nylas' || providerId === 'zernio' || providerId === 'frankfurter';
+  const previous = hasBuiltinReader ? snap[providerId] : undefined;
   const prevLifecycle = snap.lifecycle;
 
   if (prevLifecycle?.data?.integrations) {
@@ -384,16 +386,20 @@ export async function setIntegrationEnabled(
         generation,
       );
     }
-    await Promise.allSettled([
-      integrationStatuses.refresh('lifecycle', { force: true }),
-      integrationStatuses.refresh(providerId, { force: true }),
-    ]);
+    if (hasBuiltinReader) {
+      await Promise.allSettled([
+        integrationStatuses.refresh('lifecycle', { force: true }),
+        integrationStatuses.refresh(providerId, { force: true }),
+      ]);
+    } else {
+      await integrationStatuses.refresh('lifecycle', { force: true });
+    }
   } catch (error) {
     if (generation === integrationStatuses.getGeneration() && toggleSequence.get(providerId) === seq) {
       if (prevLifecycle?.data !== undefined) {
         integrationStatuses.set('lifecycle', prevLifecycle.data as never, generation);
       }
-      if (previous?.data !== undefined) {
+      if (hasBuiltinReader && previous?.data !== undefined) {
         integrationStatuses.set(providerId, previous.data as never, generation);
       }
     }
@@ -401,14 +407,17 @@ export async function setIntegrationEnabled(
   }
 }
 
-export function summarizeIntegration<TApp extends IntegrationAppSummaryInput & { implemented?: boolean }>(
+export function summarizeIntegration<
+  TApp extends IntegrationAppSummaryInput & { implemented?: boolean },
+>(
   app: TApp,
   entry?: IntegrationStatusEntry<unknown>,
+  lifecycle?: IntegrationLifecycleSummary,
 ): IntegrationAppSummary<TApp> {
   if (app.implemented === false && !['zernio', 'nylas', 'frankfurter'].includes(app.id)) {
     return { ...app, connectionStatus: 'unimplemented', connected: false };
   }
-  const status: IntegrationConnectionStatus =
+  let status: IntegrationConnectionStatus =
     entry?.status ??
     (['zernio', 'nylas', 'frankfurter'].includes(app.id) ? 'unverified' : 'unimplemented');
   const result = entry?.data;
@@ -432,6 +441,34 @@ export function summarizeIntegration<TApp extends IntegrationAppSummaryInput & {
       (result as ZernioCheckResult).state === 'disabled')
   ) {
     connected = true;
+  } else if (lifecycle) {
+    if (!lifecycle.configured) {
+      status = 'not_connected';
+      connected = false;
+    } else if (!lifecycle.enabled) {
+      status = 'disabled';
+      connected = true;
+    } else if (lifecycle.health === 'healthy') {
+      status = 'healthy';
+      connected = true;
+    } else if (lifecycle.health === 'auth_expired') {
+      status = 'auth_expired';
+      connected = false;
+    } else if (lifecycle.health === 'error') {
+      status = 'error';
+      connected = false;
+    } else {
+      status = 'unverified';
+      connected = false;
+    }
+    return {
+      ...app,
+      configured: lifecycle.configured,
+      enabled: lifecycle.enabled,
+      connectedAccounts: lifecycle.connectedAccounts,
+      connectionStatus: status,
+      connected,
+    };
   }
   return { ...app, connectionStatus: status, connected };
 }

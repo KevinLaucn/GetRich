@@ -29,6 +29,7 @@ import { usesLocalAccountApi } from '@/services/auth/account-session';
 import { Switch } from '@/components/ui/switch';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
+import { GoogleTranslateSettingsDialog } from '@/features/integrations/GoogleTranslateSettingsDialog';
 import { CodexSettingsDialog } from '@/features/integrations/codex/CodexSettingsDialog';
 import { setCodexIntegrationEnabled } from '@/services/integrations/codex';
 import { ProviderConnectionCard } from '@/features/integrations/ProviderConnectionCard';
@@ -177,6 +178,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const [frankfurterBusy, setFrankfurterBusy] = useState<boolean>(false);
   const [frankfurterError, setFrankfurterError] = useState<string>('');
   const [codexBusy, setCodexBusy] = useState<boolean>(false);
+  const [toggleBusyId, setToggleBusyId] = useState<string>('');
   const frankfurterConfig = live ? snapshot.frankfurter?.data ?? null : null;
   const zernioEntry = live && isSuperAdmin ? snapshot.zernio : undefined;
   const nylasEntry = live && isSuperAdmin ? snapshot.nylas : undefined;
@@ -255,6 +257,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     summarizeIntegration(
       app,
       app.id === 'zernio' ? zernioEntry : app.id === 'nylas' ? nylasEntry : live ? snapshot[app.id] : undefined,
+      live ? getLifecycleSummary(snapshot, app.id) : undefined,
     ) as IntegrationAppSummary,
   );
   const totalCount = allApps.length;
@@ -471,6 +474,51 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                               />
                             ) : null}
                             {frankfurterError ? <small role="alert" className="text-destructive">{frankfurterError}</small> : null}
+                          </>
+                        }
+                      />
+                    ) : app.id === 'google-translate' ? (
+                      <IntegrationCard
+                        key={dataSource + app.id}
+                        app={app}
+                        statusDetail={
+                          !live
+                            ? '示例模式'
+                            : !isSuperAdmin
+                              ? '仅管理员可配置'
+                              : app.configured
+                                ? app.enabled === false
+                                  ? '已停用 · 保留凭据'
+                                  : app.connectionStatus === 'healthy'
+                                    ? 'Cloud Translation v2 已连通'
+                                    : app.connectionStatus === 'error'
+                                      ? '验证失败，请检查密钥或限额'
+                                      : '凭据已保存 · 待验证'
+                                : '尚未配置 API Key'
+                        }
+                        connectionControls={
+                          <>
+                            <GoogleTranslateSettingsDialog
+                              app={app}
+                              canManage={live && isSuperAdmin}
+                              initiallyOpen={targetService === app.id}
+                            />
+                            {live && isSuperAdmin && app.configured ? (
+                              <Switch
+                                checked={app.enabled !== false}
+                                disabled={toggleBusyId === app.id}
+                                onCheckedChange={async (checked: boolean) => {
+                                  setToggleBusyId(app.id);
+                                  try {
+                                    const lc = getLifecycleSummary(snapshot, app.id);
+                                    await setIntegrationEnabled(app.id, checked, lc?.revision);
+                                  } finally {
+                                    setToggleBusyId('');
+                                  }
+                                }}
+                                aria-label="启用 Google Translate"
+                              />
+                            ) : null}
                           </>
                         }
                       />

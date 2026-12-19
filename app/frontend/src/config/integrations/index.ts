@@ -46,7 +46,17 @@ const googleTranslate: IntegrationProvider = {
   id: 'google-translate',
   category: 'tools',
   name: 'Google Translate',
-  purpose: 'Google 多语言文本、文档与网页机器翻译。',
+  purpose: 'Google Cloud Translation 标准文本翻译，支持邮件与聊天手动翻译。',
+  homepage: 'https://cloud.google.com/translate',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: false,
+    canSync: false,
+    canWebhook: false,
+    canHealthCheck: true,
+  },
 };
 
 const wechatBot: IntegrationProvider = {

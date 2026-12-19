@@ -8,6 +8,14 @@ pub enum Provider {
     Nylas,
     Zernio,
     OpenAiCodex,
+    GoogleTranslate,
+    AmazonSpApi,
+    AmazonAds,
+    Etsy,
+    Medusa,
+    FedEx,
+    Ups,
+    YunTu,
 }
 
 impl Provider {
@@ -19,6 +27,14 @@ impl Provider {
                 Self::Nylas => "nylas",
                 Self::Zernio => "zernio",
                 Self::OpenAiCodex => "openai-codex",
+                Self::GoogleTranslate => "google-translate",
+                Self::AmazonSpApi => "amazon-sp-api",
+                Self::AmazonAds => "amazon-ads",
+                Self::Etsy => "etsy",
+                Self::Medusa => "medusa",
+                Self::FedEx => "fedex",
+                Self::Ups => "ups",
+                Self::YunTu => "yuntu",
             },
         }
     }

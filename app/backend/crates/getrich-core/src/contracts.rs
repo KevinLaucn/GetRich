@@ -554,6 +554,7 @@ pub enum IntegrationCredential {
     NylasWebhookSecret,
     ZernioApiKey,
     ZernioWebhookSecret,
+    GoogleTranslateApiKey,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -566,6 +567,65 @@ pub struct IntegrationCredentialRevealRequest {
 #[derive(Serialize, ToSchema)]
 pub struct IntegrationCredentialRevealResponse {
     pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTranslateConfigurationResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub default_target_language: String,
+    pub api_key_masked: Option<String>,
+    pub revision: Option<String>,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GoogleTranslateUpdateRequest {
+    pub api_key: Option<String>,
+    pub default_target_language: Option<String>,
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GoogleTranslateTestRequest {
+    pub api_key: Option<String>,
+    pub target_language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTranslateTestResponse {
+    pub state: String,
+    pub detected_source_language: Option<String>,
+    pub translated_text: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GoogleTranslateTextRequest {
+    pub texts: Vec<String>,
+    pub source: Option<String>,
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTranslateTextItem {
+    pub translated_text: String,
+    pub detected_source_language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTranslateTextResponse {
+    pub target_language: String,
+    pub translations: Vec<GoogleTranslateTextItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

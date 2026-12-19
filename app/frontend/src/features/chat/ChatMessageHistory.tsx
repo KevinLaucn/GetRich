@@ -1,7 +1,20 @@
-import React, { useMemo } from 'react';
-import { CheckCheck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CheckCheck, Languages } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
+import {
+  Popover as ReuiPopover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from '@/components/reui/popover';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { usesLocalAccountApi } from '@/services/auth/account-session';
+import type { ApiContractError } from '@/services/http-client';
+import { translateTexts } from '@/services/integrations/google-translate';
 import { Message, MessageAvatar, MessageContent, MessageGroup, MessageHeader } from '@/components/ui/message';
 import { cleanRichHtml } from '@/components/editor/safe-rich-html';
 import { chatReadReceipt, type ChatDisplayMessage } from './chat-state';
@@ -39,6 +52,89 @@ function ChatReadReceipt({ state }: { state: 'read' | 'unread' | null }) {
         </span>
       }
     />
+  );
+}
+
+function ChatMessageTranslateAction({ text }: { text: string }) {
+  const [translated, setTranslated] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!usesLocalAccountApi || !text.trim()) return null;
+
+  async function handleTranslate() {
+    if (loading) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await translateTexts({ texts: [text] });
+      const first = res.translations[0];
+      if (!first?.translatedText) {
+        setError('翻译服务未返回译文，原文已保留。');
+      } else {
+        setTranslated(first.translatedText);
+      }
+    } catch (err) {
+      const code = (err as ApiContractError)?.code ?? '';
+      setError(
+        code === 'missing_configuration'
+          ? '尚未配置 Google Translate'
+          : code === 'integration_disabled'
+            ? 'Google Translate 已停用'
+            : code === 'rate_limited'
+              ? '上游翻译限额已触发'
+              : '翻译失败，原文已保留',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <ReuiPopover>
+      <ActionTooltip
+        label="翻译消息"
+        side="top"
+        wrapTrigger
+        trigger={
+          <PopoverTrigger
+            className={buttonVariants({
+              variant: 'ghost',
+              size: 'icon-xs',
+            })}
+            aria-label="翻译消息"
+          >
+            <Languages className="size-3" aria-hidden="true" />
+          </PopoverTrigger>
+        }
+      />
+      <PopoverContent align="start" className="w-72 max-w-[calc(100vw-2rem)]">
+        <PopoverHeader>
+          <PopoverTitle>消息翻译</PopoverTitle>
+          <PopoverDescription>手动翻译 · 原消息保持可见</PopoverDescription>
+        </PopoverHeader>
+        {translated ? (
+          <div className="max-h-48 overflow-y-auto whitespace-pre-wrap text-sm">{translated}</div>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+        <div className="mt-2 flex items-center justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={loading}
+            onClick={handleTranslate}
+          >
+            {loading ? <Spinner className="mr-1 size-3" /> : <Languages className="mr-1 size-3" />}
+            {translated ? '重新翻译' : '翻译'}
+          </Button>
+        </div>
+      </PopoverContent>
+    </ReuiPopover>
   );
 }
 
@@ -115,6 +211,11 @@ export function ChatMessageHistory({
                     <Bubble className="max-w-full" variant={own ? 'tinted' : 'muted'} align={align}>
                       <BubbleContent className={own ? 'rounded-br-(--radius-tip)' : 'rounded-bl-(--radius-tip)'} render={undefined}>
                         <ChatText message={message} />
+                        {!example && message.text ? (
+                          <div className="mt-1 flex items-center justify-end gap-1">
+                            <ChatMessageTranslateAction text={message.text} />
+                          </div>
+                        ) : null}
                         {last && !hasFiles && <ChatMessageMeta message={message} channel={channel} />}
                       </BubbleContent>
                     </Bubble>

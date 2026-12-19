@@ -437,6 +437,51 @@ export const zFrankfurterUpdateRequest = z.object({
     syncFrequency: zFrankfurterSyncFrequency.nullish()
 });
 
+export const zGoogleTranslateConfigurationResponse = z.object({
+    apiKeyMasked: z.string().nullish(),
+    configured: z.boolean(),
+    defaultTargetLanguage: z.string(),
+    enabled: z.boolean(),
+    health: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    revision: z.string().nullish()
+});
+
+export const zGoogleTranslateTestRequest = z.object({
+    apiKey: z.string().nullish(),
+    targetLanguage: z.string().nullish()
+});
+
+export const zGoogleTranslateTestResponse = z.object({
+    detectedSourceLanguage: z.string().nullish(),
+    message: z.string().nullish(),
+    state: z.string(),
+    translatedText: z.string().nullish()
+});
+
+export const zGoogleTranslateTextItem = z.object({
+    detectedSourceLanguage: z.string().nullish(),
+    translatedText: z.string()
+});
+
+export const zGoogleTranslateTextRequest = z.object({
+    source: z.string().nullish(),
+    target: z.string().nullish(),
+    texts: z.array(z.string())
+});
+
+export const zGoogleTranslateTextResponse = z.object({
+    targetLanguage: z.string(),
+    translations: z.array(zGoogleTranslateTextItem)
+});
+
+export const zGoogleTranslateUpdateRequest = z.object({
+    apiKey: z.string().nullish(),
+    defaultTargetLanguage: z.string().nullish(),
+    revision: z.string().nullish()
+});
+
 export const zIntegrationCallbackState = z.enum([
     'unknown',
     'registered',
@@ -456,7 +501,8 @@ export const zIntegrationCredential = z.enum([
     'nylas_api_key',
     'nylas_webhook_secret',
     'zernio_api_key',
-    'zernio_webhook_secret'
+    'zernio_webhook_secret',
+    'google_translate_api_key'
 ]);
 
 export const zIntegrationCredentialRevealRequest = z.object({
@@ -2224,6 +2270,25 @@ export const zFrankfurterTestBody = zFrankfurterTestRequest;
 export const zFrankfurterTestResponse2 = zFrankfurterTestResponse;
 
 /**
+ * Google Translate configuration summary
+ */
+export const zGoogleTranslateConfigGetResponse = zGoogleTranslateConfigurationResponse;
+
+export const zGoogleTranslateConfigUpdateBody = zGoogleTranslateUpdateRequest;
+
+/**
+ * Google Translate configuration saved
+ */
+export const zGoogleTranslateConfigUpdateResponse = zGoogleTranslateConfigurationResponse;
+
+export const zGoogleTranslateConfigTestBody = zGoogleTranslateTestRequest;
+
+/**
+ * Google Translate synthetic test result
+ */
+export const zGoogleTranslateConfigTestResponse = zGoogleTranslateTestResponse;
+
+/**
  * Unified lifecycle status for implemented integrations
  */
 export const zIntegrationLifecycleListResponse2 = zIntegrationLifecycleListResponse;
@@ -2501,6 +2566,13 @@ export const zTasksUpdateStatusPath = z.object({
  * 更新任务状态
  */
 export const zTasksUpdateStatusResponse = zTaskRecord;
+
+export const zGoogleTranslateTextsBody = zGoogleTranslateTextRequest;
+
+/**
+ * Translated text segments
+ */
+export const zGoogleTranslateTextsResponse = zGoogleTranslateTextResponse;
 
 export const zNylasAuthorizeBody = zNylasAuthorizeRequest;
 

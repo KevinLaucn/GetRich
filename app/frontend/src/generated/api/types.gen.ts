@@ -674,6 +674,51 @@ export type FrankfurterUpdateRequest = {
     syncFrequency?: null | FrankfurterSyncFrequency;
 };
 
+export type GoogleTranslateConfigurationResponse = {
+    apiKeyMasked?: string | null;
+    configured: boolean;
+    defaultTargetLanguage: string;
+    enabled: boolean;
+    health: string;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    revision?: string | null;
+};
+
+export type GoogleTranslateTestRequest = {
+    apiKey?: string | null;
+    targetLanguage?: string | null;
+};
+
+export type GoogleTranslateTestResponse = {
+    detectedSourceLanguage?: string | null;
+    message?: string | null;
+    state: string;
+    translatedText?: string | null;
+};
+
+export type GoogleTranslateTextItem = {
+    detectedSourceLanguage?: string | null;
+    translatedText: string;
+};
+
+export type GoogleTranslateTextRequest = {
+    source?: string | null;
+    target?: string | null;
+    texts: Array<string>;
+};
+
+export type GoogleTranslateTextResponse = {
+    targetLanguage: string;
+    translations: Array<GoogleTranslateTextItem>;
+};
+
+export type GoogleTranslateUpdateRequest = {
+    apiKey?: string | null;
+    defaultTargetLanguage?: string | null;
+    revision?: string | null;
+};
+
 export type IntegrationCallbackState = 'unknown' | 'registered' | 'not_registered';
 
 export type IntegrationCapabilities = {
@@ -685,7 +730,7 @@ export type IntegrationCapabilities = {
     canWebhook: boolean;
 };
 
-export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret';
+export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key';
 
 export type IntegrationCredentialRevealRequest = {
     credential: IntegrationCredential;
@@ -2915,6 +2960,117 @@ export type FrankfurterTestResponses = {
 
 export type FrankfurterTestResponse2 = FrankfurterTestResponses[keyof FrankfurterTestResponses];
 
+export type GoogleTranslateConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/google-translate';
+};
+
+export type GoogleTranslateConfigGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type GoogleTranslateConfigGetError = GoogleTranslateConfigGetErrors[keyof GoogleTranslateConfigGetErrors];
+
+export type GoogleTranslateConfigGetResponses = {
+    /**
+     * Google Translate configuration summary
+     */
+    200: GoogleTranslateConfigurationResponse;
+};
+
+export type GoogleTranslateConfigGetResponse = GoogleTranslateConfigGetResponses[keyof GoogleTranslateConfigGetResponses];
+
+export type GoogleTranslateConfigUpdateData = {
+    body: GoogleTranslateUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/google-translate';
+};
+
+export type GoogleTranslateConfigUpdateErrors = {
+    /**
+     * Invalid configuration
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type GoogleTranslateConfigUpdateError = GoogleTranslateConfigUpdateErrors[keyof GoogleTranslateConfigUpdateErrors];
+
+export type GoogleTranslateConfigUpdateResponses = {
+    /**
+     * Google Translate configuration saved
+     */
+    200: GoogleTranslateConfigurationResponse;
+};
+
+export type GoogleTranslateConfigUpdateResponse = GoogleTranslateConfigUpdateResponses[keyof GoogleTranslateConfigUpdateResponses];
+
+export type GoogleTranslateConfigTestData = {
+    body: GoogleTranslateTestRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/google-translate/test';
+};
+
+export type GoogleTranslateConfigTestErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type GoogleTranslateConfigTestError = GoogleTranslateConfigTestErrors[keyof GoogleTranslateConfigTestErrors];
+
+export type GoogleTranslateConfigTestResponses = {
+    /**
+     * Google Translate synthetic test result
+     */
+    200: GoogleTranslateTestResponse;
+};
+
+export type GoogleTranslateConfigTestResponse = GoogleTranslateConfigTestResponses[keyof GoogleTranslateConfigTestResponses];
+
 export type IntegrationLifecycleListData = {
     body?: never;
     path?: never;
@@ -3752,6 +3908,55 @@ export type TasksUpdateStatusResponses = {
 };
 
 export type TasksUpdateStatusResponse = TasksUpdateStatusResponses[keyof TasksUpdateStatusResponses];
+
+export type GoogleTranslateTextsData = {
+    body: GoogleTranslateTextRequest;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/google-translate/translate';
+};
+
+export type GoogleTranslateTextsErrors = {
+    /**
+     * Invalid input or batch limit exceeded
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin session required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Google Translate is not configured or disabled
+     */
+    409: ApiErrorResponse;
+    /**
+     * Upstream rate or quota limit exceeded
+     */
+    429: ApiErrorResponse;
+    /**
+     * Upstream translation error
+     */
+    502: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type GoogleTranslateTextsError = GoogleTranslateTextsErrors[keyof GoogleTranslateTextsErrors];
+
+export type GoogleTranslateTextsResponses = {
+    /**
+     * Translated text segments
+     */
+    200: GoogleTranslateTextResponse;
+};
+
+export type GoogleTranslateTextsResponse = GoogleTranslateTextsResponses[keyof GoogleTranslateTextsResponses];
 
 export type NylasAuthorizeData = {
     body: NylasAuthorizeRequest;

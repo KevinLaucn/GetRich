@@ -132,6 +132,25 @@ impl SavedZernioSettings {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedGoogleTranslateSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub api_key: String,
+    #[serde(default = "default_target_lang")]
+    pub default_target_language: String,
+    #[serde(default)]
+    pub last_health: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+fn default_target_lang() -> String {
+    "zh-CN".to_owned()
+}
+
 /// The stored record is authoritative. A watch snapshot fans committed changes
 /// out immediately to the single app's mailbox, ingress and worker modules.
 pub struct IntegrationAdministration {
@@ -139,8 +158,10 @@ pub struct IntegrationAdministration {
     pub nylas: watch::Sender<Option<SavedNylasSettings>>,
     pub nylas_write: Mutex<()>,
     pub zernio_write: Mutex<()>,
+    pub google_translate_write: Mutex<()>,
     pub nylas_origin_override: Option<String>,
     pub zernio_origin_override: Option<String>,
+    pub google_translate_origin_override: Option<String>,
     pub tracking_available: bool,
     pub webhook_available: bool,
     pub sync_available: bool,
@@ -172,11 +193,19 @@ impl IntegrationAdministration {
             nylas: watch::channel(nylas).0,
             nylas_write: Mutex::new(()),
             zernio_write: Mutex::new(()),
+            google_translate_write: Mutex::new(()),
             nylas_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.
             zernio_origin_override: std::env::var("FACAI_TEST_DB_URL")
                 .ok()
                 .and_then(|_| read_origin("ZERNIO_TEST_API_ORIGIN")),
+            google_translate_origin_override: if isolated_test_mode
+                || std::env::var("FACAI_TEST_DB_URL").is_ok()
+            {
+                read_origin("GETRICH_TEST_GOOGLE_TRANSLATE_API_ORIGIN")
+            } else {
+                None
+            },
             tracking_available,
             webhook_available,
             sync_available,

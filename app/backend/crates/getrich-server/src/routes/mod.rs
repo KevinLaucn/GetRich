@@ -2,6 +2,7 @@ pub mod account;
 pub mod agent;
 pub mod codex;
 pub mod crm;
+pub mod google_translate;
 pub mod integration_settings;
 pub mod mail;
 pub mod nylas;
@@ -106,6 +107,12 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(integration_settings::test_zernio))
             .routes(routes!(integration_settings::reveal_credential))
+            .routes(routes!(
+                google_translate::get_google_translate,
+                google_translate::put_google_translate
+            ))
+            .routes(routes!(google_translate::test_google_translate))
+            .routes(routes!(google_translate::translate_texts))
             .routes(routes!(
                 social_inbox::get_configuration,
                 social_inbox::put_configuration

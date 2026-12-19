@@ -1,4 +1,5 @@
 use super::account::{parse_json_body, require_auth_and_origin};
+use super::google_translate::google_translate_lifecycle_summary;
 use super::nylas::CALLBACK_PATH;
 use super::{json_error, json_ok};
 use crate::integration_settings::{
@@ -67,6 +68,16 @@ pub(super) fn changed() -> Response {
     json_error(StatusCode::CONFLICT, "integration_changed")
 }
 
+pub(super) fn mask_secret_hint(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 6 {
+        return "••••••".to_owned();
+    }
+    let prefix: String = chars[..2].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}••••{suffix}")
+}
+
 #[utoipa::path(post, path = "/api/account/integrations/credentials/reveal", operation_id = "integrationCredentialReveal",
     request_body = IntegrationCredentialRevealRequest,
     responses((status = 200, description = "One explicitly requested saved credential", body = IntegrationCredentialRevealResponse),
@@ -133,6 +144,13 @@ pub async fn reveal_credential(
                     )
                 })
             }),
+        IntegrationCredential::GoogleTranslateApiKey => admin
+            .store
+            .read::<crate::integration_settings::SavedGoogleTranslateSettings>(
+                Provider::GoogleTranslate,
+            )
+            .await
+            .map(|row| row.map(|(rev, config)| (rev, Some(config.api_key)))),
     };
     match saved {
         Ok(Some((rev, _))) if rev != revision => changed(),
@@ -145,7 +163,7 @@ pub async fn reveal_credential(
     }
 }
 
-fn normal_text(value: Option<String>) -> Option<String> {
+pub(super) fn normal_text(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
@@ -234,7 +252,7 @@ fn make_nylas_candidate(
     })
 }
 
-fn verify_expected_revision(
+pub(super) fn verify_expected_revision(
     submitted: &Option<Option<String>>,
     current: Option<Uuid>,
 ) -> Result<Option<Uuid>, Response> {
@@ -1084,6 +1102,19 @@ pub async fn get_lifecycle_list(
             state.codex.binary_info().installed,
             codex_rev,
         ));
+        let gt_row = match admin
+            .store
+            .read::<crate::integration_settings::SavedGoogleTranslateSettings>(
+                Provider::GoogleTranslate,
+            )
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(google_translate_lifecycle_summary(
+            gt_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
     }
 
     let subject = frankfurter_subject(state.config.production_admin, &session.email);
@@ -1302,6 +1333,48 @@ pub async fn patch_integration_enabled(
                         },
                     )
                 }
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "google-translate" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.google_translate_write.lock().await;
+            let row = match admin
+                .store
+                .read::<crate::integration_settings::SavedGoogleTranslateSettings>(
+                    Provider::GoogleTranslate,
+                )
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin
+                .store
+                .write(Provider::GoogleTranslate, Some(current_rev), &updated)
+                .await
+            {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: google_translate_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
                 Ok(None) => changed(),
                 Err(_) => unavailable(),
             }
