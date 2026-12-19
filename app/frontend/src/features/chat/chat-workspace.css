@@ -19,17 +19,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
 }
-.cx-main-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-workspace-list-gap);
-}
-.cx-main-title {
-  font-size: var(--font-size-body);
-  font-weight: var(--font-weight-page);
-  margin: 0;
-}
 .cx-list-scroll {
   min-height: 0;
   flex: 1;

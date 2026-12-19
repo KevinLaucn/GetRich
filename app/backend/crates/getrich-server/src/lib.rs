@@ -1,9 +1,11 @@
+mod ai_translation;
 pub mod auth;
 pub mod codex_provider;
 pub mod config;
 pub mod integration_settings;
 pub mod mail_notifications;
 pub mod mail_reconciliation;
+pub mod mail_translation;
 pub mod mail_worker;
 pub mod notifications;
 pub mod openapi;

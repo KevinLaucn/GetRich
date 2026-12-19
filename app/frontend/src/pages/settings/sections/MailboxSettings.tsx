@@ -34,6 +34,7 @@ import {
 import { MailSyncStatus } from '@/features/mail/MailSyncStatus';
 import { nextSampleMailbox, sampleMailboxSettingsAccounts } from '@/features/mail/data/mailbox-settings-fixtures';
 import { MailboxConnectionDetails, type MailboxAccount } from './MailboxConnectionDetails';
+import { MailTranslationSettings } from './MailTranslationSettings';
 import {
   clearNylasAuthOutcome,
   readNylasAuthOutcome,
@@ -571,6 +572,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
           </div>
         )}
       </SettingsGroup>
+      {local && <MailTranslationSettings canManageIntegration={isSuperAdmin} />}
       {blockedModalOpen && (
         <Modal
           title="已屏蔽的发件人"

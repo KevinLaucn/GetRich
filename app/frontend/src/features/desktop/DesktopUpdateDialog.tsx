@@ -277,15 +277,15 @@ export function DesktopUpdateDialog() {
     >
       <DialogContent
         showCloseButton={!isLocked}
-        className="gap-5 sm:max-w-[380px] rounded-xl [background:var(--shell-page-background)] px-8 py-7 shadow-lg"
+        className="gap-5 sm:max-w-[380px] [background:var(--shell-page-background)] shadow-lg"
       >
-        <DialogHeader className="items-center gap-1.5 text-center">
+        <DialogHeader className="items-center text-center">
           <img
             src={brandLogoUrl}
             alt="搞钱办"
             className="mb-2 size-16 object-contain"
           />
-          <DialogTitle className="text-lg font-semibold text-foreground">{title}</DialogTitle>
+          <DialogTitle>{title}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             全域运营平台 · {isProgressView && targetVersion
               ? `v${targetVersion}`

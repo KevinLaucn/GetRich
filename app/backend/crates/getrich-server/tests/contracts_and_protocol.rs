@@ -49,6 +49,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         crypto: None,
         sessions: Some(sessions),
         prefs_store: None,
+        mail_translation: None,
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::new(HashMap::new()),
@@ -583,11 +584,13 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     config.allowed_hosts = vec!["127.0.0.1:4178".into()];
     let (codex, codex_enabled, agent_runtime) =
         getrich_server::state::build_agent_subsystems(&config.app_data_dir, true);
+    let account_id = crypto.stable_id("mail-account", &["fixture-app", "acc-1"]);
     let app = build_router(Arc::new(AppState {
         config,
         crypto: Some(crypto),
         sessions: Some(sessions),
         prefs_store: None,
+        mail_translation: None,
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
@@ -609,7 +612,7 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         .keep_handle(
             thread_handle.clone(),
             getrich_server::state::HandleEntry::Thread {
-                scope: "fixture-app:us:acc-1".into(),
+                scope: nylas_runtime.opaque_handle(&["scope", "fixture-app", "acc-1"]),
                 provider_id: "provider-thread-1".into(),
                 expires_ms: chrono::Utc::now().timestamp_millis() + 60_000,
             },
@@ -659,6 +662,55 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         assert_eq!(res.status(), StatusCode::CONFLICT, "{method} {path}");
         let bytes = to_bytes(res.into_body(), 4096).await.unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("integration_disabled"));
+    }
+
+    // The ordinary foreground read follows the connector's disabled policy;
+    // a speculative archive miss takes a distinct early result instead.
+    let detail_path =
+        format!("/api/integrations/nylas/mail/thread?account={account_id}&thread={thread_handle}");
+    for (path, session, expected, code) in [
+        (
+            format!("{detail_path}&cache=archive"),
+            cookie.as_str(),
+            StatusCode::NOT_FOUND,
+            "mail_cache_miss",
+        ),
+        (
+            detail_path.clone(),
+            cookie.as_str(),
+            StatusCode::CONFLICT,
+            "integration_disabled",
+        ),
+        (
+            format!("{detail_path}&cache=archive"),
+            "",
+            StatusCode::UNAUTHORIZED,
+            "login_required",
+        ),
+        (
+            format!("{detail_path}&cache=archive&cursor={thread_handle}"),
+            cookie.as_str(),
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+        ),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("host", "127.0.0.1:4178")
+                    .header("origin", "http://127.0.0.1:4178")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("cookie", session)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected);
+        let bytes = to_bytes(res.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains(code));
     }
 
     assert_eq!(upstream_hits.load(Ordering::SeqCst), 0);

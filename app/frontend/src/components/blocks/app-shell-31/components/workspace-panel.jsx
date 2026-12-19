@@ -22,16 +22,14 @@ const EAR = [
 ];
 const RUN = EAR[6][0];
 
-// Each tab's top-right corner. Every tab ends in the same ear, so the track
-// runs one ear past the last corner.
+// Artwork coordinates only. CSS specifies the actual trigger width. The
+// centre of an ear is the shared hit boundary, including between the first
+// and second tabs; the final half-ear lies outside the last hit target.
 const round = (value) => +value.toFixed(3);
-const SEAMS = [201.904, 436.873, 672.88];
-const SEAM_GAP = SEAMS.at(-1) - SEAMS.at(-2);
+const ARTWORK_TAB_SPAN = 672.88 - 436.873;
+const WORKSPACE_TAB_COLUMNS = 3;
 const tabSeams = (count) =>
-  Array.from(
-    { length: count },
-    (_, i) => SEAMS[i] ?? round(SEAMS.at(-1) + (i + 1 - SEAMS.length) * SEAM_GAP),
-  );
+  Array.from({ length: count }, (_, i) => round((i + 1) * ARTWORK_TAB_SPAN - RUN / 2));
 
 const at = (x, i) => `${round(x + EAR[i][0])} ${EAR[i][1]}`;
 const back = (x, i) => `${round(x - EAR[i][0])} ${EAR[i][1]}`;
@@ -71,21 +69,10 @@ function raisedTab(seams, index) {
   return `M${left} 0H${right}${earDown(right)}H${seams[index - 1]}${mirrorUp(left)}Z`;
 }
 
-const tabWidth = (seams, index) =>
-  round(seams[index] - (index === 0 ? -RUN / 2 : seams[index - 1]));
+const svgTrackClass =
+  'pointer-events-none absolute top-0 left-0 h-[calc(var(--workspace-tab-height)+var(--size-workspace-divider))] w-(--workspace-tab-track-width)';
 
-const balancedTrackClass =
-  'lg:w-[calc(min(var(--size-workspace-balanced-tab-track),100%-var(--radius)-12px)*var(--workspace-track-share))]';
-
-const svgTrackClass = (extended, balanced) =>
-  'pointer-events-none absolute top-0 left-0 h-[37px] w-[calc(100%-var(--radius)-12px)] lg:h-[45px] ' +
-  (balanced
-    ? balancedTrackClass
-    : extended
-      ? 'lg:w-(--workspace-track) lg:max-w-[calc(100%-var(--radius)-12px)]'
-      : 'lg:w-(--workspace-track)');
-
-function StackedTabs({ activeIndex, seams, track, extended, balanced }) {
+function StackedTabs({ activeIndex, seams, track }) {
   const tintId = useId();
   const inactive = seams.map((_, index) => index).filter((index) => index !== activeIndex);
   return (
@@ -94,7 +81,7 @@ function StackedTabs({ activeIndex, seams, track, extended, balanced }) {
       fill="none"
       aria-hidden="true"
       preserveAspectRatio="none"
-      className={svgTrackClass(extended, balanced)}
+      className={svgTrackClass}
     >
       <defs>
         {TAB_DEPTHS.slice(0, inactive.length).map((depth) => (
@@ -141,38 +128,32 @@ export function WorkspacePanel({
   onTabChange,
   children,
   tabs = WORKSPACE_TABS,
-  balancedTabCount,
 }) {
   const activeIndex = Math.max(
     0,
     tabs.findIndex((item) => item.id === tab),
   );
-  // Reuse the reference shape. For longer channel tracks, scale the same ears
-  // and trigger hit areas together instead of growing past the workspace edge.
   const seams = tabSeams(tabs.length);
   const track = round(seams.at(-1) + RUN);
-  const extended = tabs.length > SEAMS.length;
-  const renderedTrack = extended ? round(SEAMS.at(-1) + RUN) : track;
-
-  const balanced = Boolean(balancedTabCount);
-  // Apply the same scale to both tracks and their hit areas, capping to the
-  // available space for the longer track. Keep the original SVG geometry.
-  const trackShare = balanced ? track / (tabSeams(balancedTabCount).at(-1) + RUN) : 1;
+  const extended = tabs.length > WORKSPACE_TAB_COLUMNS;
+  const trackUnits = track / ARTWORK_TAB_SPAN;
+  // Reserve the same space for up to three tabs on every page. If more tabs
+  // are introduced, shrink that larger track as a unit rather than overlap.
+  const capacityUnits = Math.max(WORKSPACE_TAB_COLUMNS, tabs.length) + RUN / (2 * ARTWORK_TAB_SPAN);
 
   return (
     <Tabs
       value={tab}
       onValueChange={(value) => value && onTabChange(value)}
-      style={{ '--workspace-track': `${renderedTrack}px`, '--workspace-track-share': trackShare }}
+      style={{
+        '--workspace-tab-track-units': trackUnits,
+        '--workspace-tab-track-share': trackUnits / capacityUnits,
+        '--workspace-tab-hit-fraction': ARTWORK_TAB_SPAN / track,
+      }}
+      data-workspace-panel=""
       className="relative min-h-0 min-w-0 flex-1 gap-0"
     >
-      <StackedTabs
-        activeIndex={activeIndex}
-        seams={seams}
-        track={track}
-        extended={extended}
-        balanced={balanced}
-      />
+      <StackedTabs activeIndex={activeIndex} seams={seams} track={track} />
 
       {/* One filter over the whole silhouette keeps the ear and the body under
           a single outer shadow instead of casting one onto the other. */}
@@ -184,48 +165,28 @@ export function WorkspacePanel({
           viewBox={`0 0 ${track} 45`}
           fill="none"
           preserveAspectRatio="none"
-          className={svgTrackClass(extended, balanced)}
+          className={svgTrackClass}
         >
           <path d={raisedTab(seams, activeIndex)} fill="currentColor" />
         </svg>
         <div
-          className={`absolute inset-x-0 top-9 bottom-0 rounded-tl-none bg-(--shell-sheet) lg:top-11 ${PANEL_RADIUS}`}
+          className={`absolute inset-x-0 top-(--workspace-tab-height) bottom-0 rounded-tl-none bg-(--shell-sheet) ${PANEL_RADIUS}`}
         />
       </div>
 
       {/* The track is the cut silhouette at every width, so the primitive's own
           surface is stripped back and the dark ink is pinned to the tokens. */}
       <TabsList
-        className={
-          'relative h-9! w-[calc(100%-var(--radius)-12px)] shrink-0 justify-start gap-0 rounded-none bg-transparent p-0 lg:h-11! ' +
-          (balanced
-            ? balancedTrackClass
-            : extended
-              ? 'lg:w-(--workspace-track) lg:max-w-[calc(100%-var(--radius)-12px)]'
-              : 'lg:w-fit')
-        }
+        className="relative h-(--workspace-tab-height)! w-(--workspace-tab-track-width) shrink-0 justify-start gap-0 rounded-none bg-transparent p-0"
       >
-        {tabs.map((item, index) => (
+        {tabs.map((item) => (
           <TabsTrigger
             key={item.id}
             value={item.id}
-            style={{
-              '--tab-w': `${tabWidth(seams, index)}px`,
-              '--tab-f': tabWidth(seams, index) / track,
-            }}
-            // The trigger is a cut tab, so a ring on its box would hang off the
-            // shape. The focus ring moves onto the label instead.
-            className={
-              'group/tab cursor-pointer h-full! w-[calc(var(--tab-f)*100%)] min-w-0 flex-none truncate rounded-md px-0.5 text-xs font-medium text-(--shell-tab-label) shadow-none! after:hidden focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none data-active:border-transparent data-active:bg-transparent data-active:text-(--shell-ink) sm:text-sm dark:text-(--shell-tab-label) dark:data-active:border-transparent dark:data-active:bg-transparent dark:data-active:text-(--shell-ink) ' +
-              (extended ? '' : balanced ? 'sm:px-2 lg:px-5' : 'sm:px-2 lg:w-(--tab-w) lg:px-5')
-            }
+            // The trigger is a cut tab, so show keyboard focus on its label.
+            className="group/tab h-full! w-[calc(var(--workspace-tab-hit-fraction)*100%)] min-w-0 flex-none cursor-pointer truncate rounded-md px-0.5 text-xs font-medium text-(--shell-tab-label) shadow-none! after:hidden focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none data-active:border-transparent data-active:bg-transparent data-active:text-(--shell-ink) sm:px-2 sm:text-sm dark:text-(--shell-tab-label) dark:data-active:border-transparent dark:data-active:bg-transparent dark:data-active:text-(--shell-ink)"
           >
-            <span
-              className={
-                'rounded-full py-0.5 group-focus-visible/tab:ring-2 group-focus-visible/tab:ring-(--shell-ink)/70 ' +
-                (extended ? 'block min-w-0 truncate px-0.5' : 'px-2')
-              }
-            >
+            <span className="block min-w-0 truncate rounded-full px-0.5 py-0.5 group-focus-visible/tab:ring-2 group-focus-visible/tab:ring-(--shell-ink)/70">
               {item.label}
             </span>
           </TabsTrigger>

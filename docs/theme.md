@@ -32,6 +32,8 @@
 
 表单悬浮、键盘聚焦、无效状态及登录提交按钮使用有语义的主题变量。图表选中色、聊天与邮箱表面色等计算色也只在主题里定义；功能样式只引用其用途变量，不直接选 Mauve、Rose 等色阶。
 
+顶层工作区页签只使用 `--size-workspace-tab`、`--size-workspace-tab-height` 及紧凑高度；官方曲线坐标仍由 `WorkspacePanel` 管理，不能在业务页面更改。列表标题使用 `--size-list-group-header` 和已有工作区内边距及间距。弹窗使用共享 `--space-dialog-header-*`、`--size-dialog-close*` 与原主题语义渐变，深色模式不另写页面覆盖。对应验收尺寸见 [公共 UI 规范](ui.md#公共页签列表标题与弹窗)。
+
 ## 完整模板补齐
 
 颜色来源为用户提供的 `robot-fleet-v1.0.0.zip`，重点对照 `app/globals.css` 与 `features/shell/components/shell-tokens.ts`。原有基础中性色没有丢失，缺的是 ReUI 扩展状态变量及其 Tailwind 映射：`success`、`info`、`warning`、`invert` 和各自的 `-foreground`，以及 `destructive-foreground`。现在已在本文件中完整定义浅色、深色和工具类映射。

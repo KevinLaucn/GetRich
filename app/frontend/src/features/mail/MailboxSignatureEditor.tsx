@@ -162,7 +162,7 @@ export function MailboxSignatureEditor({
         if (!pending) close();
       }}
       width="wide"
-      headerVariant="gradient"
+      bodyLayout="flush"
       dismissDisabled={pending}
     >
       <form onSubmit={save} className="grid min-w-0 gap-4 p-5 text-sm">

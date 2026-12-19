@@ -20,11 +20,11 @@
     pointer-events: none;
   }
 
-  [data-image-origin='ready'][data-open] [data-image-origin-chrome] {
+  [data-image-origin='ready'][data-open] > :is([data-image-origin-chrome], [data-dialog-corner-close]) {
     animation: image-origin-chrome var(--motion-image-duration) var(--motion-image-ease) both;
   }
 
-  [data-image-origin='closing'][data-closed] [data-image-origin-chrome] {
+  [data-image-origin='closing'][data-closed] > :is([data-image-origin-chrome], [data-dialog-corner-close]) {
     opacity: 0;
   }
 }

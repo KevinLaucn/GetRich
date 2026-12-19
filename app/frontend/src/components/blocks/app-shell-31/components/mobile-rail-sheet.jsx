@@ -59,7 +59,8 @@ export function MobileRailSheet({
             opens in a portal, outside the shell, so it carries the tokens. */}
         <SheetContent
           side="left"
-          className={`w-auto border-0 bg-transparent p-0 shadow-none [&>button]:hidden ${SHELL_TOKENS}`}
+          showCloseButton={false}
+          className={`w-auto border-0 bg-transparent p-0 shadow-none ${SHELL_TOKENS}`}
         >
           <SheetTitle className="sr-only">工作台导航</SheetTitle>
           <SheetDescription className="sr-only">

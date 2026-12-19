@@ -555,6 +555,7 @@ pub enum IntegrationCredential {
     ZernioApiKey,
     ZernioWebhookSecret,
     GoogleTranslateApiKey,
+    OpenaiTranslateApiKey,
     AmazonSpClientSecret,
     AmazonSpRefreshToken,
     AmazonAdsClientSecret,
@@ -577,6 +578,25 @@ pub struct IntegrationCredentialRevealRequest {
 #[derive(Serialize, ToSchema)]
 pub struct IntegrationCredentialRevealResponse {
     pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenAiTranslateConfig {
+    pub configured: bool,
+    pub enabled: bool,
+    pub model: String,
+    pub api_key_masked: Option<String>,
+    pub revision: Option<String>,
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenAiTranslateUpdate {
+    pub api_key: Option<String>,
+    pub model: String,
+    pub revision: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2425,6 +2445,14 @@ pub struct MailThreadQuery {
     pub account: String,
     pub thread: String,
     pub cursor: Option<String>,
+    /// Only read the local archive; never fall back to an external provider.
+    pub cache: Option<MailThreadCacheMode>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MailThreadCacheMode {
+    Archive,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
@@ -2472,6 +2500,9 @@ impl MailThreadQuery {
         if let Some(ref cursor) = self.cursor
             && !is_opaque_id(cursor)
         {
+            return false;
+        }
+        if self.cache.is_some() && self.cursor.is_some() {
             return false;
         }
         true

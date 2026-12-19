@@ -103,6 +103,34 @@
   padding: var(--space-workspace-edge) var(--space-workspace-toolbar-inline);
 }
 
+.workspace-list-header {
+  display: flex;
+  flex: none;
+  block-size: var(--size-list-group-header);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-workspace-list-gap);
+  margin-block-end: var(--space-workspace-list-gap);
+  padding-inline: var(--space-workspace-list-inset);
+}
+
+.workspace-list-title {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-aux);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-muted);
+}
+
+.workspace-list-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-workspace-list-gap);
+}
+
 .workspace-current-row:is([aria-current='page'], [aria-current='true'], [aria-pressed='true']) {
   --surface-frame-tint: var(--nav-wash-active);
   background: var(--surface-frame-wash) var(--color-surface);

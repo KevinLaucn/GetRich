@@ -154,5 +154,8 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 - 前端严格类型检查：`./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit`
 - 架构、Token 与 OpenAPI 契约检查：`npm run check`
 - 前端生产构建：`FACAI_ACCOUNT_API_BUILD=1 npm run build --workspace @getrich/frontend`
+- 公共工作区页签的 Chromium 回归：将 `GETRICH_PREVIEW_URL` 指向隔离的本地 Vite 预览，执行 `node scripts/browser/focus-audit.mjs --workspace-tabs`。脚本屏蔽业务网络，在七个入口和五档宽度验证点击区、SVG 轨道、页签高度与切换后尺寸。使用同一脚本的 `--workspace-dialogs` 检查代表性真实页面弹窗；`GETRICH_FOCUS_THEME=dark` 可验证深色。
+- 长图文邮件展开：将 `GETRICH_PREVIEW_URL` 指向隔离 Vite 后，执行 `node scripts/browser/mail-reader.mjs --thread-motion-only`，检查冷加载卡片高度、第一目标与最终高度、正文缓存复用、有源尺寸变化时就地更新、窄屏键盘和减少动画偏好。`--reader-image-policy` 独立验证图片授权、失败与追踪拦截。
+  同一隔离 Chromium 长图文样例：旧实现先展开到加载态 250px 再跳至 1,632px（1,382px 跳变）；新实现加载时卡片保持 50px，首次动画目标和结束高度均为 1,632px（240ms，二次跳变 0px）。样例重复打开的正文请求由 2 次降为 1 次。不把隔离样例结果等同于真实邮件、弱网或 Windows WebView 的性能。
 - 前端与仓库工具测试：`npm test`。旧测试若直接启动 Node 后端，不再计入现行覆盖；以 Rust 实际接口和隔离数据库回归为准。
 - Rust 格式、Lint 与测试：`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

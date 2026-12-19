@@ -5,6 +5,7 @@ import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickT
 import { createTaskWithFeedback } from '@/services/tasks';
 import { SquareCheckBig } from 'lucide-react';
 import {
+  WorkspaceListHeader,
   WorkspaceSplit,
   WorkspaceSplitMain,
 } from '@/components/common/WorkspaceSplit';
@@ -839,21 +840,23 @@ export function ChatWorkspace({
           </>
         ) : (
           <>
-            <header className="cx-main-toolbar workspace-split-toolbar">
-              <h1 className="cx-main-title">{filterTitle}</h1>
-              {inbox ? (
+            <WorkspaceListHeader
+              heading="h1"
+              actions={inbox ? (
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon-xs"
                   aria-label="刷新会话"
                   disabled={inbox.loading}
                   onClick={inbox.refresh}
                 >
                   <RefreshCw aria-hidden="true" />
                 </Button>
-              ) : null}
-            </header>
+              ) : undefined}
+            >
+              {filterTitle}
+            </WorkspaceListHeader>
             <div
               ref={listScrollRef}
               className="cx-list-scroll workspace-split-scroll workspace-scroll-no-gutter workspace-row-list"

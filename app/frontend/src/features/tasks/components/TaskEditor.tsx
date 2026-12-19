@@ -277,7 +277,6 @@ export function TaskEditor({
               placeholder="例如：回复 Willow Co. 亚克力立牌阶梯报价"
               maxLength={240}
               disabled={saving}
-              autoFocus
             />
           </label>
 

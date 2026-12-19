@@ -77,9 +77,9 @@ export function cleanMailHtml(
       unavailableImage,
       decorateImage(source: Element, image: HTMLImageElement, src: string) {
         image.setAttribute('alt', (source.getAttribute('alt') ?? '').slice(0, 300));
+        safeMailStyle(source, image, { preserveAlignment });
         if (decorateMailElement) decorateMailElement(source, image, src);
         else image.setAttribute('src', src);
-        safeMailStyle(source, image, { preserveAlignment });
       },
       decorateElement(source: Element, element: HTMLElement) {
         if (source.tagName === 'CENTER' && !preserveAlignment) element.style.textAlign = 'center';

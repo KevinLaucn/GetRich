@@ -38,6 +38,7 @@ import {
 } from '@/features/integrations/CommerceSettingsDialogs';
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
 import { GoogleTranslateSettingsDialog } from '@/features/integrations/GoogleTranslateSettingsDialog';
+import { OpenAiTranslateSettingsDialog } from '@/features/integrations/OpenAiTranslateSettingsDialog';
 import {
   FedExSettingsDialog,
   ShippingRateTrialButton,
@@ -543,9 +544,37 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                           </>
                         }
                       />
+                    ) : app.id === 'openai-translate' ? (
+                      <IntegrationCard
+                        key={dataSource + app.id + (targetService ?? '')}
+                        app={app}
+                        statusDetail={
+                          !live ? '示例模式' : !isSuperAdmin ? '仅管理员可配置' :
+                            !app.configured ? '尚未配置 OpenAI API Key' :
+                              app.enabled === false ? '已停用 · 保留凭据' :
+                                app.connectionStatus === 'healthy' ? '合成文本验证通过' : '凭据已保存 · 可测试连接'
+                        }
+                        connectionControls={
+                          <>
+                            <OpenAiTranslateSettingsDialog
+                              app={app}
+                              canManage={live && isSuperAdmin}
+                              initiallyOpen={targetService === app.id}
+                            />
+                            {live && isSuperAdmin && app.configured && (
+                              <Switch
+                                checked={app.enabled !== false}
+                                disabled={toggleBusyIds.has(app.id)}
+                                onCheckedChange={(checked: boolean) => void toggleService(app.id, checked)}
+                                aria-label="启用 AI 翻译"
+                              />
+                            )}
+                          </>
+                        }
+                      />
                     ) : app.id === 'google-translate' ? (
                       <IntegrationCard
-                        key={dataSource + app.id}
+                        key={dataSource + app.id + (targetService ?? '')}
                         app={app}
                         statusDetail={
                           !live

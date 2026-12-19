@@ -1,7 +1,7 @@
 import {
   useEffect,
   useId,
-  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ariaShortcut, mailThreadBindings, shortcutHint } from '@/lib/shortcuts/bindings';
 import { matchShortcut } from '@/lib/shortcuts/events';
+import { useHeightDisclosureMotion } from '@/hooks/use-height-disclosure-motion';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { ChatAvatar } from '@/components/common/ChatAvatar';
 import { Button } from '@/components/ui/button';
@@ -34,13 +35,19 @@ import {
   MailFiles,
   MailOpenTrackingIndicator,
   MailTrackingBadge,
+  MailTranslationBody,
+  MailTranslationFeedback,
   MailTranslateButton,
 } from './MailMessageMeta';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { MailMessageBody } from './MailMessageBody';
-import { MailReaderDocument } from './MailReaderDocument';
+import { MailReaderDocument, MailReaderPreparationContext } from './MailReaderDocument';
+import type { PreparedMailReaderDocument } from './mail-reader-document';
+import { MailReaderPreparationCache } from './mail-reader-preparation-cache';
 import { splitThreadCards, type MailThreadItem } from './mail-threads';
 import type { LocalMailAttachmentEntry } from './mail-local-attachments';
+import { useMailTranslation, useMailTranslationPreferences } from './use-mail-translation';
+import type { MailTranslationPreferences } from '@/services/mail-translation';
 
 const replyActions: Array<{
   action: 'reply' | 'forward';
@@ -55,6 +62,7 @@ export interface MailThreadReaderMessage extends MailThreadItem {
   name: string;
   from: string;
   body?: string | null;
+  bodyRevision?: string | null;
   html?: string | null;
   truncated?: boolean;
   avatarUrl?: string | null;
@@ -74,64 +82,13 @@ export interface MailThreadReaderMessage extends MailThreadItem {
 
 interface MailTranslationSource {
   scope: string;
-  readText: (message: MailThreadReaderMessage, signal: AbortSignal) => Promise<string>;
+  accountId: string;
+  threadId: string;
 }
 
-function useCardDisclosureMotion(open: boolean, metadataOpen: boolean) {
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const headerRef = useRef<HTMLDivElement | null>(null);
-  const animRef = useRef<Animation | null>(null);
-  const fromRef = useRef<number | null>(null);
-
-  function captureHeight() {
-    const card = cardRef.current;
-    if (!card?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    // In an interruption start at the current on-screen height, not the old destination.
-    fromRef.current = card.getBoundingClientRect().height;
-  }
-
-  useLayoutEffect(() => {
-    const from = fromRef.current;
-    fromRef.current = null;
-    if (from === null) return;
-    animRef.current?.cancel();
-    animRef.current = null;
-
-    const card = cardRef.current;
-    const content = open ? contentRef.current : headerRef.current;
-    if (!card || !content || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const style = getComputedStyle(card);
-    const chrome =
-      Number.parseFloat(style.paddingBlockStart) +
-      Number.parseFloat(style.paddingBlockEnd) +
-      Number.parseFloat(style.borderBlockStartWidth) +
-      Number.parseFloat(style.borderBlockEndWidth);
-    const to = content.getBoundingClientRect().height + chrome;
-    if (Math.abs(to - from) < 1) return;
-
-    // Match Macro's in-flow card disclosure; async body/image resizes never start it.
-    const durationValue = style.getPropertyValue('--motion-mail-disclosure-duration').trim();
-    const duration = Number.parseFloat(durationValue) * (durationValue.endsWith('ms') ? 1 : 1000);
-    if (!Number.isFinite(duration) || duration <= 0) return;
-    const animation = card.animate(
-      [
-        { height: `${from}px`, overflow: 'clip', boxSizing: 'border-box' },
-        { height: `${to}px`, overflow: 'clip', boxSizing: 'border-box' },
-      ],
-      { duration, easing: style.getPropertyValue('--motion-glide-ease').trim(), fill: 'both' },
-    );
-    animRef.current = animation;
-    animation.onfinish = () => {
-      if (animRef.current === animation) animRef.current = null;
-      animation.cancel();
-    };
-  }, [open, metadataOpen]);
-
-  useEffect(() => () => animRef.current?.cancel(), []);
-
-  return { cardRef, contentRef, headerRef, captureHeight };
-}
+type RenderMailBody = (message: MailThreadReaderMessage, translation: ReactNode) => ReactNode;
+type PrepareMailBody = (message: MailThreadReaderMessage, signal: AbortSignal) => Promise<void>;
+type IsMailBodyReady = (message: MailThreadReaderMessage) => boolean;
 
 interface MailThreadCardProps {
   message: MailThreadReaderMessage;
@@ -141,10 +98,13 @@ interface MailThreadCardProps {
   onAction: (action: string, message: MailThreadReaderMessage, payload?: string) => void;
   readOnly: boolean;
   canRespond: boolean;
-  renderBody?: (message: MailThreadReaderMessage) => ReactNode;
+  renderBody?: RenderMailBody;
   showTracking?: boolean;
   onViewSource?: (message: MailThreadReaderMessage) => void;
   translationSource?: MailTranslationSource;
+  translationPreferences?: MailTranslationPreferences;
+  prepareBody?: PrepareMailBody;
+  isBodyReady?: IsMailBodyReady;
 }
 
 function MailThreadCard({
@@ -159,12 +119,68 @@ function MailThreadCard({
   showTracking,
   onViewSource,
   translationSource,
+  translationPreferences,
+  prepareBody,
+  isBodyReady,
 }: MailThreadCardProps) {
   const metadataId = useId();
+  const translationId = useId();
   const disclosureRef = useRef<HTMLButtonElement | null>(null);
   const [metadataOpen, setMetadataOpen] = useState(false);
-  const [open, setOpen] = useState(openInitially);
-  const { cardRef, contentRef, headerRef, captureHeight } = useCardDisclosureMotion(open, metadataOpen);
+  const [open, setOpen] = useState(() => openInitially && (!prepareBody || !!isBodyReady?.(message)));
+  const [waiting, setWaiting] = useState(false);
+  const translation = useMailTranslation({
+    identity: translationSource ? {
+      accountId: translationSource.accountId,
+      threadId: translationSource.threadId,
+      messageId: message.id,
+    } : undefined,
+    preferences: translationPreferences,
+    open: open && message.folder !== '草稿',
+    demoText: message.translationZh,
+    revision: message.bodyRevision,
+  });
+  const translationBody = translation.translatedText
+    ? <MailTranslationBody text={translation.translatedText} /> : null;
+  const opening = useRef<AbortController | null>(null);
+  const { surfaceRef: cardRef, openLayoutRef: contentRef, closedLayoutRef: headerRef, captureHeight } =
+    useHeightDisclosureMotion(open, metadataOpen);
+
+  function requestOpen() {
+    if (!prepareBody || isBodyReady?.(message)) {
+      captureHeight();
+      setOpen(true);
+      onOpened(message);
+      return;
+    }
+    const controller = new AbortController();
+    opening.current = controller;
+    setWaiting(true);
+    // An error is an available state too. The shared body reader renders its
+    // actionable error in place instead of leaving a loading indicator stuck.
+    const finish = () => {
+      if (controller.signal.aborted || opening.current !== controller) return;
+      opening.current = null;
+      captureHeight();
+      setWaiting(false);
+      setOpen(true);
+      onOpened(message);
+    };
+    void prepareBody(message, controller.signal).then(finish, finish);
+  }
+
+  const requestedInitialOpen = useRef(false);
+  useEffect(() => {
+    if (openInitially && !open && !requestedInitialOpen.current) {
+      requestedInitialOpen.current = true;
+      requestOpen();
+    }
+  });
+  useEffect(() => () => {
+    opening.current?.abort();
+    opening.current = null;
+    requestedInitialOpen.current = false;
+  }, []);
   const isOwn = message.direction === 'outgoing';
   const display = isOwn ? '我' : message.from;
   const toStr = typeof message.to === 'string' ? message.to : '';
@@ -234,10 +250,19 @@ function MailThreadCard({
       className="mx-thread-card"
       open={open}
       onOpenChange={(nextOpen: boolean) => {
+        if (opening.current) {
+          opening.current.abort();
+          opening.current = null;
+          setWaiting(false);
+          return;
+        }
+        if (nextOpen) {
+          requestOpen();
+          return;
+        }
         captureHeight();
-        setOpen(nextOpen);
-        if (nextOpen) onOpened(message);
-        else setMetadataOpen(false);
+        setOpen(false);
+        setMetadataOpen(false);
       }}
       onKeyDown={onMessageKey}
     >
@@ -248,6 +273,7 @@ function MailThreadCard({
               ref={disclosureRef}
               className="mx-thread-trigger"
               aria-label={`${display}：${message.name}`}
+              aria-busy={waiting || undefined}
             >
               <span className="mx-thread-sender">
                 {isOwn ? (
@@ -263,7 +289,9 @@ function MailThreadCard({
                 <strong>{display}</strong>
                 <span className="mx-thread-direction">发给 {target}</span>
               </span>
-              <span className="mx-thread-snippet">{message.body}</span>
+              <span className="mx-thread-snippet">
+                {waiting ? <span role="status">正在读取正文…</span> : message.body}
+              </span>
               <span className="mx-thread-date mx-thread-date-collapsed">
                 <MailDate message={message} detailed />
               </span>
@@ -293,13 +321,7 @@ function MailThreadCard({
             />
           )}
           <div className="mx-thread-header-meta">
-            {(translationSource || message.translationZh) && (
-              <MailTranslateButton
-                key={JSON.stringify([translationSource?.scope, message.id])}
-                message={message}
-                readText={translationSource ? (signal) => translationSource.readText(message, signal) : undefined}
-              />
-            )}
+            <MailTranslateButton translation={translation} controls={translationId} />
             {replyActions.map(({ action, label, Icon }) => (
               <ActionTooltip
                 key={action}
@@ -379,24 +401,32 @@ function MailThreadCard({
                 {!readOnly && <MailTrackingBadge message={message} />}
               </div>
             </div>
-            {renderBody ? (
-              renderBody(message)
-            ) : readOnly ? (
-              <MailReaderDocument
-                body={message.html}
-                snippet={message.body}
-                truncated={message.truncated}
-              />
-            ) : (
-              <MailMessageBody
-                message={{
-                  ...message,
-                  to: message.to ?? '',
-                  date: message.date ?? '',
-                  clock: message.clock ?? '',
-                }}
-              />
-            )}
+            <div id={translationId}>
+              {renderBody ? renderBody(message, translationBody) : (
+                <>
+                  {translationBody}
+                  <div hidden={Boolean(translationBody)}>
+                    {readOnly ? (
+                      <MailReaderDocument
+                        body={message.html}
+                        snippet={message.body}
+                        truncated={message.truncated}
+                      />
+                    ) : (
+                      <MailMessageBody
+                        message={{
+                          ...message,
+                          to: message.to ?? '',
+                          date: message.date ?? '',
+                          clock: message.clock ?? '',
+                        }}
+                      />
+                    )}
+                  </div>
+                </>
+              )}
+              <MailTranslationFeedback translation={translation} />
+            </div>
             {!renderBody && (
               <MailFiles
                 files={message.files}
@@ -419,10 +449,12 @@ export interface MailThreadReaderProps {
   onAction: (action: string, message: MailThreadReaderMessage, payload?: string) => void;
   readOnly?: boolean;
   canRespond?: boolean;
-  renderBody?: (message: MailThreadReaderMessage) => ReactNode;
+  renderBody?: RenderMailBody;
   showTracking?: boolean;
   onViewSource?: (message: MailThreadReaderMessage) => void;
   translationSource?: MailTranslationSource;
+  prepareBody?: PrepareMailBody;
+  isBodyReady?: IsMailBodyReady;
 }
 
 export function MailThreadReader({
@@ -437,13 +469,21 @@ export function MailThreadReader({
   showTracking,
   onViewSource,
   translationSource,
+  prepareBody,
+  isBodyReady,
 }: MailThreadReaderProps) {
+  const { query: preferences } = useMailTranslationPreferences(Boolean(translationSource));
   const [openedIds] = useState(() => new Set(messages.map(({ id }) => id)));
   const { first, middle, last } = splitThreadCards(messages, openedIds);
+  const preparationScope = translationSource?.scope ?? messages[0]?.id;
+  const preparationCache = useMemo(
+    () => new MailReaderPreparationCache<PreparedMailReaderDocument>(),
+    [preparationScope],
+  );
   const historicalFocus = focusId !== messages.at(-1)?.id ? focusId : null;
   const renderCard = (message: MailThreadReaderMessage) => (
     <MailThreadCard
-      key={message.id}
+      key={JSON.stringify([translationSource?.scope, message.id])}
       message={message}
       openInitially={message.id === historicalFocus}
       address={address}
@@ -453,32 +493,37 @@ export function MailThreadReader({
       showTracking={showTracking}
       onViewSource={onViewSource}
       translationSource={translationSource}
+      translationPreferences={translationSource ? preferences.data : undefined}
+      prepareBody={prepareBody}
+      isBodyReady={isBodyReady}
       onAction={onAction}
       onOpened={(opened) => onOpened?.(opened)}
     />
   );
   return (
-    <section
-      className="mx-thread-reader workspace-row-list"
-      aria-label={`邮件线程，共 ${messages.length} 封`}
-    >
+    <MailReaderPreparationContext.Provider value={preparationCache}>
+      <section
+        className="mx-thread-reader workspace-row-list"
+        aria-label={`邮件线程，共 ${messages.length} 封`}
+      >
 
-      {first.map(renderCard)}
-      {middle.length > 0 && (
-        <Collapsible
-          className="mx-thread-middle"
-          defaultOpen={middle.some(({ id }) => id === focusId)}
-        >
-          <CollapsibleTrigger className="mx-thread-middle-toggle">
-            <span className="mx-thread-middle-show">显示 {middle.length} 封隐藏邮件</span>
-            <span className="mx-thread-middle-hide">收起 {middle.length} 封邮件</span>
-          </CollapsibleTrigger>
-          <AnimatedCollapsibleContent>
-            <div className="mx-thread-middle-cards">{middle.map(renderCard)}</div>
-          </AnimatedCollapsibleContent>
-        </Collapsible>
-      )}
-      {last.map(renderCard)}
-    </section>
+        {first.map(renderCard)}
+        {middle.length > 0 && (
+          <Collapsible
+            className="mx-thread-middle"
+            defaultOpen={middle.some(({ id }) => id === focusId)}
+          >
+            <CollapsibleTrigger className="mx-thread-middle-toggle">
+              <span className="mx-thread-middle-show">显示 {middle.length} 封隐藏邮件</span>
+              <span className="mx-thread-middle-hide">收起 {middle.length} 封邮件</span>
+            </CollapsibleTrigger>
+            <AnimatedCollapsibleContent>
+              <div className="mx-thread-middle-cards">{middle.map(renderCard)}</div>
+            </AnimatedCollapsibleContent>
+          </Collapsible>
+        )}
+        {last.map(renderCard)}
+      </section>
+    </MailReaderPreparationContext.Provider>
   );
 }

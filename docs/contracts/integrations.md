@@ -27,3 +27,4 @@ Frankfurter 用的是[按来源发布的参考汇率](https://frankfurter.dev/)�
 - **同步与对账**：优先「本地优先读 + 增量游标同步 + Webhook 去重 + 租约定期对账」；遇到外部结果不明确时标记 `blocked` 交由对账流程恢复。
 - **外部请求边界**：所有第三方 HTTP 请求必须复用持久 `reqwest::Client`、设定显式超时与禁止不受控重定向，遵守供应商限流与有界重试（禁止多层叠加重试），并在集成停用时立即停止常规业务与附属头像查询。
 - **AI 供应商边界**：AI 能力统一经 `getrich-agent` 暴露给业务模块；OpenAI Codex（`openai-codex`）通过官方 `codex app-server --stdio` 与隔离 `CODEX_HOME` 运行（见 [Codex 集成说明](../integrations/codex.md) 与 [Agent 架构](../agent.md)），停用集成立即回收运行时子进程且不删除账号凭证。
+- **窄用途翻译**：[邮件翻译](../integrations/mail-translation.md) 复用 Google Cloud Translation，并提供独立的 OpenAI Responses 翻译适配器。它不是通用 Agent：无工具、无对话状态，也不复用 Codex 账号。只有管理员明确启用邮件翻译并选择提供商后才可发送邮件纯文本。连接测试只发送合成文本。

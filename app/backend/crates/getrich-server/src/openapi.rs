@@ -1,5 +1,6 @@
 use getrich_core::agent::*;
 use getrich_core::contracts::*;
+use getrich_core::mail_translation_contracts::*;
 use getrich_core::task_contracts::*;
 use utoipa::OpenApi;
 
@@ -21,6 +22,12 @@ use utoipa::OpenApi;
         BlockedSender,
         MailPreferences,
         MailPreferencesPatch,
+        MailTranslationMode,
+        MailTranslationProvider,
+        MailTranslationPreferences,
+        MailTranslationMessageRequest,
+        MailTranslationMessageResponse,
+        MailTranslationStatus,
         ZernioStatusResponse,
         IntegrationNylasDraft,
         IntegrationNylasUpdateRequest,
@@ -45,6 +52,8 @@ use utoipa::OpenApi;
         GoogleTranslateTextRequest,
         GoogleTranslateTextItem,
         GoogleTranslateTextResponse,
+        OpenAiTranslateConfig,
+        OpenAiTranslateUpdate,
         CommerceAmazonRegion,
         AmazonMarketplaceInfo,
         AmazonSpApiConfigurationResponse,

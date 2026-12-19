@@ -6,6 +6,7 @@ import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
 import { enterMailThread, mailLocation, openMailWindow, readMailFolderFromUrl, readMailThreadRoute, writeMailFolderToUrl } from './mail-location';
 import { WorkspaceInput } from '@/components/common/WorkspaceField';
 import { WorkspaceSplit, WorkspaceSplitMain } from '@/components/common/WorkspaceSplit';
+import { DateGroupHeader } from '@/components/common/datetime';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -81,7 +82,7 @@ interface MailWorkspaceModalProps {
   width?: 'default' | 'wide';
   dismissDisabled?: boolean;
   contentClassName?: string;
-  headerVariant?: 'default' | 'gradient';
+  bodyLayout?: 'inset' | 'flush';
   children: React.ReactNode;
 }
 
@@ -904,8 +905,9 @@ export function MailWorkspace({
             <>
               {Array.from(groups, ([group, messages]) => (
                 <section key={group} className="mx-group" aria-label={group}>
-                  <h2>{group}</h2>
-                  {messages.map(({ mail, count: threadCount, unread }) => {
+                  <DateGroupHeader label={group} />
+                  <div className="mx-group-rows">
+                    {messages.map(({ mail, count: threadCount, unread }) => {
                     const x = mail as DemoMailItem;
                     return (
                     <MailListRow
@@ -947,7 +949,8 @@ export function MailWorkspace({
                       }}
                     />
                     );
-                  })}
+                    })}
+                  </div>
                 </section>
               ))}
               {!rows.length &&
@@ -1025,7 +1028,7 @@ export function MailWorkspace({
           width="wide"
           dismissDisabled={draft.saving}
           contentClassName="mx-mail-compose-dialog"
-          headerVariant="gradient"
+          bodyLayout="flush"
         >
           <MailComposeForm
             draft={draft}

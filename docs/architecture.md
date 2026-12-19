@@ -141,6 +141,7 @@ flowchart LR
 
 - **唯一 `QueryClient`**：全局仅在 `app/frontend/src/lib/query-client.ts` 创建 `appQueryClient`，通过 `AppEntry.tsx` 注入 `QueryClientProvider`；`scripts/check-architecture.mjs` 禁止在其他前端文件实例化 `QueryClient`。
 - **作用域隔离 `queryKeys` 与分层 `cachePolicies`**：所有查询键集中定义在 `queryKeys`，按账户/邮箱/工作区隔离；按数据特性配置有界 `staleTime` 与 `gcTime`，防止长期运行无界增长。
+- **邮件详情读与预热：** 线程与单封正文使用会话代次、应用入口、账号、线程、消息和列表版本隔离的 TanStack Query 键，不落盘。悬停／焦点防抖及空闲预算只预热授权本地归档，不触发上游同步、已读、附件或外链请求。阅读器保留有界的按线程正文布局准备结果，不把 DOM 或图片数据放到全局。见 [邮件归档契约](contracts/mail-archive.md#详情正文与只读预热)。
 - **跨标签页缓存与会话边界**：会话变化时清当前标签缓存，主动登出另广播 `clear` 清其他标签的查询和滚动状态。当前广播不是认证事件，不保证其他标签立即切走。查询失效只广播必要的键，不传凭据或业务正文。接入落盘缓存前须另做跨标签退出、旧会话迟到读写拦截及数据隔离，不清除独立草稿。
 
 ## 全局共享列表基础设施（Phase 2.8）

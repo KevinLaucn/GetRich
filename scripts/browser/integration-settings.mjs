@@ -132,6 +132,7 @@ integrationAudit: try {
       window.nylas={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookState:'disabled',webhookEnabled:false,syncEnabled:false,trackingEnabled:false,trackingAvailable:false,callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
       window.zernio={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookUrl:'https://test.example.test/webhooks/zernio'};
       window.googleTranslate={configured:false,enabled:true,revision:null,health:'not_connected',defaultTargetLanguage:'zh-CN'};
+      window.aiTranslation={configured:false,enabled:false,revision:null,verified:false,model:'gpt-5-mini'};
       window.etsy={configured:false,enabled:true,authorized:false,hasSharedSecret:false,health:'not_connected',revision:null,scopes:['shops_r'],shops:[],callbackUrl:'https://test.example.test/api/integrations/etsy/callback'};
       window.etsyWrites=[];
       const caps={canConfigure:true,canToggle:true,canAuthorize:true,canSync:true,canWebhook:true,canHealthCheck:true};
@@ -141,6 +142,7 @@ integrationAudit: try {
         {providerId:'zernio',enabled:window.zernio.enabled,configured:window.zernio.configured,health:window.zernio.configured?(window.zernio.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.zernio.configured?(window.zernio.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.zernio.configured?2:null,lastCheckedAt:null,updatedAt:null,revision:window.zernio.revision,capabilities:{...caps,canSync:false,canToggle:window.zernio.configured}},
         {providerId:'frankfurter',enabled:window.frankfurter.enabled,configured:true,health:window.frankfurter.enabled?'healthy':'disabled',runtimeState:window.frankfurter.enabled?'active':'paused',connectedAccounts:null,lastCheckedAt:window.frankfurter.lastCheckedAt,updatedAt:null,revision:null,capabilities:{...caps,canAuthorize:false,canSync:false,canWebhook:false}},
         summary('google-translate',window.googleTranslate),
+        summary('openai-translate',{...window.aiTranslation,health:window.aiTranslation.verified?'healthy':'not_connected'}),
         summary('etsy',window.etsy),
       ]});
       const now='2026-12-14T07:20:00.000Z';
@@ -212,8 +214,8 @@ integrationAudit: try {
           if(method!=='POST' || req.cache!=='no-store') throw Error('Unsafe reveal request');
           const {credential,revision}=await readBody();
           window.revealCalls.push(credential);
-          const keys={nylas_api_key:'fixture-nylas-key',nylas_webhook_secret:'fixture-nylas-webhook-key',zernio_api_key:'fixture-zernio-key'};
-          const expected=credential==='zernio_api_key'?window.zernio.revision:window.nylas.revision;
+          const keys={nylas_api_key:'fixture-nylas-key',nylas_webhook_secret:'fixture-nylas-webhook-key',zernio_api_key:'fixture-zernio-key',openai_translate_api_key:'sk-synthetic-ai-translation-key'};
+          const expected=credential==='openai_translate_api_key'?window.aiTranslation.revision:credential==='zernio_api_key'?window.zernio.revision:window.nylas.revision;
           if(revision!==expected || !(credential in keys)) return Response.json({error:'integration_changed'},{status:409});
           return Response.json({value:keys[credential]});
         }
@@ -253,6 +255,19 @@ integrationAudit: try {
           }
           return Response.json(window.googleTranslate);
         }
+        if(pathname==='/api/account/integrations/openai-translate'){
+          if(req.cache!=='no-store') throw Error('Unsafe AI configuration request');
+          if(method==='PUT'){
+            const input=await readBody();
+            if(input.apiKey!=='sk-synthetic-ai-translation-key' || input.model!=='gpt-5-mini') throw Error('Wrong AI configuration');
+            window.aiTranslation={...window.aiTranslation,configured:true,enabled:true,revision:'ai-1',verified:true,apiKeyMasked:'sk-••••-key'};
+          }
+          return Response.json(window.aiTranslation);
+        }
+        if(pathname==='/api/account/integrations/openai-translate/test'){
+          if(method!=='POST' || await req.clone().text()) throw Error('Verification should send no user content');
+          return Response.json({error:'rate_limited'},{status:429});
+        }
         if(pathname==='/api/account/integrations/etsy'){
           if(method==='PUT'){
             const input=await readBody();
@@ -273,6 +288,7 @@ integrationAudit: try {
           if(providerId==='zernio'){ window.zernio={...window.zernio,enabled:input.enabled}; window.zernioStatus=input.enabled?{state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,authorizedAccounts:[],channels:{}}: {state:'disabled'}; }
           if(providerId==='frankfurter'){ window.frankfurter={...window.frankfurter,enabled:input.enabled,lastStatus:input.enabled?'healthy':'unverified',lastCheckedAt:input.enabled?now:null}; }
           if(providerId==='google-translate'){ window.googleTranslate={...window.googleTranslate,enabled:input.enabled,health:input.enabled?'unverified':'disabled'}; }
+          if(providerId==='openai-translate'){ window.aiTranslation={...window.aiTranslation,enabled:input.enabled}; }
           const integration=lifecycleList().integrations.find(x=>x.providerId===providerId);
           return Promise.resolve(Response.json({integration}));
         }
@@ -352,6 +368,25 @@ integrationAudit: try {
     await check(input + "?.type==='password' && " + input + ".value===''");
   };
   const connectionHeading = "[...document.querySelectorAll('[role=dialog] [data-slot=frame-panel-title]')].some(title => title.textContent === '连接配置')";
+  if (process.argv.includes('--ai-translation-only')) {
+    assert.ok(['localhost', '127.0.0.1'].includes(fixtureOrigin.hostname), 'Use an isolated loopback preview');
+    await call('Page.navigate', { url: base + '/app/settings/connections?category=ai&service=openai-translate' });
+    await check("!!document.querySelector('#openai-translation-api-key')");
+    await enter('#openai-translation-api-key', 'sk-synthetic-ai-translation-key');
+    await evaluate(saveButton + '.click()');
+    await check("document.body.textContent.includes('配置已保存，合成文本验证通过')");
+    await revealSaved('已保存的 API Key', 'openai-translation-api-key', 'sk-synthetic-ai-translation-key', true);
+    await evaluate(testButton + '.click()');
+    await check("document.body.textContent.includes('OpenAI 请求频率或额度受限')");
+    await evaluate("document.querySelector('[role=dialog] button[aria-label=关闭]').click()");
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    const toggle = "document.querySelector('[role=switch][aria-label=\"启用 AI 翻译\"]')";
+    await evaluate(toggle + '.click()');
+    await check(toggle + "?.getAttribute('aria-checked')==='false'");
+    assert.equal(await evaluate("window.integrationRequests.at(-1)?.providerId"), 'openai-translate');
+    console.log('OpenAI translation configuration: save, verified state, scoped credential reveal, rate-limit feedback and lifecycle toggle passed.');
+    break integrationAudit;
+  }
   if (process.argv.includes('--new-services-only')) {
     await call('Page.navigate', { url: base + '/app/settings/connections?category=tools&service=google-translate' });
     await check("!!document.querySelector('#gt-api-key')");

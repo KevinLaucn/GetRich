@@ -646,6 +646,7 @@ export const zIntegrationCredential = z.enum([
     'zernio_api_key',
     'zernio_webhook_secret',
     'google_translate_api_key',
+    'openai_translate_api_key',
     'amazon_sp_client_secret',
     'amazon_sp_refresh_token',
     'amazon_ads_client_secret',
@@ -984,8 +985,11 @@ export const zMailThreadActionRequest = z.object({
     thread: z.string()
 });
 
+export const zMailThreadCacheMode = z.enum(['archive']);
+
 export const zMailThreadQuery = z.object({
     account: z.string(),
+    cache: zMailThreadCacheMode.nullish(),
     cursor: z.string().nullish(),
     thread: z.string()
 });
@@ -1065,6 +1069,37 @@ export const zMailThreadResponse = z.object({
     nextCursor: z.string().nullish(),
     refreshing: z.boolean().nullish(),
     source: z.string().nullish()
+});
+
+export const zMailTranslationMessageRequest = z.object({
+    accountId: z.string(),
+    messageId: z.string(),
+    retry: z.boolean().nullish(),
+    threadId: z.string()
+});
+
+export const zMailTranslationMode = z.enum(['manual', 'automatic']);
+
+export const zMailTranslationProvider = z.enum(['google', 'ai']);
+
+export const zMailTranslationPreferences = z.object({
+    enabled: z.boolean(),
+    mode: zMailTranslationMode,
+    provider: zMailTranslationProvider,
+    targetLanguage: z.string()
+});
+
+export const zMailTranslationStatus = z.enum([
+    'missing',
+    'pending',
+    'ready',
+    'failed'
+]);
+
+export const zMailTranslationMessageResponse = z.object({
+    errorCode: z.string().nullish(),
+    status: zMailTranslationStatus,
+    translatedText: z.string().nullish()
 });
 
 export const zMailTrashRequest = z.object({
@@ -1290,6 +1325,21 @@ export const zNylasTestRequest = z.object({
 export const zNylasTestResponse = z.object({
     result: zNylasPublicConfig,
     testId: z.string()
+});
+
+export const zOpenAiTranslateConfig = z.object({
+    apiKeyMasked: z.string().nullish(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    model: z.string(),
+    revision: z.string().nullish(),
+    verified: z.boolean()
+});
+
+export const zOpenAiTranslateUpdate = z.object({
+    apiKey: z.string().nullish(),
+    model: z.string(),
+    revision: z.string().nullish()
 });
 
 export const zProviderHealthState = z.enum([
@@ -2782,6 +2832,14 @@ export const zNylasConfigurationTestBody = zIntegrationNylasDraftWritable;
  */
 export const zNylasConfigurationTestResponse = zNylasIntegrationTestResponse;
 
+export const zOpenAiTranslateConfigGetResponse = zOpenAiTranslateConfig;
+
+export const zOpenAiTranslateConfigUpdateBody = zOpenAiTranslateUpdate;
+
+export const zOpenAiTranslateConfigUpdateResponse = zOpenAiTranslateConfig;
+
+export const zOpenAiTranslateConfigTestResponse = zOpenAiTranslateConfig;
+
 export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 
 /**
@@ -2927,6 +2985,36 @@ export const zPushTestBody = zPushTestRequest;
  * Diagnostic outcome
  */
 export const zPushTestResponse2 = zPushTestResponse;
+
+export const zMailTranslationMessageGetQuery = z.object({
+    accountId: z.string(),
+    threadId: z.string(),
+    messageId: z.string()
+});
+
+/**
+ * Cached translation only; never calls a provider
+ */
+export const zMailTranslationMessageGetResponse = zMailTranslationMessageResponse;
+
+export const zMailTranslationMessageRunBody = zMailTranslationMessageRequest;
+
+/**
+ * Queued or already available translation
+ */
+export const zMailTranslationMessageRunResponse = zMailTranslationMessageResponse;
+
+/**
+ * Current mail translation preferences
+ */
+export const zMailTranslationPreferencesGetResponse = zMailTranslationPreferences;
+
+export const zMailTranslationPreferencesUpdateBody = zMailTranslationPreferences;
+
+/**
+ * Saved mail translation preferences
+ */
+export const zMailTranslationPreferencesUpdateResponse = zMailTranslationPreferences;
 
 /**
  * accountSession
@@ -3352,11 +3440,12 @@ export const zMailThreadHeaders = z.object({
 export const zMailThreadQuery2 = z.object({
     account: z.string(),
     thread: z.string(),
-    cursor: z.string().nullish()
+    cursor: z.string().nullish(),
+    cache: zMailThreadCacheMode.nullish()
 });
 
 /**
- * mailThread
+ * Thread page
  */
 export const zMailThreadResponse2 = zMailThreadResponse;
 

@@ -422,7 +422,7 @@ function ConnectionReport({
           : '');
 
   return (
-    <Modal title="连接详情" close={close} width="wide" headerVariant="gradient">
+    <Modal title="连接详情" close={close} width="wide" bodyLayout="flush">
       <div className="grid min-w-0 gap-4 p-5 text-sm">
         <MailboxDialogIdentity
           account={account}
@@ -744,7 +744,7 @@ function AccountSettingsDialog({
   }
 
   return (
-    <Modal title="账户设置" close={close} width="wide" headerVariant="gradient">
+    <Modal title="账户设置" close={close} width="wide" bodyLayout="flush">
       <form onSubmit={save} className="grid min-w-0 gap-4 p-5 text-sm">
         <MailboxDialogIdentity
           account={account}

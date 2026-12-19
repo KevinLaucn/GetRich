@@ -580,7 +580,7 @@ function ProviderConnectionDialog({
   );
 
   return (
-    <Modal title={`配置 ${name}`} close={close} headerVariant="gradient" width="wide" footer={footer}>
+    <Modal title={`配置 ${name}`} close={close} bodyLayout="flush" width="wide" footer={footer}>
       <div className="grid gap-4 px-5 py-4">
         <IntegrationDialogIdentity id={provider} name={name} purpose={purpose} />
         {!secure ? (

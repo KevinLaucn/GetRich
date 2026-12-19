@@ -194,7 +194,7 @@ export function ChannelConfigurationDialog({
     <Modal
       title={`配置 ${channel.name}`}
       close={() => onOpenChange(false)}
-      headerVariant="gradient"
+      bodyLayout="flush"
       width="wide"
       footer={footer}
     >

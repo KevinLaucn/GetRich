@@ -83,12 +83,16 @@ regression: try {
   const threadId = '00000000-0000-4000-8000-000000000001';
   const messageId = 'c'.repeat(64);
   const attachmentId = 'd'.repeat(64);
+  const longMotionFixture = process.argv.includes('--thread-motion-only')
+    ? Array.from({ length: 31 }, (_, index) => `<p>第 ${index + 1} 段：样品审核，纸张规格、色差和工期确认。Please compare paper finish and ink before confirming this proof.</p>`).join('')
+    : '';
+  const stableLogoHeight = process.argv.includes('--thread-motion-only') ? ' height="144"' : '';
   const markup = `<html><head><title>Fixture document title only</title><style>
  .hero > td {background-color: #f1ede5; font-size:24px; padding: 17px}
  .hero td {background-image:url(https://cdn.getrich-check.com/css-probe.png)}
  :host {display:none}
  @media (max-width: 600px) {.hero td {font-size:18px}}
- </style></head><body><table width="100%"><tr><td align="center" style="display:block"><table class="letter" width="100%" style="max-width:600px" cellspacing="0" cellpadding="12"><tbody><tr class="hero"><td colspan="2" style="color:#1a73e8;text-align:center">Shine by design</td></tr></tbody></table></td></tr></table><img alt="hero" src="https://cdn.getrich-check.com/hero.png"><img src="cid:logo@example.test" width="144" alt="Logo"><img width="1" height="1" src="https://cdn.getrich-check.com/beacon.png"><img alt="own-pixel" src="https://app.getrich-check.com/mail-open/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"><hr><p>Full content</p>${replyFixture}</body></html>`;
+ </style></head><body><table width="100%"><tr><td align="center" style="display:block"><table class="letter" width="100%" style="max-width:600px" cellspacing="0" cellpadding="12"><tbody><tr class="hero"><td colspan="2" style="color:#1a73e8;text-align:center">Shine by design</td></tr></tbody></table></td></tr></table><img alt="hero" src="https://cdn.getrich-check.com/hero.png"><img src="cid:logo@example.test" width="144"${stableLogoHeight} alt="Logo"><img width="1" height="1" src="https://cdn.getrich-check.com/beacon.png"><img alt="own-pixel" src="https://app.getrich-check.com/mail-open/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"><hr><p>Full content</p>${longMotionFixture}${replyFixture}</body></html>`;
   await call('Page.addScriptToEvaluateOnNewDocument', {
     source: `{
  const email='unread-qa@example.test';
@@ -103,6 +107,7 @@ regression: try {
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
  window.attachmentRequests=0;
  window.translationRequests=[];
+ window.mailBodyReads=0;
  window.signatureSends=[];
  window.threadActions=[];
  const clickAnchor=HTMLAnchorElement.prototype.click;
@@ -120,18 +125,45 @@ regression: try {
 
    const readPayload=async () => init?.body ? JSON.parse(init.body) : uri.clone().json();
    const u=new URL(uri instanceof Request ? uri.url : uri,location.origin);
-   if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:false}));
-   if(u.pathname==='/api/account/integrations/google-translate/translate') {
+   if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:${process.argv.includes('--translation-only')}}));
+   if(u.pathname==='/api/account/mail-translation/preferences') {
+     if(method==='PUT') {
+       if(window.translationPreferenceFailure) return Response.json({error:'storage_error'},{status:503});
+       const next=await readPayload();
+       if(window.holdTranslationPreference) {
+         const signal=init?.signal ?? uri.signal;
+         window.translationPreferenceAborted=false;
+         signal?.addEventListener('abort', () => { window.translationPreferenceAborted=true; }, {once:true});
+         await new Promise(resolve => { window.releaseTranslationPreference=resolve; });
+       }
+       sessionStorage.setItem('reader-translation-preferences', JSON.stringify(next));
+       window.savedTranslationPreferences=next;
+       return Response.json(next);
+     }
+     return Response.json(JSON.parse(sessionStorage.getItem('reader-translation-preferences') || '{}').mode
+       ? JSON.parse(sessionStorage.getItem('reader-translation-preferences'))
+       : {enabled:false,mode:'manual',provider:'google',targetLanguage:'zh-CN'});
+   }
+   if(u.pathname==='/api/account/mail-translation/message') {
+     if(method==='GET') {
+       if(u.searchParams.get('accountId')!==account || u.searchParams.get('threadId')!==thread || u.searchParams.get('messageId')!==message) throw Error('Translation read must be scoped to one original');
+       window.translationReads=(window.translationReads || 0)+1;
+       return Response.json(window.translationState ?? JSON.parse(sessionStorage.getItem('reader-translation-state') || '{"status":"missing"}'));
+     }
      if(method!=='POST') throw Error('Unexpected translation method');
-     window.translationRequests.push(await readPayload());
+     const payload=await readPayload();
+     if(payload.accountId!==account || payload.threadId!==thread || payload.messageId!==message || Object.keys(payload).some(key=>!['accountId','threadId','messageId','retry'].includes(key))) throw Error('Unexpected translation payload');
+     window.translationRequests.push(payload);
      if(window.holdTranslation) {
        const signal=init?.signal ?? uri.signal;
        window.translationWasAborted=false;
        signal?.addEventListener('abort', () => { window.translationWasAborted=true; }, {once:true});
        await new Promise(resolve => { window.releaseTranslation=resolve; });
-       return Response.json({targetLanguage:'zh-CN',translations:[{translatedText:'迟到译文',detectedSourceLanguage:'en'}]});
+       return Response.json({status:'ready',translatedText:'迟到译文'});
      }
-     return Response.json({targetLanguage:'zh-CN',translations:[{translatedText:'隔离译文',detectedSourceLanguage:'en'}]});
+     const lastGood=(window.translationState ?? JSON.parse(sessionStorage.getItem('reader-translation-state') || '{}')).translatedText;
+     window.translationState={status:'pending',translatedText:lastGood};
+     return Response.json(window.translationState);
    }
    if(u.pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
    if(u.pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({
@@ -198,7 +230,11 @@ regression: try {
      return Promise.resolve(new Response('test',{headers:{'content-type':'application/octet-stream'}}));
    }
    if(u.pathname.endsWith('/mail/message')){
-     if (${process.argv.includes('--thread-motion-only')} && !window.releaseMessageBody) {
+     window.mailBodyReads++;
+     if (${process.argv.includes('--thread-motion-only') || process.argv.includes('--thread-cancel-only')} && !window.releaseMessageBody) {
+       const signal = init?.signal ?? (uri instanceof Request ? uri.signal : undefined);
+       window.mailBodyWasAborted = false;
+       signal?.addEventListener('abort', () => { window.mailBodyWasAborted = true; }, { once:true });
        await new Promise((resolve) => { window.releaseMessageBody = resolve; });
      }
      return Response.json({message:original});
@@ -225,7 +261,7 @@ regression: try {
     await check('!!document.querySelector(' + JSON.stringify(selector) + ')');
     await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   };
-  const reader = "document.querySelector('.mx-provider-message')?.shadowRoot";
+  const reader = "[...document.querySelectorAll('.mx-provider-message')].find(el=>el.shadowRoot)?.shadowRoot";
   const select = (selector) => reader + '?.querySelector(' + JSON.stringify(selector) + ')';
   const style = (selector, property) => 'getComputedStyle(' + select(selector) + ').' + property;
   const openLetter = async () => {
@@ -236,30 +272,88 @@ regression: try {
   };
 
   if (process.argv.includes('--translation-only')) {
+    const settings = '#mail-translation';
+    const translationSwitch = '[role="switch"][aria-label="开启邮件翻译"]';
+    const visibleTranslation = `document.querySelector('[aria-label="邮件译文"]')`;
+    const translationToggle = 'button[aria-label="显示译文"]';
+    const sourceToggle = 'button[aria-label="显示原文"]';
+    const checkText = (text) => check('document.body.innerText.includes(' + JSON.stringify(text) + ')');
+    const choose = async (label, value) => {
+      await click(`button[aria-label^="${label}："]`);
+      const option = `[...document.querySelectorAll('[role=menuitemradio]')].find(el=>el.textContent.trim()===${JSON.stringify(value)})`;
+      await check(`!!(${option})`);
+      await evaluate(`(${option}).click()`);
+    };
+    await openPath('/app/settings/mail');
+    await check(`!!document.querySelector('${settings}')`);
+    await click(`${translationSwitch}:not([data-disabled])`);
+    await check("window.savedTranslationPreferences?.enabled===true");
+    await choose('翻译服务', 'AI 翻译（OpenAI）');
+    await check("window.savedTranslationPreferences?.provider==='ai'");
+    await choose('翻译方式', '自动翻译');
+    await check("window.savedTranslationPreferences?.mode==='automatic'");
+    await choose('目标语言', '日本語');
+    await check("window.savedTranslationPreferences?.targetLanguage==='ja'");
+    await evaluate('window.translationPreferenceFailure=true');
+    await click(`${translationSwitch}:not([data-disabled])`);
+    await checkText('未能确认邮件翻译设置已保存');
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(translationSwitch)}).getAttribute('aria-checked')`), 'true');
+    await evaluate('window.translationPreferenceFailure=false; window.holdTranslationPreference=true');
+    await choose('目标语言', 'English');
+    await check('typeof window.releaseTranslationPreference==="function"');
+    const navigate = (path) => evaluate(`history.pushState(null,'',${JSON.stringify(path)}); window.dispatchEvent(new Event('workspace:navigate'))`);
+    await navigate('/app/settings/account');
+    await check(`!document.querySelector('${settings}')`);
+    await navigate('/app/settings/mail');
+    await check(`!!document.querySelector(${JSON.stringify(translationSwitch + '[data-disabled]')})`);
+    await evaluate('window.releaseTranslationPreference()');
+    await check('!!document.querySelector(\'button[aria-label="目标语言：English"]\')');
+    assert.equal(await evaluate('window.translationPreferenceAborted'), false);
+    assert.equal(await evaluate('window.translationRequests.length'), 0, 'preferences do not translate mail');
+    await evaluate("sessionStorage.setItem('reader-translation-state', JSON.stringify({status:'ready',translatedText:'预生成译文 <strong>纯文本</strong>'}))");
     await openLetter();
-    assert.equal(await evaluate('window.translationRequests.length'), 0);
-    await click('button[aria-label="翻译成中文"]');
-    await check("!![...document.querySelectorAll('button')].find(x => x.textContent.trim()==='翻译')");
-    assert.equal(await evaluate('window.translationRequests.length'), 0);
-    await evaluate("[...document.querySelectorAll('button')].find(x => x.textContent.trim()==='翻译').click()");
-    await check("document.body.innerText.includes('隔离译文')");
-    const [payload] = await evaluate('window.translationRequests');
-    assert.equal(payload.texts.length, 1);
-    assert.match(payload.texts[0], /Shine by design[\t ]*\n+Full content\n+Current editorial quote/);
-    assert.doesNotMatch(payload.texts[0], /Preview|Historical quote fixture|Unsafe fixture|Logo|https?:\/\//);
+    await check('window.translationReads===1');
+    assert.equal(await evaluate(`!!${visibleTranslation}`), false, 'mail opens in original');
     assert.match(await evaluate(reader + '.textContent'), /Full content/);
-    await evaluate("window.holdTranslation=true;[...document.querySelectorAll('button')].find(x => x.textContent.trim()==='重新翻译').click()");
+    await click(translationToggle);
+    await check(`${visibleTranslation}?.textContent==='预生成译文 <strong>纯文本</strong>'`);
+    assert.equal(await evaluate(`!!${visibleTranslation}?.querySelector('strong')`), false, 'translation renders as text');
+    assert.equal(await evaluate('window.translationRequests.length'), 0, 'prepared translation used no provider POST');
+    assert.equal(await evaluate(reader + ".host.parentElement.hidden"), true);
+    assert.equal(await evaluate("!!document.querySelector('.mx-file-chips')"), true, 'attachments remain available');
+    await click(sourceToggle);
+    assert.equal(await evaluate(reader + ".host.parentElement.hidden"), false);
+    await click(translationToggle);
+    const retry = "[...document.querySelectorAll('button')].find(x => x.textContent.trim()==='重新翻译')";
+    await evaluate(`(${retry}).click()`);
+    await checkText('正在翻译，原文仍可查看。');
+    await check("window.translationState?.status==='pending'");
+    await evaluate("window.translationState={status:'failed',translatedText:'预生成译文 <strong>纯文本</strong>',errorCode:'rate_limited'}");
+    await checkText('翻译服务暂时达到限额，请稍后重试。');
+    assert.match(await evaluate(`${visibleTranslation}.textContent`), /预生成译文/);
+    assert.deepEqual(await evaluate('window.translationRequests'), [{accountId,threadId,messageId,retry:true}]);
+    await evaluate("window.holdTranslation=true");
+    await evaluate(`(${retry}).click()`);
     await check('typeof window.releaseTranslation === "function"');
-    await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}))");
     await click('button[aria-label="返回列表"]');
     await check("!!document.querySelector('.mx-row') && window.translationWasAborted");
     await evaluate('window.releaseTranslation()');
     await click('.mx-row');
     await click('.mx-thread-trigger');
-    await click('button[aria-label="翻译成中文"]');
-    await check("!![...document.querySelectorAll('button')].find(x => x.textContent.trim()==='翻译')");
+    await check(select('img[alt=Logo]') + '?.naturalWidth===1');
+    assert.equal(await evaluate(`!!${visibleTranslation}`), false, 'reopen still shows original');
     assert.equal(await evaluate("document.body.innerText.includes('迟到译文')"), false);
-    console.log('Live mail translation: click-only full plaintext excludes quote history/images; original retained; late request aborted on navigation.');
+    await evaluate("sessionStorage.removeItem('reader-translation-state'); sessionStorage.setItem('reader-translation-preferences', JSON.stringify({enabled:true,mode:'manual',provider:'google',targetLanguage:'zh-CN'}))");
+    await openLetter();
+    await check('window.translationReads===1');
+    assert.equal(await evaluate('window.translationRequests.length'), 0, 'manual pre-read does not talk to provider');
+    await click(translationToggle);
+    await checkText('正在翻译，原文仍可查看。');
+    await check("window.translationState?.status==='pending'");
+    await evaluate("window.translationState={status:'ready',translatedText:'手动译文'}");
+    await check(`${visibleTranslation}?.textContent==='手动译文'`);
+    assert.deepEqual(await evaluate('window.translationRequests'), [{accountId,threadId,messageId,retry:false}]);
+    console.log('Mail translation: settings save both providers and mode, pending settings write survives navigation, prepared read-only toggle, original first, scoped manual request, retained retry failure, aborted reader transition.');
     break regression;
   }
 
@@ -268,13 +362,27 @@ regression: try {
     const loading = 'document.querySelector(\'[aria-label="正在读取邮件列表"]\')';
     await check('typeof window.releaseMailList === "function"');
     await check(`${loading}?.querySelectorAll('.mx-list-loading-row').length === 8`);
-    for (const width of [2300, 720]) {
-      await call('Emulation.setDeviceMetricsOverride', {
-        width,
-        height: 900,
-        deviceScaleFactor: 1,
-        mobile: false,
-      });
+    const listLayout = (rowSelector) => `(() => {
+      const list = document.querySelector('.mx-message-list');
+      const pane = list.getBoundingClientRect();
+      const heading = list.querySelector('[data-slot="workspace-list-header"]').getBoundingClientRect();
+      const row = list.querySelector('${rowSelector}').getBoundingClientRect();
+      return {
+        headingInset: Math.round(heading.top - pane.top),
+        headingHeight: Math.round(heading.height),
+        rowGap: Math.round(row.top - heading.bottom),
+        firstRowStart: Math.round(row.top - pane.top),
+      };
+    })()`;
+    const resize = (width) => call('Emulation.setDeviceMetricsOverride', {
+      width,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    const dimensions = {};
+    for (const [width, headingInset] of [[1440, 14], [390, 8]]) {
+      await resize(width);
       await check(`(() => {
         const list = ${loading};
         const rows = [...list.querySelectorAll('.mx-list-loading-row')];
@@ -285,10 +393,17 @@ regression: try {
             row.lastElementChild.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1
           );
       })()`);
+      const expected = { headingInset, headingHeight: 24, rowGap: 8, firstRowStart: headingInset + 24 + 8 };
+      assert.deepEqual(await evaluate(listLayout('.mx-list-loading-row')), expected);
+      dimensions[width] = expected;
     }
     await evaluate('window.releaseMailList()');
     await check(`!${loading} && !!document.querySelector('.mx-row')`);
-    console.log('Mail list: eight simple responsive placeholders until the first response, then real rows.');
+    for (const width of [1440, 390]) {
+      await resize(width);
+      await check(`JSON.stringify(${listLayout('.mx-row-entry')}) === ${JSON.stringify(JSON.stringify(dimensions[width]))}`);
+    }
+    console.log('Mail list: eight responsive placeholders share first-row position with Mail and Chat records.', dimensions);
     break regression;
   }
 
@@ -339,27 +454,52 @@ regression: try {
       window.cardAnimations = [];
       const animate = Element.prototype.animate;
       Element.prototype.animate = function(frames, timing) {
-        if (this.matches('.mx-thread-card')) window.cardAnimations.push(timing.duration);
-        return animate.call(this, frames, timing);
+        const motion = animate.call(this, frames, timing);
+        if (this.matches('.mx-thread-card')) {
+          const sample = { duration: timing.duration, from: parseFloat(frames[0].height),
+            to: parseFloat(frames.at(-1).height), frameDeltas: [] };
+          window.cardAnimations.push(sample);
+          let previous;
+          function record(now) {
+            if (previous != null) sample.frameDeltas.push(now - previous);
+            previous = now;
+            if (motion.playState === 'running' || motion.pending) requestAnimationFrame(record);
+          }
+          requestAnimationFrame(record);
+        }
+        return motion;
       };
     })()`);
+    const cardHeight = "document.querySelector('.mx-thread-card').getBoundingClientRect().height";
+    const trigger = "document.querySelector('.mx-thread-trigger')";
+    const closedHeight = await evaluate(cardHeight);
     await click('.mx-thread-trigger');
-    await check("document.querySelector('.mx-thread-trigger').getAttribute('aria-expanded') === 'true'");
     await check('typeof window.releaseMessageBody === "function"');
-    await check("!!document.querySelector('.mx-thread-content [aria-busy=true]')");
-    await check('window.cardAnimations.length === 1');
-    assert.deepEqual(await evaluate('window.cardAnimations'), [240]);
+    await check(`${trigger}.getAttribute('aria-busy') === 'true'`);
     await wait(320);
+    assert.equal(await evaluate(`${trigger}.getAttribute('aria-expanded')`), 'false');
+    assert.equal(await evaluate('window.cardAnimations.length'), 0, 'Cold loading does not start a short expansion');
+    const loadingHeight = await evaluate(cardHeight);
+    assert.ok(Math.abs(loadingHeight - closedHeight) <= 1, 'Collapsed shell holds its height while waiting');
     await evaluate('window.releaseMessageBody()');
+    await check(`${trigger}.getAttribute('aria-expanded') === 'true'`);
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
     await wait(300);
-    assert.deepEqual(await evaluate('window.cardAnimations'), [240], 'Body/CID completion must not replay the card motion');
+    const stableHeight = await evaluate(cardHeight);
+    const animations = await evaluate('window.cardAnimations');
+    assert.equal(animations.length, 1, 'Cold completion runs only one disclosure');
+    assert.equal(animations[0].duration, 240);
+    assert.ok(animations[0].to - animations[0].from > 900, 'First motion targets the full long body');
+    assert.ok(Math.abs(animations[0].to - stableHeight) <= 1, 'Full body settles without a secondary height jump');
+    console.log(JSON.stringify({ closedHeight, loadingHeight, firstTarget: animations[0].to, stableHeight,
+      secondJump: stableHeight - animations[0].to, durationMs: animations[0].duration,
+      maxSampledFrameGapMs: Math.max(0, ...animations[0].frameDeltas) }));
     await click('.mx-thread-trigger');
     await check('window.cardAnimations.length === 2');
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await call('Emulation.setDeviceMetricsOverride', { width: 420, height: 800, deviceScaleFactor: 1, mobile: false });
-    await check("innerWidth === 420 && document.querySelector('.mx-thread-trigger').getAttribute('aria-expanded') === 'false'");
-    await evaluate("document.querySelector('.mx-thread-trigger').focus()");
+    await check(`innerWidth === 420 && ${trigger}.getAttribute('aria-expanded') === 'false'`);
+    await evaluate(`${trigger}.focus()`);
     await check("document.activeElement.matches('.mx-thread-trigger')");
     for (const type of ['keyDown', 'keyUp']) {
       await call('Input.dispatchKeyEvent', {
@@ -367,11 +507,64 @@ regression: try {
         ...(type === 'keyDown' ? { text: ' ' } : {}),
       });
     }
-    await check("document.querySelector('.mx-thread-trigger').getAttribute('aria-expanded') === 'true'");
+    await check(`${trigger}.getAttribute('aria-expanded') === 'true'`);
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
     await wait(280);
-    assert.deepEqual(await evaluate('window.cardAnimations'), [240, 240], 'Reduced motion must not animate');
-    console.log('Thread disclosure: one 240ms motion, no replay for late content, keyboard and reduced motion at 420px.');
+    assert.equal(await evaluate('window.cardAnimations.length'), 2, 'Reduced motion must not animate');
+    assert.equal(await evaluate('window.mailBodyReads'), 1, 'Reopening uses the same cached body');
+    await click('.mx-thread-trigger');
+    await check(`${trigger}.getAttribute('aria-expanded') === 'false'`);
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    await evaluate(`(() => {
+      window.retargetedHeight = null;
+      const set = KeyframeEffect.prototype.setKeyframes;
+      KeyframeEffect.prototype.setKeyframes = function(frames) {
+        if (this.target?.matches('.mx-thread-card')) window.retargetedHeight = parseFloat(frames.at(-1).height);
+        return set.call(this, frames);
+      };
+      const record = Element.prototype.animate;
+      Element.prototype.animate = function(frames, timing) {
+        const motion = record.call(this, frames, timing);
+        if (this.matches('.mx-thread-card')) {
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            const added = document.createElement('div');
+            added.style.height = '90px';
+            this.querySelector('.mx-thread-content')?.append(added);
+          }));
+        }
+        return motion;
+      };
+    })()`);
+    await click('.mx-thread-trigger');
+    await check('window.retargetedHeight > 0');
+    await wait(285);
+    assert.equal(await evaluate('window.cardAnimations.length'), 3, 'Resize retargets the live animation rather than starting another');
+    assert.ok(Math.abs(await evaluate(cardHeight) - await evaluate('window.retargetedHeight')) <= 1);
+    console.log('Thread disclosure: stable cold load, one full 240ms motion, cache reuse, resize retarget, and keyboard/reduced motion at 420px.');
+    break regression;
+  }
+
+  if (process.argv.includes('--thread-cancel-only')) {
+    await openPath('/app/mail');
+    await click('.mx-row');
+    await click('.mx-thread-trigger');
+    await check('typeof window.releaseMessageBody === "function"');
+    await click('button[aria-label="返回列表"]');
+    await check("!!document.querySelector('.mx-row') && window.mailBodyWasAborted");
+    await evaluate('window.releaseMessageBody()');
+    assert.equal(await evaluate("document.querySelectorAll('.mx-thread-reader').length"), 0);
+    await click('.mx-row');
+    await click('.mx-thread-trigger');
+    await check(select('img[alt=Logo]') + '?.naturalWidth===1');
+    assert.equal(await evaluate('window.mailBodyReads'), 2, 'Canceled results must not populate the active reader');
+    for (let index = 0; index < 4; index++) {
+      await click('.mx-thread-trigger');
+      await wait(35);
+    }
+    await wait(280);
+    assert.equal(await evaluate("document.querySelector('.mx-thread-trigger').getAttribute('aria-expanded')"), 'true');
+    assert.equal(await evaluate("document.querySelector('.mx-thread-card').getAnimations().length"), 0, 'Rapid reversals leave no fixed height');
+    console.log('Thread cancellation: leaving aborts cold body; reopen and rapid reversals are safe.');
     break regression;
   }
 

@@ -63,7 +63,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
         id: 'mail',
         name: '邮件',
         icon: Mail,
-        keywords: '写信 回复 发件偏好 签名 默认发件人 邮箱连接 邮箱授权 Gmail Outlook IMAP Nylas',
+        keywords: '写信 回复 发件偏好 签名 默认发件人 邮箱连接 邮箱授权 翻译 自动翻译 手动翻译 Google Translate OpenAI Gmail Outlook IMAP Nylas',
       },
       {
         id: 'chat',
@@ -162,6 +162,13 @@ export function filterSettingsGroups(query: string): SettingsGroupItem[] {
     .filter(({ sections }) => sections.length);
 }
 
-export function integrationSettingsPath(provider: 'nylas' | 'zernio'): string {
-  return `${settingsSectionPath('connections')}?category=social&service=${provider}`;
+const integrationSettingsCategories = {
+  nylas: 'social',
+  zernio: 'social',
+  'google-translate': 'tools',
+  'openai-translate': 'ai',
+} as const;
+
+export function integrationSettingsPath(provider: keyof typeof integrationSettingsCategories): string {
+  return `${settingsSectionPath('connections')}?category=${integrationSettingsCategories[provider]}&service=${provider}`;
 }

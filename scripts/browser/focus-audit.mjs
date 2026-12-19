@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
+import { workspacePaths } from '../../app/contracts/navigation/page-paths.mjs';
 
 // Optional Chromium regression. All application API requests are blocked.
 const origin = new URL(process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178');
@@ -299,6 +300,124 @@ audit: try {
     });
   }
   const openPath = (path) => call('Page.navigate', { url: new URL(path, origin).href });
+  if (process.argv.includes('--workspace-tabs')) {
+    const panel = '[data-workspace-panel]';
+    const tab = panel + ' [role=tab]';
+    const pages = Object.values(workspacePaths);
+    const near = (actual, expected, detail) => {
+      assert.ok(Math.abs(actual - expected) < 0.2, detail + ': ' + actual + ' vs ' + expected);
+    };
+    for (const width of [1920, 1440, 1024, 768, 390]) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      let commonWidth;
+      for (const path of pages) {
+        await openPath(path);
+        const routeReady = path === workspacePaths.settings
+          ? 'location.pathname.startsWith(' + JSON.stringify(path) + ')'
+          : 'location.pathname === ' + JSON.stringify(path);
+        await check(routeReady + ' && !!document.querySelector(' + JSON.stringify(tab) + ')');
+        const layout = await evaluate(`(() => {
+          const p = document.querySelector(${JSON.stringify(panel)});
+          const rail = p.querySelector('[role=tablist]').getBoundingClientRect();
+          const track = p.querySelector(':scope > svg').getBoundingClientRect();
+          const areas = Array.from(p.querySelectorAll('[role=tab]'), (element) => {
+            const { width, height, right, left, top, bottom } = element.getBoundingClientRect();
+            const x = (left + right) / 2;
+            return { width, height, left, right, hit: element.contains(document.elementFromPoint(x, (top + bottom) / 2)) };
+          });
+          return {
+            areas, railWidth: rail.width, trackWidth: track.width, railRight: rail.right,
+            panelRight: p.getBoundingClientRect().right, route: location.pathname,
+          };
+        })()`);
+        const detail = width + 'px ' + path;
+        assert.ok(layout.areas.length > 0, detail);
+        assert.ok(layout.route === path || (path === workspacePaths.settings && layout.route.startsWith(path + '/')), 'Requested route must render');
+        near(layout.trackWidth, layout.railWidth, detail + ' hit rail and SVG width');
+        assert.ok(layout.railRight <= layout.panelRight + 0.2, detail + ' does not overflow');
+        for (const [index, area] of layout.areas.entries()) {
+          near(area.height, width >= 1024 ? 44 : 36, detail + ' tab height');
+          commonWidth ??= area.width;
+          near(area.width, commonWidth, detail + ' same width across modules');
+          if (width >= 1024) near(area.width, 220, detail + ' full width');
+          if (index > 0) near(area.left, layout.areas[index - 1].right, detail + ' consecutive hits');
+          assert.equal(area.hit, true, detail + ' clickable centre');
+        }
+        if (path === '/app/mail' || path === '/app/tasks') {
+          for (let index = 0; index < layout.areas.length; index++) {
+            await evaluate(`document.querySelectorAll(${JSON.stringify(tab)})[${index}].click()`);
+            await check(`document.querySelectorAll(${JSON.stringify(tab)})[${index}].getAttribute('aria-selected') === 'true'`);
+            const after = await evaluate(`document.querySelectorAll(${JSON.stringify(tab)})[${index}].getBoundingClientRect().width`);
+            near(after, commonWidth, detail + ' stable after selecting a tab');
+          }
+        }
+      }
+      console.log('Workspace tabs: ' + width + 'px, seven routes, ' + commonWidth.toFixed(2) + 'px shared hit width.');
+    }
+    break audit;
+  }
+  if (process.argv.includes('--workspace-dialogs')) {
+    const popup = '[data-slot=dialog-content][data-open],[data-slot=sheet-content][data-open]';
+    const clickText = async (text, selector = 'button') => {
+      const target = `[...document.querySelectorAll(${JSON.stringify(selector)})].find(el => el.textContent.trim() === ${JSON.stringify(text)} && el.getClientRects().length)`;
+      await check(`!!(${target})`);
+      await evaluate(`(${target}).click()`);
+    };
+    const measure = async (title) => {
+      const selector = JSON.stringify(popup);
+      await check(`[...document.querySelectorAll(${selector})].some(el => el.querySelector('.workspace-dialog-title')?.textContent.trim() === ${JSON.stringify(title)})`);
+      const dims = await evaluate(`(() => {
+        const p = [...document.querySelectorAll(${selector})].find(el => el.querySelector('.workspace-dialog-title')?.textContent.trim() === ${JSON.stringify(title)});
+        const h = p.querySelector('.workspace-dialog-header');
+        const t = getComputedStyle(h.querySelector('.workspace-dialog-title'));
+        const c = p.querySelectorAll('[data-dialog-corner-close]');
+        const icon = c[0]?.querySelector('svg');
+        return {
+          header: getComputedStyle(h).backgroundImage.includes('gradient'),
+          fullWidth: Math.abs(h.offsetWidth - p.clientWidth) <= 1,
+          font: [t.fontSize,t.fontWeight,t.lineHeight],
+          border: getComputedStyle(h).borderBottomWidth,
+          close: c.length,
+          sizes: c[0] && [c[0].offsetWidth,c[0].offsetHeight,parseFloat(getComputedStyle(icon).width),parseFloat(getComputedStyle(icon).height)],
+          noAutofocus: !p.contains(document.activeElement),
+        };
+      })()`);
+      assert.deepEqual(dims, {
+        header: true, fullWidth: true, font: ['14px', '500', '20px'], border: '1px',
+        close: 1, sizes: [24, 24, 14, 14], noAutofocus: true,
+      }, title);
+      await key('Escape', 'Escape', 27);
+      await check(`!document.querySelector(${selector})`);
+    };
+    await evaluate(`localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');`);
+    await openPath(workspacePaths.home);
+    await clickText('自定义首页');
+    await measure('自定义首页');
+    await openPath(workspacePaths.contacts);
+    for (const title of ['新建联系人', '新建公司']) {
+      await clickText('新建');
+      await clickText(title, '[role=menuitem]');
+      await measure(title);
+    }
+    await check("!!document.querySelector('button.workspace-data-grid-name')");
+    await evaluate("document.querySelector('button.workspace-data-grid-name').click()");
+    await clickText('编辑资料', '[role=menuitem]');
+    await measure('编辑联系人');
+    await openPath(workspacePaths.tasks);
+    await clickText('新建待办');
+    await measure('新建待办');
+    await clickText('例行任务', '[data-workspace-panel] [role=tab]');
+    await clickText('新建例行任务');
+    await measure('新建例行任务');
+    await check("!!document.querySelector('[aria-label=快捷键]')");
+    await evaluate("document.querySelector('[aria-label=快捷键]').click()");
+    await measure('键盘快捷键');
+    await openPath(workspacePaths.settings + '/connections?category=ai');
+    await clickText('管理', '[role=article][aria-label="OpenAI Codex"] button');
+    await measure('OpenAI Codex');
+    console.log('Shared dialog chrome: dashboard Sheet, CRM creation/editing, Tasks, Routines, shortcuts and Codex (' + theme + ').');
+    break audit;
+  }
   if (accountMenuAudit) {
     const trigger = "[...document.querySelectorAll('button[aria-label=账户菜单]')].find(el => el.getClientRects().length)";
     const menu = "document.querySelector('[aria-label=账户菜单][role=menu]')";

@@ -338,7 +338,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
           active={route}
           onActiveChange={go}
           tabs={visibleTabs.map((label) => ({ id: label, label }))}
-          balancedTabCount={route === 'mail' ? views.mail.length : undefined}
           value={tab}
           onValueChange={selectTab}
           onSearch={() => setSearch(true)}

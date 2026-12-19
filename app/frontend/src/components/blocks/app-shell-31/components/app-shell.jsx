@@ -12,7 +12,6 @@ export function AppShell({
   active,
   onActiveChange,
   tabs,
-  balancedTabCount,
   value,
   onValueChange,
   children,
@@ -68,7 +67,6 @@ export function AppShell({
             tabs={tabs}
             tab={tab}
             onTabChange={setTab}
-            balancedTabCount={balancedTabCount}
           >
             {children}
           </WorkspacePanel>

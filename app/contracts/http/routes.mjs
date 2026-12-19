@@ -28,6 +28,7 @@ const preferences = z.strictObject({
   mailBlockTrackersEnabled: b,
   mailNotificationsEnabled: b,
   chatNotificationsEnabled: b.optional(),
+  taskNotificationsEnabled: b.optional(),
   mailNotificationScope: preferenceText,
   mailNotificationPreview: b,
   mailNotificationSound: b,
@@ -376,7 +377,7 @@ export const routes = Object.freeze({
   mailThread: mailRead(
     'thread',
     z.strictObject({ messages: z.array(message), ...page, refreshing: optBool }),
-    account.extend({ thread: threadId, cursor: opaqueId.optional() }),
+    account.extend({ thread: threadId, cursor: opaqueId.optional(), cache: z.literal('archive').optional() }),
   ),
   mailThreadRoute: mailRead(
     'thread-route',

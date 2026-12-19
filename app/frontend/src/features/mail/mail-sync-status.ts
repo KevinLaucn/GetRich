@@ -13,7 +13,7 @@ export interface MailSyncStatusInput {
 }
 
 export type NormalizedMailSyncStatus =
-  | { enabled: false }
+  | { enabled: false; lastSyncedAt?: string }
   | {
       enabled: true;
       state: MailSyncState;
@@ -40,7 +40,10 @@ const count = (value: unknown): number | null =>
 export function normalizeMailSyncStatus(
   value: MailSyncStatusInput | null | undefined,
 ): NormalizedMailSyncStatus | null {
-  if (value?.enabled === false) return { enabled: false };
+  if (value?.enabled === false) {
+    const lastSyncedAt = lastSyncTimestamp(value);
+    return lastSyncedAt ? { enabled: false, lastSyncedAt } : { enabled: false };
+  }
   if (!value?.state || !states.has(value.state)) return null;
   return {
     enabled: true,

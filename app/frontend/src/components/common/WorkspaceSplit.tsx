@@ -36,9 +36,8 @@ const TypedResizableHandle = ResizableHandle as ComponentType<{
   'aria-label'?: string;
 }>;
 
-const sidebarMinSize = '16rem';
-const sidebarSize = { minSize: sidebarMinSize, maxSize: '26rem' };
-const sidebarDefaults = { min: sidebarSize.minSize, standard: '17.5rem', max: sidebarSize.maxSize };
+const sidebarWidth = '260px';
+const sidebarSize = { minSize: sidebarWidth, defaultSize: sidebarWidth, maxSize: '300px' };
 const mainMinSize = '21rem';
 const paneStyle: CSSProperties = {
   display: 'flex',
@@ -131,20 +130,13 @@ export function WorkspaceSplit({
   );
 }
 
-export interface WorkspaceSplitSidebarProps extends ComponentPropsWithoutRef<'aside'> {
-  defaultWidth?: keyof typeof sidebarDefaults | (string & {});
-}
+export type WorkspaceSplitSidebarProps = ComponentPropsWithoutRef<'aside'>;
 
 export function WorkspaceSplitSidebar({
   className,
   children,
-  defaultWidth = 'standard',
   ...props
 }: WorkspaceSplitSidebarProps) {
-  const initialWidth =
-    defaultWidth in sidebarDefaults
-      ? sidebarDefaults[defaultWidth as keyof typeof sidebarDefaults]
-      : defaultWidth;
   return (
     <>
       <TypedResizablePanel
@@ -152,7 +144,6 @@ export function WorkspaceSplitSidebar({
         groupResizeBehavior="preserve-pixel-size"
         style={paneStyle}
         {...sidebarSize}
-        defaultSize={initialWidth}
       >
         <aside
           className={cn(
@@ -180,5 +171,28 @@ export function WorkspaceSplitMain({ className, children, ref, ...props }: Works
         {children}
       </section>
     </TypedResizablePanel>
+  );
+}
+
+export interface WorkspaceListHeaderProps extends Pick<ComponentPropsWithoutRef<'header'>, 'aria-hidden'> {
+  children: ReactNode;
+  heading?: 'h1' | 'h2';
+  actions?: ReactNode;
+  className?: string;
+}
+
+/** Compact title for a record list or group; complex detail toolbars remain separate. */
+export function WorkspaceListHeader({
+  children,
+  heading: Heading = 'h2',
+  actions,
+  className,
+  'aria-hidden': ariaHidden,
+}: WorkspaceListHeaderProps) {
+  return (
+    <header className={cn('workspace-list-header', className)} data-slot="workspace-list-header" aria-hidden={ariaHidden}>
+      <Heading className="workspace-list-title">{children}</Heading>
+      {actions && <div className="workspace-list-actions">{actions}</div>}
+    </header>
   );
 }

@@ -14,10 +14,11 @@ use getrich_core::contracts::{
     MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem, MailSendKind,
     MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch, MailSenderNameRequest,
     MailSenderNameResponse, MailSentResponse, MailSignatureRequest, MailSignatureResponse,
-    MailSpammedResponse, MailSyncStatus, MailThread, MailThreadActionRequest, MailThreadQuery,
-    MailThreadResponse, MailThreadRouteQuery, MailThreadRouteResponse, MailTotalCountResponse,
-    MailTrackingState, MailTrashRequest, MailTrashResponse, MailUnreadCountResponse,
-    MailUnreadRequest, MailUnreadResponse, MailView, MailWebhookStatusResponse, Mailbox,
+    MailSpammedResponse, MailSyncStatus, MailThread, MailThreadActionRequest, MailThreadCacheMode,
+    MailThreadQuery, MailThreadResponse, MailThreadRouteQuery, MailThreadRouteResponse,
+    MailTotalCountResponse, MailTrackingState, MailTrashRequest, MailTrashResponse,
+    MailUnreadCountResponse, MailUnreadRequest, MailUnreadResponse, MailView,
+    MailWebhookStatusResponse, Mailbox,
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
@@ -68,7 +69,7 @@ fn is_gmail_account(account: &StoredNylasAccount) -> bool {
     })
 }
 
-async fn guard_mail_request(
+pub(super) async fn guard_mail_request(
     state: &AppState,
     headers: &HeaderMap,
     method: &str,
@@ -146,7 +147,7 @@ async fn load_accounts_full(cfg: &LoadedNylasConfig) -> Result<Vec<StoredNylasAc
     }
 }
 
-async fn resolve_scoped_account(
+pub(super) async fn resolve_scoped_account(
     state: &AppState,
     nylas: &NylasRuntime,
     cfg: &LoadedNylasConfig,
@@ -380,7 +381,7 @@ async fn resolve_thread_ref(
     Err(NylasError::new("mail_cursor_expired", None))
 }
 
-async fn resolve_message_ref(
+pub(super) async fn resolve_message_ref(
     nylas: &NylasRuntime,
     cfg: &LoadedNylasConfig,
     scope: &str,
@@ -1203,7 +1204,10 @@ pub async fn get_inbox(
     path = "/api/integrations/nylas/mail/thread",
     operation_id = "mailThread",
     params(MailThreadQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership")),
-    responses((status = 200, description = "mailThread", body = MailThreadResponse))
+    responses(
+        (status = 200, description = "Thread page", body = MailThreadResponse),
+        (status = 404, description = "Thread or admissible archive page not found")
+    )
 )]
 pub async fn get_thread(
     State(state): State<Arc<AppState>>,
@@ -1229,6 +1233,8 @@ pub async fn get_thread(
         Ok(t) => t,
         Err(e) => return nylas_error_response(e),
     };
+
+    let archive_only = q.cache == Some(MailThreadCacheMode::Archive);
 
     let mut prev_page_token: Option<String> = None;
     let mut prev_before: Option<(Option<i64>, Option<String>)> = None;
@@ -1278,6 +1284,20 @@ pub async fn get_thread(
                     .cloned()
                     .unwrap_or_default();
                 if !items.is_empty() || prev_before.is_some() {
+                    // Bound speculative response bytes and leave oversized threads
+                    // to the confirmed reader. Projection doesn't fetch message bodies.
+                    const MAX_WARM_BODY_BYTES: usize = 256 * 1024;
+                    if archive_only
+                        && items
+                            .iter()
+                            .take(15)
+                            .filter_map(|row| row.get("body").and_then(Value::as_str))
+                            .map(str::len)
+                            .sum::<usize>()
+                            > MAX_WARM_BODY_BYTES
+                    {
+                        return json_error(StatusCode::NOT_FOUND, "mail_cache_miss");
+                    }
                     let next_cursor = if items.len() > 15 {
                         let c_id = NylasRuntime::new_random_id();
                         let sort_at = parse_sort_at_ms(items[14].get("sortAt"));
@@ -1356,6 +1376,10 @@ pub async fn get_thread(
         if prev_before.is_some() {
             return json_error(StatusCode::CONFLICT, "mail_cursor_expired");
         }
+    }
+
+    if archive_only {
+        return json_error(StatusCode::NOT_FOUND, "mail_cache_miss");
     }
 
     if let Err(err) = require_nylas_enabled(&cfg) {
@@ -1521,7 +1545,7 @@ pub async fn get_thread_route(
     )
 }
 
-async fn load_scoped_message(
+pub(super) async fn load_scoped_message(
     nylas: &NylasRuntime,
     cfg: &LoadedNylasConfig,
     acc: &StoredNylasAccount,

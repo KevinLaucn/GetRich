@@ -188,7 +188,7 @@
 
   /* Named timings are shared by list, menu, and assistant interactions. */
   --motion-glide-duration: 280ms;
-  --motion-mail-disclosure-duration: 240ms;
+  --motion-disclosure-duration: 240ms;
   --motion-glide-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-glide-fade-duration: 160ms;
   --motion-image-duration: 300ms;
@@ -204,7 +204,15 @@
   --space-workspace-pane-inset: calc(var(--spacing) * 3.5);
   --space-workspace-pane-inset-compact: var(--space-workspace-list-inset);
   --size-workspace-toolbar: 3.625rem;
-  --size-workspace-balanced-tab-track: 59rem;
+  --size-workspace-tab: 220px;
+  --size-workspace-tab-height: 44px;
+  --size-workspace-tab-height-compact: 36px;
+  --space-dialog-header-inline: 1rem;
+  --space-dialog-header-block: 0.625rem;
+  --space-dialog-header-gap: 0.25rem;
+  --size-dialog-close: 1.5rem;
+  --size-dialog-close-icon: 0.875rem;
+  --space-dialog-close-offset: 0.5rem;
   --size-assistant-textarea-max: 6.5rem;
   --space-workspace-edge: 0.75rem;
   --space-workspace-shell-max: calc(var(--spacing) * 6);
@@ -647,6 +655,21 @@
 
 :root[data-workspace-font='lxgw-wenkai'] {
   --font-family: 'LXGW WenKai', var(--font-workspace-fallback);
+}
+
+/* WorkspacePanel uses the same responsive scale for SVG artwork and hit targets. */
+[data-workspace-panel] {
+  --workspace-tab-height: var(--size-workspace-tab-height-compact);
+  --workspace-tab-track-width: min(
+    calc(var(--size-workspace-tab) * var(--workspace-tab-track-units)),
+    calc((100% - var(--radius) - var(--space-workspace-edge)) * var(--workspace-tab-track-share))
+  );
+}
+
+@media (min-width: 64rem) {
+  [data-workspace-panel] {
+    --workspace-tab-height: var(--size-workspace-tab-height);
+  }
 }
 
 /* Re-evaluate the same seven colors at the strength of each UI surface. */

@@ -1,15 +1,9 @@
 import { cn } from 'cn';
 import { DateTimeText } from '@/components/common/datetime';
 import { Fragment, useEffect, useState, type KeyboardEvent } from 'react';
-import { ChevronDown, CircleAlert, CircleCheck, PlugZap, X } from 'lucide-react';
-import { dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
+import { ChevronDown, CircleAlert, CircleCheck, PlugZap } from 'lucide-react';
 import { WorkspaceDialogContent } from '@/components/common/WorkspaceDialogContent';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
-import {
-  panelGradientHeader,
-  panelHeaderAction,
-  panelHeaderTitle,
-} from '@/components/common/workspace-panel-chrome';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
@@ -30,7 +24,6 @@ import {
 } from '@/components/ui/combobox';
 import {
   Dialog,
-  DialogClose,
   DialogDescription,
   DialogHeader,
   DialogTitle,
@@ -204,25 +197,9 @@ function FrankfurterSetupForm({ app, live }: FrankfurterSettingsDialogProps) {
 
   return (
     <>
-      <DialogHeader
-        className={cn(panelGradientHeader, 'relative shrink-0 px-4 py-2.5 pe-12 text-start')}
-      >
-        <DialogTitle className={panelHeaderTitle}>连接 {app.name}</DialogTitle>
+      <DialogHeader>
+        <DialogTitle>连接 {app.name}</DialogTitle>
         <DialogDescription className="sr-only">配置参考汇率的基准货币与资产。</DialogDescription>
-        <DialogClose
-          render={
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className={cn('absolute end-2 top-1/2 -translate-y-1/2', panelHeaderAction)}
-              aria-label="关闭配置"
-              title={`关闭配置（${shortcutHint(dialogDismissBinding)}）`}
-            />
-          }
-        >
-          <X strokeWidth={2.5} aria-hidden="true" />
-        </DialogClose>
       </DialogHeader>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="flex flex-col gap-4 px-5 py-4">
@@ -509,8 +486,9 @@ export function FrankfurterSettingsDialog({ app, live }: FrankfurterSettingsDial
       </DialogTrigger>
       <WorkspaceDialogContent
         width="wide"
-        showCloseButton={false}
-        className="flex max-h-[80svh] min-h-0 flex-col gap-0 overflow-hidden p-0"
+        closeLabel="关闭配置"
+        bodyLayout="flush"
+        className="flex max-h-[80svh] min-h-0 flex-col gap-0 overflow-hidden"
       >
         <FrankfurterSetupForm app={app} live={live} />
       </WorkspaceDialogContent>

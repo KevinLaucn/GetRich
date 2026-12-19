@@ -26,18 +26,16 @@ export function MailSyncStatus({
   onRefresh,
 }: MailSyncStatusProps) {
   const { status, unavailable, pending, retry, retryError } = useMailSyncStatus(account.id);
-  if (!onRefresh && status?.enabled === false) return null;
-  if (!onRefresh && !status) {
-    return unavailable ? <p className="text-xs text-muted-foreground">{unavailable}</p> : null;
-  }
+  const accountStatus = !onRefresh;
   const activeStatus = status?.enabled ? status : null;
   const running = activeStatus?.state === 'running';
+  const showRefresh = Boolean(onRefresh) && !(showStatus && running);
   const syncing = showProgress && activeStatus?.state === 'running';
   const progress = syncing ? syncProgress(activeStatus) : null;
   const progressLabel = syncing ? syncProgressLabel(activeStatus) : '';
-  const lastSyncedAt = activeStatus ? lastSyncTimestamp(activeStatus) : null;
+  const lastSyncedAt = lastSyncTimestamp(status);
   const startAligned = align === 'start';
-  const statusContent = showStatus && activeStatus && (
+  const statusContent = showStatus && (activeStatus || accountStatus) && (
     <span
       role="status"
       className={cn(
@@ -45,7 +43,18 @@ export function MailSyncStatus({
         startAligned ? 'justify-start' : 'justify-end',
       )}
     >
-      {running ? (
+      {!status ? (
+        unavailable ?? '正在读取同步状态…'
+      ) : !status.enabled ? (
+        <>
+          自动同步已关闭
+          {lastSyncedAt && (
+            <span className="whitespace-nowrap tabular-nums">
+              上次同步：<DateTimeText value={lastSyncedAt} mode="relative" />
+            </span>
+          )}
+        </>
+      ) : running ? (
         <>
           <Spinner aria-hidden="true" className="size-3.5 shrink-0 motion-reduce:animate-none" />
           同步中
@@ -73,9 +82,9 @@ export function MailSyncStatus({
         activeStatus?.state !== 'failed' && !startAligned && 'justify-items-end text-right',
         startAligned && 'justify-items-start text-left',
       )}
-      data-mail-sync-state={running ? 'running' : activeStatus?.state}
+      data-mail-sync-state={activeStatus?.state ?? (accountStatus && status ? 'disabled' : undefined)}
     >
-      {onRefresh && (
+      {showRefresh && (
         <ActionTooltip
           label="刷新邮件列表"
           trigger={
@@ -83,11 +92,16 @@ export function MailSyncStatus({
               type="button"
               variant="ghost"
               size="icon-xs"
+              className="text-muted-foreground"
               disabled={busy}
               onClick={onRefresh}
               aria-label={`刷新 ${account.email ?? '收件箱'}`}
             >
-              {busy ? <Spinner aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+              {busy ? (
+                <Spinner aria-hidden="true" className="motion-reduce:animate-none" />
+              ) : (
+                <RefreshCw aria-hidden="true" />
+              )}
             </Button>
           }
         />
@@ -122,7 +136,9 @@ export function MailSyncStatus({
       {activeStatus?.state === 'failed' && activeStatus.error && (
         <p className="text-xs text-muted-foreground">{syncFailureHint(activeStatus)}</p>
       )}
-      {unavailable && <p className="text-xs text-muted-foreground">{unavailable}</p>}
+      {unavailable && (status || !accountStatus) && (
+        <p className="text-xs text-muted-foreground">{unavailable}</p>
+      )}
       {retryError && (
         <p role="status" className="text-xs text-destructive">
           {retryError}

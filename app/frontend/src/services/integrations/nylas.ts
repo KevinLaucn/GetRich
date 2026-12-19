@@ -1,5 +1,5 @@
 import { desktopPlatform, isDesktopRuntime, withDesktopCache } from '../../lib/platform/index.ts';
-import { requestApi, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailDisconnectedResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailTotalCountResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
+import { requestApi, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailDisconnectedResponse, type MailMessageResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailTotalCountResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
 import { usesLocalAccountApi } from '../auth/account-session.ts';
 import { binaryApiHref } from '../http-client.ts';
 
@@ -29,7 +29,7 @@ export interface MailRawMessageResult {
 }
 
 const errorText: Record<string, string> = {
-  mail_inbox_classification_pending: '首次同步完成后可查看分类。现在可以先查看「所有邮件」。',
+  mail_inbox_classification_pending: '邮件分类尚未就绪。',
   mail_inbox_classification_unsupported: '此邮箱不提供 Gmail 的重要标记。',
   mail_sync_unavailable: '邮件同步未启用。',
   invalid_input: '请检查连接名称、区域和 API Key。',
@@ -382,39 +382,44 @@ export const readNylasThread = (
   cursor?: string | null,
   signal?: AbortSignal,
   onBackgroundRefresh?: (fresh: MailThreadResponse) => void,
+  archiveOnly = false,
 ): Promise<MailThreadResponse> =>
-  withDesktopCache({
-    namespace: 'mail-thread',
-    cacheKey: `mail:thread:${account}:${thread}:${cursor ?? 'first'}`,
-    signal,
-    localFirst: !cursor,
-    localReader: () =>
-      cursor
-        ? Promise.resolve(null)
-        : (desktopPlatform.readMailThreadLocal(account, thread) as Promise<MailThreadResponse | null>),
-    onBackgroundRefresh,
-    fetcher: () =>
-      request<MailThreadResponse>(
-        'mailThread',
-        { account, thread, ...(cursor ? { cursor } : {}) },
-        null,
+  archiveOnly
+    ? requestOnce<MailThreadResponse>('mailThread', { account, thread, cache: 'archive' }, null, signal)
+    : withDesktopCache({
+        namespace: 'mail-thread',
+        cacheKey: `mail:thread:${account}:${thread}:${cursor ?? 'first'}`,
         signal,
-      ),
-  });
+        localFirst: !cursor,
+        localReader: () =>
+          cursor
+            ? Promise.resolve(null)
+            : (desktopPlatform.readMailThreadLocal(account, thread) as Promise<MailThreadResponse | null>),
+        onBackgroundRefresh,
+        fetcher: () =>
+          request<MailThreadResponse>(
+            'mailThread',
+            { account, thread, ...(cursor ? { cursor } : {}) },
+            null,
+            signal,
+          ),
+      });
 
 export const readNylasMessage = (
   account: string,
   thread: string,
   message: string,
   signal?: AbortSignal,
-): Promise<unknown> =>
+  waitForBody = false,
+): Promise<MailMessageResponse> =>
   withDesktopCache({
     namespace: 'mail-message',
     cacheKey: `mail:message:${account}:${thread}:${message}`,
     signal,
-    localFirst: true,
-    localReader: () => desktopPlatform.readMailMessageLocal(account, thread, message),
-    fetcher: () => request<unknown>('mailMessage', { account, thread, message }, null, signal),
+    localFirst: !waitForBody,
+    localReader: () =>
+      desktopPlatform.readMailMessageLocal(account, thread, message) as Promise<MailMessageResponse | null>,
+    fetcher: () => request<MailMessageResponse>('mailMessage', { account, thread, message }, null, signal),
   });
 
 export const readNylasInlineImage = (

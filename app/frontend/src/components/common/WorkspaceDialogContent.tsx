@@ -9,13 +9,17 @@ const widths = {
 
 export type WorkspaceDialogWidth = keyof typeof widths;
 
-const TypedDialogContent = DialogContent as ComponentType<
-  ComponentPropsWithoutRef<'div'> & { showCloseButton?: boolean }
->;
-
-export interface WorkspaceDialogContentProps extends ComponentPropsWithoutRef<'div'> {
-  width?: WorkspaceDialogWidth | (string & {});
+interface DialogContentProps extends ComponentPropsWithoutRef<'div'> {
   showCloseButton?: boolean;
+  closeDisabled?: boolean;
+  closeLabel?: string;
+  bodyLayout?: 'inset' | 'flush';
+}
+
+const TypedDialogContent = DialogContent as ComponentType<DialogContentProps>;
+
+export interface WorkspaceDialogContentProps extends DialogContentProps {
+  width?: WorkspaceDialogWidth | (string & {});
 }
 
 export function WorkspaceDialogContent({

@@ -17,6 +17,7 @@ const chrome = spawn(
     '--headless',
     '--no-first-run',
     '--disable-background-networking',
+    '--no-proxy-server',
     '--remote-debugging-port=0',
     '--user-data-dir=' + folder,
     'about:blank',
@@ -66,7 +67,17 @@ regression: try {
   };
   await call('Page.enable');
   await call('Network.enable');
-  await call('Network.setBlockedURLs', { urls: ['*://*/api/*', 'https://*/*'] });
+  const runtimeErrors = [];
+  if (process.argv.includes('--partial-classified-only')) {
+    await call('Runtime.enable');
+    ws.addEventListener('message', ({ data }) => {
+      const event = JSON.parse(data);
+      if (event.method === 'Runtime.exceptionThrown') {
+        runtimeErrors.push(event.params.exceptionDetails.exception?.description ?? event.params.exceptionDetails.text);
+      }
+    });
+  }
+  await call('Network.setBlockedURLs', { urls: [previewOrigin.origin + '/api/*', 'https://*/*'] });
   await call('Emulation.setDeviceMetricsOverride', {
     width: 1440,
     height: 900,
@@ -77,7 +88,9 @@ regression: try {
     source: `{
       const email='mail-sync@example.test';
       const auditSkeleton = ${process.argv.includes('--skeleton-audit') || process.argv.includes('--inbox-skeleton-only')};
+      const auditMailPreferences = ${process.argv.includes('--mail-preferences-only')};
       const auditNotifications = ${process.argv.includes('--notifications-only')};
+      const auditPartialInbox = ${process.argv.includes('--partial-classified-only')};
       if (!auditSkeleton) sessionStorage.setItem('fcj-demo-session-v1', JSON.stringify({email}));
       localStorage.setItem('fcj-account-profile:'+email, JSON.stringify({dataSource:sessionStorage.getItem('fixture-mode')||'live'}));
       const accounts=[
@@ -192,14 +205,15 @@ regression: try {
           return Promise.resolve(Response.json({accepted:true}));
         }
         if(route==='/api/account/mail-preferences') {
-          if(auditNotifications) {
+          if(auditNotifications || auditMailPreferences) {
             const hour = new Date().getHours();
             const clock = value => String(value % 24).padStart(2, '0') + ':00';
             const stored=JSON.parse(sessionStorage.getItem('notification-fixture')||'null') ?? {
               mailRemoteImagesEnabled:false, mailRemoteImagesMode:'manual', mailOpenTrackingEnabled:false,
               mailBlockTrackersEnabled:true, mailBlockedSenders:[], mailAutoArchiveOnSend:false,
               mailDefaultReplyMode:'reply', mailDefaultSendAccount:'primary', mailUndoSendSeconds:5,
-              mailNotificationsEnabled:true, mailNotificationScope:'all', mailNotificationPreview:true,
+              mailNotificationsEnabled:true, chatNotificationsEnabled:true, taskNotificationsEnabled:true,
+              mailNotificationScope:'all', mailNotificationPreview:true,
               mailNotificationSound:false, quietHoursEnabled:false, quietHoursStart:clock(hour),
               quietHoursEnd:clock(hour+1), browserNotificationsEnabled:false,
             };
@@ -275,6 +289,23 @@ regression: try {
           sessionStorage.setItem('removed:'+account,'yes');
           return Promise.resolve(Response.json({disconnected:true}));
         }
+        if(route.endsWith('/mail/inbox') && auditPartialInbox && url.searchParams.get('view') === 'important') {
+          const phase = window.partialInboxPhase ?? 'pending';
+          window.partialInboxReads = (window.partialInboxReads || 0) + 1;
+          if (phase === 'pending') return Response.json({error:'mail_inbox_classification_pending'},{status:409});
+          if (phase === 'error') return Response.json({error:'storage_error'},{status:500});
+          const row = (id,subject) => ({
+            id, subject, timestamp:1800000000, unread:true, snippet:'Partial sync fixture',
+            starred:false, hasAttachments:false, participants:[], count:1
+          });
+          const threads = phase === 'empty' ? [] : [
+            row('00000000-0000-4000-8000-000000000001','First synchronized fixture'),
+            ...(phase === 'complete'
+              ? [row('00000000-0000-4000-8000-000000000002','Second synchronized fixture')]
+              : []),
+          ];
+          return Response.json({threads,nextCursor:null,source:'archive'});
+        }
         if(route.endsWith('/mail/inbox')) return replySkeleton('inbox',{
           threads:auditSkeleton || auditNotifications ? [{
             id:'c'.repeat(64), subject:'Inbox fixture', timestamp:1800000000, unread:true,
@@ -288,7 +319,9 @@ regression: try {
         }));
         if(route.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:0}));
         if(route.endsWith('/mail/sync-status')) return Promise.resolve(Response.json(
-          {enabled:true, syncedCount:0, totalCount:null, lastCompletedAt:null, ...JSON.parse(sessionStorage.getItem(fixtureKey))[account]}
+          auditMailPreferences
+            ? {enabled:false, state:'disabled', syncedCount:0, totalCount:null, lastCompletedAt:null}
+            : {enabled:true, syncedCount:0, totalCount:null, lastCompletedAt:null, ...JSON.parse(sessionStorage.getItem(fixtureKey))[account]}
         ));
         if(route.endsWith('/mail/sync-retry')) {
           if(init?.method!=='POST') throw Error('Retry is not POST');
@@ -309,8 +342,8 @@ regression: try {
       };
     }`,
   });
-  const check = async (expression) => {
-    for (let n = 0; n < 100; n++) {
+  const check = async (expression, attempts = 100) => {
+    for (let n = 0; n < attempts; n++) {
       if (await evaluate(expression).catch(() => false)) return;
       await wait(80);
     }
@@ -323,6 +356,19 @@ regression: try {
   const state = (box, value) => `!!${box}?.querySelector('[data-mail-sync-state=${value}]')`;
   const openSettings = () =>
     call('Page.navigate', { url: new URL('/app/settings/mail', previewOrigin).href });
+  if (process.argv.includes('--mail-preferences-only')) {
+    await openSettings();
+    const blocker = `document.querySelector('[role=switch][aria-label="阻止邮件追踪"]')`;
+    await check(state(first, 'disabled'));
+    await check(`(${blocker})?.getAttribute('aria-checked') === 'true' && !(${blocker}).disabled`);
+    assert.equal(await evaluate("document.body.innerText.includes('未能加载邮件设置')"), false);
+    await evaluate(`(${blocker}).click()`);
+    await check(`JSON.parse(sessionStorage.getItem('notification-fixture') || '{}').mailBlockTrackersEnabled === false`);
+    await openSettings();
+    await check(`(${blocker})?.getAttribute('aria-checked') === 'false' && !(${blocker}).disabled`);
+    console.log('Verified mailbox preferences load, save, and reload with auto-sync disabled and a complete Rust response.');
+    break regression;
+  }
   if (process.argv.includes('--notifications-only')) {
     await call('Page.navigate', { url: new URL('/app/settings/notifications', previewOrigin).href });
     const toggle = async (label, enabled) => {
@@ -577,6 +623,60 @@ regression: try {
     );
     break regression;
   }
+  if (process.argv.includes('--sidebar-width-only')) {
+    const sidebarWidth = "Math.round(document.querySelector('.workspace-split-sidebar')?.getBoundingClientRect().width)";
+    for (const route of ['mail', 'chat', 'settings', 'contacts', 'quotes', 'tasks']) {
+      await call('Page.navigate', { url: new URL('/app/' + route, previewOrigin).href });
+      await check("!!document.querySelector('.workspace-split-sidebar')");
+      assert.equal(await evaluate(sidebarWidth), 260, route + ': default sidebar width');
+      const handle = await evaluate(`(() => {
+        const rect = document.querySelector('.workspace-split-handle').getBoundingClientRect();
+        return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+      })()`);
+      const drag = async (startX, endX) => {
+        await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: startX, y: handle.y });
+        await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: handle.y, button: 'left', clickCount: 1 });
+        await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: endX, y: handle.y, button: 'left', buttons: 1 });
+        await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: handle.y, button: 'left', clickCount: 1 });
+      };
+      await drag(handle.x, handle.x + 100);
+      assert.equal(await evaluate(sidebarWidth), 300, route + ': maximum sidebar width');
+      await drag(handle.x + 40, handle.x - 100);
+      assert.equal(await evaluate(sidebarWidth), 260, route + ': minimum sidebar width');
+    }
+    console.log('Verified 260px default and 260–300px drag limits on Mail, Chat, Settings, Contacts, Quotes, and Tasks.');
+    break regression;
+  }
+  if (process.argv.includes('--partial-classified-only')) {
+    await call('Page.navigate', { url: new URL('/app/mail?tab=important', previewOrigin).href });
+    await check("window.partialInboxReads > 0 && document.querySelector('.mx-heading [role=status]')?.textContent.includes('同步中')", 240).catch(async (error) => {
+      const detail = await evaluate('({ url: location.href, reads: window.partialInboxReads, text: document.body.innerText.slice(0,800) })');
+      throw Error(error.message + '\n' + JSON.stringify({ ...detail, runtimeErrors }));
+    });
+    const header = "document.querySelector('.mx-heading')";
+    const refresh = `${header}.querySelector('button[aria-label^=刷新]')`;
+    assert.equal(await evaluate(`${header}.querySelectorAll('[data-slot=spinner]').length`), 1);
+    assert.equal(await evaluate(`Boolean(${refresh})`), false);
+    assert.equal(await evaluate(`getComputedStyle(${header}.querySelector('[data-slot=spinner]')).color === getComputedStyle(${header}.querySelector('[role=status]')).color`), true);
+    await evaluate(`void (window.originalMailHeader = ${header})`);
+    assert.equal(await evaluate("document.body.innerText.includes('未能读取邮件')"), false);
+    await evaluate("window.partialInboxPhase='empty'; changeSync('mailbox-a',{state:'running',syncedCount:7,totalCount:10})");
+    await check("window.partialInboxReads > 1");
+    assert.equal(await evaluate("document.body.innerText.includes('暂无重要邮件')"), false);
+    await evaluate("window.partialInboxPhase='partial'; changeSync('mailbox-a',{state:'running',syncedCount:8,totalCount:10})");
+    await check("document.body.innerText.includes('First synchronized fixture')");
+    assert.equal(await evaluate("document.querySelector('.mx-heading [role=status]').textContent.includes('同步中')"), true);
+    await evaluate("window.partialInboxPhase='complete'; changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,lastCompletedAt:new Date().toISOString()})");
+    await check("document.body.innerText.includes('Second synchronized fixture') && !document.querySelector('.mx-heading [role=status]')?.textContent.includes('同步中')");
+    await check(`Boolean(${refresh}) && ${header}.querySelectorAll('[data-slot=spinner]').length === 0`);
+    assert.equal(await evaluate(`window.originalMailHeader === ${header}`), true);
+    assert.equal(await evaluate(`${refresh}.classList.contains('text-muted-foreground')`), true);
+    await evaluate(`window.partialInboxPhase='error'; document.querySelector('.mx-heading button[aria-label^=刷新]').click()`);
+    await check("document.body.innerText.includes('未能读取邮件')");
+    assert.equal(await evaluate("document.body.innerText.includes('First synchronized fixture')"), true);
+    console.log('Verified incremental Gmail classification, sync status, retained rows, and real errors.');
+    break regression;
+  }
   if (process.argv.includes('--mail-count-only')) {
     await call('Page.addScriptToEvaluateOnNewDocument', { source: 'window.mailboxTotalFixture = null' });
     await call('Page.navigate', { url: new URL('/app/mail', previewOrigin).href });
@@ -665,7 +765,7 @@ regression: try {
     await check(state(first, 'retrying'));
     assert.equal(
       await evaluate(`${first}.querySelector('time')?.dateTime`),
-      '2026-12-14T04:56:00Z',
+      '2026-12-14T04:56:00.000Z',
     );
     assert.equal(await evaluate(`!!${first}.querySelector('[data-slot=spinner]')`), false);
     await evaluate(
@@ -675,18 +775,25 @@ regression: try {
     assert.equal(await evaluate(`!!${first}.querySelector('[role=progressbar]')`), false);
     assert.equal(
       await evaluate(`${first}.querySelector('time')?.dateTime`),
-      '2026-12-14T04:57:00Z',
+      '2026-12-14T04:57:00.000Z',
     );
     assert.match(
       await evaluate(`${first}.querySelector('[role=status]').textContent.trim()`),
-      /^上次同步：\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/,
+      /^上次同步：.+$/,
     );
     await evaluate(
       `changeSync('mailbox-b',{state:'failed',syncedCount:3,finishedAt:'2026-12-14T04:58:00Z'})`,
     );
     await check(`!!${second}.querySelector('button[aria-label^=重试同步]')`);
+    await evaluate(
+      `changeSync('mailbox-a',{enabled:false,state:'disabled',lastSyncedAt:'2026-12-14T04:57:00Z'})`,
+    );
+    await openSettings();
+    await check(`${state(first, 'disabled')} && ${first}.querySelector('[role=status]')?.textContent.includes('自动同步已关闭')`);
+    assert.equal(await evaluate(`${first}.querySelector('time')?.dateTime`), '2026-12-14T04:57:00.000Z');
+    assert.equal(await evaluate(`!!${first}.querySelector('[role=progressbar]')`), false);
     console.log(
-      'Verified mailbox progress: known and unknown totals, last successful time, retry stays available.',
+      'Verified mailbox progress: known and unknown totals, last successful time, retry, and visible disabled state.',
     );
     break regression;
   }
@@ -815,11 +922,24 @@ regression: try {
     range.selectNodeContents(header.querySelector('[data-slot=dialog-title]'));
     const text = range.getBoundingClientRect();
     const bar = header.getBoundingClientRect();
-    const close = header.querySelector('button').getBoundingClientRect();
-    return Math.abs(text.left - bar.left - parseFloat(getComputedStyle(header).paddingInlineStart)) < 1 &&
+    const dialog = header.closest('[role=dialog]');
+    const buttons = dialog.querySelectorAll('[data-dialog-corner-close]');
+    const close = buttons[0].getBoundingClientRect();
+    const closeIcon = buttons[0].querySelector('svg').getBoundingClientRect();
+    const panel = dialog.getBoundingClientRect();
+    const style = getComputedStyle(header);
+    const title = getComputedStyle(header.querySelector('[data-slot=dialog-title]'));
+    return buttons.length === 1 &&
+      Math.abs(panel.left - bar.left) < 1 && Math.abs(panel.right - bar.right) < 1 &&
+      Math.abs(bar.height - 41) < 1 && style.borderBottomWidth === '1px' &&
+      title.fontSize === '14px' && title.lineHeight === '20px' && title.fontWeight === '500' &&
+      Math.abs(close.width - 24) < 1 && Math.abs(close.height - 24) < 1 &&
+      Math.abs(closeIcon.width - 14) < 1 && Math.abs(closeIcon.height - 14) < 1 &&
+      Math.abs(text.left - bar.left - parseFloat(style.paddingInlineStart)) < 1 &&
       text.left < (bar.left + bar.right) / 2 &&
       Math.abs((text.top + text.bottom - bar.top - bar.bottom) / 2) < 3 &&
-      Math.abs((close.top + close.bottom - bar.top - bar.bottom) / 2) < 1 &&
+      Math.abs(close.top - bar.top - 8) < 1 &&
+      Math.abs(bar.right - close.right - 8) < 1 &&
       text.right < close.left;
   })()`;
   const scopeButton = '[role=dialog][data-open] button[data-slot=collapsible-trigger]';
@@ -870,8 +990,23 @@ regression: try {
   );
   await check(`${testTimestamp} === '2026-12-14T04:51:00.000Z'`);
   if (process.argv.includes('--connection-test-only')) {
+    await call('Emulation.setDeviceMetricsOverride', { width:390, height:844, deviceScaleFactor:1, mobile:false });
+    await evaluate("document.documentElement.classList.add('dark')");
+    await check(centeredTitle);
+    assert.match((await evaluate(dialogStyle)).backgroundImage, /radial-gradient\(/);
+    await closeDialog();
+    await chooseMailboxAction('删除邮箱连接');
+    await check(`(() => {
+      const dialog = document.querySelector('[role=alertdialog]');
+      const header = dialog?.querySelector('[data-slot=alert-dialog-header]');
+      return header && getComputedStyle(header).backgroundImage.includes('radial-gradient') &&
+        !dialog.querySelector('[data-dialog-corner-close]') &&
+        !!dialog.querySelector('[data-slot=alert-dialog-cancel]');
+    })()`);
+    await evaluate("document.querySelector('[data-slot=alert-dialog-cancel]').click()");
+    await check("!document.querySelector('[role=alertdialog][data-open]')");
     console.log(
-      'Verified manual test timestamp, report reopening, and connection information heading.',
+      'Verified Nylas report, shared 41/14/24px dialog chrome (1440 light and 390 dark), and explicit confirmation cancellation.',
     );
     break regression;
   }

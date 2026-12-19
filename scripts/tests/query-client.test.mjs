@@ -78,6 +78,8 @@ test('confirmed sends refresh active mail once and invalidate only the sender’
 test('cachePolicies define bounded staleTime and gcTime per data domain', () => {
   assert.ok(cachePolicies.staticConfig.staleTime > cachePolicies.mailList.staleTime);
   assert.ok(cachePolicies.jobStatus.staleTime < cachePolicies.userPreferences.staleTime);
+  assert.equal(cachePolicies.mailPreload.staleTime, cachePolicies.mailDetail.staleTime);
+  assert.ok(cachePolicies.mailPreload.gcTime < cachePolicies.mailDetail.gcTime);
   for (const policy of Object.values(cachePolicies)) {
     assert.ok(Number.isFinite(policy.staleTime) && policy.staleTime >= 0);
     assert.ok(Number.isFinite(policy.gcTime) && policy.gcTime >= policy.staleTime);

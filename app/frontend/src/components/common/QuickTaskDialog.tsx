@@ -133,7 +133,6 @@ export function QuickTaskDialog({
               onChange={(e) => setTitle(e.target.value)}
               maxLength={240}
               disabled={saving}
-              autoFocus
             />
           </label>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

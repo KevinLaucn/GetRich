@@ -329,6 +329,9 @@ async fn main() {
         crypto,
         sessions,
         prefs_store,
+        mail_translation: pool
+            .clone()
+            .map(getrich_db::mail_translation::MailTranslationStore::new),
         crm_store,
         frankfurter_store,
         frankfurter_mem: Mutex::new(HashMap::new()),
@@ -384,6 +387,7 @@ async fn main() {
     };
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
+    let translation_worker = getrich_server::mail_translation::start(&state, stop_rx.clone());
     let dispatcher = getrich_server::mail_notifications::start(&state);
     let bind_ip = if config.is_docker() {
         [0, 0, 0, 0]
@@ -414,6 +418,9 @@ async fn main() {
     }
     if let Some(send_worker) = send_worker {
         let _ = send_worker.await;
+    }
+    if let Some(translation_worker) = translation_worker {
+        let _ = translation_worker.await;
     }
     state.codex.shutdown_all().await;
     result.expect("serve app");

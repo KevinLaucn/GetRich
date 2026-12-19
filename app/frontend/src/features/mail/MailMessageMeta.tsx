@@ -1,25 +1,16 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
-import { CheckCheck, Download, Languages, Paperclip, RotateCcw, ScanEye, X } from 'lucide-react';
+import { CheckCheck, Download, Languages, Paperclip, ScanEye, X } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { ImageLightbox } from '@/components/common/ImageLightbox';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
-import { Button, buttonVariants } from '@/components/ui/button';
-import {
-  Popover as ReuiPopover,
-  PopoverContent,
-  PopoverDescription,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-} from '@/components/ui/popover';
+import { Button } from '@/components/ui/button';
 import { isPreviewableRasterImage } from '@/lib/image-preview';
 import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import { downloadLocalAttachment, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { DateTimeText } from '@/components/common/datetime';
 import { Spinner } from '@/components/ui/spinner';
-import type { ApiContractError } from '@/services/http-client';
-import { translateTexts } from '@/services/integrations/google-translate';
+import type { useMailTranslation } from './use-mail-translation';
 import { mailListTimestamp, mailTimestamp, type MailTimestampInput } from './mail-time';
 
 export interface ProviderAttachmentEntry {
@@ -233,145 +224,67 @@ export function MailTrackingBadge({
   );
 }
 
+type MailTranslationView = ReturnType<typeof useMailTranslation>;
+
 export function MailTranslateButton({
-  message,
-  readText,
+  translation,
+  controls,
 }: {
-  message: { body?: string | null; html?: string | null; folder?: string; translationZh?: string | null };
-  readText?: (signal: AbortSignal) => Promise<string>;
+  translation: MailTranslationView;
+  controls: string;
 }) {
-  const [translated, setTranslated] = useState<string | null>(null);
-  const [detectedSource, setDetectedSource] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const abortRef = useRef<AbortController | null>(null);
-  const seqRef = useRef(0);
-
-  useLayoutEffect(() => {
-    seqRef.current += 1;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setTranslated(null);
-    setDetectedSource(null);
-    setLoading(false);
-    setError('');
-    return () => {
-      seqRef.current += 1;
-      abortRef.current?.abort();
-      abortRef.current = null;
-    };
-  }, [message.body, message.html, message.folder]);
-
-  if ((!readText && !message.translationZh) || message.folder === '草稿') return null;
-
-  const demoTranslation = readText ? null : message.translationZh;
-  const activeTranslation = translated ?? demoTranslation;
-
-  async function handleTranslate() {
-    if (!readText || loading) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const seq = ++seqRef.current;
-    setLoading(true);
-    setError('');
-    try {
-      const raw = (await readText(controller.signal)).trim();
-      if (controller.signal.aborted || seqRef.current !== seq) return;
-      if (!raw) {
-        setError('没有可翻译的邮件正文。');
-        return;
-      }
-      const res = await translateTexts({ texts: [raw] }, controller.signal);
-      if (controller.signal.aborted || seqRef.current !== seq) return;
-      const first = res.translations[0];
-      if (!first?.translatedText) {
-        setError('翻译服务未返回译文，原文已保留。');
-      } else {
-        setTranslated(first.translatedText);
-        setDetectedSource(first.detectedSourceLanguage ?? null);
-      }
-    } catch (err) {
-      if (controller.signal.aborted || seqRef.current !== seq) return;
-      const code = (err as ApiContractError)?.code ?? '';
-      setError(
-        code === 'missing_configuration'
-          ? '尚未配置 Google Translate，请前往服务连接完成配置。'
-          : code === 'integration_disabled'
-            ? 'Google Translate 已停用，请先启用服务。'
-            : code === 'rate_limited'
-              ? 'Google Translate 上游限额已触发，请稍后重试。'
-              : '翻译失败，原文已保留不变。',
-      );
-    } finally {
-      if (seqRef.current === seq) {
-        setLoading(false);
-      }
-    }
-  }
-
+  if (!translation.available) return null;
+  const label = translation.shown ? '显示原文' : '显示译文';
   return (
-    <ReuiPopover>
-      <ActionTooltip
-        label="翻译成中文"
-        side="bottom"
-        wrapTrigger
-        trigger={
-          <PopoverTrigger
-            className={buttonVariants({
-              variant: 'ghost',
-              size: 'icon-xs',
-              className: 'mx-detail-action mx-thread-action mx-privacy-trigger',
-            })}
-            aria-label="翻译成中文"
-          >
-            <Languages className="size-3" aria-hidden="true" />
-          </PopoverTrigger>
-        }
-      />
-      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)]">
-        <PopoverHeader>
-          <PopoverTitle>文本翻译</PopoverTitle>
-          <PopoverDescription>
-            {translated
-              ? `译文${detectedSource ? `（源语言：${detectedSource}）` : ''} · 原文保持可见`
-              : demoTranslation
-                ? '本地演示译文 · 原邮件保持不变'
-                : '手动触发翻译，不自动上传邮件正文。'}
-          </PopoverDescription>
-        </PopoverHeader>
-        {activeTranslation ? (
-          <div className="max-h-60 overflow-y-auto whitespace-pre-wrap text-sm">
-            {activeTranslation}
-          </div>
-        ) : null}
-        {error ? (
-          <p role="alert" className="text-xs text-destructive">
-            {error}
-          </p>
-        ) : null}
-        {readText ? (
-          <div className="mt-2 flex items-center justify-end">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={loading}
-              onClick={handleTranslate}
-            >
-              {loading ? (
-                <Spinner className="mr-1 size-3" />
-              ) : translated ? (
-                <RotateCcw className="mr-1 size-3" />
-              ) : (
-                <Languages className="mr-1 size-3" />
-              )}
-              {translated ? '重新翻译' : '翻译'}
-            </Button>
-          </div>
-        ) : null}
-      </PopoverContent>
-    </ReuiPopover>
+    <ActionTooltip
+      label={label}
+      side="bottom"
+      trigger={
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="mx-detail-action mx-thread-action mx-privacy-trigger"
+          aria-label={label}
+          aria-pressed={translation.shown}
+          aria-controls={controls}
+          onClick={translation.toggle}
+        >
+          <Languages className="size-3" aria-hidden="true" />
+        </Button>
+      }
+    />
+  );
+}
+
+export function MailTranslationBody({ text }: { text: string }) {
+  // Provider output is text, not executable HTML or a modified original.
+  return <div aria-label="邮件译文" className="mx-provider-message" data-plain>{text}</div>;
+}
+
+export function MailTranslationFeedback({ translation }: { translation: MailTranslationView }) {
+  if (!translation.available || !translation.shown) return null;
+  if (!translation.busy && !translation.error && !translation.canRetry) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+      {translation.busy && (
+        <small role="status" className="inline-flex items-center gap-2">
+          {translation.watchPending && <Spinner aria-hidden="true" />}
+          {translation.watchPending ? '正在翻译，原文仍可查看。' : '翻译仍在后台处理。'}
+        </small>
+      )}
+      {translation.error && <small role="alert">{translation.error}</small>}
+      {translation.canRefresh && (
+        <Button type="button" size="xs" variant="ghost" onClick={translation.refresh}>
+          查看翻译进度
+        </Button>
+      )}
+      {translation.canRetry && (
+        <Button type="button" size="xs" variant="ghost" onClick={translation.retry}>
+          {translation.translatedText ? '重新翻译' : '重试翻译'}
+        </Button>
+      )}
+    </div>
   );
 }
 

@@ -5,6 +5,7 @@ import { cn } from 'cn';
 import { ariaShortcut, dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
 import { Button } from '@/components/ui/button';
 import { XIcon } from 'lucide-react';
+import './dialog-chrome.css';
 
 function Dialog({ ...props }) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -47,6 +48,9 @@ function DialogContent({
   overlayProps,
   showOverlay = true,
   showCloseButton = true,
+  closeDisabled = false,
+  closeLabel = '关闭',
+  bodyLayout = 'inset',
   ...props
 }) {
   return (
@@ -54,8 +58,10 @@ function DialogContent({
       {showOverlay && <DialogOverlay {...overlayProps} />}
       <DialogPrimitive.Popup
         data-slot="dialog-content"
+        data-dialog-body={bodyLayout}
+        data-dialog-has-close={showCloseButton || undefined}
         className={cn(
-          'fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+          'fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[calc(100dvh-var(--space-dialog-header-inline)*2)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover workspace-dialog-inset text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
           className,
         )}
         {...props}
@@ -63,29 +69,39 @@ function DialogContent({
         finalFocus={false}
       >
         {children}
-        {showCloseButton && (
-          <DialogClose
-            title={`关闭（${shortcutHint(dialogDismissBinding)}）`}
-            render={
-              <Button
-                variant="ghost"
-                className="absolute top-2 right-2 cursor-pointer rounded-full hover:bg-card"
-                size="icon-xs"
-              />
-            }
-          >
-            <XIcon strokeWidth={2.5} />
-            <span className="sr-only">关闭</span>
-          </DialogClose>
-        )}
+        {showCloseButton && <DialogCornerClose disabled={closeDisabled} label={closeLabel} />}
       </DialogPrimitive.Popup>
     </DialogPortal>
   );
 }
 
+function DialogCornerClose({ Close = DialogClose, disabled = false, label = '关闭' }) {
+  return (
+    <Close
+      aria-label={label}
+      title={disabled ? undefined : `${label}（${shortcutHint(dialogDismissBinding)}）`}
+      disabled={disabled}
+      data-dialog-corner-close=""
+      render={
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className="absolute top-(--space-dialog-close-offset) end-(--space-dialog-close-offset) size-(--size-dialog-close) cursor-pointer rounded-full bg-transparent"
+        />
+      }
+    >
+      <XIcon className="size-(--size-dialog-close-icon)" strokeWidth={2.5} aria-hidden="true" />
+    </Close>
+  );
+}
+
 function DialogHeader({ className, ...props }) {
   return (
-    <div data-slot="dialog-header" className={cn('flex flex-col gap-2', className)} {...props} />
+    <div
+      data-slot="dialog-header"
+      className={cn('workspace-dialog-header workspace-card-surface flex flex-col', className)}
+      {...props}
+    />
   );
 }
 
@@ -109,7 +125,7 @@ function DialogTitle({ className, ...props }) {
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
-      className={cn('font-heading text-base leading-none font-medium', className)}
+      className={cn('workspace-dialog-title font-heading', className)}
       {...props}
     />
   );
@@ -131,6 +147,7 @@ function DialogDescription({ className, ...props }) {
 export {
   Dialog,
   DialogClose,
+  DialogCornerClose,
   DialogContent,
   DialogDescription,
   DialogFooter,

@@ -238,19 +238,36 @@ try {
   const domRowCount1000 = await evaluate(`document.querySelectorAll('[data-index]').length`);
   assert.ok(domRowCount1000 > 0 && domRowCount1000 < 100, 'Expected bounded DOM rows for 1,000 chats, got ' + domRowCount1000);
 
-  // 3. Check layout dimensions (sidebar width & toolbar height)
-  const layoutMetrics = await evaluate(`(() => {
-    const sidebar = document.querySelector('.cx-nav');
-    const toolbar = document.querySelector('.cx-main-toolbar');
+  // 3. Conversation heading must match the first mail date group geometry.
+  const listLayout = `(() => {
+    const sidebar = document.querySelector('.workspace-split-sidebar');
+    const pane = document.querySelector('.cx-detail').getBoundingClientRect();
+    const heading = document.querySelector('[data-slot="workspace-list-header"]').getBoundingClientRect();
+    const row = document.querySelector('.cx-row').getBoundingClientRect();
+    const refresh = document.querySelector('[aria-label="刷新会话"]').getBoundingClientRect();
     return {
       sidebarWidth: sidebar ? Math.round(sidebar.getBoundingClientRect().width) : 0,
-      toolbarHeight: toolbar ? Math.round(toolbar.getBoundingClientRect().height) : 0,
+      headingInset: Math.round(heading.top - pane.top),
+      headingHeight: Math.round(heading.height),
+      rowGap: Math.round(row.top - heading.bottom),
+      firstRowStart: Math.round(row.top - pane.top),
+      refreshHeight: Math.round(refresh.height),
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
-  })()`);
-  assert.ok(layoutMetrics.sidebarWidth >= 240 && layoutMetrics.sidebarWidth <= 420, 'Sidebar width out of bounds: ' + layoutMetrics.sidebarWidth);
-  assert.ok(layoutMetrics.toolbarHeight >= 40 && layoutMetrics.toolbarHeight <= 72, 'Toolbar height out of bounds: ' + layoutMetrics.toolbarHeight);
-  assert.equal(layoutMetrics.overflowX, false, 'Desktop chat list must not overflow horizontally');
+  })()`;
+  const assertListGeometry = ({ sidebarWidth, ...metrics }, headingInset) => {
+    assert.ok(sidebarWidth >= 240 && sidebarWidth <= 420 || headingInset === 8, 'Sidebar width out of bounds: ' + sidebarWidth);
+    assert.deepEqual(metrics, {
+      headingInset,
+      headingHeight: 24,
+      rowGap: 8,
+      firstRowStart: headingInset + 24 + 8,
+      refreshHeight: 24,
+      overflowX: false,
+    });
+  };
+  const layoutMetrics = await evaluate(listLayout);
+  assertListGeometry(layoutMetrics, 14);
 
   if (screenshotDir) {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
@@ -355,12 +372,14 @@ try {
   await wait(100);
   const mobileOverflow = await evaluate(`document.documentElement.scrollWidth > window.innerWidth`);
   assert.equal(mobileOverflow, false, 'Mobile dark chat list must not overflow horizontally');
+  const mobileLayoutMetrics = await evaluate(listLayout);
+  assertListGeometry(mobileLayoutMetrics, 8);
 
   console.log(JSON.stringify({
     ok: true,
     domRowCount1000,
     sidebarWidth: layoutMetrics.sidebarWidth,
-    toolbarHeight: layoutMetrics.toolbarHeight,
+    listLayout: { desktop: layoutMetrics, mobile: mobileLayoutMetrics },
     inboxPageRequests: inboxPageRequests.length,
     messageHistoryRequests: messageHistoryRequests.length,
     mobileOverflow,

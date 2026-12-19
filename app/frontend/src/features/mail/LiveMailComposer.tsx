@@ -403,7 +403,7 @@ export function LiveMailComposer({
         }
       }}
       width="wide"
-      headerVariant="gradient"
+      bodyLayout="flush"
       dismissDisabled={pending}
       contentClassName="mx-mail-compose-dialog"
     >

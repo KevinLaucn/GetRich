@@ -65,7 +65,6 @@ export function WorkspaceShortcuts({
         <Keyboard className="size-4.5" aria-hidden="true" />
       </DialogTrigger>
       <DialogContent
-        showCloseButton={false}
         className="max-h-[85svh] overflow-y-auto sm:max-w-xl"
         data-workspace-shortcuts=""
       >

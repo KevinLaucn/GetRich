@@ -1,8 +1,16 @@
-import { useCallback, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { mailImageUnavailable, prepareMailReaderDocument } from './mail-reader-document';
+import {
+  mailImageUnavailable,
+  prepareMailReaderDocument,
+  rememberDecodedMailImage,
+  type PreparedMailReaderDocument,
+} from './mail-reader-document';
+import type { MailReaderPreparationCache } from './mail-reader-preparation-cache';
 import { MailQuote } from './MailMessageBody';
 import readerStyles from './mail-reader-document.css?raw';
+
+export const MailReaderPreparationContext = createContext<MailReaderPreparationCache<PreparedMailReaderDocument> | null>(null);
 
 function renderReader(element: HTMLDivElement, content: HTMLElement, css: string): void {
   const shadow = element.shadowRoot ?? element.attachShadow({ mode: 'open' });
@@ -11,13 +19,18 @@ function renderReader(element: HTMLDivElement, content: HTMLElement, css: string
   const senderFormatting = document.createElement('style');
   senderFormatting.textContent = css;
   const rendered = document.importNode(content, true);
-  for (const img of rendered.querySelectorAll('img')) {
+  const preparedImages = content.querySelectorAll('img');
+  rendered.querySelectorAll('img').forEach((img, index) => {
+    const source = preparedImages[index];
+    if (!source.hasAttribute('data-mail-image-reserved')) {
+      img.addEventListener('load', () => rememberDecodedMailImage(source, img), { once: true });
+    }
     img.addEventListener('error', () => {
       if (!img.isConnected) return;
       img.dataset.mailImageFailed = '';
       img.after(mailImageUnavailable(img));
     }, { once: true });
-  }
+  });
   shadow.replaceChildren(layout, senderFormatting, rendered);
 }
 
@@ -50,19 +63,24 @@ export function MailReaderDocument({
         ? 'always'
         : 'manual';
   const allowRemote = sent || mode === 'always' || (mode === 'manual' && manualLoaded);
+  const cache = useContext(MailReaderPreparationContext);
   const prepared = useMemo(() => {
     try {
-      return prepareMailReaderDocument(body, {
+      const prepare = () => prepareMailReaderDocument(body, {
         remoteImages: allowRemote,
         inlineImages,
         blockTrackers: sent || blockTrackers,
         pendingInlineIds,
       });
+      // The per-thread cache keeps common detached layouts, not CID data.
+      if (!cache || !body || (inlineImages && Object.keys(inlineImages).length)) return prepare();
+      const policy = JSON.stringify([allowRemote, sent || blockTrackers, pendingInlineIds]);
+      return cache.read(body, policy, prepare);
     } catch {
       // Incorrect MIME/HTML should not blank the rest of the conversation.
       return null;
     }
-  }, [body, allowRemote, inlineImages, blockTrackers, sent, pendingInlineIds]);
+  }, [body, allowRemote, inlineImages, blockTrackers, sent, pendingInlineIds, cache]);
   const hasLayout = !!(prepared?.content.childElementCount || prepared?.css);
   const mountBody = useCallback(
     (element: HTMLDivElement | null) => {

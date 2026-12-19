@@ -897,7 +897,7 @@ export type IntegrationCapabilities = {
     canWebhook: boolean;
 };
 
-export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key' | 'fedex_api_key' | 'fedex_secret_key' | 'ups_client_secret' | 'yuntu_app_secret';
+export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'openai_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key' | 'fedex_api_key' | 'fedex_secret_key' | 'ups_client_secret' | 'yuntu_app_secret';
 
 export type IntegrationCredentialRevealRequest = {
     credential: IntegrationCredential;
@@ -1296,8 +1296,11 @@ export type MailThreadActionRequest = {
     thread: string;
 };
 
+export type MailThreadCacheMode = 'archive';
+
 export type MailThreadQuery = {
     account: string;
+    cache?: null | MailThreadCacheMode;
     cursor?: string | null;
     thread: string;
 };
@@ -1323,6 +1326,32 @@ export type MailTotalCountResponse = {
 };
 
 export type MailTrackingState = 'opened' | 'pending';
+
+export type MailTranslationMessageRequest = {
+    accountId: string;
+    messageId: string;
+    retry?: boolean | null;
+    threadId: string;
+};
+
+export type MailTranslationMessageResponse = {
+    errorCode?: string | null;
+    status: MailTranslationStatus;
+    translatedText?: string | null;
+};
+
+export type MailTranslationMode = 'manual' | 'automatic';
+
+export type MailTranslationPreferences = {
+    enabled: boolean;
+    mode: MailTranslationMode;
+    provider: MailTranslationProvider;
+    targetLanguage: string;
+};
+
+export type MailTranslationProvider = 'google' | 'ai';
+
+export type MailTranslationStatus = 'missing' | 'pending' | 'ready' | 'failed';
 
 export type MailTrashRequest = {
     restore?: boolean | null;
@@ -1520,6 +1549,21 @@ export type NylasTestRequest = {
 export type NylasTestResponse = {
     result: NylasPublicConfig;
     testId: string;
+};
+
+export type OpenAiTranslateConfig = {
+    apiKeyMasked?: string | null;
+    configured: boolean;
+    enabled: boolean;
+    model: string;
+    revision?: string | null;
+    verified: boolean;
+};
+
+export type OpenAiTranslateUpdate = {
+    apiKey?: string | null;
+    model: string;
+    revision?: string | null;
 };
 
 export type ProviderHealth = {
@@ -4291,6 +4335,76 @@ export type NylasConfigurationTestResponses = {
 
 export type NylasConfigurationTestResponse = NylasConfigurationTestResponses[keyof NylasConfigurationTestResponses];
 
+export type OpenAiTranslateConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/openai-translate';
+};
+
+export type OpenAiTranslateConfigGetErrors = {
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type OpenAiTranslateConfigGetError = OpenAiTranslateConfigGetErrors[keyof OpenAiTranslateConfigGetErrors];
+
+export type OpenAiTranslateConfigGetResponses = {
+    200: OpenAiTranslateConfig;
+};
+
+export type OpenAiTranslateConfigGetResponse = OpenAiTranslateConfigGetResponses[keyof OpenAiTranslateConfigGetResponses];
+
+export type OpenAiTranslateConfigUpdateData = {
+    body: OpenAiTranslateUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/openai-translate';
+};
+
+export type OpenAiTranslateConfigUpdateErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    429: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type OpenAiTranslateConfigUpdateError = OpenAiTranslateConfigUpdateErrors[keyof OpenAiTranslateConfigUpdateErrors];
+
+export type OpenAiTranslateConfigUpdateResponses = {
+    200: OpenAiTranslateConfig;
+};
+
+export type OpenAiTranslateConfigUpdateResponse = OpenAiTranslateConfigUpdateResponses[keyof OpenAiTranslateConfigUpdateResponses];
+
+export type OpenAiTranslateConfigTestData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/openai-translate/test';
+};
+
+export type OpenAiTranslateConfigTestErrors = {
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    429: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type OpenAiTranslateConfigTestError = OpenAiTranslateConfigTestErrors[keyof OpenAiTranslateConfigTestErrors];
+
+export type OpenAiTranslateConfigTestResponses = {
+    200: OpenAiTranslateConfig;
+};
+
+export type OpenAiTranslateConfigTestResponse = OpenAiTranslateConfigTestResponses[keyof OpenAiTranslateConfigTestResponses];
+
 export type ShippingQuoteRatesData = {
     body: ShippingRateQuoteRequest;
     path?: never;
@@ -4882,6 +4996,170 @@ export type PushTestResponses = {
 };
 
 export type PushTestResponse2 = PushTestResponses[keyof PushTestResponses];
+
+export type MailTranslationMessageGetData = {
+    body?: never;
+    path?: never;
+    query: {
+        accountId: string;
+        threadId: string;
+        messageId: string;
+    };
+    url: '/api/account/mail-translation/message';
+};
+
+export type MailTranslationMessageGetErrors = {
+    /**
+     * Invalid mail identity
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Mail identity not found
+     */
+    404: ApiErrorResponse;
+    /**
+     * Mailbox not connected
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type MailTranslationMessageGetError = MailTranslationMessageGetErrors[keyof MailTranslationMessageGetErrors];
+
+export type MailTranslationMessageGetResponses = {
+    /**
+     * Cached translation only; never calls a provider
+     */
+    200: MailTranslationMessageResponse;
+};
+
+export type MailTranslationMessageGetResponse = MailTranslationMessageGetResponses[keyof MailTranslationMessageGetResponses];
+
+export type MailTranslationMessageRunData = {
+    body: MailTranslationMessageRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/mail-translation/message';
+};
+
+export type MailTranslationMessageRunErrors = {
+    /**
+     * Invalid mail identity
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Archived original unavailable
+     */
+    404: ApiErrorResponse;
+    /**
+     * Translation disabled or mailbox not connected
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type MailTranslationMessageRunError = MailTranslationMessageRunErrors[keyof MailTranslationMessageRunErrors];
+
+export type MailTranslationMessageRunResponses = {
+    /**
+     * Queued or already available translation
+     */
+    200: MailTranslationMessageResponse;
+};
+
+export type MailTranslationMessageRunResponse = MailTranslationMessageRunResponses[keyof MailTranslationMessageRunResponses];
+
+export type MailTranslationPreferencesGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/mail-translation/preferences';
+};
+
+export type MailTranslationPreferencesGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type MailTranslationPreferencesGetError = MailTranslationPreferencesGetErrors[keyof MailTranslationPreferencesGetErrors];
+
+export type MailTranslationPreferencesGetResponses = {
+    /**
+     * Current mail translation preferences
+     */
+    200: MailTranslationPreferences;
+};
+
+export type MailTranslationPreferencesGetResponse = MailTranslationPreferencesGetResponses[keyof MailTranslationPreferencesGetResponses];
+
+export type MailTranslationPreferencesUpdateData = {
+    body: MailTranslationPreferences;
+    path?: never;
+    query?: never;
+    url: '/api/account/mail-translation/preferences';
+};
+
+export type MailTranslationPreferencesUpdateErrors = {
+    /**
+     * Invalid preference
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type MailTranslationPreferencesUpdateError = MailTranslationPreferencesUpdateErrors[keyof MailTranslationPreferencesUpdateErrors];
+
+export type MailTranslationPreferencesUpdateResponses = {
+    /**
+     * Saved mail translation preferences
+     */
+    200: MailTranslationPreferences;
+};
+
+export type MailTranslationPreferencesUpdateResponse = MailTranslationPreferencesUpdateResponses[keyof MailTranslationPreferencesUpdateResponses];
 
 export type AccountSessionData = {
     body?: never;
@@ -5769,13 +6047,24 @@ export type MailThreadData = {
         account: string;
         thread: string;
         cursor?: string | null;
+        /**
+         * Only read the local archive; never fall back to an external provider.
+         */
+        cache?: null | MailThreadCacheMode;
     };
     url: '/api/integrations/nylas/mail/thread';
 };
 
+export type MailThreadErrors = {
+    /**
+     * Thread or admissible archive page not found
+     */
+    404: unknown;
+};
+
 export type MailThreadResponses = {
     /**
-     * mailThread
+     * Thread page
      */
     200: MailThreadResponse;
 };

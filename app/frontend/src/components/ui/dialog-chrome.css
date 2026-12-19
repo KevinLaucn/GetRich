@@ -1,0 +1,42 @@
+@layer components {
+  .workspace-dialog-inset {
+    --dialog-current-body-inset: var(--space-dialog-header-inline);
+    padding: var(--dialog-current-body-inset);
+  }
+
+  .workspace-dialog-inset[data-dialog-body='flush'],
+  [data-slot='sheet-content'] {
+    --dialog-current-body-inset: 0px;
+  }
+
+  .workspace-dialog-header.workspace-card-surface {
+    position: relative;
+    flex-shrink: 0;
+    min-inline-size: 0;
+    margin-block-start: calc(-1 * var(--dialog-current-body-inset, 0px));
+    margin-inline: calc(-1 * var(--dialog-current-body-inset, 0px));
+    padding-block: var(--space-dialog-header-block);
+    padding-inline: var(--space-dialog-header-inline);
+    gap: var(--space-dialog-header-gap);
+    border-block-end: 1px solid var(--color-divider);
+  }
+
+  :where([data-slot='dialog-content'], [data-slot='alert-dialog-content']) .workspace-dialog-header {
+    border-start-start-radius: var(--radius-xl);
+    border-start-end-radius: var(--radius-xl);
+  }
+
+  [data-dialog-has-close] > .workspace-dialog-header {
+    padding-inline-end: calc(
+      var(--size-dialog-close) + var(--space-dialog-close-offset) + var(--space-dialog-header-gap)
+    );
+  }
+
+  .workspace-dialog-title {
+    min-inline-size: 0;
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-height-body);
+    overflow-wrap: anywhere;
+  }
+}

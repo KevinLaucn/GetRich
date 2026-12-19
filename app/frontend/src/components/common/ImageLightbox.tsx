@@ -1,4 +1,3 @@
-import { dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
 import {
   useCallback,
   useEffect,
@@ -9,14 +8,14 @@ import {
   type RefObject,
 } from 'react';
 import './image-origin-motion.css';
-import { Download, Maximize2, X } from 'lucide-react';
+import { Download, Maximize2 } from 'lucide-react';
 import { AttachmentTrigger } from '@/components/ui/attachment';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import {
   Dialog,
-  DialogClose,
   DialogContent,
+  DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
@@ -211,36 +210,27 @@ export function ImageLightbox({
       <DialogContent
         ref={setPopup}
         overlayProps={{ ref: backdrop, className: 'image-lightbox-backdrop' }}
-        showCloseButton={false}
+        closeLabel="关闭大图"
         data-image-lightbox=""
         className="w-fit min-w-0 max-w-[calc(100%-var(--spacing)*8)] sm:max-w-[min(var(--container-5xl),calc(100%-var(--spacing)*8))] motion-reduce:animate-none!"
       >
-        <div data-image-origin-chrome className="flex min-w-0 items-center justify-between gap-3">
-          <DialogTitle className="min-w-0 truncate" title={name}>
+        <DialogHeader data-image-origin-chrome="" className="flex-row items-center justify-between">
+          <DialogTitle className="truncate" title={name}>
             {name}
           </DialogTitle>
-          <div className="flex shrink-0 items-center gap-1">
-            {loaded && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="下载原图"
-                title="下载原图"
-                onClick={() => downloadAttachmentBlob(loaded.blob, name)}
-              >
-                <Download aria-hidden="true" />
-              </Button>
-            )}
-            <DialogClose
-              aria-label="关闭大图"
-              title={`关闭大图（${shortcutHint(dialogDismissBinding)}）`}
-              render={<Button type="button" variant="ghost" size="icon-sm" className="shrink-0" />}
+          {loaded && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="下载原图"
+              title="下载原图"
+              onClick={() => downloadAttachmentBlob(loaded.blob, name)}
             >
-              <X aria-hidden="true" />
-            </DialogClose>
-          </div>
-        </div>
+              <Download aria-hidden="true" />
+            </Button>
+          )}
+        </DialogHeader>
         {loadImage && failed ? (
           <p role="status" className="text-muted-foreground">
             无法预览这张图片。

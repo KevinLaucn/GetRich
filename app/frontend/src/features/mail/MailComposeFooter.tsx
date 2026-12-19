@@ -86,7 +86,7 @@ export function MailComposeFooter({
           }}
         >
           <DialogContent
-            showCloseButton={false}
+            closeDisabled={busy}
             className="max-h-[85svh] overflow-y-auto sm:max-w-md"
             data-mail-schedule-dialog=""
           >

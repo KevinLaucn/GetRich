@@ -34,6 +34,8 @@ import {
   appQueryClient,
   cachePolicies,
   getCacheSessionGeneration,
+  getMemoryCacheScope,
+  subscribeCacheScope,
   getUiViewState,
   invalidateMailAfterSend,
   queryKeys,
@@ -47,14 +49,16 @@ import {
   useMailSyncStatus,
   useWatchMailSyncAccounts,
 } from './MailSyncProvider';
-import { lastSyncTimestamp } from './mail-sync-status';
+import { isSyncInProgress, lastSyncTimestamp } from './mail-sync-status';
 import { MailSyncStatus } from './MailSyncStatus';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import {
+  WorkspaceListHeader,
   WorkspaceSplit,
   WorkspaceSplitMain,
   WorkspaceSplitSidebar,
 } from '@/components/common/WorkspaceSplit';
+import { DateGroupHeader } from '@/components/common/datetime';
 import { Button } from '@/components/ui/button';
 import {
   Empty,
@@ -102,7 +106,6 @@ import {
 import { defaultMailView } from '@/config/mail-views';
 import { MailSidebar } from './MailSidebar';
 import { MailThreadReader, type MailThreadReaderMessage } from './MailThreadReader';
-import { mailReaderTranslationText } from './mail-reader-document';
 import { useMailSource } from './use-mail-source';
 import { resolveMailBlockSender, type ResolvedBlockSender } from './mail-block-sender';
 import { MailDetailActions, MailThreadHeader } from './MailDetailActions';
@@ -121,6 +124,8 @@ import {
   type FetchLiveMailPage,
   type LiveMailPageResponse,
 } from './useLiveMailPage';
+import { mailBodyQuery, mailThreadQuery, mailThreadRevision, waitForMailBody, type MailThreadRevision } from './mail-read-queries';
+import { useMailThreadPreload } from './useMailThreadPreload';
 import { useLiveContactPictures } from './useLiveContactPictures';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
 import type { BaseThread, BlockedSender, MailAttachmentMeta, MailMessageDetail, MailSendRequest, MailThread, Mailbox } from '@/services/http-client';
@@ -247,12 +252,17 @@ function MailState({
   );
 }
 
-function MailLoading({ fillList = false }: { fillList?: boolean }) {
+function MailLoading({ fillList = false, grouped = false }: { fillList?: boolean; grouped?: boolean }) {
   return (
     <div
       aria-busy="true"
       aria-label={fillList ? '正在读取邮件列表' : '正在读取邮件'}
     >
+      {grouped && (
+        <WorkspaceListHeader aria-hidden="true">
+          <Skeleton aria-hidden="true" className="h-3 w-10 rounded-full motion-reduce:animate-none" />
+        </WorkspaceListHeader>
+      )}
       <div className={fillList ? 'mx-list-loading-rows' : 'grid gap-2'} aria-hidden="true">
         {Array.from({ length: fillList ? 8 : 4 }, (_, index) =>
           fillList ? (
@@ -297,32 +307,37 @@ function MailReadError({ error, retry }: { error: unknown; retry: () => void }) 
 interface LiveReaderMessageExtra extends MailThreadReaderMessage {
   sent?: boolean | null;
   bodyMissing?: boolean;
+  bodyRevision?: string | null;
   inlineIds?: string[];
   attachments?: MailAttachmentMeta[];
 }
 
 function LiveProviderBody({
+  scope,
   account,
   thread,
   message,
   remoteImages,
   blockTrackers,
+  translation,
 }: {
+  scope: string;
   account: string;
   thread: string;
   message: LiveReaderMessageExtra;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   blockTrackers?: boolean;
+  translation?: ReactNode;
 }) {
-  const [detail, setDetail] = useState<{
-    loaded?: LiveMessageDetail;
-    error?: unknown;
-  } | null>(null);
-  const [retry, setRetry] = useState(0);
+  const bodyQuery = useQuery({
+    ...mailBodyQuery(scope, account, thread, message.id, message.bodyRevision ?? null),
+    enabled: message.bodyMissing === true,
+  });
+  const loaded = message.bodyMissing ? bodyQuery.data : undefined;
   const [inline, setInline] = useState<Record<string, string | null>>({});
-  const html = detail?.loaded?.body ?? message.html ?? '';
+  const html = loaded?.body ?? message.html ?? '';
   const cidContents = JSON.stringify(
-    (detail?.loaded?.inlineIds ?? message.inlineIds ?? [])
+    (loaded?.inlineIds ?? message.inlineIds ?? [])
       .filter((id) => html.includes('cid:' + id) || html.includes('cid:<' + id + '>'))
       .slice(0, 6),
   );
@@ -351,57 +366,38 @@ function LiveProviderBody({
     return () => controller.abort();
   }, [account, thread, message.id, pendingInlineIds]);
 
-  useEffect(() => {
-    if (!message.bodyMissing) return;
-    const controller = new AbortController();
-    readNylasMessage(account, thread, message.id, controller.signal).then(
-      (res) => {
-        const { message: loaded } = res as { message: LiveMessageDetail };
-        if (!controller.signal.aborted) setDetail({ loaded });
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) setDetail({ error });
-      },
-    );
-    return () => controller.abort();
-  }, [account, thread, message.id, message.bodyMissing, retry]);
-
-  if (message.bodyMissing && !detail) return <MailLoading />;
-  if (detail?.error) {
-    return (
-      <MailReadError
-        error={detail.error}
-        retry={() => {
-          setDetail(null);
-          setRetry((n) => n + 1);
-        }}
-      />
-    );
+  if (message.bodyMissing && bodyQuery.isError && !loaded) {
+    return <MailReadError error={bodyQuery.error} retry={() => void bodyQuery.refetch()} />;
   }
-  if (detail?.loaded?.bodyMissing) {
+  if (message.bodyMissing && !loaded) return <MailLoading />;
+  if (loaded?.bodyMissing) {
     return (
       <MailState
         title="此邮件正文暂不可用"
         description="该邮件的正文尚未缓存到本地，请联网后重试。"
+        action={<Button type="button" variant="outline" onClick={() => void bodyQuery.refetch()}>重试</Button>}
       />
     );
   }
   return (
     <>
-      <MailReaderDocument
-        body={html}
-        inlineImages={inline}
-        snippet={detail?.loaded?.snippet || message.body}
-        truncated={detail?.loaded?.truncated ?? message.truncated}
-        remoteImages={remoteImages}
-        sent={(detail?.loaded?.sent ?? message.sent) === true}
-        pendingInlineIds={pendingInlineIds}
-        blockTrackers={blockTrackers}
-      />
+      {translation}
+      <div hidden={Boolean(translation)}>
+        <MailReaderDocument
+          body={html}
+          inlineImages={inline}
+          snippet={loaded?.snippet || message.body}
+          truncated={loaded?.truncated ?? message.truncated}
+          remoteImages={remoteImages}
+          sent={(loaded?.sent ?? message.sent) === true}
+          pendingInlineIds={pendingInlineIds}
+          blockTrackers={blockTrackers}
+        />
+      </div>
       <MailFiles
         readOnly
-        files={detail?.loaded?.files ?? message.files}
-        providerAttachments={detail?.loaded?.attachments ?? message.attachments}
+        files={loaded?.files ?? message.files}
+        providerAttachments={loaded?.attachments ?? message.attachments}
         loadAttachment={(id, signal) => readNylasAttachment(account, thread, message.id, id, signal)}
         pdfPreviewHref={(id) => nylasPdfPreviewHref(account, thread, message.id, id)}
       />
@@ -420,7 +416,7 @@ async function readLatestMailSource(account: string, threadId: string, signal: A
   return readNylasRawMessage(account, threadId, selected.id, signal);
 }
 
-type OpenedThread = BaseThread & {
+type OpenedThread = BaseThread & MailThreadRevision & {
   account?: string;
 };
 
@@ -469,23 +465,19 @@ function LiveThread({
   onUnblockSender,
 }: LiveThreadProps) {
   const mailSource = useMailSource();
+  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
+  const revision = mailThreadRevision(thread);
+  const activeThreadQuery = useMemo(
+    () => mailThreadQuery(scope, account, thread.id, revision),
+    [scope, account, thread.id, revision],
+  );
   const fetchPage = useCallback<FetchLiveMailPage<LiveMessageDetail, 'messages'>>(
-    async (cursor, signal) =>
-      (await readNylasThread(account, thread.id, cursor, signal)) as unknown as LiveMailPageResponse<
-        LiveMessageDetail,
-        'messages'
-      > & { messages: LiveMessageDetail[] },
-    [account, thread.id],
+    (pageParam, signal) => activeThreadQuery.queryFn({ pageParam, signal }),
+    [activeThreadQuery],
   );
-  const page = useLiveMailPage(
-    queryKeys.mail.thread(account, thread.id),
-    fetchPage,
-    'messages',
-    {
-      staleTime: cachePolicies.mailDetail.staleTime,
-      gcTime: cachePolicies.mailDetail.gcTime,
-    },
-  );
+  const page = useLiveMailPage(activeThreadQuery.queryKey, fetchPage, 'messages', activeThreadQuery);
+  const bodyOptions = (message: MailThreadReaderMessage) =>
+    mailBodyQuery(scope, account, thread.id, message.id, (message as LiveReaderMessageExtra).bodyRevision ?? null);
   const { status: syncStatus } = useMailSyncStatus(account);
   const syncedAt = syncStatus?.enabled ? lastSyncTimestamp(syncStatus) : null;
   const previousSync = useRef<string | null>(null);
@@ -493,8 +485,13 @@ function LiveThread({
     if (!syncedAt) return;
     const seen = previousSync.current;
     previousSync.current = syncedAt;
-    if (seen && seen !== syncedAt) void page.refresh();
-  }, [syncedAt, page.refresh]);
+    if (seen && seen !== syncedAt) {
+      void appQueryClient.invalidateQueries(
+        { queryKey: queryKeys.mail.thread(account, thread.id) },
+        { cancelRefetch: false },
+      );
+    }
+  }, [account, syncedAt, thread.id]);
   useEffect(() => {
     if (!page.refreshing) return;
     const timer = setInterval(() => {
@@ -722,15 +719,19 @@ function LiveThread({
       {messages.length > 0 && (
         <MailThreadReader
           readOnly
+          isBodyReady={(message) => {
+            if (!(message as LiveReaderMessageExtra).bodyMissing) return true;
+            return appQueryClient.getQueryData(bodyOptions(message).queryKey) !== undefined;
+          }}
+          prepareBody={async (message, signal) => {
+            if ((message as LiveReaderMessageExtra).bodyMissing) {
+              await waitForMailBody(bodyOptions(message), signal);
+            }
+          }}
           translationSource={{
-            scope: JSON.stringify([account, thread.id]),
-            async readText(message, signal) {
-              const entry = message as LiveReaderMessageExtra;
-              if (entry.html && !entry.bodyMissing) return mailReaderTranslationText(entry.html);
-              const { message: detail } = await readNylasMessage(account, thread.id, message.id, signal) as { message: LiveMessageDetail };
-              signal.throwIfAborted();
-              return detail.bodyMissing ? '' : mailReaderTranslationText(detail.body);
-            },
+            scope: JSON.stringify([scope, account, thread.id, revision]),
+            accountId: account,
+            threadId: thread.id,
           }}
           canRespond={canWrite && !preparing}
           onAction={(action, message) => {
@@ -747,11 +748,14 @@ function LiveThread({
             )
           }
           showTracking={showTracking}
-          renderBody={(message) => (
+          renderBody={(message, translation) => (
             <LiveProviderBody
+              key={JSON.stringify(bodyOptions(message).queryKey)}
+              scope={scope}
               account={account}
               thread={thread.id}
               message={message as LiveReaderMessageExtra}
+              translation={translation}
               remoteImages={remoteImages}
               blockTrackers={blockTrackers}
             />
@@ -784,6 +788,7 @@ function LiveThread({
               sent: message.sent,
               tracking: message.tracking,
               bodyMissing: message.bodyMissing,
+              bodyRevision: JSON.stringify([revision, message.timestamp ?? null, message.truncated]),
               inlineIds: message.inlineIds,
               truncated: message.truncated,
               files: message.files,
@@ -871,10 +876,12 @@ function LiveInbox({
   const threadOpSeq = useRef(new Map<string, number>());
   const canBlockSender = typeof onUpdateBlockedSenders === 'function';
   const { status: syncStatus } = useMailSyncStatus(account);
+  const classifiedFolder = isClassifiedMailFolder(folder);
+  const syncInProgress = Boolean(syncStatus?.enabled && isSyncInProgress(syncStatus));
   const syncMarker = syncStatus?.enabled
     ? `${lastSyncTimestamp(syncStatus) ?? ''}:${syncStatus.syncedCount ?? ''}:${syncStatus.state}`
     : '';
-  const lastSyncMarker = useRef('');
+  const lastSyncMarker = useRef({ scope: '', marker: '' });
   const navigation = useMailNavigationKeys(opened?.id, closeThread);
   const readerScroll = useRef<HTMLDivElement>(null);
   useScrollTopFade(navigation.list, opened?.id);
@@ -916,6 +923,9 @@ function LiveInbox({
     staleTime: cachePolicies.mailList.staleTime,
     gcTime: cachePolicies.mailList.gcTime,
   });
+  const classificationPending = classifiedFolder &&
+    getErrorInfo(page.error).code === 'mail_inbox_classification_pending';
+  const waitingForRows = classificationPending || syncInProgress;
   const autoFilledRef = useRef(0);
   useEffect(() => {
     autoFilledRef.current = 0;
@@ -940,17 +950,30 @@ function LiveInbox({
   }, [navigation.list, page.cursor, page.entries.length, page.error, page.load, page.pending]);
   useEffect(() => {
     if (!syncMarker) return;
-    if (!lastSyncMarker.current) {
-      lastSyncMarker.current = syncMarker;
+    const scope = `${account}:${view}`;
+    if (lastSyncMarker.current.scope !== scope) {
+      lastSyncMarker.current = { scope, marker: syncMarker };
       return;
     }
-    if (lastSyncMarker.current === syncMarker || page.pending) return;
-    lastSyncMarker.current = syncMarker;
-    if (syncStatus?.enabled && syncStatus.state === 'complete') {
+    if (lastSyncMarker.current.marker === syncMarker || page.pending) return;
+    lastSyncMarker.current = { scope, marker: syncMarker };
+    const completed = syncStatus?.enabled && syncStatus.state === 'complete';
+    if (completed) {
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.mail.threads(account),
+        type: 'inactive',
+        refetchType: 'none',
+      });
+    }
+    // Do not replay a long pagination chain on every progress tick.
+    if (completed || (syncInProgress && page.pages <= 1)) {
       void page.refresh();
       if (isInboxMailFolder(folder)) refreshTotal();
     }
-  }, [syncMarker, syncStatus, folder, page.pending, page.refresh, refreshTotal]);
+  }, [
+    account, view, syncMarker, syncStatus, syncInProgress, folder,
+    page.pending, page.pages, page.refresh, refreshTotal,
+  ]);
   useEffect(() => {
     if (archivedThreadId && isInboxMailFolder(folder)) {
       page.updateEntry(archivedThreadId, () => null);
@@ -1093,6 +1116,18 @@ function LiveInbox({
         .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0)),
     [page.entries, term],
   );
+  const memoryScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
+  const preload = useMailThreadPreload({
+    enabled: !opened && !page.error && (page.source === 'archive' || page.source === 'sqlite'),
+    scope: memoryScope,
+    account,
+    rows: sorted,
+    list: navigation.list,
+  });
+  const openFromList = (item: LiveThreadItem) => {
+    preload.cancel();
+    openThread(item);
+  };
   const groups = useMemo(
     () => Map.groupBy(sorted, (item) => group(dateFields(item.timestamp).date)),
     [group, sorted],
@@ -1187,12 +1222,15 @@ function LiveInbox({
               account={{ id: account, email: address }}
               align="start"
               busy={page.pending}
-              showStatus={false}
+              showStatus={syncInProgress}
               onRefresh={() => {
                 void (page.entries.length ? page.refresh({ manual: true }) : page.load());
                 refreshTotal();
               }}
             />
+          )}
+          {!opened && classificationPending && !syncInProgress && (
+            <span role="status" className="text-xs text-muted-foreground">分类尚未就绪</span>
           )}
         </div>
       </header>
@@ -1243,6 +1281,7 @@ function LiveInbox({
           className="mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset workspace-scroll-no-gutter"
           onScroll={(event) => {
             saveScroll();
+            preload.scheduleIdle();
             const el = event.currentTarget;
             if (
               shouldAutoPrefetch({
@@ -1259,13 +1298,17 @@ function LiveInbox({
             }
           }}
           ref={navigation.list}
+          onPointerOver={preload.onPointerOver}
+          onPointerOut={preload.onPointerOut}
+          onFocusCapture={preload.onFocus}
+          onBlurCapture={preload.onBlur}
         >
 
-          {page.error != null && (
+          {page.error != null && !classificationPending && (
             <MailReadError error={page.error} retry={() => void page.load(page.cursor)} />
           )}
-          {page.pending && !page.error && !page.entries.length && <MailLoading fillList />}
-          {!page.pending && !page.error && !sorted.length && (term || !page.cursor) && (
+          {page.pending && !page.error && !page.entries.length && !waitingForRows && <MailLoading fillList grouped />}
+          {!page.pending && !page.error && !waitingForRows && !sorted.length && (term || !page.cursor) && (
             term ? (
               <MailState isSearchResult title="当前已加载邮件没有匹配项" />
             ) : (
@@ -1283,7 +1326,7 @@ function LiveInbox({
             virtualizer={virtualizer}
             renderGroupHeader={(label, groupIndex) => (
               <div className="mx-group" aria-label={label} data-mail-following-group={groupIndex > 0 || undefined}>
-                <h2>{label}</h2>
+                <DateGroupHeader label={label} />
               </div>
             )}
             renderItem={(item) => {
@@ -1333,9 +1376,9 @@ function LiveInbox({
                       : undefined
                   }
                   readSource={(signal) => readLatestMailSource(account, item.id, signal)}
-                  onOpen={() => openThread(item)}
+                  onOpen={() => openFromList(item)}
                   onAction={async (action) => {
-                    if (action === 'open') openThread(item);
+                    if (action === 'open') openFromList(item);
                     if (action === 'popout') {
                       if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
                     }
@@ -1781,7 +1824,7 @@ function LocalInbox({
               </header>
             )}
             <div className={`mx-scroll workspace-split-scroll workspace-pane-inset${routeId ? '' : ' mx-message-list workspace-scroll-no-gutter'}`}>
-              <MailLoading fillList={!routeId} />
+              <MailLoading fillList={!routeId} grouped={!routeId} />
             </div>
           </WorkspaceSplitMain>
         </WorkspaceSplit>

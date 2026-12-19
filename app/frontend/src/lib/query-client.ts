@@ -82,6 +82,20 @@ const LEGACY_CACHE_KEYS = [
 
 let activeScope: { serverOrigin: string; accountEmail: string; dataSource: string } | null = null;
 let cacheSessionGeneration = 1;
+const cacheScopeListeners = new Set<() => void>();
+
+export function subscribeCacheScope(listener: () => void): () => void {
+  cacheScopeListeners.add(listener);
+  return () => { cacheScopeListeners.delete(listener); };
+}
+
+function notifyCacheScope(): void {
+  for (const listener of cacheScopeListeners) listener();
+}
+
+export function getMemoryCacheScope(): string {
+  return JSON.stringify([getActiveCacheScopeKey(), cacheSessionGeneration]);
+}
 
 function normalizeScope(input: CacheScopeInput): { serverOrigin: string; accountEmail: string; dataSource: string } | null {
   const email = input.accountEmail?.trim().toLowerCase();
@@ -123,6 +137,7 @@ export function setActiveCacheScope(input: CacheScopeInput): void {
     globalListScrollStore.clear();
     uiViewStateStore.clear();
   }
+  if (prevKey !== nextKey) notifyCacheScope();
 }
 
 export function persistentCacheStorageKey(policyId: PersistentCachePolicyId, scopeKey: string): string {
@@ -258,18 +273,24 @@ export function resetPersistentCacheScopeForTests(): void {
   uiViewStateStore.clear();
 }
 
+const mailDetailStaleTime = 60_000;
+
 export const cachePolicies = {
   staticConfig: { staleTime: 5 * 60_000, gcTime: 30 * 60_000 },
   integrationLifecycle: { staleTime: 60_000, gcTime: 15 * 60_000 },
   userPreferences: { staleTime: 2 * 60_000, gcTime: 20 * 60_000 },
   mailList: { staleTime: 3 * 60_000, gcTime: 10 * 60_000 },
-  mailDetail: { staleTime: 60_000, gcTime: 15 * 60_000 },
+  mailDetail: { staleTime: mailDetailStaleTime, gcTime: 15 * 60_000 },
+  mailPreload: { staleTime: mailDetailStaleTime, gcTime: 2 * 60_000 },
+  mailBody: { staleTime: 60_000, gcTime: 3 * 60_000 },
   unreadCount: { staleTime: 15_000, gcTime: 5 * 60_000 },
   contactPicture: { staleTime: 10 * 60_000, gcTime: 30 * 60_000 },
   socialInbox: { staleTime: 2 * 60_000, gcTime: 10 * 60_000 },
   jobStatus: { staleTime: 2_000, gcTime: 5 * 60_000 },
 } as const;
 
+const mailThreadsPrefix = (accountId: string) => ['mail', accountId, 'thread'] as const;
+const mailThreadPrefix = (accountId: string, threadId: string) => [...mailThreadsPrefix(accountId), threadId] as const;
 const mailListPrefix = (accountId: string) => ['mail', accountId, 'inbox'] as const;
 
 export const queryKeys = {
@@ -304,7 +325,12 @@ export const queryKeys = {
         params?.filter ?? '',
         params?.sort ?? '',
       ] as const,
-    thread: (accountId: string, threadId: string) => ['mail', accountId, 'thread', threadId] as const,
+    threads: mailThreadsPrefix,
+    thread: mailThreadPrefix,
+    threadPage: (scope: string, accountId: string, threadId: string, revision: string | null) =>
+      [...mailThreadPrefix(accountId, threadId), 'pages', scope, revision] as const,
+    messageBody: (scope: string, accountId: string, threadId: string, messageId: string, revision: string | null) =>
+      [...mailThreadPrefix(accountId, threadId), 'body', scope, messageId, revision] as const,
     unreadCount: (accountId: string) => ['mail', accountId, 'unreadCount'] as const,
     totalCount: (accountId: string) => ['mail', accountId, 'totalCount'] as const,
     syncStatus: (accountId: string) => ['mail', accountId, 'syncStatus'] as const,
@@ -378,7 +404,7 @@ export async function invalidateMailAfterSend(accountId: string, threadId?: stri
   const refreshes = keys.map((queryKey) => appQueryClient.invalidateQueries({ queryKey }));
   if (threadId) {
     refreshes.push(
-      appQueryClient.invalidateQueries({ queryKey: mail.thread(accountId, threadId), exact: true }),
+      appQueryClient.invalidateQueries({ queryKey: mail.thread(accountId, threadId) }),
     );
   }
   await Promise.all(refreshes);
@@ -440,6 +466,7 @@ export function clearSessionQueryCache(broadcast = false, clearPersisted = true)
   if (clearPersisted) {
     removePersistentCacheEntries();
   }
+  notifyCacheScope();
   if (broadcast) {
     ensureSyncChannel()?.postMessage({ type: 'clear' });
   }

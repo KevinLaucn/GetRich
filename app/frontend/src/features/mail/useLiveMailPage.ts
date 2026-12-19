@@ -3,7 +3,7 @@ import { useInfiniteList } from '@/hooks/list';
 
 export interface LiveMailPageResponse<TItem, K extends string> {
   nextCursor?: string | null;
-  refreshing?: boolean;
+  refreshing?: boolean | null;
   source?: string | null;
   [key: string]: unknown;
 }

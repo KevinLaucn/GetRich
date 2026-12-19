@@ -77,7 +77,7 @@ function statusChanged(
 ): boolean {
   if (!last) return true;
   if (last.enabled !== next.enabled) return true;
-  if (!last.enabled || !next.enabled) return false;
+  if (!last.enabled || !next.enabled) return last.lastSyncedAt !== next.lastSyncedAt;
   return (
     last.state !== next.state ||
     last.syncedCount !== next.syncedCount ||

@@ -1,4 +1,4 @@
-import { cn } from 'cn';
+import { WorkspaceListHeader } from '@/components/common/WorkspaceSplit';
 import { formatDateGroup, useDateTimeState, type DateTimeInput } from '@/lib/datetime';
 
 export interface DateGroupHeaderProps {
@@ -12,13 +12,8 @@ export function DateGroupHeader({ value, label, className }: DateGroupHeaderProp
   const text = label ?? (value !== undefined ? formatDateGroup(value, prefs, new Date(nowMs)) : '');
   if (!text) return null;
   return (
-    <div
-      className={cn(
-        'flex h-(--size-list-group-header) items-center px-2 text-xs font-medium text-muted-foreground',
-        className,
-      )}
-    >
+    <WorkspaceListHeader className={className}>
       {text}
-    </div>
+    </WorkspaceListHeader>
   );
 }

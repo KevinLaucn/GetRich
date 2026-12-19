@@ -1,4 +1,11 @@
 import { cleanMailHtml } from './clean-mail-html';
+import {
+  boundedMailImageDimension,
+  inlineMailImageDimensions,
+  mailImageLayoutDimensions,
+  type MailImageDimensions,
+} from './mail-image-dimensions';
+import { safeMailStyle } from './safe-mail-style';
 
 // Reading and composing intentionally use different policies. CSS rules are
 // parsed while detached, then only formatting declarations reach the shadow.
@@ -10,8 +17,16 @@ function isInlineMailImage(src: string): boolean {
   return src.length <= 2_800_000 && inlineImage.test(src);
 }
 
-export function mailImageUnavailable(image: Element): HTMLSpanElement {
-  const placeholder = document.createElement('span');
+export function mailImageUnavailable(image: Element, layout = image): HTMLSpanElement {
+  const placeholder = image.ownerDocument.createElement('span');
+  if (layout.hasAttribute('data-mail-image-reserved')) {
+    for (const attr of ['style', 'class', 'dir']) {
+      const value = layout.getAttribute(attr);
+      if (value !== null) placeholder.setAttribute(attr, value);
+    }
+    placeholder.setAttribute('data-mail-image-reserved', '');
+    if (placeholder.style.display === 'inline') placeholder.style.display = 'inline-block';
+  }
   placeholder.setAttribute('data-mail-image-unavailable', '');
   const label = image.getAttribute('alt')?.trim().slice(0, 100);
   placeholder.textContent = label ? `图片加载失败（${label}）` : '图片加载失败';
@@ -125,6 +140,7 @@ function decorate(source: Element, target: HTMLElement, imageUrl?: string): void
     target.rel = 'noopener noreferrer';
   }
   if (imageUrl && target instanceof HTMLImageElement) {
+    reserveImageLayout(source, target, imageUrl);
     target.loading = 'lazy';
     target.decoding = 'async';
     target.referrerPolicy = 'no-referrer';
@@ -132,6 +148,61 @@ function decorate(source: Element, target: HTMLElement, imageUrl?: string): void
   }
 }
 
+function reserveImageLayout(
+  source: Element,
+  target: HTMLElement,
+  imageUrl?: string,
+  cachedSize?: MailImageDimensions,
+): boolean {
+  const { style } = target;
+  const cssWidth = style.width;
+  const cssHeight = style.height;
+  const cssPixels = boundedMailImageDimension(cssWidth);
+  const width = boundedMailImageDimension(source.getAttribute('width')) ?? cssPixels;
+  const height = boundedMailImageDimension(source.getAttribute('height')) ?? boundedMailImageDimension(cssHeight);
+  const intrinsic = cachedSize ?? ((width === undefined || height === undefined) && imageUrl
+    ? inlineMailImageDimensions(imageUrl) : undefined);
+  const size = mailImageLayoutDimensions(width, height, intrinsic);
+  if (!size) return false;
+  if (target instanceof HTMLImageElement) {
+    target.width = size.width;
+    target.height = size.height;
+  } else if (style.display === 'inline') {
+    // Inline replaced elements accept dimensions; a text span needs a box.
+    style.display = 'inline-block';
+  }
+  const relativeWidth = /^\d{1,3}(?:\.\d+)?%$/.test(cssWidth) && parseFloat(cssWidth) <= 100;
+  const cssLayout = cssPixels ? mailImageLayoutDimensions(cssPixels, undefined, size) : undefined;
+  style.width = relativeWidth ? cssWidth : `${cssLayout?.width ?? size.width}px`;
+  style.height = 'auto';
+  style.aspectRatio = `${size.width} / ${size.height}`;
+  target.setAttribute('data-mail-image-reserved', '');
+  return true;
+}
+
+// By this point the browser has already loaded the image under its current
+// privacy policy. Update only the cached detached tree for a future mount.
+export function rememberDecodedMailImage(
+  prepared: HTMLImageElement,
+  rendered: HTMLImageElement,
+): void {
+  if (prepared.hasAttribute('data-mail-image-reserved')) return;
+  const { naturalWidth, naturalHeight } = rendered;
+  if (naturalWidth && naturalHeight) {
+    reserveImageLayout(prepared, prepared, undefined, { width: naturalWidth, height: naturalHeight });
+  }
+}
+
+function reservedPlaceholder(source: Element): HTMLSpanElement | null {
+  const box = source.ownerDocument.createElement('span');
+  safeMailStyle(source, box, { preserveAlignment: true });
+  decorate(source, box);
+  if (!reserveImageLayout(source, box)) return null;
+  box.setAttribute('aria-hidden', 'true');
+  return box;
+}
+
+const readerImage = 'img, [data-mail-image-reserved]';
 type QuoteKind = 'block' | 'tail';
 
 // Only recognize provider reply scaffolding, never an ordinary editorial blockquote.
@@ -177,7 +248,7 @@ function extractHistoryQuotes(
     node.nodeType === Node.TEXT_NODE
       ? Boolean((node.textContent ?? '').trim())
       : node instanceof Element
-        ? Boolean((node.textContent ?? '').trim() || node.matches('img') || node.querySelector('img'))
+        ? Boolean((node.textContent ?? '').trim() || node.matches(readerImage) || node.querySelector(readerImage))
         : false;
   if (!roots.some(meaningful)) return null;
   const remainder = content.ownerDocument.createTreeWalker(
@@ -186,7 +257,8 @@ function extractHistoryQuotes(
     {
       acceptNode(node: Node) {
         if (selected.has(node)) return NodeFilter.FILTER_REJECT;
-        return (node.nodeType === Node.TEXT_NODE && meaningful(node)) || node.nodeName === 'IMG'
+        return (node.nodeType === Node.TEXT_NODE && meaningful(node)) ||
+          (node instanceof Element && node.matches(readerImage))
           ? NodeFilter.FILTER_ACCEPT
           : NodeFilter.FILTER_SKIP;
       },
@@ -241,11 +313,12 @@ export function prepareMailReaderDocument(
       const src = (element.getAttribute('src') ?? '').trim();
       if (/^cid:/i.test(src)) {
         const key = inlineKey(src);
-        if (pendingInlineIds.includes(key) && !Object.hasOwn(inlineImages ?? {}, key)) return null;
-        return mailImageUnavailable(element);
+        const box = reservedPlaceholder(element);
+        if (pendingInlineIds.includes(key) && !Object.hasOwn(inlineImages ?? {}, key)) return box;
+        return mailImageUnavailable(element, box ?? element);
       }
       // Privacy-blocked and invalid sources are not failed network requests.
-      return null;
+      return !remoteImages && safeExternalImage(src) ? reservedPlaceholder(element) : null;
     },
   });
   let authoredCss = '';
@@ -260,24 +333,4 @@ export function prepareMailReaderDocument(
     css: safeRules(authoredCss),
     withheldExternalImages,
   };
-}
-
-// Translate only the current reader body; quoted history and image URLs are not sent.
-export function mailReaderTranslationText(body: string | null | undefined): string {
-  if (!body?.trim()) return '';
-  const { content } = prepareMailReaderDocument(body);
-  const blocks = new Set(['BLOCKQUOTE', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'P', 'PRE', 'TR']);
-  function read(node: Node): string {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-    if (!(node instanceof HTMLElement)) return '';
-    if (
-      node.style.display === 'none' || node.style.visibility === 'hidden' || node.hidden ||
-      node.hasAttribute('data-mail-image-unavailable')
-    ) return '';
-    if (node.tagName === 'BR') return '\n';
-    const children = Array.from(node.childNodes, read).join('');
-    return blocks.has(node.tagName) ? `\n${children}\n`
-      : node.tagName === 'TD' || node.tagName === 'TH' ? `${children}\t` : children;
-  }
-  return read(content).replace(/\n[\t ]*\n(?:[\t ]*\n)*/g, '\n\n').trim();
 }

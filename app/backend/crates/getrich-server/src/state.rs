@@ -9,6 +9,7 @@ use getrich_db::agent::AgentStore;
 use getrich_db::crm::CrmStore;
 use getrich_db::frankfurter::FrankfurterStore;
 use getrich_db::mail_archive::MailArchiveStore;
+use getrich_db::mail_translation::MailTranslationStore;
 use getrich_db::notifications::UnifiedNotificationStore;
 use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_db::push::MailPushStore;
@@ -634,6 +635,7 @@ pub struct AppState {
     pub crypto: Option<CredentialCrypto>,
     pub sessions: Option<SharedSessionStore>,
     pub prefs_store: Option<AccountMailPreferencesStore>,
+    pub mail_translation: Option<MailTranslationStore>,
     pub crm_store: Option<CrmStore>,
     pub frankfurter_store: Option<FrankfurterStore>,
     pub frankfurter_mem: Mutex<HashMap<String, getrich_core::contracts::FrankfurterSettings>>,
