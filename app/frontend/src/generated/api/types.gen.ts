@@ -760,6 +760,34 @@ export type EtsyVerifyResponse = {
     state: string;
 };
 
+export type FedExConfigurationResponse = {
+    accountNumber?: string | null;
+    apiKeyMasked?: string | null;
+    configured: boolean;
+    enabled: boolean;
+    environment: ShippingEnvironment;
+    hasSecretKey: boolean;
+    health: string;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    revision?: string | null;
+};
+
+export type FedExTestRequest = {
+    accountNumber?: string | null;
+    apiKey?: string | null;
+    environment: ShippingEnvironment;
+    secretKey?: string | null;
+};
+
+export type FedExUpdateRequest = {
+    accountNumber: string;
+    apiKey?: string | null;
+    environment: ShippingEnvironment;
+    revision?: string | null;
+    secretKey?: string | null;
+};
+
 export type ForegroundMailEvent = {
     account: string;
     description: string;
@@ -869,7 +897,7 @@ export type IntegrationCapabilities = {
     canWebhook: boolean;
 };
 
-export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key';
+export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key' | 'fedex_api_key' | 'fedex_secret_key' | 'ups_client_secret' | 'yuntu_app_secret';
 
 export type IntegrationCredentialRevealRequest = {
     credential: IntegrationCredential;
@@ -1556,6 +1584,68 @@ export type SessionResponse = {
     isSuperAdmin: boolean;
 };
 
+export type ShippingCarrierQuoteOutcome = {
+    carrierName: string;
+    durationMs: number;
+    error?: string | null;
+    providerId: string;
+    quotes: Array<ShippingQuoteOption>;
+    success: boolean;
+};
+
+export type ShippingDimensionUnit = 'cm' | 'in';
+
+export type ShippingEnvironment = 'sandbox' | 'production';
+
+export type ShippingFeeBreakdown = {
+    amount?: string | null;
+    currency?: string | null;
+    label: string;
+};
+
+export type ShippingQuoteOption = {
+    carrierName: string;
+    currency?: string | null;
+    deliveryDate?: string | null;
+    isSandbox: boolean;
+    providerId: string;
+    rateKind: string;
+    serviceCode?: string | null;
+    serviceName: string;
+    surcharges: Array<ShippingFeeBreakdown>;
+    totalAmount?: string | null;
+    transitDays?: string | null;
+};
+
+export type ShippingRateQuoteRequest = {
+    destinationCity?: string | null;
+    destinationCountry: string;
+    destinationPostalCode?: string | null;
+    destinationStateProvince?: string | null;
+    dimensionUnit?: null | ShippingDimensionUnit;
+    height?: number | null;
+    length?: number | null;
+    originCity?: string | null;
+    originCountry?: string | null;
+    originPostalCode?: string | null;
+    providers?: Array<string> | null;
+    shipDate?: string | null;
+    weight: number;
+    weightUnit?: null | ShippingWeightUnit;
+    width?: number | null;
+};
+
+export type ShippingRateQuoteResponse = {
+    carriers: Array<ShippingCarrierQuoteOutcome>;
+};
+
+export type ShippingTestResponse = {
+    message?: string | null;
+    state: string;
+};
+
+export type ShippingWeightUnit = 'kg' | 'lb';
+
 export type SocialInboxAccount = {
     channel: SocialInboxChannel;
     id: string;
@@ -1799,6 +1889,34 @@ export type UpdateTaskStatusRequest = {
     status: TaskStatus;
 };
 
+export type UpsConfigurationResponse = {
+    accountNumber?: string | null;
+    clientId?: string | null;
+    configured: boolean;
+    enabled: boolean;
+    environment: ShippingEnvironment;
+    hasClientSecret: boolean;
+    health: string;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    revision?: string | null;
+};
+
+export type UpsTestRequest = {
+    accountNumber?: string | null;
+    clientId?: string | null;
+    clientSecret?: string | null;
+    environment: ShippingEnvironment;
+};
+
+export type UpsUpdateRequest = {
+    accountNumber: string;
+    clientId: string;
+    clientSecret?: string | null;
+    environment: ShippingEnvironment;
+    revision?: string | null;
+};
+
 export type UpsertTaskReminderInput = {
     preset: TaskReminderPreset;
     recipientSubject?: string | null;
@@ -1826,6 +1944,36 @@ export type WorkspaceNotificationEvent = {
     target: NotificationTarget;
     title: string;
     workspaceScope: string;
+};
+
+export type YunTuConfigurationResponse = {
+    appId?: string | null;
+    configured: boolean;
+    enabled: boolean;
+    environment: ShippingEnvironment;
+    hasAppSecret: boolean;
+    health: string;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    originCode?: string | null;
+    revision?: string | null;
+    sourceKey?: string | null;
+};
+
+export type YunTuTestRequest = {
+    appId?: string | null;
+    appSecret?: string | null;
+    environment: ShippingEnvironment;
+    sourceKey?: string | null;
+};
+
+export type YunTuUpdateRequest = {
+    appId: string;
+    appSecret?: string | null;
+    environment: ShippingEnvironment;
+    originCode?: string | null;
+    revision?: string | null;
+    sourceKey?: string | null;
 };
 
 export type ZernioAuthorizedAccount = {
@@ -3568,6 +3716,117 @@ export type EtsyVerifyShopsResponses = {
 
 export type EtsyVerifyShopsResponse = EtsyVerifyShopsResponses[keyof EtsyVerifyShopsResponses];
 
+export type FedexConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/fedex';
+};
+
+export type FedexConfigGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type FedexConfigGetError = FedexConfigGetErrors[keyof FedexConfigGetErrors];
+
+export type FedexConfigGetResponses = {
+    /**
+     * FedEx configuration summary
+     */
+    200: FedExConfigurationResponse;
+};
+
+export type FedexConfigGetResponse = FedexConfigGetResponses[keyof FedexConfigGetResponses];
+
+export type FedexConfigUpdateData = {
+    body: FedExUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/fedex';
+};
+
+export type FedexConfigUpdateErrors = {
+    /**
+     * Invalid configuration
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type FedexConfigUpdateError = FedexConfigUpdateErrors[keyof FedexConfigUpdateErrors];
+
+export type FedexConfigUpdateResponses = {
+    /**
+     * FedEx configuration saved
+     */
+    200: FedExConfigurationResponse;
+};
+
+export type FedexConfigUpdateResponse = FedexConfigUpdateResponses[keyof FedexConfigUpdateResponses];
+
+export type FedexConfigTestData = {
+    body: FedExTestRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/fedex/test';
+};
+
+export type FedexConfigTestErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type FedexConfigTestError = FedexConfigTestErrors[keyof FedexConfigTestErrors];
+
+export type FedexConfigTestResponses = {
+    /**
+     * FedEx OAuth verification result
+     */
+    200: ShippingTestResponse;
+};
+
+export type FedexConfigTestResponse = FedexConfigTestResponses[keyof FedexConfigTestResponses];
+
 export type FrankfurterReadData = {
     body?: never;
     path?: never;
@@ -3982,6 +4241,228 @@ export type NylasConfigurationTestResponses = {
 };
 
 export type NylasConfigurationTestResponse = NylasConfigurationTestResponses[keyof NylasConfigurationTestResponses];
+
+export type UpsConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/ups';
+};
+
+export type UpsConfigGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type UpsConfigGetError = UpsConfigGetErrors[keyof UpsConfigGetErrors];
+
+export type UpsConfigGetResponses = {
+    /**
+     * UPS configuration summary
+     */
+    200: UpsConfigurationResponse;
+};
+
+export type UpsConfigGetResponse = UpsConfigGetResponses[keyof UpsConfigGetResponses];
+
+export type UpsConfigUpdateData = {
+    body: UpsUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/ups';
+};
+
+export type UpsConfigUpdateErrors = {
+    /**
+     * Invalid configuration
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type UpsConfigUpdateError = UpsConfigUpdateErrors[keyof UpsConfigUpdateErrors];
+
+export type UpsConfigUpdateResponses = {
+    /**
+     * UPS configuration saved
+     */
+    200: UpsConfigurationResponse;
+};
+
+export type UpsConfigUpdateResponse = UpsConfigUpdateResponses[keyof UpsConfigUpdateResponses];
+
+export type UpsConfigTestData = {
+    body: UpsTestRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/ups/test';
+};
+
+export type UpsConfigTestErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type UpsConfigTestError = UpsConfigTestErrors[keyof UpsConfigTestErrors];
+
+export type UpsConfigTestResponses = {
+    /**
+     * UPS OAuth verification result
+     */
+    200: ShippingTestResponse;
+};
+
+export type UpsConfigTestResponse = UpsConfigTestResponses[keyof UpsConfigTestResponses];
+
+export type YuntuConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/yuntu';
+};
+
+export type YuntuConfigGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type YuntuConfigGetError = YuntuConfigGetErrors[keyof YuntuConfigGetErrors];
+
+export type YuntuConfigGetResponses = {
+    /**
+     * YunTu configuration summary
+     */
+    200: YunTuConfigurationResponse;
+};
+
+export type YuntuConfigGetResponse = YuntuConfigGetResponses[keyof YuntuConfigGetResponses];
+
+export type YuntuConfigUpdateData = {
+    body: YunTuUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/yuntu';
+};
+
+export type YuntuConfigUpdateErrors = {
+    /**
+     * Invalid configuration
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type YuntuConfigUpdateError = YuntuConfigUpdateErrors[keyof YuntuConfigUpdateErrors];
+
+export type YuntuConfigUpdateResponses = {
+    /**
+     * YunTu configuration saved
+     */
+    200: YunTuConfigurationResponse;
+};
+
+export type YuntuConfigUpdateResponse = YuntuConfigUpdateResponses[keyof YuntuConfigUpdateResponses];
+
+export type YuntuConfigTestData = {
+    body: YunTuTestRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/yuntu/test';
+};
+
+export type YuntuConfigTestErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type YuntuConfigTestError = YuntuConfigTestErrors[keyof YuntuConfigTestErrors];
+
+export type YuntuConfigTestResponses = {
+    /**
+     * YunTu OAuth verification result
+     */
+    200: ShippingTestResponse;
+};
+
+export type YuntuConfigTestResponse = YuntuConfigTestResponses[keyof YuntuConfigTestResponses];
 
 export type ZernioConfigurationReadData = {
     body?: never;
@@ -5419,6 +5900,43 @@ export type NylasTestResponses = {
 };
 
 export type NylasTestResponse2 = NylasTestResponses[keyof NylasTestResponses];
+
+export type ShippingQuoteRatesData = {
+    body: ShippingRateQuoteRequest;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/shipping/rates';
+};
+
+export type ShippingQuoteRatesErrors = {
+    /**
+     * Invalid parcel or destination parameters
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin session required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type ShippingQuoteRatesError = ShippingQuoteRatesErrors[keyof ShippingQuoteRatesErrors];
+
+export type ShippingQuoteRatesResponses = {
+    /**
+     * Per-carrier shipping rate quotes (partial failures isolated)
+     */
+    200: ShippingRateQuoteResponse;
+};
+
+export type ShippingQuoteRatesResponse = ShippingQuoteRatesResponses[keyof ShippingQuoteRatesResponses];
 
 export type SystemCapabilitiesData = {
     body?: never;

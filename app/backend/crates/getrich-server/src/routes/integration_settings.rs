@@ -5,6 +5,9 @@ use super::commerce_integrations::{
 };
 use super::google_translate::google_translate_lifecycle_summary;
 use super::nylas::CALLBACK_PATH;
+use super::shipping_integrations::{
+    fedex_lifecycle_summary, ups_lifecycle_summary, yuntu_lifecycle_summary,
+};
 use super::{json_error, json_ok};
 use crate::integration_settings::{
     IntegrationAdministration, SavedNylasSettings, SavedZernioSettings, valid_ident, valid_key,
@@ -197,6 +200,31 @@ pub async fn reveal_credential(
             .read::<crate::integration_settings::SavedMedusaSettings>(Provider::Medusa)
             .await
             .map(|row| row.map(|(rev, config)| (rev, Some(config.secret_api_key)))),
+        IntegrationCredential::FedexApiKey | IntegrationCredential::FedexSecretKey => admin
+            .store
+            .read::<crate::integration_settings::SavedFedExSettings>(Provider::FedEx)
+            .await
+            .map(|row| {
+                row.map(|(rev, config)| {
+                    (
+                        rev,
+                        Some(match request.credential {
+                            IntegrationCredential::FedexSecretKey => config.secret_key,
+                            _ => config.api_key,
+                        }),
+                    )
+                })
+            }),
+        IntegrationCredential::UpsClientSecret => admin
+            .store
+            .read::<crate::integration_settings::SavedUpsSettings>(Provider::Ups)
+            .await
+            .map(|row| row.map(|(rev, config)| (rev, Some(config.client_secret)))),
+        IntegrationCredential::YuntuAppSecret => admin
+            .store
+            .read::<crate::integration_settings::SavedYunTuSettings>(Provider::YunTu)
+            .await
+            .map(|row| row.map(|(rev, config)| (rev, Some(config.app_secret)))),
     };
     match saved {
         Ok(Some((rev, _))) if rev != revision => changed(),
@@ -1205,6 +1233,39 @@ pub async fn get_lifecycle_list(
         integrations.push(medusa_lifecycle_summary(
             medusa_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
         ));
+        let fedex_row = match admin
+            .store
+            .read::<crate::integration_settings::SavedFedExSettings>(Provider::FedEx)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(fedex_lifecycle_summary(
+            fedex_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
+        let ups_row = match admin
+            .store
+            .read::<crate::integration_settings::SavedUpsSettings>(Provider::Ups)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(ups_lifecycle_summary(
+            ups_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
+        let yuntu_row = match admin
+            .store
+            .read::<crate::integration_settings::SavedYunTuSettings>(Provider::YunTu)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(yuntu_lifecycle_summary(
+            yuntu_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
     }
 
     let subject = frankfurter_subject(state.config.production_admin, &session.email);
@@ -1607,6 +1668,114 @@ pub async fn patch_integration_enabled(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
                         integration: medusa_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "fedex" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.fedex_write.lock().await;
+            let row = match admin
+                .store
+                .read::<crate::integration_settings::SavedFedExSettings>(Provider::FedEx)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin.store.write(Provider::FedEx, Some(current_rev), &updated).await {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: fedex_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "ups" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.ups_write.lock().await;
+            let row = match admin
+                .store
+                .read::<crate::integration_settings::SavedUpsSettings>(Provider::Ups)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin.store.write(Provider::Ups, Some(current_rev), &updated).await {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: ups_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "yuntu" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.yuntu_write.lock().await;
+            let row = match admin
+                .store
+                .read::<crate::integration_settings::SavedYunTuSettings>(Provider::YunTu)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin.store.write(Provider::YunTu, Some(current_rev), &updated).await {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: yuntu_lifecycle_summary(Some((new_rev, &updated))),
                     },
                 ),
                 Ok(None) => changed(),

@@ -36,6 +36,12 @@ import {
 } from '@/features/integrations/CommerceSettingsDialogs';
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
 import { GoogleTranslateSettingsDialog } from '@/features/integrations/GoogleTranslateSettingsDialog';
+import {
+  FedExSettingsDialog,
+  ShippingRateTrialButton,
+  UpsSettingsDialog,
+  YunTuSettingsDialog,
+} from '@/features/integrations/ShippingSettingsDialogs';
 import { CodexSettingsDialog } from '@/features/integrations/codex/CodexSettingsDialog';
 import { setCodexIntegrationEnabled } from '@/services/integrations/codex';
 import { ProviderConnectionCard } from '@/features/integrations/ProviderConnectionCard';
@@ -578,6 +584,71 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                                 initiallyOpen={targetService === app.id}
                               />
                             )}
+                            {live && isSuperAdmin && app.configured ? (
+                              <Switch
+                                checked={app.enabled !== false}
+                                disabled={toggleBusyId === app.id}
+                                onCheckedChange={async (checked: boolean) => {
+                                  setToggleBusyId(app.id);
+                                  try {
+                                    const lc = getLifecycleSummary(snapshot, app.id);
+                                    await setIntegrationEnabled(app.id, checked, lc?.revision);
+                                  } finally {
+                                    setToggleBusyId('');
+                                  }
+                                }}
+                                aria-label={`启用 ${app.name ?? app.id}`}
+                              />
+                            ) : null}
+                          </>
+                        }
+                      />
+                    ) : app.id === 'fedex' || app.id === 'ups' || app.id === 'yuntu' ? (
+                      <IntegrationCard
+                        key={dataSource + app.id}
+                        app={app}
+                        statusDetail={
+                          !live
+                            ? '示例模式'
+                            : !isSuperAdmin
+                              ? '仅管理员可配置'
+                              : app.configured
+                                ? app.enabled === false
+                                  ? '已停用 · 保留凭据'
+                                  : app.connectionStatus === 'healthy'
+                                    ? '认证通过 · 可试算运费'
+                                    : app.connectionStatus === 'error'
+                                      ? '认证失败，请检查凭据或环境'
+                                      : '凭据已保存 · 待验证'
+                                : '尚未配置凭据'
+                        }
+                        connectionControls={
+                          <>
+                            {app.id === 'fedex' ? (
+                              <FedExSettingsDialog
+                                app={app}
+                                canManage={live && isSuperAdmin}
+                                initiallyOpen={targetService === app.id}
+                              />
+                            ) : app.id === 'ups' ? (
+                              <UpsSettingsDialog
+                                app={app}
+                                canManage={live && isSuperAdmin}
+                                initiallyOpen={targetService === app.id}
+                              />
+                            ) : (
+                              <YunTuSettingsDialog
+                                app={app}
+                                canManage={live && isSuperAdmin}
+                                initiallyOpen={targetService === app.id}
+                              />
+                            )}
+                            {live && app.configured && app.enabled !== false ? (
+                              <ShippingRateTrialButton
+                                providerId={app.id}
+                                providerName={typeof app.name === 'string' ? app.name : undefined}
+                              />
+                            ) : null}
                             {live && isSuperAdmin && app.configured ? (
                               <Switch
                                 checked={app.enabled !== false}

@@ -7,6 +7,7 @@ pub mod google_translate;
 pub mod integration_settings;
 pub mod mail;
 pub mod nylas;
+pub mod shipping_integrations;
 mod social_inbox;
 mod social_webhook;
 pub mod static_spa;
@@ -138,6 +139,22 @@ pub fn build_openapi_router(
                 commerce_integrations::put_medusa
             ))
             .routes(routes!(commerce_integrations::test_medusa))
+            .routes(routes!(
+                shipping_integrations::get_fedex,
+                shipping_integrations::put_fedex
+            ))
+            .routes(routes!(shipping_integrations::test_fedex))
+            .routes(routes!(
+                shipping_integrations::get_ups,
+                shipping_integrations::put_ups
+            ))
+            .routes(routes!(shipping_integrations::test_ups))
+            .routes(routes!(
+                shipping_integrations::get_yuntu,
+                shipping_integrations::put_yuntu
+            ))
+            .routes(routes!(shipping_integrations::test_yuntu))
+            .routes(routes!(shipping_integrations::quote_shipping_rates))
             .routes(routes!(
                 social_inbox::get_configuration,
                 social_inbox::put_configuration

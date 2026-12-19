@@ -1,11 +1,13 @@
 use getrich_core::contracts::{
     AmazonAdsProfileInfo, AmazonMarketplaceInfo, CommerceAmazonRegion, EtsyShopInfo,
     IntegrationCallbackState, IntegrationWebhookState, MedusaStoreInfo, NylasRegion,
+    ShippingEnvironment,
 };
 use getrich_db::integration_settings::{
     IntegrationSettingsError, IntegrationSettingsStore, Provider,
 };
 use getrich_integrations::nylas::{NylasSettings, resolve_isolated_test_nylas_origin};
+use getrich_integrations::shipping::ShippingTokenCache;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::{Mutex, watch};
@@ -241,6 +243,57 @@ pub struct SavedMedusaSettings {
     pub last_error: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedFedExSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub environment: ShippingEnvironment,
+    pub account_number: String,
+    pub api_key: String,
+    pub secret_key: String,
+    #[serde(default)]
+    pub last_health: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedUpsSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub environment: ShippingEnvironment,
+    pub account_number: String,
+    pub client_id: String,
+    pub client_secret: String,
+    #[serde(default)]
+    pub last_health: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedYunTuSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub environment: ShippingEnvironment,
+    pub app_id: String,
+    pub app_secret: String,
+    #[serde(default)]
+    pub source_key: Option<String>,
+    #[serde(default)]
+    pub origin_code: Option<String>,
+    #[serde(default)]
+    pub last_health: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct PendingCommerceOAuth {
     pub provider: &'static str,
@@ -266,6 +319,10 @@ pub struct IntegrationAdministration {
     pub amazon_ads_write: Mutex<()>,
     pub etsy_write: Mutex<()>,
     pub medusa_write: Mutex<()>,
+    pub fedex_write: Mutex<()>,
+    pub ups_write: Mutex<()>,
+    pub yuntu_write: Mutex<()>,
+    pub shipping_token_cache: ShippingTokenCache,
     pub commerce_oauth_states: Mutex<HashMap<String, PendingCommerceOAuth>>,
     pub nylas_origin_override: Option<String>,
     pub zernio_origin_override: Option<String>,
@@ -276,6 +333,9 @@ pub struct IntegrationAdministration {
     pub etsy_connect_origin_override: Option<String>,
     pub etsy_api_origin_override: Option<String>,
     pub medusa_origin_override: Option<String>,
+    pub fedex_origin_override: Option<String>,
+    pub ups_origin_override: Option<String>,
+    pub yuntu_origin_override: Option<String>,
     pub tracking_available: bool,
     pub webhook_available: bool,
     pub sync_available: bool,
@@ -314,6 +374,10 @@ impl IntegrationAdministration {
             amazon_ads_write: Mutex::new(()),
             etsy_write: Mutex::new(()),
             medusa_write: Mutex::new(()),
+            fedex_write: Mutex::new(()),
+            ups_write: Mutex::new(()),
+            yuntu_write: Mutex::new(()),
+            shipping_token_cache: ShippingTokenCache::new(),
             commerce_oauth_states: Mutex::new(HashMap::new()),
             nylas_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.
@@ -340,6 +404,15 @@ impl IntegrationAdministration {
                 .flatten(),
             medusa_origin_override: allow_test_override
                 .then(|| read_origin("GETRICH_TEST_MEDUSA_API_ORIGIN"))
+                .flatten(),
+            fedex_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_FEDEX_API_ORIGIN"))
+                .flatten(),
+            ups_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_UPS_API_ORIGIN"))
+                .flatten(),
+            yuntu_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_YUNTU_API_ORIGIN"))
                 .flatten(),
             tracking_available,
             webhook_available,

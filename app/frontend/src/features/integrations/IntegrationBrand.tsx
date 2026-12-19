@@ -1,4 +1,4 @@
-import { BarChart3, Braces, PlugZap, type LucideIcon } from 'lucide-react';
+import { BarChart3, Braces, Package, PlugZap, type LucideIcon } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { cn } from 'cn';
 import { chatChannelIcons } from '@/components/common/ChatChannelIcons';
@@ -33,6 +33,7 @@ const serviceDisplay: Record<string, ServiceBrandDisplay> = {
   medusa: { logo: medusaLogo },
   fedex: { logo: fedexLogo },
   ups: { logo: upsLogo },
+  yuntu: { icon: Package, rainbow: true },
   zernio: { logo: zernioLogo, logoClass: 'rounded-lg' },
   nylas: { logo: nylasLogo, logoClass: 'rounded-full' },
   'site-analytics': { icon: BarChart3, rainbow: true },

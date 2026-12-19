@@ -145,16 +145,51 @@ const fedex: IntegrationProvider = {
   id: 'fedex',
   category: 'shipping',
   name: 'FedEx',
-  purpose: '全球国际快递、货运配送与供应链物流服务。',
-  homepage: 'https://www.fedex.com/',
+  purpose: 'FedEx OAuth 与 Rate and Transit Times 运费及交期试算。',
+  homepage: 'https://developer.fedex.com/',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: false,
+    canSync: false,
+    canWebhook: false,
+    canHealthCheck: true,
+  },
 };
 
 const ups: IntegrationProvider = {
   id: 'ups',
   category: 'shipping',
   name: 'UPS',
-  purpose: '全球包裹递送、国际货运与物流追踪服务。',
-  homepage: 'https://www.ups.com/',
+  purpose: 'UPS OAuth 与 Rating Shop 多服务运费及协议价试算。',
+  homepage: 'https://developer.ups.com/',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: false,
+    canSync: false,
+    canWebhook: false,
+    canHealthCheck: true,
+  },
+};
+
+const yuntu: IntegrationProvider = {
+  id: 'yuntu',
+  category: 'shipping',
+  name: '云途 (YunTu)',
+  purpose: '云途跨境小包专线 OAuth 与运费试算（独立于燕文）。',
+  homepage: 'https://open.yunexpress.cn/',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: false,
+    canSync: false,
+    canWebhook: false,
+    canHealthCheck: true,
+  },
 };
 
 const nylas: IntegrationProvider = {
@@ -199,6 +234,7 @@ export const integrationProviders: IntegrationProvider[] = [
   siteAnalytics,
   fedex,
   ups,
+  yuntu,
   nylas,
   zernio,
   wechatBot,

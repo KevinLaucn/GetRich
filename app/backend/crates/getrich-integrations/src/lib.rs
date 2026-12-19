@@ -6,5 +6,6 @@ pub mod google_translate;
 pub mod medusa;
 pub mod nylas;
 pub mod outbound;
+pub mod shipping;
 pub mod web_push;
 pub mod zernio;

@@ -651,7 +651,11 @@ export const zIntegrationCredential = z.enum([
     'amazon_ads_client_secret',
     'amazon_ads_refresh_token',
     'etsy_shared_secret',
-    'medusa_secret_api_key'
+    'medusa_secret_api_key',
+    'fedex_api_key',
+    'fedex_secret_key',
+    'ups_client_secret',
+    'yuntu_app_secret'
 ]);
 
 export const zIntegrationCredentialRevealRequest = z.object({
@@ -1504,6 +1508,96 @@ export const zSessionResponse = z.object({
     isSuperAdmin: z.boolean()
 });
 
+export const zShippingDimensionUnit = z.enum(['cm', 'in']);
+
+export const zShippingEnvironment = z.enum(['sandbox', 'production']);
+
+export const zFedExConfigurationResponse = z.object({
+    accountNumber: z.string().nullish(),
+    apiKeyMasked: z.string().nullish(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    environment: zShippingEnvironment,
+    hasSecretKey: z.boolean(),
+    health: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    revision: z.string().nullish()
+});
+
+export const zFedExTestRequest = z.object({
+    accountNumber: z.string().nullish(),
+    apiKey: z.string().nullish(),
+    environment: zShippingEnvironment,
+    secretKey: z.string().nullish()
+});
+
+export const zFedExUpdateRequest = z.object({
+    accountNumber: z.string(),
+    apiKey: z.string().nullish(),
+    environment: zShippingEnvironment,
+    revision: z.string().nullish(),
+    secretKey: z.string().nullish()
+});
+
+export const zShippingFeeBreakdown = z.object({
+    amount: z.string().nullish(),
+    currency: z.string().nullish(),
+    label: z.string()
+});
+
+export const zShippingQuoteOption = z.object({
+    carrierName: z.string(),
+    currency: z.string().nullish(),
+    deliveryDate: z.string().nullish(),
+    isSandbox: z.boolean(),
+    providerId: z.string(),
+    rateKind: z.string(),
+    serviceCode: z.string().nullish(),
+    serviceName: z.string(),
+    surcharges: z.array(zShippingFeeBreakdown),
+    totalAmount: z.string().nullish(),
+    transitDays: z.string().nullish()
+});
+
+export const zShippingCarrierQuoteOutcome = z.object({
+    carrierName: z.string(),
+    durationMs: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    error: z.string().nullish(),
+    providerId: z.string(),
+    quotes: z.array(zShippingQuoteOption),
+    success: z.boolean()
+});
+
+export const zShippingRateQuoteResponse = z.object({
+    carriers: z.array(zShippingCarrierQuoteOutcome)
+});
+
+export const zShippingTestResponse = z.object({
+    message: z.string().nullish(),
+    state: z.string()
+});
+
+export const zShippingWeightUnit = z.enum(['kg', 'lb']);
+
+export const zShippingRateQuoteRequest = z.object({
+    destinationCity: z.string().nullish(),
+    destinationCountry: z.string(),
+    destinationPostalCode: z.string().nullish(),
+    destinationStateProvince: z.string().nullish(),
+    dimensionUnit: zShippingDimensionUnit.nullish(),
+    height: z.number().nullish(),
+    length: z.number().nullish(),
+    originCity: z.string().nullish(),
+    originCountry: z.string().nullish(),
+    originPostalCode: z.string().nullish(),
+    providers: z.array(z.string()).nullish(),
+    shipDate: z.string().nullish(),
+    weight: z.number(),
+    weightUnit: zShippingWeightUnit.nullish(),
+    width: z.number().nullish()
+});
+
 export const zSocialInboxChannel = z.enum([
     'instagram',
     'facebook',
@@ -1846,6 +1940,34 @@ export const zUpdateTaskStatusRequest = z.object({
     status: zTaskStatus
 });
 
+export const zUpsConfigurationResponse = z.object({
+    accountNumber: z.string().nullish(),
+    clientId: z.string().nullish(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    environment: zShippingEnvironment,
+    hasClientSecret: z.boolean(),
+    health: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    revision: z.string().nullish()
+});
+
+export const zUpsTestRequest = z.object({
+    accountNumber: z.string().nullish(),
+    clientId: z.string().nullish(),
+    clientSecret: z.string().nullish(),
+    environment: zShippingEnvironment
+});
+
+export const zUpsUpdateRequest = z.object({
+    accountNumber: z.string(),
+    clientId: z.string(),
+    clientSecret: z.string().nullish(),
+    environment: zShippingEnvironment,
+    revision: z.string().nullish()
+});
+
 export const zUpsertTaskReminderInput = z.object({
     preset: zTaskReminderPreset,
     recipientSubject: z.string().nullish(),
@@ -2008,6 +2130,36 @@ export const zWorkspaceNotificationEvent = z.object({
     target: zNotificationTarget,
     title: z.string(),
     workspaceScope: z.string()
+});
+
+export const zYunTuConfigurationResponse = z.object({
+    appId: z.string().nullish(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    environment: zShippingEnvironment,
+    hasAppSecret: z.boolean(),
+    health: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    originCode: z.string().nullish(),
+    revision: z.string().nullish(),
+    sourceKey: z.string().nullish()
+});
+
+export const zYunTuTestRequest = z.object({
+    appId: z.string().nullish(),
+    appSecret: z.string().nullish(),
+    environment: zShippingEnvironment,
+    sourceKey: z.string().nullish()
+});
+
+export const zYunTuUpdateRequest = z.object({
+    appId: z.string(),
+    appSecret: z.string().nullish(),
+    environment: zShippingEnvironment,
+    originCode: z.string().nullish(),
+    revision: z.string().nullish(),
+    sourceKey: z.string().nullish()
 });
 
 export const zZernioAuthorizedAccount = z.object({
@@ -2517,6 +2669,25 @@ export const zEtsyOAuthStartResponse2 = zEtsyOAuthStartResponse;
 export const zEtsyVerifyShopsResponse = zEtsyVerifyResponse;
 
 /**
+ * FedEx configuration summary
+ */
+export const zFedexConfigGetResponse = zFedExConfigurationResponse;
+
+export const zFedexConfigUpdateBody = zFedExUpdateRequest;
+
+/**
+ * FedEx configuration saved
+ */
+export const zFedexConfigUpdateResponse = zFedExConfigurationResponse;
+
+export const zFedexConfigTestBody = zFedExTestRequest;
+
+/**
+ * FedEx OAuth verification result
+ */
+export const zFedexConfigTestResponse = zShippingTestResponse;
+
+/**
  * frankfurterRead
  */
 export const zFrankfurterReadResponse = zFrankfurterSettings;
@@ -2603,6 +2774,44 @@ export const zNylasConfigurationTestBody = zIntegrationNylasDraftWritable;
  * Read-only candidate check
  */
 export const zNylasConfigurationTestResponse = zNylasIntegrationTestResponse;
+
+/**
+ * UPS configuration summary
+ */
+export const zUpsConfigGetResponse = zUpsConfigurationResponse;
+
+export const zUpsConfigUpdateBody = zUpsUpdateRequest;
+
+/**
+ * UPS configuration saved
+ */
+export const zUpsConfigUpdateResponse = zUpsConfigurationResponse;
+
+export const zUpsConfigTestBody = zUpsTestRequest;
+
+/**
+ * UPS OAuth verification result
+ */
+export const zUpsConfigTestResponse = zShippingTestResponse;
+
+/**
+ * YunTu configuration summary
+ */
+export const zYuntuConfigGetResponse = zYunTuConfigurationResponse;
+
+export const zYuntuConfigUpdateBody = zYunTuUpdateRequest;
+
+/**
+ * YunTu configuration saved
+ */
+export const zYuntuConfigUpdateResponse = zYunTuConfigurationResponse;
+
+export const zYuntuConfigTestBody = zYunTuTestRequest;
+
+/**
+ * YunTu OAuth verification result
+ */
+export const zYuntuConfigTestResponse = zShippingTestResponse;
 
 /**
  * Configuration metadata (never secrets)
@@ -3220,5 +3429,12 @@ export const zNylasTestBody = zNylasTestRequest;
  * nylasTest
  */
 export const zNylasTestResponse2 = zNylasTestResponse;
+
+export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
+
+/**
+ * Per-carrier shipping rate quotes (partial failures isolated)
+ */
+export const zShippingQuoteRatesResponse = zShippingRateQuoteResponse;
 
 export const zSystemCapabilitiesResponse2 = zSystemCapabilitiesResponse;

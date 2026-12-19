@@ -561,6 +561,10 @@ pub enum IntegrationCredential {
     AmazonAdsRefreshToken,
     EtsySharedSecret,
     MedusaSecretApiKey,
+    FedexApiKey,
+    FedexSecretKey,
+    UpsClientSecret,
+    YuntuAppSecret,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -863,6 +867,199 @@ pub struct MedusaTestResponse {
     pub normalized_origin: Option<String>,
     pub stores: Vec<MedusaStoreInfo>,
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShippingEnvironment {
+    Sandbox,
+    Production,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShippingWeightUnit {
+    Kg,
+    Lb,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShippingDimensionUnit {
+    Cm,
+    In,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FedExConfigurationResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub environment: ShippingEnvironment,
+    pub account_number: Option<String>,
+    pub api_key_masked: Option<String>,
+    pub has_secret_key: bool,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FedExUpdateRequest {
+    pub environment: ShippingEnvironment,
+    pub account_number: String,
+    pub api_key: Option<String>,
+    pub secret_key: Option<String>,
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FedExTestRequest {
+    pub environment: ShippingEnvironment,
+    pub account_number: Option<String>,
+    pub api_key: Option<String>,
+    pub secret_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsConfigurationResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub environment: ShippingEnvironment,
+    pub account_number: Option<String>,
+    pub client_id: Option<String>,
+    pub has_client_secret: bool,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpsUpdateRequest {
+    pub environment: ShippingEnvironment,
+    pub account_number: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpsTestRequest {
+    pub environment: ShippingEnvironment,
+    pub account_number: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct YunTuConfigurationResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub environment: ShippingEnvironment,
+    pub app_id: Option<String>,
+    pub has_app_secret: bool,
+    pub source_key: Option<String>,
+    pub origin_code: Option<String>,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct YunTuUpdateRequest {
+    pub environment: ShippingEnvironment,
+    pub app_id: String,
+    pub app_secret: Option<String>,
+    pub source_key: Option<Option<String>>,
+    pub origin_code: Option<Option<String>>,
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct YunTuTestRequest {
+    pub environment: ShippingEnvironment,
+    pub app_id: Option<String>,
+    pub app_secret: Option<String>,
+    pub source_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShippingTestResponse {
+    pub state: String,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShippingRateQuoteRequest {
+    pub origin_country: Option<String>,
+    pub origin_postal_code: Option<String>,
+    pub origin_city: Option<String>,
+    pub destination_country: String,
+    pub destination_postal_code: Option<String>,
+    pub destination_city: Option<String>,
+    pub destination_state_province: Option<String>,
+    pub weight: f64,
+    pub weight_unit: Option<ShippingWeightUnit>,
+    pub length: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub dimension_unit: Option<ShippingDimensionUnit>,
+    pub ship_date: Option<String>,
+    pub providers: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShippingFeeBreakdown {
+    pub label: String,
+    pub amount: Option<String>,
+    pub currency: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShippingQuoteOption {
+    pub provider_id: String,
+    pub carrier_name: String,
+    pub service_name: String,
+    pub service_code: Option<String>,
+    pub rate_kind: String,
+    pub total_amount: Option<String>,
+    pub currency: Option<String>,
+    pub transit_days: Option<String>,
+    pub delivery_date: Option<String>,
+    pub surcharges: Vec<ShippingFeeBreakdown>,
+    pub is_sandbox: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShippingCarrierQuoteOutcome {
+    pub provider_id: String,
+    pub carrier_name: String,
+    pub success: bool,
+    pub error: Option<String>,
+    pub duration_ms: u64,
+    pub quotes: Vec<ShippingQuoteOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShippingRateQuoteResponse {
+    pub carriers: Vec<ShippingCarrierQuoteOutcome>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
