@@ -555,6 +555,12 @@ pub enum IntegrationCredential {
     ZernioApiKey,
     ZernioWebhookSecret,
     GoogleTranslateApiKey,
+    AmazonSpClientSecret,
+    AmazonSpRefreshToken,
+    AmazonAdsClientSecret,
+    AmazonAdsRefreshToken,
+    EtsySharedSecret,
+    MedusaSecretApiKey,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -626,6 +632,237 @@ pub struct GoogleTranslateTextItem {
 pub struct GoogleTranslateTextResponse {
     pub target_language: String,
     pub translations: Vec<GoogleTranslateTextItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CommerceAmazonRegion {
+    Na,
+    Eu,
+    Fe,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AmazonMarketplaceInfo {
+    pub marketplace_id: String,
+    pub name: String,
+    pub country_code: String,
+    pub default_currency_code: Option<String>,
+    pub is_participating: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AmazonSpApiConfigurationResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub region: CommerceAmazonRegion,
+    pub client_id: Option<String>,
+    pub has_client_secret: bool,
+    pub has_refresh_token: bool,
+    pub selected_marketplace_id: Option<String>,
+    pub marketplaces: Vec<AmazonMarketplaceInfo>,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AmazonSpApiUpdateRequest {
+    pub region: CommerceAmazonRegion,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub refresh_token: Option<String>,
+    pub selected_marketplace_id: Option<String>,
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AmazonSpApiTestRequest {
+    pub region: CommerceAmazonRegion,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub refresh_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AmazonSpApiTestResponse {
+    pub state: String,
+    pub marketplaces: Vec<AmazonMarketplaceInfo>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AmazonAdsProfileInfo {
+    pub profile_id: String,
+    pub country_code: String,
+    pub currency_code: Option<String>,
+    pub account_name: String,
+    pub account_type: Option<String>,
+    pub marketplace_string_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AmazonAdsConfigurationResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub authorized: bool,
+    pub region: CommerceAmazonRegion,
+    pub client_id: Option<String>,
+    pub has_client_secret: bool,
+    pub callback_url: String,
+    pub selected_profile_id: Option<String>,
+    pub profiles: Vec<AmazonAdsProfileInfo>,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AmazonAdsUpdateRequest {
+    pub region: CommerceAmazonRegion,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub refresh_token: Option<String>,
+    pub selected_profile_id: Option<Option<String>>,
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AmazonAdsOAuthStartResponse {
+    pub authorization_url: String,
+    pub callback_url: String,
+    pub expires_in_seconds: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AmazonAdsVerifyResponse {
+    pub state: String,
+    pub profiles: Vec<AmazonAdsProfileInfo>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EtsyShopInfo {
+    pub shop_id: String,
+    pub shop_name: String,
+    pub currency_code: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EtsyConfigurationResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub authorized: bool,
+    pub keystring: Option<String>,
+    pub has_shared_secret: bool,
+    pub scopes: Vec<String>,
+    pub callback_url: String,
+    pub selected_shop_id: Option<String>,
+    pub shops: Vec<EtsyShopInfo>,
+    pub token_expires_at: Option<String>,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EtsyUpdateRequest {
+    pub keystring: String,
+    pub shared_secret: Option<String>,
+    pub scopes: Option<Vec<String>>,
+    pub selected_shop_id: Option<Option<String>>,
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EtsyOAuthStartResponse {
+    pub authorization_url: String,
+    pub callback_url: String,
+    pub scopes: Vec<String>,
+    pub expires_in_seconds: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EtsyVerifyResponse {
+    pub state: String,
+    pub refreshed: bool,
+    pub shops: Vec<EtsyShopInfo>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationDisconnectResponse {
+    pub disconnected: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MedusaStoreInfo {
+    pub id: String,
+    pub name: String,
+    pub default_currency_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MedusaConfigurationResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub base_url: Option<String>,
+    pub has_secret_api_key: bool,
+    pub secret_key_masked: Option<String>,
+    pub selected_store_id: Option<String>,
+    pub stores: Vec<MedusaStoreInfo>,
+    pub health: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MedusaUpdateRequest {
+    pub base_url: String,
+    pub secret_api_key: Option<String>,
+    pub selected_store_id: Option<Option<String>>,
+    pub revision: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MedusaTestRequest {
+    pub base_url: String,
+    pub secret_api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MedusaTestResponse {
+    pub state: String,
+    pub normalized_origin: Option<String>,
+    pub stores: Vec<MedusaStoreInfo>,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

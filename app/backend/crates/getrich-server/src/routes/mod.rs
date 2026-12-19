@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent;
 pub mod codex;
+pub mod commerce_integrations;
 pub mod crm;
 pub mod google_translate;
 pub mod integration_settings;
@@ -113,6 +114,30 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(google_translate::test_google_translate))
             .routes(routes!(google_translate::translate_texts))
+            .routes(routes!(
+                commerce_integrations::get_amazon_sp_api,
+                commerce_integrations::put_amazon_sp_api
+            ))
+            .routes(routes!(commerce_integrations::test_amazon_sp_api))
+            .routes(routes!(
+                commerce_integrations::get_amazon_ads,
+                commerce_integrations::put_amazon_ads
+            ))
+            .routes(routes!(commerce_integrations::start_amazon_ads_oauth))
+            .routes(routes!(commerce_integrations::verify_amazon_ads))
+            .routes(routes!(commerce_integrations::disconnect_amazon_ads))
+            .routes(routes!(
+                commerce_integrations::get_etsy,
+                commerce_integrations::put_etsy
+            ))
+            .routes(routes!(commerce_integrations::start_etsy_oauth))
+            .routes(routes!(commerce_integrations::verify_etsy))
+            .routes(routes!(commerce_integrations::disconnect_etsy))
+            .routes(routes!(
+                commerce_integrations::get_medusa,
+                commerce_integrations::put_medusa
+            ))
+            .routes(routes!(commerce_integrations::test_medusa))
             .routes(routes!(
                 social_inbox::get_configuration,
                 social_inbox::put_configuration
@@ -250,6 +275,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let (router, _openapi) = build_openapi_router(account_enabled, nylas_enabled).split_for_parts();
 
     router
+        .route(
+            commerce_integrations::AMAZON_ADS_CALLBACK_PATH,
+            axum::routing::get(commerce_integrations::amazon_ads_oauth_callback),
+        )
+        .route(
+            commerce_integrations::ETSY_CALLBACK_PATH,
+            axum::routing::get(commerce_integrations::etsy_oauth_callback),
+        )
         .route(
             "/api/account/crm/files/{id}/content",
             axum::routing::get(crm::crm_download_file),

@@ -70,24 +70,68 @@ const medusa: IntegrationProvider = {
   id: 'medusa',
   category: 'commerce',
   name: 'Medusa',
-  purpose: '开源模块化无头电子商务与数字商务平台。',
+  purpose: '使用 v2 Admin Secret API Key 与受控服务地址只读连接独立站后台。',
   homepage: 'https://medusajs.com',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: false,
+    canSync: false,
+    canWebhook: false,
+    canHealthCheck: true,
+  },
 };
 
 const etsy: IntegrationProvider = {
   id: 'etsy',
   category: 'commerce',
   name: 'Etsy',
-  purpose: '全球手工艺品、复古商品与创意设计电商平台。',
+  purpose: '通过官方 OAuth 2.0 PKCE 只读授权连接 Etsy 店铺。',
   homepage: 'https://www.etsy.com/',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: true,
+    canSync: false,
+    canWebhook: false,
+    canHealthCheck: true,
+  },
 };
 
-const amazon: IntegrationProvider = {
-  id: 'amazon',
+const amazonSpApi: IntegrationProvider = {
+  id: 'amazon-sp-api',
   category: 'commerce',
-  name: 'Amazon',
-  purpose: '全球综合性电子商务与在线零售交易平台。',
-  homepage: 'https://sell.amazon.com/',
+  name: 'Amazon SP-API',
+  purpose: '通过 LWA 凭据与区域端点只读验证 Amazon 卖家市场连接。',
+  homepage: 'https://developer-docs.amazon.com/sp-api/',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: false,
+    canSync: false,
+    canWebhook: false,
+    canHealthCheck: true,
+  },
+};
+
+const amazonAds: IntegrationProvider = {
+  id: 'amazon-ads',
+  category: 'commerce',
+  name: 'Amazon Ads',
+  purpose: '独立 LWA 授权与区域 API，读取并选定可见广告账户 Profile。',
+  homepage: 'https://advertising.amazon.com/',
+  implemented: true,
+  capabilities: {
+    canConfigure: true,
+    canToggle: true,
+    canAuthorize: true,
+    canSync: false,
+    canWebhook: false,
+    canHealthCheck: true,
+  },
 };
 
 const siteAnalytics: IntegrationProvider = {
@@ -149,7 +193,8 @@ const zernio: IntegrationProvider = {
 
 export const integrationProviders: IntegrationProvider[] = [
   etsy,
-  amazon,
+  amazonSpApi,
+  amazonAds,
   medusa,
   siteAnalytics,
   fedex,

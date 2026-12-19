@@ -29,6 +29,41 @@ export const zAgentRunStatus = z.enum([
     'interrupted'
 ]);
 
+export const zAmazonAdsOAuthStartResponse = z.object({
+    authorizationUrl: z.string(),
+    callbackUrl: z.string(),
+    expiresInSeconds: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+});
+
+export const zAmazonAdsProfileInfo = z.object({
+    accountName: z.string(),
+    accountType: z.string().nullish(),
+    countryCode: z.string(),
+    currencyCode: z.string().nullish(),
+    marketplaceStringId: z.string().nullish(),
+    profileId: z.string()
+});
+
+export const zAmazonAdsVerifyResponse = z.object({
+    message: z.string().nullish(),
+    profiles: z.array(zAmazonAdsProfileInfo),
+    state: z.string()
+});
+
+export const zAmazonMarketplaceInfo = z.object({
+    countryCode: z.string(),
+    defaultCurrencyCode: z.string().nullish(),
+    isParticipating: z.boolean(),
+    marketplaceId: z.string(),
+    name: z.string()
+});
+
+export const zAmazonSpApiTestResponse = z.object({
+    marketplaces: z.array(zAmazonMarketplaceInfo),
+    message: z.string().nullish(),
+    state: z.string()
+});
+
 export const zApiErrorResponse = z.object({
     error: z.string(),
     retryAfter: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
@@ -98,6 +133,68 @@ export const zAgentUsageSummaryResponse = z.object({
     totalInputTokens: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     totalOutputTokens: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     totalRuns: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+});
+
+export const zCommerceAmazonRegion = z.enum([
+    'na',
+    'eu',
+    'fe'
+]);
+
+export const zAmazonAdsConfigurationResponse = z.object({
+    authorized: z.boolean(),
+    callbackUrl: z.string(),
+    clientId: z.string().nullish(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    hasClientSecret: z.boolean(),
+    health: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    profiles: z.array(zAmazonAdsProfileInfo),
+    region: zCommerceAmazonRegion,
+    revision: z.string().nullish(),
+    selectedProfileId: z.string().nullish()
+});
+
+export const zAmazonAdsUpdateRequest = z.object({
+    clientId: z.string(),
+    clientSecret: z.string().nullish(),
+    refreshToken: z.string().nullish(),
+    region: zCommerceAmazonRegion,
+    revision: z.string().nullish(),
+    selectedProfileId: z.string().nullish()
+});
+
+export const zAmazonSpApiConfigurationResponse = z.object({
+    clientId: z.string().nullish(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    hasClientSecret: z.boolean(),
+    hasRefreshToken: z.boolean(),
+    health: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    marketplaces: z.array(zAmazonMarketplaceInfo),
+    region: zCommerceAmazonRegion,
+    revision: z.string().nullish(),
+    selectedMarketplaceId: z.string().nullish()
+});
+
+export const zAmazonSpApiTestRequest = z.object({
+    clientId: z.string().nullish(),
+    clientSecret: z.string().nullish(),
+    refreshToken: z.string().nullish(),
+    region: zCommerceAmazonRegion
+});
+
+export const zAmazonSpApiUpdateRequest = z.object({
+    clientId: z.string(),
+    clientSecret: z.string().nullish(),
+    refreshToken: z.string().nullish(),
+    region: zCommerceAmazonRegion,
+    revision: z.string().nullish(),
+    selectedMarketplaceId: z.string().nullish()
 });
 
 export const zCrmBulkPatchRequest = z.object({
@@ -375,6 +472,52 @@ export const zDesktopMailSyncQuery = z.object({
 
 export const zEmptyObject = z.record(z.string(), z.never());
 
+export const zEtsyOAuthStartResponse = z.object({
+    authorizationUrl: z.string(),
+    callbackUrl: z.string(),
+    expiresInSeconds: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    scopes: z.array(z.string())
+});
+
+export const zEtsyShopInfo = z.object({
+    currencyCode: z.string().nullish(),
+    shopId: z.string(),
+    shopName: z.string(),
+    url: z.string().nullish()
+});
+
+export const zEtsyConfigurationResponse = z.object({
+    authorized: z.boolean(),
+    callbackUrl: z.string(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    hasSharedSecret: z.boolean(),
+    health: z.string(),
+    keystring: z.string().nullish(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    revision: z.string().nullish(),
+    scopes: z.array(z.string()),
+    selectedShopId: z.string().nullish(),
+    shops: z.array(zEtsyShopInfo),
+    tokenExpiresAt: z.string().nullish()
+});
+
+export const zEtsyUpdateRequest = z.object({
+    keystring: z.string(),
+    revision: z.string().nullish(),
+    scopes: z.array(z.string()).nullish(),
+    selectedShopId: z.string().nullish(),
+    sharedSecret: z.string().nullish()
+});
+
+export const zEtsyVerifyResponse = z.object({
+    message: z.string().nullish(),
+    refreshed: z.boolean(),
+    shops: z.array(zEtsyShopInfo),
+    state: z.string()
+});
+
 export const zForegroundMailEvent = z.object({
     account: z.string(),
     description: z.string(),
@@ -502,7 +645,13 @@ export const zIntegrationCredential = z.enum([
     'nylas_webhook_secret',
     'zernio_api_key',
     'zernio_webhook_secret',
-    'google_translate_api_key'
+    'google_translate_api_key',
+    'amazon_sp_client_secret',
+    'amazon_sp_refresh_token',
+    'amazon_ads_client_secret',
+    'amazon_ads_refresh_token',
+    'etsy_shared_secret',
+    'medusa_secret_api_key'
 ]);
 
 export const zIntegrationCredentialRevealRequest = z.object({
@@ -512,6 +661,11 @@ export const zIntegrationCredentialRevealRequest = z.object({
 
 export const zIntegrationCredentialRevealResponse = z.object({
     value: z.string()
+});
+
+export const zIntegrationDisconnectResponse = z.object({
+    disconnected: z.boolean(),
+    message: z.string()
 });
 
 export const zIntegrationLifecycleSummary = z.object({
@@ -980,6 +1134,45 @@ export const zMailbox = z.object({
 
 export const zMailAccountsResponse = z.object({
     accounts: z.array(zMailbox)
+});
+
+export const zMedusaStoreInfo = z.object({
+    defaultCurrencyCode: z.string().nullish(),
+    id: z.string(),
+    name: z.string()
+});
+
+export const zMedusaConfigurationResponse = z.object({
+    baseUrl: z.string().nullish(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    hasSecretApiKey: z.boolean(),
+    health: z.string(),
+    lastCheckedAt: z.string().nullish(),
+    lastError: z.string().nullish(),
+    revision: z.string().nullish(),
+    secretKeyMasked: z.string().nullish(),
+    selectedStoreId: z.string().nullish(),
+    stores: z.array(zMedusaStoreInfo)
+});
+
+export const zMedusaTestRequest = z.object({
+    baseUrl: z.string(),
+    secretApiKey: z.string().nullish()
+});
+
+export const zMedusaTestResponse = z.object({
+    message: z.string().nullish(),
+    normalizedOrigin: z.string().nullish(),
+    state: z.string(),
+    stores: z.array(zMedusaStoreInfo)
+});
+
+export const zMedusaUpdateRequest = z.object({
+    baseUrl: z.string(),
+    revision: z.string().nullish(),
+    secretApiKey: z.string().nullish(),
+    selectedStoreId: z.string().nullish()
 });
 
 export const zNotificationKind = z.enum([
@@ -2204,6 +2397,52 @@ export const zCrmPatchTaskResponse = zCrmTaskDto;
  */
 export const zDesktopSessionRefreshResponse = zSessionResponse;
 
+/**
+ * Amazon Ads configuration summary
+ */
+export const zAmazonAdsConfigGetResponse = zAmazonAdsConfigurationResponse;
+
+export const zAmazonAdsConfigUpdateBody = zAmazonAdsUpdateRequest;
+
+/**
+ * Amazon Ads configuration saved
+ */
+export const zAmazonAdsConfigUpdateResponse = zAmazonAdsConfigurationResponse;
+
+/**
+ * Amazon Ads local authorization disconnected
+ */
+export const zAmazonAdsDisconnectResponse = zIntegrationDisconnectResponse;
+
+/**
+ * Amazon Ads OAuth authorization URL
+ */
+export const zAmazonAdsOAuthStartResponse2 = zAmazonAdsOAuthStartResponse;
+
+/**
+ * Amazon Ads profiles verification
+ */
+export const zAmazonAdsVerifyProfilesResponse = zAmazonAdsVerifyResponse;
+
+/**
+ * Amazon SP-API configuration summary
+ */
+export const zAmazonSpApiConfigGetResponse = zAmazonSpApiConfigurationResponse;
+
+export const zAmazonSpApiConfigUpdateBody = zAmazonSpApiUpdateRequest;
+
+/**
+ * Amazon SP-API configuration saved
+ */
+export const zAmazonSpApiConfigUpdateResponse = zAmazonSpApiConfigurationResponse;
+
+export const zAmazonSpApiConfigTestBody = zAmazonSpApiTestRequest;
+
+/**
+ * Amazon SP-API read-only verification
+ */
+export const zAmazonSpApiConfigTestResponse = zAmazonSpApiTestResponse;
+
 export const zCodexLoginStartBody = zCodexLoginStartRequest;
 
 /**
@@ -2251,6 +2490,33 @@ export const zIntegrationCredentialRevealBody = zIntegrationCredentialRevealRequ
 export const zIntegrationCredentialRevealResponse2 = zIntegrationCredentialRevealResponse;
 
 /**
+ * Etsy configuration summary
+ */
+export const zEtsyConfigGetResponse = zEtsyConfigurationResponse;
+
+export const zEtsyConfigUpdateBody = zEtsyUpdateRequest;
+
+/**
+ * Etsy configuration saved
+ */
+export const zEtsyConfigUpdateResponse = zEtsyConfigurationResponse;
+
+/**
+ * Etsy local connection disconnected
+ */
+export const zEtsyDisconnectResponse = zIntegrationDisconnectResponse;
+
+/**
+ * Etsy OAuth 2.0 PKCE authorization URL
+ */
+export const zEtsyOAuthStartResponse2 = zEtsyOAuthStartResponse;
+
+/**
+ * Etsy shop read-only verification and token refresh
+ */
+export const zEtsyVerifyShopsResponse = zEtsyVerifyResponse;
+
+/**
  * frankfurterRead
  */
 export const zFrankfurterReadResponse = zFrankfurterSettings;
@@ -2292,6 +2558,25 @@ export const zGoogleTranslateConfigTestResponse = zGoogleTranslateTestResponse;
  * Unified lifecycle status for implemented integrations
  */
 export const zIntegrationLifecycleListResponse2 = zIntegrationLifecycleListResponse;
+
+/**
+ * Medusa v2 Admin configuration summary
+ */
+export const zMedusaConfigGetResponse = zMedusaConfigurationResponse;
+
+export const zMedusaConfigUpdateBody = zMedusaUpdateRequest;
+
+/**
+ * Medusa v2 Admin configuration saved
+ */
+export const zMedusaConfigUpdateResponse = zMedusaConfigurationResponse;
+
+export const zMedusaConfigTestBody = zMedusaTestRequest;
+
+/**
+ * Medusa v2 Admin read-only verification
+ */
+export const zMedusaConfigTestResponse = zMedusaTestResponse;
 
 /**
  * Configuration metadata (never secrets)

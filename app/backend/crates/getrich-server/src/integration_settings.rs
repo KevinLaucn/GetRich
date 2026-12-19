@@ -1,9 +1,13 @@
-use getrich_core::contracts::{IntegrationCallbackState, IntegrationWebhookState, NylasRegion};
+use getrich_core::contracts::{
+    AmazonAdsProfileInfo, AmazonMarketplaceInfo, CommerceAmazonRegion, EtsyShopInfo,
+    IntegrationCallbackState, IntegrationWebhookState, MedusaStoreInfo, NylasRegion,
+};
 use getrich_db::integration_settings::{
     IntegrationSettingsError, IntegrationSettingsStore, Provider,
 };
 use getrich_integrations::nylas::{NylasSettings, resolve_isolated_test_nylas_origin};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tokio::sync::{Mutex, watch};
 
 fn default_true() -> bool {
@@ -151,6 +155,105 @@ fn default_target_lang() -> String {
     "zh-CN".to_owned()
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedAmazonSpApiSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub region: CommerceAmazonRegion,
+    pub client_id: String,
+    pub client_secret: String,
+    pub refresh_token: String,
+    #[serde(default)]
+    pub selected_marketplace_id: Option<String>,
+    #[serde(default)]
+    pub marketplaces: Vec<AmazonMarketplaceInfo>,
+    #[serde(default)]
+    pub last_health: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedAmazonAdsSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub region: CommerceAmazonRegion,
+    pub client_id: String,
+    pub client_secret: String,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub selected_profile_id: Option<String>,
+    #[serde(default)]
+    pub profiles: Vec<AmazonAdsProfileInfo>,
+    #[serde(default)]
+    pub last_health: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedEtsySettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub keystring: String,
+    #[serde(default)]
+    pub shared_secret: Option<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub token_expires_at: Option<String>,
+    #[serde(default)]
+    pub selected_shop_id: Option<String>,
+    #[serde(default)]
+    pub shops: Vec<EtsyShopInfo>,
+    #[serde(default)]
+    pub last_health: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedMedusaSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub base_url: String,
+    pub secret_api_key: String,
+    #[serde(default)]
+    pub selected_store_id: Option<String>,
+    #[serde(default)]
+    pub stores: Vec<MedusaStoreInfo>,
+    #[serde(default)]
+    pub last_health: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct PendingCommerceOAuth {
+    pub provider: &'static str,
+    pub state: String,
+    pub session_email: String,
+    pub session_id: Option<String>,
+    pub origin: String,
+    pub redirect_uri: String,
+    pub code_verifier: Option<String>,
+    pub scopes: Vec<String>,
+    pub expires_ms: i64,
+}
+
 /// The stored record is authoritative. A watch snapshot fans committed changes
 /// out immediately to the single app's mailbox, ingress and worker modules.
 pub struct IntegrationAdministration {
@@ -159,9 +262,20 @@ pub struct IntegrationAdministration {
     pub nylas_write: Mutex<()>,
     pub zernio_write: Mutex<()>,
     pub google_translate_write: Mutex<()>,
+    pub amazon_sp_write: Mutex<()>,
+    pub amazon_ads_write: Mutex<()>,
+    pub etsy_write: Mutex<()>,
+    pub medusa_write: Mutex<()>,
+    pub commerce_oauth_states: Mutex<HashMap<String, PendingCommerceOAuth>>,
     pub nylas_origin_override: Option<String>,
     pub zernio_origin_override: Option<String>,
     pub google_translate_origin_override: Option<String>,
+    pub amazon_lwa_origin_override: Option<String>,
+    pub amazon_sp_origin_override: Option<String>,
+    pub amazon_ads_origin_override: Option<String>,
+    pub etsy_connect_origin_override: Option<String>,
+    pub etsy_api_origin_override: Option<String>,
+    pub medusa_origin_override: Option<String>,
     pub tracking_available: bool,
     pub webhook_available: bool,
     pub sync_available: bool,
@@ -183,6 +297,8 @@ impl IntegrationAdministration {
         };
         let isolated_test_mode =
             std::env::var("GETRICH_ISOLATED_TEST_MODE").ok().as_deref() == Some("1");
+        let allow_test_override =
+            isolated_test_mode || std::env::var("FACAI_TEST_DB_URL").is_ok();
         let nylas_origin_override = resolve_isolated_test_nylas_origin(
             isolated_test_mode,
             read_origin("GETRICH_TEST_NYLAS_API_ORIGIN").as_deref(),
@@ -194,18 +310,37 @@ impl IntegrationAdministration {
             nylas_write: Mutex::new(()),
             zernio_write: Mutex::new(()),
             google_translate_write: Mutex::new(()),
+            amazon_sp_write: Mutex::new(()),
+            amazon_ads_write: Mutex::new(()),
+            etsy_write: Mutex::new(()),
+            medusa_write: Mutex::new(()),
+            commerce_oauth_states: Mutex::new(HashMap::new()),
             nylas_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.
             zernio_origin_override: std::env::var("FACAI_TEST_DB_URL")
                 .ok()
                 .and_then(|_| read_origin("ZERNIO_TEST_API_ORIGIN")),
-            google_translate_origin_override: if isolated_test_mode
-                || std::env::var("FACAI_TEST_DB_URL").is_ok()
-            {
-                read_origin("GETRICH_TEST_GOOGLE_TRANSLATE_API_ORIGIN")
-            } else {
-                None
-            },
+            google_translate_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_GOOGLE_TRANSLATE_API_ORIGIN"))
+                .flatten(),
+            amazon_lwa_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_AMAZON_LWA_ORIGIN"))
+                .flatten(),
+            amazon_sp_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_AMAZON_SP_ORIGIN"))
+                .flatten(),
+            amazon_ads_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_AMAZON_ADS_ORIGIN"))
+                .flatten(),
+            etsy_connect_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_ETSY_CONNECT_ORIGIN"))
+                .flatten(),
+            etsy_api_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_ETSY_API_ORIGIN"))
+                .flatten(),
+            medusa_origin_override: allow_test_override
+                .then(|| read_origin("GETRICH_TEST_MEDUSA_API_ORIGIN"))
+                .flatten(),
             tracking_available,
             webhook_available,
             sync_available,

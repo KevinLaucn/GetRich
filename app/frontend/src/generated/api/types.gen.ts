@@ -173,6 +173,97 @@ export type AiModel = {
     providerId: string;
 };
 
+export type AmazonAdsConfigurationResponse = {
+    authorized: boolean;
+    callbackUrl: string;
+    clientId?: string | null;
+    configured: boolean;
+    enabled: boolean;
+    hasClientSecret: boolean;
+    health: string;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    profiles: Array<AmazonAdsProfileInfo>;
+    region: CommerceAmazonRegion;
+    revision?: string | null;
+    selectedProfileId?: string | null;
+};
+
+export type AmazonAdsOAuthStartResponse = {
+    authorizationUrl: string;
+    callbackUrl: string;
+    expiresInSeconds: number;
+};
+
+export type AmazonAdsProfileInfo = {
+    accountName: string;
+    accountType?: string | null;
+    countryCode: string;
+    currencyCode?: string | null;
+    marketplaceStringId?: string | null;
+    profileId: string;
+};
+
+export type AmazonAdsUpdateRequest = {
+    clientId: string;
+    clientSecret?: string | null;
+    refreshToken?: string | null;
+    region: CommerceAmazonRegion;
+    revision?: string | null;
+    selectedProfileId?: string | null;
+};
+
+export type AmazonAdsVerifyResponse = {
+    message?: string | null;
+    profiles: Array<AmazonAdsProfileInfo>;
+    state: string;
+};
+
+export type AmazonMarketplaceInfo = {
+    countryCode: string;
+    defaultCurrencyCode?: string | null;
+    isParticipating: boolean;
+    marketplaceId: string;
+    name: string;
+};
+
+export type AmazonSpApiConfigurationResponse = {
+    clientId?: string | null;
+    configured: boolean;
+    enabled: boolean;
+    hasClientSecret: boolean;
+    hasRefreshToken: boolean;
+    health: string;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    marketplaces: Array<AmazonMarketplaceInfo>;
+    region: CommerceAmazonRegion;
+    revision?: string | null;
+    selectedMarketplaceId?: string | null;
+};
+
+export type AmazonSpApiTestRequest = {
+    clientId?: string | null;
+    clientSecret?: string | null;
+    refreshToken?: string | null;
+    region: CommerceAmazonRegion;
+};
+
+export type AmazonSpApiTestResponse = {
+    marketplaces: Array<AmazonMarketplaceInfo>;
+    message?: string | null;
+    state: string;
+};
+
+export type AmazonSpApiUpdateRequest = {
+    clientId: string;
+    clientSecret?: string | null;
+    refreshToken?: string | null;
+    region: CommerceAmazonRegion;
+    revision?: string | null;
+    selectedMarketplaceId?: string | null;
+};
+
 export type ApiErrorResponse = {
     error: string;
     retryAfter?: number | null;
@@ -264,6 +355,8 @@ export type CodexUsageResponse = {
     planType?: string | null;
     windows?: Array<CodexRateLimitWindow>;
 };
+
+export type CommerceAmazonRegion = 'na' | 'eu' | 'fe';
 
 export type CreateAgentSessionRequest = {
     modelId?: string | null;
@@ -621,6 +714,52 @@ export type EmptyObject = {
     [key: string]: never;
 };
 
+export type EtsyConfigurationResponse = {
+    authorized: boolean;
+    callbackUrl: string;
+    configured: boolean;
+    enabled: boolean;
+    hasSharedSecret: boolean;
+    health: string;
+    keystring?: string | null;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    revision?: string | null;
+    scopes: Array<string>;
+    selectedShopId?: string | null;
+    shops: Array<EtsyShopInfo>;
+    tokenExpiresAt?: string | null;
+};
+
+export type EtsyOAuthStartResponse = {
+    authorizationUrl: string;
+    callbackUrl: string;
+    expiresInSeconds: number;
+    scopes: Array<string>;
+};
+
+export type EtsyShopInfo = {
+    currencyCode?: string | null;
+    shopId: string;
+    shopName: string;
+    url?: string | null;
+};
+
+export type EtsyUpdateRequest = {
+    keystring: string;
+    revision?: string | null;
+    scopes?: Array<string> | null;
+    selectedShopId?: string | null;
+    sharedSecret?: string | null;
+};
+
+export type EtsyVerifyResponse = {
+    message?: string | null;
+    refreshed: boolean;
+    shops: Array<EtsyShopInfo>;
+    state: string;
+};
+
 export type ForegroundMailEvent = {
     account: string;
     description: string;
@@ -730,7 +869,7 @@ export type IntegrationCapabilities = {
     canWebhook: boolean;
 };
 
-export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key';
+export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key';
 
 export type IntegrationCredentialRevealRequest = {
     credential: IntegrationCredential;
@@ -739,6 +878,11 @@ export type IntegrationCredentialRevealRequest = {
 
 export type IntegrationCredentialRevealResponse = {
     value: string;
+};
+
+export type IntegrationDisconnectResponse = {
+    disconnected: boolean;
+    message: string;
 };
 
 export type IntegrationLifecycleListResponse = {
@@ -1199,6 +1343,45 @@ export type Mailbox = {
     replyTo?: string | null;
     senderName?: string | null;
     signatureHtml?: string | null;
+};
+
+export type MedusaConfigurationResponse = {
+    baseUrl?: string | null;
+    configured: boolean;
+    enabled: boolean;
+    hasSecretApiKey: boolean;
+    health: string;
+    lastCheckedAt?: string | null;
+    lastError?: string | null;
+    revision?: string | null;
+    secretKeyMasked?: string | null;
+    selectedStoreId?: string | null;
+    stores: Array<MedusaStoreInfo>;
+};
+
+export type MedusaStoreInfo = {
+    defaultCurrencyCode?: string | null;
+    id: string;
+    name: string;
+};
+
+export type MedusaTestRequest = {
+    baseUrl: string;
+    secretApiKey?: string | null;
+};
+
+export type MedusaTestResponse = {
+    message?: string | null;
+    normalizedOrigin?: string | null;
+    state: string;
+    stores: Array<MedusaStoreInfo>;
+};
+
+export type MedusaUpdateRequest = {
+    baseUrl: string;
+    revision?: string | null;
+    secretApiKey?: string | null;
+    selectedStoreId?: string | null;
 };
 
 export type ModelCapabilities = {
@@ -2737,6 +2920,298 @@ export type DesktopSessionRefreshResponses = {
 
 export type DesktopSessionRefreshResponse = DesktopSessionRefreshResponses[keyof DesktopSessionRefreshResponses];
 
+export type AmazonAdsConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/amazon-ads';
+};
+
+export type AmazonAdsConfigGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AmazonAdsConfigGetError = AmazonAdsConfigGetErrors[keyof AmazonAdsConfigGetErrors];
+
+export type AmazonAdsConfigGetResponses = {
+    /**
+     * Amazon Ads configuration summary
+     */
+    200: AmazonAdsConfigurationResponse;
+};
+
+export type AmazonAdsConfigGetResponse = AmazonAdsConfigGetResponses[keyof AmazonAdsConfigGetResponses];
+
+export type AmazonAdsConfigUpdateData = {
+    body: AmazonAdsUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/amazon-ads';
+};
+
+export type AmazonAdsConfigUpdateErrors = {
+    /**
+     * Invalid configuration
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AmazonAdsConfigUpdateError = AmazonAdsConfigUpdateErrors[keyof AmazonAdsConfigUpdateErrors];
+
+export type AmazonAdsConfigUpdateResponses = {
+    /**
+     * Amazon Ads configuration saved
+     */
+    200: AmazonAdsConfigurationResponse;
+};
+
+export type AmazonAdsConfigUpdateResponse = AmazonAdsConfigUpdateResponses[keyof AmazonAdsConfigUpdateResponses];
+
+export type AmazonAdsDisconnectData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/amazon-ads/disconnect';
+};
+
+export type AmazonAdsDisconnectErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AmazonAdsDisconnectError = AmazonAdsDisconnectErrors[keyof AmazonAdsDisconnectErrors];
+
+export type AmazonAdsDisconnectResponses = {
+    /**
+     * Amazon Ads local authorization disconnected
+     */
+    200: IntegrationDisconnectResponse;
+};
+
+export type AmazonAdsDisconnectResponse = AmazonAdsDisconnectResponses[keyof AmazonAdsDisconnectResponses];
+
+export type AmazonAdsOAuthStartData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/amazon-ads/oauth/start';
+};
+
+export type AmazonAdsOAuthStartErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Amazon Ads not configured
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AmazonAdsOAuthStartError = AmazonAdsOAuthStartErrors[keyof AmazonAdsOAuthStartErrors];
+
+export type AmazonAdsOAuthStartResponses = {
+    /**
+     * Amazon Ads OAuth authorization URL
+     */
+    200: AmazonAdsOAuthStartResponse;
+};
+
+export type AmazonAdsOAuthStartResponse2 = AmazonAdsOAuthStartResponses[keyof AmazonAdsOAuthStartResponses];
+
+export type AmazonAdsVerifyProfilesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/amazon-ads/verify';
+};
+
+export type AmazonAdsVerifyProfilesErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Not configured or disabled
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AmazonAdsVerifyProfilesError = AmazonAdsVerifyProfilesErrors[keyof AmazonAdsVerifyProfilesErrors];
+
+export type AmazonAdsVerifyProfilesResponses = {
+    /**
+     * Amazon Ads profiles verification
+     */
+    200: AmazonAdsVerifyResponse;
+};
+
+export type AmazonAdsVerifyProfilesResponse = AmazonAdsVerifyProfilesResponses[keyof AmazonAdsVerifyProfilesResponses];
+
+export type AmazonSpApiConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/amazon-sp-api';
+};
+
+export type AmazonSpApiConfigGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AmazonSpApiConfigGetError = AmazonSpApiConfigGetErrors[keyof AmazonSpApiConfigGetErrors];
+
+export type AmazonSpApiConfigGetResponses = {
+    /**
+     * Amazon SP-API configuration summary
+     */
+    200: AmazonSpApiConfigurationResponse;
+};
+
+export type AmazonSpApiConfigGetResponse = AmazonSpApiConfigGetResponses[keyof AmazonSpApiConfigGetResponses];
+
+export type AmazonSpApiConfigUpdateData = {
+    body: AmazonSpApiUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/amazon-sp-api';
+};
+
+export type AmazonSpApiConfigUpdateErrors = {
+    /**
+     * Invalid configuration
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AmazonSpApiConfigUpdateError = AmazonSpApiConfigUpdateErrors[keyof AmazonSpApiConfigUpdateErrors];
+
+export type AmazonSpApiConfigUpdateResponses = {
+    /**
+     * Amazon SP-API configuration saved
+     */
+    200: AmazonSpApiConfigurationResponse;
+};
+
+export type AmazonSpApiConfigUpdateResponse = AmazonSpApiConfigUpdateResponses[keyof AmazonSpApiConfigUpdateResponses];
+
+export type AmazonSpApiConfigTestData = {
+    body: AmazonSpApiTestRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/amazon-sp-api/test';
+};
+
+export type AmazonSpApiConfigTestErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AmazonSpApiConfigTestError = AmazonSpApiConfigTestErrors[keyof AmazonSpApiConfigTestErrors];
+
+export type AmazonSpApiConfigTestResponses = {
+    /**
+     * Amazon SP-API read-only verification
+     */
+    200: AmazonSpApiTestResponse;
+};
+
+export type AmazonSpApiConfigTestResponse = AmazonSpApiConfigTestResponses[keyof AmazonSpApiConfigTestResponses];
+
 export type CodexLoginStartData = {
     body: CodexLoginStartRequest;
     path?: never;
@@ -2911,6 +3386,187 @@ export type IntegrationCredentialRevealResponses = {
 };
 
 export type IntegrationCredentialRevealResponse2 = IntegrationCredentialRevealResponses[keyof IntegrationCredentialRevealResponses];
+
+export type EtsyConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/etsy';
+};
+
+export type EtsyConfigGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type EtsyConfigGetError = EtsyConfigGetErrors[keyof EtsyConfigGetErrors];
+
+export type EtsyConfigGetResponses = {
+    /**
+     * Etsy configuration summary
+     */
+    200: EtsyConfigurationResponse;
+};
+
+export type EtsyConfigGetResponse = EtsyConfigGetResponses[keyof EtsyConfigGetResponses];
+
+export type EtsyConfigUpdateData = {
+    body: EtsyUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/etsy';
+};
+
+export type EtsyConfigUpdateErrors = {
+    /**
+     * Invalid configuration
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type EtsyConfigUpdateError = EtsyConfigUpdateErrors[keyof EtsyConfigUpdateErrors];
+
+export type EtsyConfigUpdateResponses = {
+    /**
+     * Etsy configuration saved
+     */
+    200: EtsyConfigurationResponse;
+};
+
+export type EtsyConfigUpdateResponse = EtsyConfigUpdateResponses[keyof EtsyConfigUpdateResponses];
+
+export type EtsyDisconnectData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/etsy/disconnect';
+};
+
+export type EtsyDisconnectErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type EtsyDisconnectError = EtsyDisconnectErrors[keyof EtsyDisconnectErrors];
+
+export type EtsyDisconnectResponses = {
+    /**
+     * Etsy local connection disconnected
+     */
+    200: IntegrationDisconnectResponse;
+};
+
+export type EtsyDisconnectResponse = EtsyDisconnectResponses[keyof EtsyDisconnectResponses];
+
+export type EtsyOAuthStartData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/etsy/oauth/start';
+};
+
+export type EtsyOAuthStartErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Etsy not configured
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type EtsyOAuthStartError = EtsyOAuthStartErrors[keyof EtsyOAuthStartErrors];
+
+export type EtsyOAuthStartResponses = {
+    /**
+     * Etsy OAuth 2.0 PKCE authorization URL
+     */
+    200: EtsyOAuthStartResponse;
+};
+
+export type EtsyOAuthStartResponse2 = EtsyOAuthStartResponses[keyof EtsyOAuthStartResponses];
+
+export type EtsyVerifyShopsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/etsy/verify';
+};
+
+export type EtsyVerifyShopsErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Not configured or disabled
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type EtsyVerifyShopsError = EtsyVerifyShopsErrors[keyof EtsyVerifyShopsErrors];
+
+export type EtsyVerifyShopsResponses = {
+    /**
+     * Etsy shop read-only verification and token refresh
+     */
+    200: EtsyVerifyResponse;
+};
+
+export type EtsyVerifyShopsResponse = EtsyVerifyShopsResponses[keyof EtsyVerifyShopsResponses];
 
 export type FrankfurterReadData = {
     body?: never;
@@ -3103,6 +3759,117 @@ export type IntegrationLifecycleListResponses = {
 };
 
 export type IntegrationLifecycleListResponse2 = IntegrationLifecycleListResponses[keyof IntegrationLifecycleListResponses];
+
+export type MedusaConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/medusa';
+};
+
+export type MedusaConfigGetErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type MedusaConfigGetError = MedusaConfigGetErrors[keyof MedusaConfigGetErrors];
+
+export type MedusaConfigGetResponses = {
+    /**
+     * Medusa v2 Admin configuration summary
+     */
+    200: MedusaConfigurationResponse;
+};
+
+export type MedusaConfigGetResponse = MedusaConfigGetResponses[keyof MedusaConfigGetResponses];
+
+export type MedusaConfigUpdateData = {
+    body: MedusaUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/medusa';
+};
+
+export type MedusaConfigUpdateErrors = {
+    /**
+     * Invalid configuration or forbidden target
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Configuration changed
+     */
+    409: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type MedusaConfigUpdateError = MedusaConfigUpdateErrors[keyof MedusaConfigUpdateErrors];
+
+export type MedusaConfigUpdateResponses = {
+    /**
+     * Medusa v2 Admin configuration saved
+     */
+    200: MedusaConfigurationResponse;
+};
+
+export type MedusaConfigUpdateResponse = MedusaConfigUpdateResponses[keyof MedusaConfigUpdateResponses];
+
+export type MedusaConfigTestData = {
+    body: MedusaTestRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/medusa/test';
+};
+
+export type MedusaConfigTestErrors = {
+    /**
+     * Invalid request
+     */
+    400: ApiErrorResponse;
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Same-origin administrator required
+     */
+    403: ApiErrorResponse;
+    /**
+     * Storage unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type MedusaConfigTestError = MedusaConfigTestErrors[keyof MedusaConfigTestErrors];
+
+export type MedusaConfigTestResponses = {
+    /**
+     * Medusa v2 Admin read-only verification
+     */
+    200: MedusaTestResponse;
+};
+
+export type MedusaConfigTestResponse = MedusaConfigTestResponses[keyof MedusaConfigTestResponses];
 
 export type NylasConfigurationReadData = {
     body?: never;

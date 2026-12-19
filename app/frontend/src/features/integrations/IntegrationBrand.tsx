@@ -28,6 +28,8 @@ interface ServiceBrandDisplay {
 const serviceDisplay: Record<string, ServiceBrandDisplay> = {
   etsy: { logo: etsyLogo, logoClass: 'rounded-full' },
   amazon: { logo: amazonLogo },
+  'amazon-sp-api': { logo: amazonLogo },
+  'amazon-ads': { logo: amazonLogo },
   medusa: { logo: medusaLogo },
   fedex: { logo: fedexLogo },
   ups: { logo: upsLogo },

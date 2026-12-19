@@ -1,4 +1,8 @@
 use super::account::{parse_json_body, require_auth_and_origin};
+use super::commerce_integrations::{
+    amazon_ads_lifecycle_summary, amazon_sp_lifecycle_summary, etsy_lifecycle_summary,
+    medusa_lifecycle_summary,
+};
 use super::google_translate::google_translate_lifecycle_summary;
 use super::nylas::CALLBACK_PATH;
 use super::{json_error, json_ok};
@@ -151,6 +155,48 @@ pub async fn reveal_credential(
             )
             .await
             .map(|row| row.map(|(rev, config)| (rev, Some(config.api_key)))),
+        IntegrationCredential::AmazonSpClientSecret
+        | IntegrationCredential::AmazonSpRefreshToken => admin
+            .store
+            .read::<crate::integration_settings::SavedAmazonSpApiSettings>(Provider::AmazonSpApi)
+            .await
+            .map(|row| {
+                row.map(|(rev, config)| {
+                    (
+                        rev,
+                        Some(match request.credential {
+                            IntegrationCredential::AmazonSpRefreshToken => config.refresh_token,
+                            _ => config.client_secret,
+                        }),
+                    )
+                })
+            }),
+        IntegrationCredential::AmazonAdsClientSecret
+        | IntegrationCredential::AmazonAdsRefreshToken => admin
+            .store
+            .read::<crate::integration_settings::SavedAmazonAdsSettings>(Provider::AmazonAds)
+            .await
+            .map(|row| {
+                row.map(|(rev, config)| {
+                    (
+                        rev,
+                        match request.credential {
+                            IntegrationCredential::AmazonAdsRefreshToken => config.refresh_token,
+                            _ => Some(config.client_secret),
+                        },
+                    )
+                })
+            }),
+        IntegrationCredential::EtsySharedSecret => admin
+            .store
+            .read::<crate::integration_settings::SavedEtsySettings>(Provider::Etsy)
+            .await
+            .map(|row| row.map(|(rev, config)| (rev, config.shared_secret))),
+        IntegrationCredential::MedusaSecretApiKey => admin
+            .store
+            .read::<crate::integration_settings::SavedMedusaSettings>(Provider::Medusa)
+            .await
+            .map(|row| row.map(|(rev, config)| (rev, Some(config.secret_api_key)))),
     };
     match saved {
         Ok(Some((rev, _))) if rev != revision => changed(),
@@ -1115,6 +1161,50 @@ pub async fn get_lifecycle_list(
         integrations.push(google_translate_lifecycle_summary(
             gt_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
         ));
+        let amazon_sp_row = match admin
+            .store
+            .read::<crate::integration_settings::SavedAmazonSpApiSettings>(Provider::AmazonSpApi)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(amazon_sp_lifecycle_summary(
+            amazon_sp_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
+        let amazon_ads_row = match admin
+            .store
+            .read::<crate::integration_settings::SavedAmazonAdsSettings>(Provider::AmazonAds)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(amazon_ads_lifecycle_summary(
+            amazon_ads_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
+        let etsy_row = match admin
+            .store
+            .read::<crate::integration_settings::SavedEtsySettings>(Provider::Etsy)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(etsy_lifecycle_summary(
+            etsy_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
+        let medusa_row = match admin
+            .store
+            .read::<crate::integration_settings::SavedMedusaSettings>(Provider::Medusa)
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => return unavailable(),
+        };
+        integrations.push(medusa_lifecycle_summary(
+            medusa_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+        ));
     }
 
     let subject = frankfurter_subject(state.config.production_admin, &session.email);
@@ -1373,6 +1463,150 @@ pub async fn patch_integration_enabled(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
                         integration: google_translate_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "amazon-sp-api" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.amazon_sp_write.lock().await;
+            let row = match admin
+                .store
+                .read::<crate::integration_settings::SavedAmazonSpApiSettings>(Provider::AmazonSpApi)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin.store.write(Provider::AmazonSpApi, Some(current_rev), &updated).await {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: amazon_sp_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "amazon-ads" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.amazon_ads_write.lock().await;
+            let row = match admin
+                .store
+                .read::<crate::integration_settings::SavedAmazonAdsSettings>(Provider::AmazonAds)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin.store.write(Provider::AmazonAds, Some(current_rev), &updated).await {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: amazon_ads_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "etsy" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.etsy_write.lock().await;
+            let row = match admin
+                .store
+                .read::<crate::integration_settings::SavedEtsySettings>(Provider::Etsy)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin.store.write(Provider::Etsy, Some(current_rev), &updated).await {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: etsy_lifecycle_summary(Some((new_rev, &updated))),
+                    },
+                ),
+                Ok(None) => changed(),
+                Err(_) => unavailable(),
+            }
+        }
+        "medusa" => {
+            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let _guard = admin.medusa_write.lock().await;
+            let row = match admin
+                .store
+                .read::<crate::integration_settings::SavedMedusaSettings>(Provider::Medusa)
+                .await
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
+                Err(_) => return unavailable(),
+            };
+            let (current_rev, mut updated) = row;
+            if let Some(ref submitted) = req.revision {
+                let Ok(parsed) = Uuid::parse_str(submitted.trim()) else {
+                    return changed();
+                };
+                if parsed != current_rev {
+                    return changed();
+                }
+            }
+            updated.enabled = req.enabled;
+            match admin.store.write(Provider::Medusa, Some(current_rev), &updated).await {
+                Ok(Some(new_rev)) => json_ok(
+                    StatusCode::OK,
+                    &IntegrationToggleResponse {
+                        integration: medusa_lifecycle_summary(Some((new_rev, &updated))),
                     },
                 ),
                 Ok(None) => changed(),

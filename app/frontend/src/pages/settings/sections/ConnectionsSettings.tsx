@@ -28,6 +28,12 @@ import {
 import { usesLocalAccountApi } from '@/services/auth/account-session';
 import { Switch } from '@/components/ui/switch';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
+import {
+  AmazonAdsSettingsDialog,
+  AmazonSpApiSettingsDialog,
+  EtsySettingsDialog,
+  MedusaSettingsDialog,
+} from '@/features/integrations/CommerceSettingsDialogs';
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
 import { GoogleTranslateSettingsDialog } from '@/features/integrations/GoogleTranslateSettingsDialog';
 import { CodexSettingsDialog } from '@/features/integrations/codex/CodexSettingsDialog';
@@ -517,6 +523,75 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                                   }
                                 }}
                                 aria-label="启用 Google Translate"
+                              />
+                            ) : null}
+                          </>
+                        }
+                      />
+                    ) : app.id === 'amazon-sp-api' ||
+                      app.id === 'amazon-ads' ||
+                      app.id === 'etsy' ||
+                      app.id === 'medusa' ? (
+                      <IntegrationCard
+                        key={dataSource + app.id}
+                        app={app}
+                        statusDetail={
+                          !live
+                            ? '示例模式'
+                            : !isSuperAdmin
+                              ? '仅管理员可配置'
+                              : app.configured
+                                ? app.enabled === false
+                                  ? '已停用 · 保留凭据'
+                                  : app.connectionStatus === 'healthy'
+                                    ? '只读验证通过'
+                                    : app.connectionStatus === 'error' ||
+                                        app.connectionStatus === 'auth_expired'
+                                      ? '验证失败，请检查凭据或授权'
+                                      : '凭据已保存 · 待授权/验证'
+                                : '尚未配置凭据'
+                        }
+                        connectionControls={
+                          <>
+                            {app.id === 'amazon-sp-api' ? (
+                              <AmazonSpApiSettingsDialog
+                                app={app}
+                                canManage={live && isSuperAdmin}
+                                initiallyOpen={targetService === app.id}
+                              />
+                            ) : app.id === 'amazon-ads' ? (
+                              <AmazonAdsSettingsDialog
+                                app={app}
+                                canManage={live && isSuperAdmin}
+                                initiallyOpen={targetService === app.id}
+                              />
+                            ) : app.id === 'etsy' ? (
+                              <EtsySettingsDialog
+                                app={app}
+                                canManage={live && isSuperAdmin}
+                                initiallyOpen={targetService === app.id}
+                              />
+                            ) : (
+                              <MedusaSettingsDialog
+                                app={app}
+                                canManage={live && isSuperAdmin}
+                                initiallyOpen={targetService === app.id}
+                              />
+                            )}
+                            {live && isSuperAdmin && app.configured ? (
+                              <Switch
+                                checked={app.enabled !== false}
+                                disabled={toggleBusyId === app.id}
+                                onCheckedChange={async (checked: boolean) => {
+                                  setToggleBusyId(app.id);
+                                  try {
+                                    const lc = getLifecycleSummary(snapshot, app.id);
+                                    await setIntegrationEnabled(app.id, checked, lc?.revision);
+                                  } finally {
+                                    setToggleBusyId('');
+                                  }
+                                }}
+                                aria-label={`启用 ${app.name ?? app.id}`}
                               />
                             ) : null}
                           </>
