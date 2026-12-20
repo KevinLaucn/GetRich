@@ -166,7 +166,7 @@ const integrationSettingsCategories = {
   nylas: 'social',
   zernio: 'social',
   'google-translate': 'tools',
-  'openai-translate': 'ai',
+  'openai-codex': 'ai',
 } as const;
 
 export function integrationSettingsPath(provider: keyof typeof integrationSettingsCategories): string {

@@ -62,7 +62,7 @@ impl MailTranslationStore {
 
     pub async fn preferences(&self, subject: &str) -> Result<MailTranslationPreferences, DbError> {
         let row = sqlx::query(
-            "SELECT enabled,mode,provider,target_language
+            "SELECT enabled,mode,provider,target_language,ai_provider_id,ai_model_id
              FROM facai.mail_translation_preferences WHERE subject=$1",
         )
         .bind(subject)
@@ -79,6 +79,14 @@ impl MailTranslationStore {
                 },
                 provider: provider(row.try_get("provider")?),
                 target_language: row.try_get("target_language")?,
+                ai_provider_id: row
+                    .try_get::<Option<String>, _>("ai_provider_id")?
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty()),
+                ai_model_id: row
+                    .try_get::<Option<String>, _>("ai_model_id")?
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty()),
             },
         })
     }
@@ -88,23 +96,38 @@ impl MailTranslationStore {
         subject: &str,
         prefs: &MailTranslationPreferences,
     ) -> Result<(), DbError> {
+        let ai_provider_id = prefs
+            .ai_provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let ai_model_id = prefs
+            .ai_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
         sqlx::query(
             "INSERT INTO facai.mail_translation_preferences AS p
-               (subject,enabled,mode,provider,target_language,auto_since)
-             VALUES ($1,$2,$3,$4,$5,CASE WHEN $2 AND $3='automatic' THEN clock_timestamp() END)
+               (subject,enabled,mode,provider,target_language,ai_provider_id,ai_model_id,auto_since)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,CASE WHEN $2 AND $3='automatic' THEN clock_timestamp() END)
              ON CONFLICT (subject) DO UPDATE SET
                enabled=excluded.enabled, mode=excluded.mode, provider=excluded.provider,
-               target_language=excluded.target_language, revision=gen_random_uuid(),
+               target_language=excluded.target_language,
+               ai_provider_id=excluded.ai_provider_id,
+               ai_model_id=excluded.ai_model_id,
+               revision=gen_random_uuid(),
                auto_since=CASE WHEN excluded.enabled AND excluded.mode='automatic'
                  THEN coalesce(p.auto_since, excluded.auto_since) END
-             WHERE (p.enabled,p.mode,p.provider,p.target_language) IS DISTINCT FROM
-                   (excluded.enabled,excluded.mode,excluded.provider,excluded.target_language)",
+             WHERE (p.enabled,p.mode,p.provider,p.target_language,p.ai_provider_id,p.ai_model_id) IS DISTINCT FROM
+                   (excluded.enabled,excluded.mode,excluded.provider,excluded.target_language,excluded.ai_provider_id,excluded.ai_model_id)",
         )
         .bind(subject)
         .bind(prefs.enabled)
         .bind(prefs.mode.as_str())
         .bind(prefs.provider.as_str())
         .bind(&prefs.target_language)
+        .bind(ai_provider_id)
+        .bind(ai_model_id)
         .execute(&self.0)
         .await?;
         Ok(())

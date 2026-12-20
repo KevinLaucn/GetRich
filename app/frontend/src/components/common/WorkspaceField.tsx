@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils';
 
 // Robot Fleet's shared field control: 36px pill, a hairline, and keyboard focus.
 const CONTROL =
-  'w-full min-w-0 border border-(--shell-line) bg-transparent text-(--shell-ink) transition-colors outline-none placeholder:text-(--shell-ink-soft) hover:border-(--shell-field-hover) focus-visible:border-(--shell-field-focus) focus-visible:ring-2 focus-visible:ring-(--shell-field-ring) data-invalid:border-(--shell-field-invalid) aria-invalid:border-(--shell-field-invalid) disabled:opacity-50';
+  'w-full min-w-0 border border-(--shell-line) bg-transparent text-(--shell-ink) transition-colors outline-none placeholder:text-(--shell-ink-soft) hover:border-(--shell-line) focus-visible:border-(--shell-line) focus-visible:ring-1 focus-visible:ring-(--shell-line) data-invalid:border-(--shell-field-invalid) aria-invalid:border-(--shell-field-invalid) disabled:opacity-50';
 
 export interface WorkspaceInputProps
   extends Omit<ComponentPropsWithRef<typeof InputPrimitive>, 'className'> {
@@ -65,14 +65,27 @@ export type WorkspaceSearchProps = Omit<WorkspaceInputProps, 'leadingIcon' | 'ty
 
 export function WorkspaceSearch({ className, expanded = false, ...props }: WorkspaceSearchProps) {
   return (
-    <WorkspaceInput
-      leadingIcon={Search}
-      rootClassName={className}
-      expanded={expanded}
-      type="search"
+    <form
+      role="search"
       autoComplete="off"
-      {...props}
-    />
+      className="contents"
+      onSubmit={(event) => event.preventDefault()}
+    >
+      <WorkspaceInput
+        leadingIcon={Search}
+        rootClassName={className}
+        expanded={expanded}
+        type="search"
+        name="workspace-search"
+        autoComplete="off"
+        data-lpignore="true"
+        data-1p-ignore="true"
+        data-bwignore="true"
+        data-form-type="other"
+        {...props}
+        className="focus-visible:border-(--shell-line) focus-visible:ring-1 focus-visible:ring-(--shell-line)"
+      />
+    </form>
   );
 }
 

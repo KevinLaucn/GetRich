@@ -1,17 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Calculator, CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react';
+import { Calculator, CircleAlert, CircleCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from '@/components/ui/input-group';
 import {
   Select,
   SelectContent,
@@ -37,7 +31,11 @@ import {
 import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import { shippingIntegrationsApi } from '@/services/integrations/shipping';
 import type { IntegrationCardApp } from './IntegrationCard';
-import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
+import {
+  IntegrationDialogIdentity,
+  IntegrationSecretInput,
+  integrationDialogFooter,
+} from './integration-dialog-chrome';
 
 const credentialVisibilityMs = 30_000;
 
@@ -503,15 +501,9 @@ export function FedExSettingsDialog({
             secretReveal.clear();
             setOpen(false);
           }}
+          bodyLayout="flush"
           width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? 'FedEx'}
-              purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
-            />
-          }
+          title={`配置 ${app.name ?? 'FedEx'}`}
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex items-center gap-2">
@@ -535,25 +527,32 @@ export function FedExSettingsDialog({
             </div>
           }
         >
-          <Frame>
-            <FrameHeader>
-              <FrameTitle>连接配置</FrameTitle>
-            </FrameHeader>
-            <FramePanel className="grid gap-4">
-              {loading ? (
-                <div className="grid gap-3">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
-              ) : loadError ? (
-                <Alert variant="error">
-                  <CircleAlert className="size-4" />
-                  <AlertDescription>{loadError}</AlertDescription>
-                </Alert>
-              ) : (
-                <>
-                  <div className="grid gap-1.5">
-                    <label htmlFor="fedex-env" className="text-sm font-medium">
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? 'FedEx'}
+              purpose={app.purpose}
+              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
+            />
+            <Frame>
+              <FrameHeader>
+                <FrameTitle>连接配置</FrameTitle>
+              </FrameHeader>
+              <FramePanel className="grid gap-4">
+                {loading ? (
+                  <div className="grid gap-3">
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                ) : loadError ? (
+                  <Alert variant="error">
+                    <CircleAlert className="size-4" />
+                    <AlertDescription>{loadError}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <>
+                    <div className="grid gap-1.5">
+                      <label htmlFor="fedex-env" className="text-sm font-medium">
                       运行环境
                     </label>
                     <Select value={environment} onValueChange={(v: string | null) => v && setEnvironment(v as ShippingEnvironment)}>
@@ -576,6 +575,10 @@ export function FedExSettingsDialog({
                     </label>
                     <Input
                       id="fedex-account"
+                      name="fedex-account"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={accountNumber}
                       placeholder="输入 9 位 FedEx 账号"
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAccountNumber(e.target.value)}
@@ -586,46 +589,36 @@ export function FedExSettingsDialog({
                     <label htmlFor="fedex-api-key" className="text-sm font-medium">
                       API Key (Client ID)
                     </label>
-                    <InputGroup>
-                      <InputGroupInput
-                        id="fedex-api-key"
-                        type={apiReveal.revealed !== null ? 'text' : 'password'}
-                        value={apiReveal.revealed !== null ? apiReveal.revealed : apiKey}
-                        readOnly={apiReveal.revealed !== null}
-                        placeholder={config?.configured ? `已保存 (${config.apiKeyMasked ?? '••••'})，留空保留旧值` : '输入 FedEx API Key'}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setApiKey(e.target.value)}
-                      />
-                      {config?.configured ? (
-                        <InputGroupAddon align="inline-end">
-                          <InputGroupButton type="button" size="icon-xs" aria-label="查看或隐藏 API Key" onClick={apiReveal.toggle}>
-                            {apiReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                          </InputGroupButton>
-                        </InputGroupAddon>
-                      ) : null}
-                    </InputGroup>
+                    <IntegrationSecretInput
+                      id="fedex-api-key"
+                      label="API Key"
+                      value={apiKey}
+                      saved={Boolean(config?.configured)}
+                      revealed={apiReveal.revealed}
+                      revealBusy={apiReveal.busy}
+                      placeholder={config?.configured ? `已保存 (${config.apiKeyMasked ?? '••••'})，留空保留旧值` : '输入 FedEx API Key'}
+                      onToggleReveal={apiReveal.toggle}
+                      onClearReveal={apiReveal.clear}
+                      onChange={setApiKey}
+                    />
                   </div>
 
                   <div className="grid gap-1.5">
                     <label htmlFor="fedex-secret-key" className="text-sm font-medium">
                       Secret Key (Client Secret)
                     </label>
-                    <InputGroup>
-                      <InputGroupInput
-                        id="fedex-secret-key"
-                        type={secretReveal.revealed !== null ? 'text' : 'password'}
-                        value={secretReveal.revealed !== null ? secretReveal.revealed : secretKey}
-                        readOnly={secretReveal.revealed !== null}
-                        placeholder={config?.hasSecretKey ? '已保存，留空保留旧值' : '输入 FedEx Secret Key'}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSecretKey(e.target.value)}
-                      />
-                      {config?.hasSecretKey ? (
-                        <InputGroupAddon align="inline-end">
-                          <InputGroupButton type="button" size="icon-xs" aria-label="查看或隐藏 Secret Key" onClick={secretReveal.toggle}>
-                            {secretReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                          </InputGroupButton>
-                        </InputGroupAddon>
-                      ) : null}
-                    </InputGroup>
+                    <IntegrationSecretInput
+                      id="fedex-secret-key"
+                      label="Secret Key"
+                      value={secretKey}
+                      saved={Boolean(config?.hasSecretKey)}
+                      revealed={secretReveal.revealed}
+                      revealBusy={secretReveal.busy}
+                      placeholder={config?.hasSecretKey ? '已保存，留空保留旧值' : '输入 FedEx Secret Key'}
+                      onToggleReveal={secretReveal.toggle}
+                      onClearReveal={secretReveal.clear}
+                      onChange={setSecretKey}
+                    />
                   </div>
 
                   {testResult ? (
@@ -650,6 +643,7 @@ export function FedExSettingsDialog({
               )}
             </FramePanel>
           </Frame>
+          </div>
         </Modal>
       ) : null}
     </>
@@ -775,15 +769,9 @@ export function UpsSettingsDialog({
             secretReveal.clear();
             setOpen(false);
           }}
+          bodyLayout="flush"
           width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? 'UPS'}
-              purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
-            />
-          }
+          title={`配置 ${app.name ?? 'UPS'}`}
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex items-center gap-2">
@@ -807,25 +795,32 @@ export function UpsSettingsDialog({
             </div>
           }
         >
-          <Frame>
-            <FrameHeader>
-              <FrameTitle>连接配置</FrameTitle>
-            </FrameHeader>
-            <FramePanel className="grid gap-4">
-              {loading ? (
-                <div className="grid gap-3">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
-              ) : loadError ? (
-                <Alert variant="error">
-                  <CircleAlert className="size-4" />
-                  <AlertDescription>{loadError}</AlertDescription>
-                </Alert>
-              ) : (
-                <>
-                  <div className="grid gap-1.5">
-                    <label htmlFor="ups-env" className="text-sm font-medium">
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? 'UPS'}
+              purpose={app.purpose}
+              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
+            />
+            <Frame>
+              <FrameHeader>
+                <FrameTitle>连接配置</FrameTitle>
+              </FrameHeader>
+              <FramePanel className="grid gap-4">
+                {loading ? (
+                  <div className="grid gap-3">
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                ) : loadError ? (
+                  <Alert variant="error">
+                    <CircleAlert className="size-4" />
+                    <AlertDescription>{loadError}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <>
+                    <div className="grid gap-1.5">
+                      <label htmlFor="ups-env" className="text-sm font-medium">
                       运行环境
                     </label>
                     <Select value={environment} onValueChange={(v: string | null) => v && setEnvironment(v as ShippingEnvironment)}>
@@ -848,6 +843,10 @@ export function UpsSettingsDialog({
                     </label>
                     <Input
                       id="ups-account"
+                      name="ups-account"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={accountNumber}
                       placeholder="输入 6 位 UPS 账号"
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAccountNumber(e.target.value)}
@@ -860,6 +859,10 @@ export function UpsSettingsDialog({
                     </label>
                     <Input
                       id="ups-client-id"
+                      name="ups-client-id"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={clientId}
                       placeholder="输入 UPS Client ID"
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClientId(e.target.value)}
@@ -870,23 +873,18 @@ export function UpsSettingsDialog({
                     <label htmlFor="ups-client-secret" className="text-sm font-medium">
                       OAuth Client Secret
                     </label>
-                    <InputGroup>
-                      <InputGroupInput
-                        id="ups-client-secret"
-                        type={secretReveal.revealed !== null ? 'text' : 'password'}
-                        value={secretReveal.revealed !== null ? secretReveal.revealed : clientSecret}
-                        readOnly={secretReveal.revealed !== null}
-                        placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 UPS Client Secret'}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClientSecret(e.target.value)}
-                      />
-                      {config?.hasClientSecret ? (
-                        <InputGroupAddon align="inline-end">
-                          <InputGroupButton type="button" size="icon-xs" aria-label="查看或隐藏 Client Secret" onClick={secretReveal.toggle}>
-                            {secretReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                          </InputGroupButton>
-                        </InputGroupAddon>
-                      ) : null}
-                    </InputGroup>
+                    <IntegrationSecretInput
+                      id="ups-client-secret"
+                      label="Client Secret"
+                      value={clientSecret}
+                      saved={Boolean(config?.hasClientSecret)}
+                      revealed={secretReveal.revealed}
+                      revealBusy={secretReveal.busy}
+                      placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 UPS Client Secret'}
+                      onToggleReveal={secretReveal.toggle}
+                      onClearReveal={secretReveal.clear}
+                      onChange={setClientSecret}
+                    />
                   </div>
 
                   {testResult ? (
@@ -911,6 +909,7 @@ export function UpsSettingsDialog({
               )}
             </FramePanel>
           </Frame>
+          </div>
         </Modal>
       ) : null}
     </>
@@ -1039,15 +1038,9 @@ export function YunTuSettingsDialog({
             secretReveal.clear();
             setOpen(false);
           }}
+          bodyLayout="flush"
           width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? '云途 (YunTu)'}
-              purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
-            />
-          }
+          title={`配置 ${app.name ?? '云途 (YunTu)'}`}
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex items-center gap-2">
@@ -1071,25 +1064,32 @@ export function YunTuSettingsDialog({
             </div>
           }
         >
-          <Frame>
-            <FrameHeader>
-              <FrameTitle>连接配置</FrameTitle>
-            </FrameHeader>
-            <FramePanel className="grid gap-4">
-              {loading ? (
-                <div className="grid gap-3">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
-              ) : loadError ? (
-                <Alert variant="error">
-                  <CircleAlert className="size-4" />
-                  <AlertDescription>{loadError}</AlertDescription>
-                </Alert>
-              ) : (
-                <>
-                  <div className="grid gap-1.5">
-                    <label htmlFor="yuntu-env" className="text-sm font-medium">
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? '云途 (YunTu)'}
+              purpose={app.purpose}
+              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
+            />
+            <Frame>
+              <FrameHeader>
+                <FrameTitle>连接配置</FrameTitle>
+              </FrameHeader>
+              <FramePanel className="grid gap-4">
+                {loading ? (
+                  <div className="grid gap-3">
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                ) : loadError ? (
+                  <Alert variant="error">
+                    <CircleAlert className="size-4" />
+                    <AlertDescription>{loadError}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <>
+                    <div className="grid gap-1.5">
+                      <label htmlFor="yuntu-env" className="text-sm font-medium">
                       运行环境
                     </label>
                     <Select value={environment} onValueChange={(v: string | null) => v && setEnvironment(v as ShippingEnvironment)}>
@@ -1112,6 +1112,10 @@ export function YunTuSettingsDialog({
                     </label>
                     <Input
                       id="yuntu-appid"
+                      name="yuntu-appid"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={appId}
                       placeholder="输入云途 App ID"
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAppId(e.target.value)}
@@ -1122,23 +1126,18 @@ export function YunTuSettingsDialog({
                     <label htmlFor="yuntu-secret" className="text-sm font-medium">
                       云途 App Secret
                     </label>
-                    <InputGroup>
-                      <InputGroupInput
-                        id="yuntu-secret"
-                        type={secretReveal.revealed !== null ? 'text' : 'password'}
-                        value={secretReveal.revealed !== null ? secretReveal.revealed : appSecret}
-                        readOnly={secretReveal.revealed !== null}
-                        placeholder={config?.hasAppSecret ? '已保存，留空保留旧值' : '输入云途 App Secret'}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAppSecret(e.target.value)}
-                      />
-                      {config?.hasAppSecret ? (
-                        <InputGroupAddon align="inline-end">
-                          <InputGroupButton type="button" size="icon-xs" aria-label="查看或隐藏 App Secret" onClick={secretReveal.toggle}>
-                            {secretReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                          </InputGroupButton>
-                        </InputGroupAddon>
-                      ) : null}
-                    </InputGroup>
+                    <IntegrationSecretInput
+                      id="yuntu-secret"
+                      label="App Secret"
+                      value={appSecret}
+                      saved={Boolean(config?.hasAppSecret)}
+                      revealed={secretReveal.revealed}
+                      revealBusy={secretReveal.busy}
+                      placeholder={config?.hasAppSecret ? '已保存，留空保留旧值' : '输入云途 App Secret'}
+                      onToggleReveal={secretReveal.toggle}
+                      onClearReveal={secretReveal.clear}
+                      onChange={setAppSecret}
+                    />
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -1188,6 +1187,7 @@ export function YunTuSettingsDialog({
               )}
             </FramePanel>
           </Frame>
+          </div>
         </Modal>
       ) : null}
     </>

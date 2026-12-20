@@ -646,7 +646,6 @@ export const zIntegrationCredential = z.enum([
     'zernio_api_key',
     'zernio_webhook_secret',
     'google_translate_api_key',
-    'openai_translate_api_key',
     'amazon_sp_client_secret',
     'amazon_sp_refresh_token',
     'amazon_ads_client_secret',
@@ -1172,6 +1171,8 @@ export const zMailTranslationMode = z.enum(['manual', 'automatic']);
 export const zMailTranslationProvider = z.enum(['google', 'ai']);
 
 export const zMailTranslationPreferences = z.object({
+    aiModelId: z.string().nullish(),
+    aiProviderId: z.string().nullish(),
     enabled: z.boolean(),
     mode: zMailTranslationMode,
     provider: zMailTranslationProvider,
@@ -1415,21 +1416,6 @@ export const zNylasTestRequest = z.object({
 export const zNylasTestResponse = z.object({
     result: zNylasPublicConfig,
     testId: z.string()
-});
-
-export const zOpenAiTranslateConfig = z.object({
-    apiKeyMasked: z.string().nullish(),
-    configured: z.boolean(),
-    enabled: z.boolean(),
-    model: z.string(),
-    revision: z.string().nullish(),
-    verified: z.boolean()
-});
-
-export const zOpenAiTranslateUpdate = z.object({
-    apiKey: z.string().nullish(),
-    model: z.string(),
-    revision: z.string().nullish()
 });
 
 export const zProviderHealthState = z.enum([
@@ -2921,14 +2907,6 @@ export const zNylasConfigurationTestBody = zIntegrationNylasDraftWritable;
  * Read-only candidate check
  */
 export const zNylasConfigurationTestResponse = zNylasIntegrationTestResponse;
-
-export const zOpenAiTranslateConfigGetResponse = zOpenAiTranslateConfig;
-
-export const zOpenAiTranslateConfigUpdateBody = zOpenAiTranslateUpdate;
-
-export const zOpenAiTranslateConfigUpdateResponse = zOpenAiTranslateConfig;
-
-export const zOpenAiTranslateConfigTestResponse = zOpenAiTranslateConfig;
 
 export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 

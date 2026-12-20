@@ -296,12 +296,24 @@ async fn translate_claim(
                     .ok_or_else(|| temporary("invalid_response"))
             }
             MailTranslationProvider::Ai => {
-                crate::ai_translation::translate(state, &text, &source.target)
+                let account_subject =
+                    crate::ai_translation::account_subject_from_scope(scope.subject);
+                let prefs = store
+                    .preferences(scope.subject)
                     .await
-                    .map_err(|err| TranslationError {
-                        code: err.code,
-                        retryable: err.retryable,
-                    })
+                    .map_err(|_| temporary("storage_error"))?;
+                crate::ai_translation::translate(
+                    state,
+                    account_subject,
+                    &prefs,
+                    &text,
+                    &source.target,
+                )
+                .await
+                .map_err(|err| TranslationError {
+                    code: err.code,
+                    retryable: err.retryable,
+                })
             }
         }
     };

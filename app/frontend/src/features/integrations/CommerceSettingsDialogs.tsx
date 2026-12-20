@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, Link2Off, RefreshCw } from 'lucide-react';
+import { CircleAlert, CircleCheck, ExternalLink, Link2Off, RefreshCw } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Badge } from '@/components/reui/badge';
@@ -7,12 +7,6 @@ import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/fr
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from '@/components/ui/input-group';
 import {
   Select,
   SelectContent,
@@ -39,7 +33,11 @@ import {
 import { commerceIntegrationsApi } from '@/services/integrations/commerce';
 import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import type { IntegrationCardApp } from './IntegrationCard';
-import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
+import {
+  IntegrationDialogIdentity,
+  IntegrationSecretInput,
+  integrationDialogFooter,
+} from './integration-dialog-chrome';
 
 const credentialVisibilityMs = 30_000;
 
@@ -255,15 +253,9 @@ export function AmazonSpApiSettingsDialog({
             tokenReveal.clear();
             setOpen(false);
           }}
+          bodyLayout="flush"
           width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? 'Amazon SP-API'}
-              purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
-            />
-          }
+          title={`配置 ${app.name ?? 'Amazon SP-API'}`}
           footer={
             <div className={integrationDialogFooter}>
               <Button type="button" variant="outline" size="sm" disabled={loading || busy !== null} onClick={handleTest}>
@@ -282,26 +274,33 @@ export function AmazonSpApiSettingsDialog({
             </div>
           }
         >
-          <Frame>
-            <FrameHeader>
-              <FrameTitle>连接配置</FrameTitle>
-            </FrameHeader>
-            <FramePanel className="grid gap-4">
-              {loading ? (
-                <div className="grid gap-3">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
-              ) : loadError ? (
-                <Alert variant="error">
-                  <CircleAlert className="size-4" />
-                  <AlertDescription>{loadError}</AlertDescription>
-                </Alert>
-              ) : (
-                <>
-                  <div className="grid gap-1.5">
-                    <label htmlFor="sp-region" className="text-sm font-medium">
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? 'Amazon SP-API'}
+              purpose={app.purpose}
+              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
+            />
+            <Frame>
+              <FrameHeader>
+                <FrameTitle>连接配置</FrameTitle>
+              </FrameHeader>
+              <FramePanel className="grid gap-4">
+                {loading ? (
+                  <div className="grid gap-3">
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                ) : loadError ? (
+                  <Alert variant="error">
+                    <CircleAlert className="size-4" />
+                    <AlertDescription>{loadError}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <>
+                    <div className="grid gap-1.5">
+                      <label htmlFor="sp-region" className="text-sm font-medium">
                       SP-API 区域端点
                     </label>
                     <Select
@@ -331,6 +330,10 @@ export function AmazonSpApiSettingsDialog({
                     </label>
                     <Input
                       id="sp-client-id"
+                      name="sp-client-id"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={clientId}
                       placeholder="amzn1.application-oa2-client...."
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
@@ -344,64 +347,42 @@ export function AmazonSpApiSettingsDialog({
                     <label htmlFor="sp-client-secret" className="text-sm font-medium">
                       LWA Client Secret
                     </label>
-                    <InputGroup>
-                      <InputGroupInput
-                        id="sp-client-secret"
-                        type={secretReveal.revealed !== null ? 'text' : 'password'}
-                        value={secretReveal.revealed !== null ? secretReveal.revealed : clientSecret}
-                        readOnly={secretReveal.revealed !== null}
-                        placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 LWA Client Secret'}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                          setClientSecret(e.target.value);
-                          setTestResult(null);
-                        }}
-                      />
-                      {config?.hasClientSecret ? (
-                        <InputGroupAddon align="inline-end">
-                          <InputGroupButton
-                            type="button"
-                            size="icon-xs"
-                            aria-label="查看或隐藏 Client Secret"
-                            disabled={secretReveal.busy}
-                            onClick={secretReveal.toggle}
-                          >
-                            {secretReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                          </InputGroupButton>
-                        </InputGroupAddon>
-                      ) : null}
-                    </InputGroup>
+                    <IntegrationSecretInput
+                      id="sp-client-secret"
+                      label="Client Secret"
+                      value={clientSecret}
+                      saved={Boolean(config?.hasClientSecret)}
+                      revealed={secretReveal.revealed}
+                      revealBusy={secretReveal.busy}
+                      placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 LWA Client Secret'}
+                      onToggleReveal={secretReveal.toggle}
+                      onClearReveal={secretReveal.clear}
+                      onChange={(value) => {
+                        setClientSecret(value);
+                        setTestResult(null);
+                      }}
+                    />
                   </div>
 
                   <div className="grid gap-1.5">
                     <label htmlFor="sp-refresh-token" className="text-sm font-medium">
                       自用应用 Refresh Token
                     </label>
-                    <InputGroup>
-                      <InputGroupInput
-                        id="sp-refresh-token"
-                        type={tokenReveal.revealed !== null ? 'text' : 'password'}
-                        value={tokenReveal.revealed !== null ? tokenReveal.revealed : refreshToken}
-                        readOnly={tokenReveal.revealed !== null}
-                        placeholder={config?.hasRefreshToken ? '已保存，留空保留旧值' : 'Atzr|...'}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                          setRefreshToken(e.target.value);
-                          setTestResult(null);
-                        }}
-                      />
-                      {config?.hasRefreshToken ? (
-                        <InputGroupAddon align="inline-end">
-                          <InputGroupButton
-                            type="button"
-                            size="icon-xs"
-                            aria-label="查看或隐藏 Refresh Token"
-                            disabled={tokenReveal.busy}
-                            onClick={tokenReveal.toggle}
-                          >
-                            {tokenReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                          </InputGroupButton>
-                        </InputGroupAddon>
-                      ) : null}
-                    </InputGroup>
+                    <IntegrationSecretInput
+                      id="sp-refresh-token"
+                      label="Refresh Token"
+                      value={refreshToken}
+                      saved={Boolean(config?.hasRefreshToken)}
+                      revealed={tokenReveal.revealed}
+                      revealBusy={tokenReveal.busy}
+                      placeholder={config?.hasRefreshToken ? '已保存，留空保留旧值' : 'Atzr|...'}
+                      onToggleReveal={tokenReveal.toggle}
+                      onClearReveal={tokenReveal.clear}
+                      onChange={(value) => {
+                        setRefreshToken(value);
+                        setTestResult(null);
+                      }}
+                    />
                   </div>
 
                   {marketplaces.length > 0 ? (
@@ -469,6 +450,7 @@ export function AmazonSpApiSettingsDialog({
               )}
             </FramePanel>
           </Frame>
+          </div>
         </Modal>
       ) : null}
     </>
@@ -629,15 +611,9 @@ export function AmazonAdsSettingsDialog({
             secretReveal.clear();
             setOpen(false);
           }}
+          bodyLayout="flush"
           width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? 'Amazon Ads'}
-              purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
-            />
-          }
+          title={`配置 ${app.name ?? 'Amazon Ads'}`}
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex flex-wrap items-center gap-2">
@@ -666,7 +642,13 @@ export function AmazonAdsSettingsDialog({
             </div>
           }
         >
-          <div className="grid gap-4">
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? 'Amazon Ads'}
+              purpose={app.purpose}
+              badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
+            />
             <Frame>
               <FrameHeader>
                 <FrameTitle>连接配置</FrameTitle>
@@ -713,6 +695,10 @@ export function AmazonAdsSettingsDialog({
                       </label>
                       <Input
                         id="ads-client-id"
+                        name="ads-client-id"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
                         value={clientId}
                         placeholder="amzn1.application-oa2-client...."
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClientId(e.target.value)}
@@ -723,29 +709,18 @@ export function AmazonAdsSettingsDialog({
                       <label htmlFor="ads-client-secret" className="text-sm font-medium">
                         Ads LWA Client Secret
                       </label>
-                      <InputGroup>
-                        <InputGroupInput
-                          id="ads-client-secret"
-                          type={secretReveal.revealed !== null ? 'text' : 'password'}
-                          value={secretReveal.revealed !== null ? secretReveal.revealed : clientSecret}
-                          readOnly={secretReveal.revealed !== null}
-                          placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 Ads LWA Client Secret'}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setClientSecret(e.target.value)}
-                        />
-                        {config?.hasClientSecret ? (
-                          <InputGroupAddon align="inline-end">
-                            <InputGroupButton
-                              type="button"
-                              size="icon-xs"
-                              aria-label="查看或隐藏 Client Secret"
-                              disabled={secretReveal.busy}
-                              onClick={secretReveal.toggle}
-                            >
-                              {secretReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                            </InputGroupButton>
-                          </InputGroupAddon>
-                        ) : null}
-                      </InputGroup>
+                      <IntegrationSecretInput
+                        id="ads-client-secret"
+                        label="Client Secret"
+                        value={clientSecret}
+                        saved={Boolean(config?.hasClientSecret)}
+                        revealed={secretReveal.revealed}
+                        revealBusy={secretReveal.busy}
+                        placeholder={config?.hasClientSecret ? '已保存，留空保留旧值' : '输入 Ads LWA Client Secret'}
+                        onToggleReveal={secretReveal.toggle}
+                        onClearReveal={secretReveal.clear}
+                        onChange={setClientSecret}
+                      />
                     </div>
 
                     {config?.callbackUrl ? (
@@ -862,6 +837,7 @@ export function EtsySettingsDialog({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const secretReveal = useCredentialReveal('etsy_shared_secret', config?.revision);
   const keystringChanged = keystring.trim() !== (config?.keystring ?? '');
   const needsSharedSecret = !config?.hasSharedSecret || keystringChanged;
 
@@ -995,15 +971,9 @@ export function EtsySettingsDialog({
       {canManage && open ? (
         <Modal
           close={() => setOpen(false)}
+          bodyLayout="flush"
           width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? 'Etsy'}
-              purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
-            />
-          }
+          title={`配置 ${app.name ?? 'Etsy'}`}
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex flex-wrap items-center gap-2">
@@ -1032,7 +1002,13 @@ export function EtsySettingsDialog({
             </div>
           }
         >
-          <div className="grid gap-4">
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? 'Etsy'}
+              purpose={app.purpose}
+              badge={statusBadge(config?.configured, config?.enabled, config?.health, config?.authorized)}
+            />
             <Frame>
               <FrameHeader>
                 <FrameTitle>连接配置</FrameTitle>
@@ -1056,6 +1032,10 @@ export function EtsySettingsDialog({
                       </label>
                       <Input
                         id="etsy-keystring"
+                        name="etsy-keystring"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
                         value={keystring}
                         placeholder="输入 Etsy 应用 Keystring"
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKeystring(e.target.value)}
@@ -1066,14 +1046,18 @@ export function EtsySettingsDialog({
                       <label htmlFor="etsy-shared-secret" className="text-sm font-medium">
                         Etsy Shared Secret
                       </label>
-                      <Input
+                      <IntegrationSecretInput
                         id="etsy-shared-secret"
-                        type="password"
+                        label="Shared Secret"
                         value={sharedSecret}
-                        autoComplete="new-password"
+                        saved={Boolean(config?.hasSharedSecret)}
+                        revealed={secretReveal.revealed}
+                        revealBusy={secretReveal.busy}
                         required={needsSharedSecret}
                         placeholder={needsSharedSecret ? '输入 Etsy 应用 Shared Secret' : '已保存，留空保留旧值'}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSharedSecret(e.target.value)}
+                        onToggleReveal={secretReveal.toggle}
+                        onClearReveal={secretReveal.clear}
+                        onChange={setSharedSecret}
                       />
                     </div>
 
@@ -1317,15 +1301,9 @@ export function MedusaSettingsDialog({
             keyReveal.clear();
             setOpen(false);
           }}
+          bodyLayout="flush"
           width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? 'Medusa'}
-              purpose={app.purpose}
-              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
-            />
-          }
+          title={`配置 ${app.name ?? 'Medusa'}`}
           footer={
             <div className={integrationDialogFooter}>
               <Button type="button" variant="outline" size="sm" disabled={loading || busy !== null} onClick={handleTest}>
@@ -1344,29 +1322,40 @@ export function MedusaSettingsDialog({
             </div>
           }
         >
-          <Frame>
-            <FrameHeader>
-              <FrameTitle>连接配置</FrameTitle>
-            </FrameHeader>
-            <FramePanel className="grid gap-4">
-              {loading ? (
-                <div className="grid gap-3">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
-              ) : loadError ? (
-                <Alert variant="error">
-                  <CircleAlert className="size-4" />
-                  <AlertDescription>{loadError}</AlertDescription>
-                </Alert>
-              ) : (
-                <>
-                  <div className="grid gap-1.5">
-                    <label htmlFor="medusa-url" className="text-sm font-medium">
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? 'Medusa'}
+              purpose={app.purpose}
+              badge={statusBadge(config?.configured, config?.enabled, config?.health)}
+            />
+            <Frame>
+              <FrameHeader>
+                <FrameTitle>连接配置</FrameTitle>
+              </FrameHeader>
+              <FramePanel className="grid gap-4">
+                {loading ? (
+                  <div className="grid gap-3">
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                ) : loadError ? (
+                  <Alert variant="error">
+                    <CircleAlert className="size-4" />
+                    <AlertDescription>{loadError}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <>
+                    <div className="grid gap-1.5">
+                      <label htmlFor="medusa-url" className="text-sm font-medium">
                       Medusa 服务地址（仅受控 HTTPS）
                     </label>
                     <Input
                       id="medusa-url"
+                      name="medusa-url"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={baseUrl}
                       placeholder="https://admin.example.com"
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1383,36 +1372,25 @@ export function MedusaSettingsDialog({
                     <label htmlFor="medusa-secret" className="text-sm font-medium">
                       v2 Admin Secret API Key
                     </label>
-                    <InputGroup>
-                      <InputGroupInput
-                        id="medusa-secret"
-                        type={keyReveal.revealed !== null ? 'text' : 'password'}
-                        value={keyReveal.revealed !== null ? keyReveal.revealed : secretKey}
-                        readOnly={keyReveal.revealed !== null}
-                        placeholder={
-                          config?.hasSecretApiKey
-                            ? `已保存 (${config.secretKeyMasked ?? '••••'})，留空保留旧值`
-                            : 'sk_...'
-                        }
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                          setSecretKey(e.target.value);
-                          setTestResult(null);
-                        }}
-                      />
-                      {config?.hasSecretApiKey ? (
-                        <InputGroupAddon align="inline-end">
-                          <InputGroupButton
-                            type="button"
-                            size="icon-xs"
-                            aria-label="查看或隐藏 Secret API Key"
-                            disabled={keyReveal.busy}
-                            onClick={keyReveal.toggle}
-                          >
-                            {keyReveal.revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                          </InputGroupButton>
-                        </InputGroupAddon>
-                      ) : null}
-                    </InputGroup>
+                    <IntegrationSecretInput
+                      id="medusa-secret"
+                      label="Secret API Key"
+                      value={secretKey}
+                      saved={Boolean(config?.hasSecretApiKey)}
+                      revealed={keyReveal.revealed}
+                      revealBusy={keyReveal.busy}
+                      placeholder={
+                        config?.hasSecretApiKey
+                          ? `已保存 (${config.secretKeyMasked ?? '••••'})，留空保留旧值`
+                          : 'sk_...'
+                      }
+                      onToggleReveal={keyReveal.toggle}
+                      onClearReveal={keyReveal.clear}
+                      onChange={(value) => {
+                        setSecretKey(value);
+                        setTestResult(null);
+                      }}
+                    />
                     <small className="text-muted-foreground">
                       请使用 Admin Secret API Key（如 sk_...），不要使用 Storefront Publishable Key。
                     </small>
@@ -1472,6 +1450,7 @@ export function MedusaSettingsDialog({
               )}
             </FramePanel>
           </Frame>
+          </div>
         </Modal>
       ) : null}
     </>

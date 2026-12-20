@@ -38,7 +38,6 @@ const serviceDisplay: Record<string, ServiceBrandDisplay> = {
   nylas: { logo: nylasLogo, logoClass: 'rounded-full' },
   'site-analytics': { icon: BarChart3, rainbow: true },
   'openai-codex': { logo: openaiLogo },
-  'openai-translate': { logo: openaiLogo },
   'custom-ai-api': { icon: Braces, rainbow: true },
   'google-translate': { logo: googleTranslateLogo },
   frankfurter: { logo: frankfurterLogo },

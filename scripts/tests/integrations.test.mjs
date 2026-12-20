@@ -167,7 +167,7 @@ test('a rejected service toggle does not roll back a different successful servic
 
 test('integration directory contains each service once, including Nylas', () => {
   const all = listIntegrationCatalog();
-  assert.equal(all.length, 16);
+  assert.equal(all.length, 15);
   assert.equal(all.find(({ id }) => id === 'nylas')?.category, 'social');
   assert.equal(new Set(all.map(({ id }) => id)).size, all.length);
   assert.ok(all.every((app) => !Object.hasOwn(app, 'setup') && !Object.hasOwn(app, 'connectionStatus')));
@@ -190,7 +190,7 @@ test('the directory retains category filtering', () => {
   );
   assert.deepEqual(
     listIntegrationCatalog('ai').map(({ id }) => id),
-    ['openai-codex', 'openai-translate', 'custom-ai-api'],
+    ['openai-codex', 'custom-ai-api'],
   );
   assert.deepEqual(
     listIntegrationCatalog('tools').map(({ id }) => id),

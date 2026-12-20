@@ -42,6 +42,10 @@ pub struct MailTranslationPreferences {
     pub mode: MailTranslationMode,
     pub provider: MailTranslationProvider,
     pub target_language: String,
+    #[serde(default)]
+    pub ai_provider_id: Option<String>,
+    #[serde(default)]
+    pub ai_model_id: Option<String>,
 }
 
 impl Default for MailTranslationPreferences {
@@ -51,6 +55,8 @@ impl Default for MailTranslationPreferences {
             mode: MailTranslationMode::Manual,
             provider: MailTranslationProvider::Google,
             target_language: "zh-CN".to_owned(),
+            ai_provider_id: None,
+            ai_model_id: None,
         }
     }
 }

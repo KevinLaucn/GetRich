@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.24] - 2026-12-20
+
+### 新增
+
+- **邮件 AI 翻译接入系统 AI 基础服务**：移除独立的「AI 翻译（OpenAI）」服务配置与路由，邮件设置中的 AI 翻译直接自动识别系统当前已连接的 AI 服务商与可用模型（支持 OpenAI Codex、Gemini 等多供应商），支持手动指定模型或自动跟随系统默认模型，并新增数据库迁移 `0053_mail_translation_ai_model.sql`。
+
+### 改善
+
+- **服务连接列表与弹窗规范化**：「全部连接」标签页优先展示已连接的服务集成；统一所有集成配置弹窗的头部标题、品牌标识与底部栏布局，复用公共组件 `IntegrationDialogIdentity` 与 `integrationDialogFooter`。
+- **全局复用密钥显隐组件与表单防误填**：抽离公共 `IntegrationSecretInput` 组件，统一在所有集成配置弹窗的密钥框右侧常驻眼睛显隐按钮，并在草稿清空时自动复位掩码态；统一覆盖浏览器自动填充淡蓝色背景为柔和灰色，修复设置搜索框及第三方服务表单被密码管理器误填管理员账号的问题；统一全站输入框聚焦描边为保留原色并加粗。
+
+### 部署
+
+- 本版新增数据库迁移 `0053_mail_translation_ai_model.sql`。
+
 ## [0.1.23] - 2026-12-20
 
 ### 修复

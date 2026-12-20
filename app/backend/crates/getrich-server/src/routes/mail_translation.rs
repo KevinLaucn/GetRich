@@ -92,12 +92,26 @@ pub async fn put_preferences(
         return json_error(StatusCode::BAD_REQUEST, "invalid_preferences");
     };
     prefs.target_language = prefs.target_language.trim().replace('_', "-");
+    prefs.ai_provider_id = prefs
+        .ai_provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    prefs.ai_model_id = prefs
+        .ai_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
     if !validate_language_code(&prefs.target_language)
         || !prefs
             .target_language
             .as_bytes()
             .first()
             .is_some_and(u8::is_ascii_alphabetic)
+        || prefs.ai_provider_id.as_ref().is_some_and(|v| v.len() > 128)
+        || prefs.ai_model_id.as_ref().is_some_and(|v| v.len() > 128)
     {
         return json_error(StatusCode::BAD_REQUEST, "invalid_preferences");
     }
@@ -245,7 +259,9 @@ async fn message(
                 Ok(_) => {}
                 Err(_) => return storage_error(),
             }
-            if let Err(err) = crate::ai_translation::availability(state).await {
+            if let Err(err) =
+                crate::ai_translation::availability(state, session_email, &prefs).await
+            {
                 return json_error(
                     if err.retryable {
                         StatusCode::SERVICE_UNAVAILABLE

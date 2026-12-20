@@ -42,23 +42,6 @@ const customAiApi: IntegrationProvider = {
   purpose: '通过自定义 API 地址与密钥接入外部服务。',
 };
 
-const openaiTranslate: IntegrationProvider = {
-  id: 'openai-translate',
-  category: 'ai',
-  name: 'AI 翻译（OpenAI）',
-  purpose: '用独立的 OpenAI API 翻译邮件文字，不调用 Codex 或其工具。',
-  homepage: 'https://platform.openai.com/',
-  implemented: true,
-  capabilities: {
-    canConfigure: true,
-    canToggle: true,
-    canAuthorize: false,
-    canSync: false,
-    canWebhook: false,
-    canHealthCheck: true,
-  },
-};
-
 const googleTranslate: IntegrationProvider = {
   id: 'google-translate',
   category: 'tools',
@@ -256,7 +239,6 @@ export const integrationProviders: IntegrationProvider[] = [
   zernio,
   wechatBot,
   openaiCodex,
-  openaiTranslate,
   customAiApi,
   googleTranslate,
   frankfurterProvider,

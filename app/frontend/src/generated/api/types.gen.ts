@@ -899,7 +899,7 @@ export type IntegrationCapabilities = {
     canWebhook: boolean;
 };
 
-export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'openai_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key' | 'fedex_api_key' | 'fedex_secret_key' | 'ups_client_secret' | 'yuntu_app_secret';
+export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key' | 'fedex_api_key' | 'fedex_secret_key' | 'ups_client_secret' | 'yuntu_app_secret';
 
 export type IntegrationCredentialRevealRequest = {
     credential: IntegrationCredential;
@@ -1429,6 +1429,8 @@ export type MailTranslationMessageResponse = {
 export type MailTranslationMode = 'manual' | 'automatic';
 
 export type MailTranslationPreferences = {
+    aiModelId?: string | null;
+    aiProviderId?: string | null;
     enabled: boolean;
     mode: MailTranslationMode;
     provider: MailTranslationProvider;
@@ -1635,21 +1637,6 @@ export type NylasTestRequest = {
 export type NylasTestResponse = {
     result: NylasPublicConfig;
     testId: string;
-};
-
-export type OpenAiTranslateConfig = {
-    apiKeyMasked?: string | null;
-    configured: boolean;
-    enabled: boolean;
-    model: string;
-    revision?: string | null;
-    verified: boolean;
-};
-
-export type OpenAiTranslateUpdate = {
-    apiKey?: string | null;
-    model: string;
-    revision?: string | null;
 };
 
 export type ProviderHealth = {
@@ -4420,76 +4407,6 @@ export type NylasConfigurationTestResponses = {
 };
 
 export type NylasConfigurationTestResponse = NylasConfigurationTestResponses[keyof NylasConfigurationTestResponses];
-
-export type OpenAiTranslateConfigGetData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/account/integrations/openai-translate';
-};
-
-export type OpenAiTranslateConfigGetErrors = {
-    401: ApiErrorResponse;
-    403: ApiErrorResponse;
-    503: ApiErrorResponse;
-};
-
-export type OpenAiTranslateConfigGetError = OpenAiTranslateConfigGetErrors[keyof OpenAiTranslateConfigGetErrors];
-
-export type OpenAiTranslateConfigGetResponses = {
-    200: OpenAiTranslateConfig;
-};
-
-export type OpenAiTranslateConfigGetResponse = OpenAiTranslateConfigGetResponses[keyof OpenAiTranslateConfigGetResponses];
-
-export type OpenAiTranslateConfigUpdateData = {
-    body: OpenAiTranslateUpdate;
-    path?: never;
-    query?: never;
-    url: '/api/account/integrations/openai-translate';
-};
-
-export type OpenAiTranslateConfigUpdateErrors = {
-    400: ApiErrorResponse;
-    401: ApiErrorResponse;
-    403: ApiErrorResponse;
-    409: ApiErrorResponse;
-    429: ApiErrorResponse;
-    502: ApiErrorResponse;
-    503: ApiErrorResponse;
-};
-
-export type OpenAiTranslateConfigUpdateError = OpenAiTranslateConfigUpdateErrors[keyof OpenAiTranslateConfigUpdateErrors];
-
-export type OpenAiTranslateConfigUpdateResponses = {
-    200: OpenAiTranslateConfig;
-};
-
-export type OpenAiTranslateConfigUpdateResponse = OpenAiTranslateConfigUpdateResponses[keyof OpenAiTranslateConfigUpdateResponses];
-
-export type OpenAiTranslateConfigTestData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/account/integrations/openai-translate/test';
-};
-
-export type OpenAiTranslateConfigTestErrors = {
-    401: ApiErrorResponse;
-    403: ApiErrorResponse;
-    409: ApiErrorResponse;
-    429: ApiErrorResponse;
-    502: ApiErrorResponse;
-    503: ApiErrorResponse;
-};
-
-export type OpenAiTranslateConfigTestError = OpenAiTranslateConfigTestErrors[keyof OpenAiTranslateConfigTestErrors];
-
-export type OpenAiTranslateConfigTestResponses = {
-    200: OpenAiTranslateConfig;
-};
-
-export type OpenAiTranslateConfigTestResponse = OpenAiTranslateConfigTestResponses[keyof OpenAiTranslateConfigTestResponses];
 
 export type ShippingQuoteRatesData = {
     body: ShippingRateQuoteRequest;

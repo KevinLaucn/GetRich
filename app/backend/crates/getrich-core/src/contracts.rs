@@ -556,7 +556,6 @@ pub enum IntegrationCredential {
     ZernioApiKey,
     ZernioWebhookSecret,
     GoogleTranslateApiKey,
-    OpenaiTranslateApiKey,
     AmazonSpClientSecret,
     AmazonSpRefreshToken,
     AmazonAdsClientSecret,
@@ -579,25 +578,6 @@ pub struct IntegrationCredentialRevealRequest {
 #[derive(Serialize, ToSchema)]
 pub struct IntegrationCredentialRevealResponse {
     pub value: String,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenAiTranslateConfig {
-    pub configured: bool,
-    pub enabled: bool,
-    pub model: String,
-    pub api_key_masked: Option<String>,
-    pub revision: Option<String>,
-    pub verified: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OpenAiTranslateUpdate {
-    pub api_key: Option<String>,
-    pub model: String,
-    pub revision: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

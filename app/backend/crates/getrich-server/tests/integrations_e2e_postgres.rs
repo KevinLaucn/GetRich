@@ -6,10 +6,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use getrich_core::crypto::CredentialCrypto;
-use getrich_db::{
-    integration_settings::{IntegrationSettingsStore, Provider},
-    pool::open_url_pool,
-};
+use getrich_db::{integration_settings::IntegrationSettingsStore, pool::open_url_pool};
 use getrich_server::{
     auth::AccountSessionStore,
     config::{AppConfig, MailProviderMode, RuntimeMode},
@@ -424,18 +421,6 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     let crypto =
         CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let store = IntegrationSettingsStore::new(pool.clone(), crypto);
-    let ai_key = "sk-fixture-not-a-real-provider-key";
-    let ai_revision = store
-        .write(
-            Provider::OpenAiTranslate,
-            None,
-            &json!({
-                "api_key": ai_key, "model": "gpt-5-mini", "enabled": false, "verified": false,
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
     let mut admin = IntegrationAdministration::new(store, false, false, false)
         .await
         .unwrap();
@@ -474,53 +459,6 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         agent_store: None,
     });
     let app = build_router(state);
-
-    // Durable, encrypted AI configuration; no real OpenAI request is made for this fixture.
-    let ai_config_path = "/api/account/integrations/openai-translate";
-    let (status, _, _) = req_json(&app, "GET", ai_config_path, None, None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, headers, config) = req_json(&app, "GET", ai_config_path, cookie, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert_eq!(config["enabled"], false);
-    assert!(!config.to_string().contains(ai_key));
-    let encrypted: String = sqlx::query_scalar(
-        "SELECT encrypted_config FROM facai.integration_settings WHERE provider='openai-translate'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(!encrypted.contains(ai_key));
-    let (status, _, refused) = req_json(
-        &app,
-        "POST",
-        "/api/account/integrations/openai-translate/test",
-        cookie,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(refused["error"], "integration_disabled");
-    let (status, _, result) = req_json(
-        &app,
-        "POST",
-        "/api/account/integrations/credentials/reveal",
-        cookie,
-        Some(json!({"credential":"openai_translate_api_key","revision":ai_revision})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["value"], ai_key);
-    let (status, _, changed) = req_json(
-        &app,
-        "PUT",
-        ai_config_path,
-        cookie,
-        Some(json!({"model":"gpt-5-mini","revision":uuid::Uuid::nil()})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(changed["error"], "integration_changed");
 
     // 1. Google Translate E2E
     let (st, _, gt_saved) = req_json(
@@ -1111,7 +1049,6 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         "zernio",
         "frankfurter",
         "google-translate",
-        "openai-translate",
         "amazon-sp-api",
         "amazon-ads",
         "etsy",

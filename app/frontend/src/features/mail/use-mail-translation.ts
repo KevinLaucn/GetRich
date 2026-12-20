@@ -29,7 +29,7 @@ export function useMailTranslationPreferences(enabled: boolean) {
 
 export const mailTranslationProviderLabels = {
   google: 'Google Translate',
-  ai: 'AI 翻译（OpenAI）',
+  ai: 'AI 翻译（系统模型）',
 } satisfies Record<MailTranslationPreferences['provider'], string>;
 
 const translationErrors: Record<string, string> = {

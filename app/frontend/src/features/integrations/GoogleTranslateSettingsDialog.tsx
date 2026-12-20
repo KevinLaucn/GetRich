@@ -1,15 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react';
+import { CircleAlert, CircleCheck } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from '@/components/ui/input-group';
 import {
   Select,
   SelectContent,
@@ -32,7 +26,11 @@ import {
   testGoogleTranslateConfig,
 } from '@/services/integrations/google-translate';
 import type { IntegrationCardApp } from './IntegrationCard';
-import { IntegrationDialogIdentity, integrationDialogFooter } from './integration-dialog-chrome';
+import {
+  IntegrationDialogIdentity,
+  IntegrationSecretInput,
+  integrationDialogFooter,
+} from './integration-dialog-chrome';
 
 const credentialVisibilityMs = 30_000;
 
@@ -209,25 +207,9 @@ export function GoogleTranslateSettingsDialog({
             clearRevealed();
             setOpen(false);
           }}
+          bodyLayout="flush"
           width="wide"
-          title={
-            <IntegrationDialogIdentity
-              id={app.id}
-              name={app.name ?? 'Google Translate'}
-              purpose={app.purpose}
-              badge={
-                config?.configured
-                  ? config.enabled
-                    ? config.health === 'healthy'
-                      ? '运行正常'
-                      : config.health === 'error'
-                        ? '连接异常'
-                        : '已配置'
-                    : '已停用'
-                  : '未配置'
-              }
-            />
-          }
+          title={`配置 ${app.name ?? 'Google Translate'}`}
           footer={
             <div className={integrationDialogFooter}>
               <div className="flex items-center gap-2">
@@ -259,7 +241,24 @@ export function GoogleTranslateSettingsDialog({
             </div>
           }
         >
-          <Frame>
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? 'Google Translate'}
+              purpose={app.purpose}
+              badge={
+                config?.configured
+                  ? config.enabled
+                    ? config.health === 'healthy'
+                      ? '运行正常'
+                      : config.health === 'error'
+                        ? '连接异常'
+                        : '已配置'
+                    : '已停用'
+                  : '未配置'
+              }
+            />
+            <Frame>
             <FrameHeader>
               <FrameTitle>连接配置</FrameTitle>
             </FrameHeader>
@@ -280,42 +279,29 @@ export function GoogleTranslateSettingsDialog({
                     <label htmlFor="gt-api-key" className="text-sm font-medium">
                       Cloud Translation API Key（Basic v2）
                     </label>
-                    <InputGroup>
-                      <InputGroupInput
+                    <form autoComplete="off" className="contents" onSubmit={(e) => e.preventDefault()}>
+                      <IntegrationSecretInput
                         id="gt-api-key"
-                        type={revealedKey !== null ? 'text' : 'password'}
-                        value={revealedKey !== null ? revealedKey : apiKeyDraft}
-                        readOnly={revealedKey !== null}
+                        label="API Key"
+                        value={apiKeyDraft}
+                        saved={Boolean(config?.configured)}
+                        revealed={revealedKey}
+                        revealBusy={revealing}
                         placeholder={
                           config?.configured
                             ? `已保存 (${config.apiKeyMasked ?? '••••'})，留空保留当前密钥`
                             : '输入 Google Cloud API Key'
                         }
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                          setApiKeyDraft(event.target.value);
+                        onToggleReveal={() => void handleReveal()}
+                        onClearReveal={clearRevealed}
+                        onChange={(value) => {
+                          setApiKeyDraft(value);
                           setTestResult(null);
                           setError('');
                           setSavedNotice(false);
                         }}
                       />
-                      {config?.configured ? (
-                        <InputGroupAddon align="inline-end">
-                          <InputGroupButton
-                            type="button"
-                            size="icon-xs"
-                            aria-label={revealedKey !== null ? '隐藏已保存密钥' : '查看已保存密钥'}
-                            disabled={revealing}
-                            onClick={handleReveal}
-                          >
-                            {revealedKey !== null ? (
-                              <EyeOff className="size-3.5" />
-                            ) : (
-                              <Eye className="size-3.5" />
-                            )}
-                          </InputGroupButton>
-                        </InputGroupAddon>
-                      ) : null}
-                    </InputGroup>
+                    </form>
                     <small className="text-muted-foreground">
                       密钥仅保存在服务端加密存储，通过请求头传递，不进入 URL 或日志。
                     </small>
@@ -380,6 +366,7 @@ export function GoogleTranslateSettingsDialog({
               )}
             </FramePanel>
           </Frame>
+          </div>
         </Modal>
       ) : null}
     </>

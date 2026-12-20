@@ -1,10 +1,11 @@
-import { useEffect, useSyncExternalStore } from 'react';
-import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Languages } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { navigateTo } from '@/lib/browser-navigation';
 import { broadcastQueryInvalidation, getMemoryCacheScope } from '@/lib/query-client';
+import { listAgentModels, listAgentProviders } from '@/services/agent';
 import { getLifecycleSummary, integrationStatuses } from '@/services/integrations/connection-state';
 import {
   mailTranslationError,
@@ -18,7 +19,7 @@ import {
 } from '@/services/mail-translation';
 import { AccountChoice } from '../components/AccountChoice';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
-import { integrationSettingsPath } from '../settings-sections';
+import { integrationSettingsPath, settingsSectionPath } from '../settings-sections';
 
 const modes = [
   { value: 'manual', label: '手动翻译' },
@@ -95,18 +96,83 @@ export function MailTranslationSettings({
   const provider = data?.provider ?? 'google';
   const target = data?.targetLanguage ?? 'zh-CN';
   const providerLabel = mailTranslationProviderLabels[provider];
-  const integrationId = provider === 'ai' ? 'openai-translate' : 'google-translate';
-  const link = integrationSettingsPath(integrationId);
+
+  const aiProvidersQuery = useQuery({
+    queryKey: ['agent', 'providers', 'mail-translation', scope],
+    queryFn: () => listAgentProviders(),
+    enabled: canManageIntegration && provider === 'ai',
+    staleTime: 30_000,
+  });
+  const aiModelsQuery = useQuery({
+    queryKey: ['agent', 'models', 'mail-translation', scope],
+    queryFn: () => listAgentModels(),
+    enabled: canManageIntegration && provider === 'ai',
+    staleTime: 30_000,
+  });
+
+  const connectedProviders = useMemo(
+    () =>
+      (aiProvidersQuery.data?.items ?? []).filter(
+        (item) => item.enabled && item.state === 'connected',
+      ),
+    [aiProvidersQuery.data?.items],
+  );
+  const connectedProviderIds = useMemo(
+    () => new Set(connectedProviders.map((item) => item.providerId)),
+    [connectedProviders],
+  );
+  const availableModels = useMemo(() => {
+    const providerNames = new Map(
+      connectedProviders.map((item) => [item.providerId, item.displayName]),
+    );
+    return (aiModelsQuery.data?.items ?? []).filter((model) =>
+      connectedProviderIds.has(model.providerId),
+    ).map((model) => ({
+      value: `${model.providerId}::${model.modelId}`,
+      label: `${providerNames.get(model.providerId) ?? model.providerId} · ${model.displayName}`,
+    }));
+  }, [aiModelsQuery.data?.items, connectedProviderIds, connectedProviders]);
+
+  const selectedAiModelValue =
+    data?.aiProviderId && data?.aiModelId
+      ? `${data.aiProviderId}::${data.aiModelId}`
+      : '__auto__';
+  const aiModelOptions = useMemo(() => {
+    const base = [{ value: '__auto__', label: '自动跟随系统已连接模型' }, ...availableModels];
+    if (
+      selectedAiModelValue !== '__auto__' &&
+      !base.some((item) => item.value === selectedAiModelValue)
+    ) {
+      base.push({
+        value: selectedAiModelValue,
+        label: `${data?.aiProviderId ?? ''} · ${data?.aiModelId ?? ''}`,
+      });
+    }
+    return base;
+  }, [availableModels, data?.aiModelId, data?.aiProviderId, selectedAiModelValue]);
+
+  const integrationId = provider === 'ai' ? 'openai-codex' : 'google-translate';
+  const link =
+    provider === 'ai'
+      ? `${settingsSectionPath('connections')}?category=ai`
+      : integrationSettingsPath('google-translate');
   const integration = getLifecycleSummary(integrationSnapshot, integrationId);
-  const integrationNotice = !integration
-    ? `管理 ${providerLabel} 的配置与启用状态。`
-    : !integration.configured
-      ? `尚未配置 ${providerLabel}，暂时不能翻译。`
-      : !integration.enabled
-        ? `${providerLabel} 已停用，暂时不能翻译。`
-        : integration.health === 'healthy'
-          ? `${providerLabel} 已连接。`
-          : `可在服务连接中检查 ${providerLabel} 是否可用。`;
+  const integrationNotice =
+    provider === 'ai'
+      ? aiProvidersQuery.isPending
+        ? '正在识别系统已连接的 AI 服务与模型…'
+        : connectedProviders.length > 0
+          ? `已自动识别系统 AI 服务：${connectedProviders.map((item) => item.displayName).join('、')}。`
+          : '尚未连接任何系统 AI 服务，请先前往服务连接授权或配置。'
+      : !integration
+        ? `管理 ${providerLabel} 的配置与启用状态。`
+        : !integration.configured
+          ? `尚未配置 ${providerLabel}，暂时不能翻译。`
+          : !integration.enabled
+            ? `${providerLabel} 已停用，暂时不能翻译。`
+            : integration.health === 'healthy'
+              ? `${providerLabel} 已连接。`
+              : `可在服务连接中检查 ${providerLabel} 是否可用。`;
   const languageOptions = languages.some(({ value }) => value === target)
     ? languages
     : [...languages, { value: target, label: target }];
@@ -161,7 +227,7 @@ export function MailTranslationSettings({
         loading={loading}
         description={
           provider === 'ai'
-            ? '仅发送待翻译的邮件正文，不发送附件。使用独立的 OpenAI API，可能产生费用。'
+            ? '仅发送待翻译的邮件正文，不发送附件。自动复用当前系统已连接的 AI 服务（如 Codex、Gemini 等）。'
             : `启用后，待翻译的邮件正文会发送至 ${providerLabel}，不发送附件。`
         }
       >
@@ -175,6 +241,33 @@ export function MailTranslationSettings({
           }}
         />
       </SettingsRow>
+      {provider === 'ai' ? (
+        <SettingsRow
+          title="AI 翻译模型"
+          loading={loading || (canManageIntegration && aiModelsQuery.isPending)}
+          description="从当前系统已连接的 AI 服务中自动识别可用模型，无需单独配置翻译密钥。"
+        >
+          <AccountChoice
+            label="AI 翻译模型"
+            options={aiModelOptions}
+            value={selectedAiModelValue}
+            disabled={disabled || availableModels.length === 0}
+            onChange={(value) => {
+              if (value === '__auto__') {
+                void update({ aiProviderId: null, aiModelId: null });
+                return;
+              }
+              const sep = value.indexOf('::');
+              if (sep > 0) {
+                void update({
+                  aiProviderId: value.slice(0, sep),
+                  aiModelId: value.slice(sep + 2),
+                });
+              }
+            }}
+          />
+        </SettingsRow>
+      ) : null}
       <SettingsRow title="目标语言" loading={loading}>
         <AccountChoice
           label="目标语言"

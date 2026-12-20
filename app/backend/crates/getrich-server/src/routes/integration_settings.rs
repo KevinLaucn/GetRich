@@ -158,11 +158,6 @@ pub async fn reveal_credential(
             )
             .await
             .map(|row| row.map(|(rev, config)| (rev, Some(config.api_key)))),
-        IntegrationCredential::OpenaiTranslateApiKey => admin
-            .store
-            .read::<crate::ai_translation::Settings>(Provider::OpenAiTranslate)
-            .await
-            .map(|row| row.map(|(rev, config)| (rev, Some(config.api_key)))),
         IntegrationCredential::AmazonSpClientSecret
         | IntegrationCredential::AmazonSpRefreshToken => admin
             .store
@@ -1194,17 +1189,6 @@ pub async fn get_lifecycle_list(
         integrations.push(google_translate_lifecycle_summary(
             gt_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
         ));
-        let ai_translate_row = match admin
-            .store
-            .read::<crate::ai_translation::Settings>(Provider::OpenAiTranslate)
-            .await
-        {
-            Ok(row) => row,
-            Err(_) => return unavailable(),
-        };
-        integrations.push(super::openai_translate::lifecycle(
-            ai_translate_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
-        ));
         let amazon_sp_row = match admin
             .store
             .read::<crate::integration_settings::SavedAmazonSpApiSettings>(Provider::AmazonSpApi)
@@ -1540,43 +1524,6 @@ pub async fn patch_integration_enabled(
                     StatusCode::OK,
                     &IntegrationToggleResponse {
                         integration: google_translate_lifecycle_summary(Some((new_rev, &updated))),
-                    },
-                ),
-                Ok(None) => changed(),
-                Err(_) => unavailable(),
-            }
-        }
-        "openai-translate" => {
-            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
-                Ok(value) => value,
-                Err(error) => return error,
-            };
-            let (current_rev, mut config) = match admin
-                .store
-                .read::<crate::ai_translation::Settings>(Provider::OpenAiTranslate)
-                .await
-            {
-                Ok(Some(row)) => row,
-                Ok(None) => return json_error(StatusCode::CONFLICT, "integration_not_configured"),
-                Err(_) => return unavailable(),
-            };
-            if req
-                .revision
-                .as_deref()
-                .is_some_and(|raw| Uuid::parse_str(raw.trim()).ok() != Some(current_rev))
-            {
-                return changed();
-            }
-            config.enabled = req.enabled;
-            match admin
-                .store
-                .write(Provider::OpenAiTranslate, Some(current_rev), &config)
-                .await
-            {
-                Ok(Some(rev)) => json_ok(
-                    StatusCode::OK,
-                    &IntegrationToggleResponse {
-                        integration: super::openai_translate::lifecycle(Some((rev, &config))),
                     },
                 ),
                 Ok(None) => changed(),

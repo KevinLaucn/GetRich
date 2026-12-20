@@ -9,7 +9,6 @@ pub mod mail;
 pub mod mail_conversations;
 mod mail_translation;
 pub mod nylas;
-mod openai_translate;
 pub mod shipping_integrations;
 mod social_inbox;
 mod social_webhook;
@@ -126,11 +125,6 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(google_translate::test_google_translate))
             .routes(routes!(google_translate::translate_texts))
-            .routes(routes!(
-                openai_translate::get_config,
-                openai_translate::put_config
-            ))
-            .routes(routes!(openai_translate::test_config))
             .routes(routes!(
                 commerce_integrations::get_amazon_sp_api,
                 commerce_integrations::put_amazon_sp_api

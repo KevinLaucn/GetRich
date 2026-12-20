@@ -52,8 +52,6 @@ use utoipa::OpenApi;
         GoogleTranslateTextRequest,
         GoogleTranslateTextItem,
         GoogleTranslateTextResponse,
-        OpenAiTranslateConfig,
-        OpenAiTranslateUpdate,
         CommerceAmazonRegion,
         AmazonMarketplaceInfo,
         AmazonSpApiConfigurationResponse,
