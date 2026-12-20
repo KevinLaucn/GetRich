@@ -470,6 +470,11 @@ export const zDesktopMailSyncQuery = z.object({
     updatedAfter: z.string().nullish()
 });
 
+export const zDraftVersion = z.object({
+    readOnly: z.boolean(),
+    revision: z.string()
+});
+
 export const zEmptyObject = z.record(z.string(), z.never());
 
 export const zEtsyOAuthStartResponse = z.object({
@@ -752,6 +757,7 @@ export const zMailAttachmentMeta = z.object({
 export const zMailAttachmentQuery = z.object({
     account: z.string(),
     attachment: z.string(),
+    maxBytes: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     message: z.string(),
     preview: z.string().nullish(),
     thread: z.string()
@@ -767,6 +773,7 @@ export const zDesktopMailSyncItem = z.object({
     bcc: z.array(zMailContact),
     body: z.string().nullish(),
     bodyMissing: z.boolean(),
+    cacheMessageId: z.string(),
     cc: z.array(zMailContact),
     conversationId: z.string().nullish(),
     customSubject: z.string().nullish(),
@@ -796,6 +803,14 @@ export const zDesktopMailSyncResponse = z.object({
     nextCursorId: z.string().nullish(),
     nextCursorTs: z.string().nullish(),
     serverTime: z.string()
+});
+
+export const zDraftContent = z.object({
+    bcc: z.array(zMailContact),
+    cc: z.array(zMailContact),
+    subject: z.string(),
+    text: z.string(),
+    to: z.array(zMailContact)
 });
 
 export const zMailContactPictureQuery = z.object({
@@ -893,6 +908,24 @@ export const zMailDisconnectedResponse = z.object({
     disconnected: z.boolean()
 });
 
+export const zMailDraftDiscard = z.object({
+    id: z.string(),
+    revision: z.string()
+});
+
+export const zMailDraftDiscarded = z.object({
+    discarded: z.boolean()
+});
+
+export const zMailDraftWrite = z.object({
+    content: zDraftContent,
+    id: z.string().nullish(),
+    localId: z.string(),
+    replyMessage: z.string().nullish(),
+    revision: z.string().nullish(),
+    thread: z.string().nullish()
+});
+
 export const zMailHealthState = z.enum([
     'connected',
     'reauthorize',
@@ -929,6 +962,8 @@ export const zMailInlineImageResponse = z.object({
     url: z.string()
 });
 
+export const zMailMessagePurpose = z.enum(['compose']);
+
 export const zMailMessageQuery = z.object({
     account: z.string(),
     message: z.string(),
@@ -949,6 +984,18 @@ export const zMailNotificationPreviewResponse = z.object({
     messages: z.array(zMailPreviewItem)
 });
 
+export const zMailSendDeliveryFailure = z.object({
+    reportedAt: z.string(),
+    smtpCode: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zMailSendDraftSource = z.object({
+    id: z.string().nullish(),
+    localId: z.string(),
+    mailbox: z.string(),
+    revision: z.string().nullish()
+});
+
 export const zMailSendFile = z.object({
     content: z.string(),
     content_id: z.string().nullish(),
@@ -967,12 +1014,21 @@ export const zMailSendRecipient = z.object({
     name: z.string().nullish()
 });
 
+export const zMailSendReleaseRequest = z.object({
+    account: z.string()
+});
+
+export const zMailSendReleaseResponse = z.object({
+    released: z.boolean()
+});
+
 export const zMailSendRequest = z.object({
     archiveAfterSend: z.boolean().nullish(),
     bcc: z.array(zMailSendRecipient).nullish(),
     body: z.string(),
     cc: z.array(zMailSendRecipient).nullish(),
     delaySeconds: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    draft: zMailSendDraftSource.nullish(),
     files: z.array(zMailSendFile).nullish(),
     fromEmail: z.string().nullish(),
     kind: zMailSendKind,
@@ -993,30 +1049,67 @@ export const zMailSendState = z.enum([
     'unconfirmed'
 ]);
 
+export const zMailDraft = z.object({
+    content: zDraftContent,
+    hasAttachments: z.boolean(),
+    id: z.string(),
+    localId: z.string().nullish(),
+    readOnly: z.boolean(),
+    replyMessage: z.string().nullish(),
+    revision: z.string(),
+    sendState: zMailSendState.nullish(),
+    thread: z.string().nullish(),
+    updatedAt: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
+});
+
+export const zMailDraftList = z.object({
+    drafts: z.array(zMailDraft),
+    nextCursor: z.string().nullish()
+});
+
 export const zMailSendCancelResponse = z.object({
     cancelled: z.boolean(),
     jobId: z.string(),
     state: zMailSendState
 });
 
+export const zMailSendHistoryEntry = z.object({
+    deliveryFailure: zMailSendDeliveryFailure.nullish(),
+    errorCode: z.string().nullish(),
+    jobId: z.string(),
+    sentCopyConfirmedAt: z.string().nullish(),
+    state: zMailSendState,
+    submittedAt: z.string(),
+    undoUntil: z.string().nullish(),
+    updatedAt: z.string()
+});
+
+export const zMailSendHistoryResponse = z.object({
+    items: z.array(zMailSendHistoryEntry),
+    truncated: z.boolean()
+});
+
 export const zMailSendStatusResponse = z.object({
     errorCode: z.string().nullish(),
     jobId: z.string(),
-    state: zMailSendState
+    state: zMailSendState,
+    undoUntil: z.string().nullish()
 });
 
 export const zMailSenderDefaults = z.object({
     aliases: z.array(z.string()),
     defaultNewSignature: z.boolean(),
     defaultReplySignature: z.boolean(),
-    replyTo: z.string()
+    replyTo: z.string(),
+    senderName: z.string().nullish()
 });
 
 export const zMailSenderDefaultsPatch = z.object({
     aliases: z.array(z.string()).nullish(),
     defaultNewSignature: z.boolean().nullish(),
     defaultReplySignature: z.boolean().nullish(),
-    replyTo: z.string().nullish()
+    replyTo: z.string().nullish(),
+    senderName: z.string().nullish()
 });
 
 export const zMailSenderNameRequest = z.object({
@@ -1031,7 +1124,8 @@ export const zMailSentResponse = z.object({
     errorCode: z.string().nullish(),
     jobId: z.string().nullish(),
     sent: z.boolean(),
-    state: zMailSendState.nullish()
+    state: zMailSendState.nullish(),
+    undoUntil: z.string().nullish()
 });
 
 export const zMailSignatureRequest = z.object({
@@ -1108,7 +1202,8 @@ export const zMailMessageDetail = z.object({
     timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     to: z.array(zMailContact),
     tracking: zMailTrackingState.nullish(),
-    truncated: z.boolean()
+    truncated: z.boolean(),
+    unread: z.boolean().nullish()
 });
 
 export const zMailMessageResponse = z.object({
@@ -1211,6 +1306,7 @@ export const zMailUnreadCountResponse = z.object({
 });
 
 export const zMailUnreadRequest = z.object({
+    message: z.string().nullish(),
     thread: z.string(),
     unread: z.boolean()
 });
@@ -3274,7 +3370,8 @@ export const zMailAttachmentQuery2 = z.object({
     thread: z.string(),
     message: z.string(),
     attachment: z.string(),
-    preview: z.string().nullish()
+    preview: z.string().nullish(),
+    maxBytes: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish()
 });
 
 /**
@@ -3394,6 +3491,36 @@ export const zMailDisconnectQuery = z.object({
  */
 export const zMailDisconnectResponse = zMailDisconnectedResponse;
 
+export const zListNylasMailDraftsQuery = z.object({
+    account: z.string(),
+    cursor: z.string().nullish()
+});
+
+export const zListNylasMailDraftsResponse = zMailDraftList;
+
+export const zDiscardNylasMailDraftBody = zMailDraftDiscard;
+
+export const zDiscardNylasMailDraftQuery = z.object({
+    account: z.string()
+});
+
+export const zDiscardNylasMailDraftResponse = zMailDraftDiscarded;
+
+export const zSaveNylasMailDraftBody = zMailDraftWrite;
+
+export const zSaveNylasMailDraftQuery = z.object({
+    account: z.string()
+});
+
+export const zSaveNylasMailDraftResponse = zMailDraft;
+
+export const zReadNylasMailDraftVersionQuery = z.object({
+    account: z.string(),
+    id: z.string()
+});
+
+export const zReadNylasMailDraftVersionResponse = zDraftVersion;
+
 export const zMailInboxQuery2 = z.object({
     account: z.string(),
     cursor: z.string().nullish(),
@@ -3425,7 +3552,8 @@ export const zMailMessageHeaders = z.object({
 export const zMailMessageQuery2 = z.object({
     account: z.string(),
     thread: z.string(),
-    message: z.string()
+    message: z.string(),
+    purpose: zMailMessagePurpose.optional()
 });
 
 /**
@@ -3470,6 +3598,15 @@ export const zMailSendQuery = z.object({
  */
 export const zMailSendResponse = zMailSentResponse;
 
+export const zMailSendHistoryQuery = z.object({
+    account: z.string()
+});
+
+/**
+ * Bounded metadata only, scoped to original submitter and mailbox
+ */
+export const zMailSendHistoryResponse2 = zMailSendHistoryResponse;
+
 export const zMailSendStatusPath = z.object({
     jobId: z.string()
 });
@@ -3487,6 +3624,17 @@ export const zMailSendCancelPath = z.object({
  * mailSendCancel
  */
 export const zMailSendCancelResponse2 = zMailSendCancelResponse;
+
+export const zMailSendReleaseBody = zMailSendReleaseRequest;
+
+export const zMailSendReleasePath = z.object({
+    jobId: z.string()
+});
+
+/**
+ * Whether the original intent was never admitted and is now prevented from sending
+ */
+export const zMailSendReleaseResponse2 = zMailSendReleaseResponse;
 
 export const zMailSenderDefaultsBody = zMailSenderDefaultsPatch;
 

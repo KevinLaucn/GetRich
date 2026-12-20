@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isDesktopRuntime, withDesktopCache } from '../../app/frontend/src/lib/platform/index.ts';
+import {
+  isDesktopRuntime, registerDesktopCacheScope, withDesktopCache,
+} from '../../app/frontend/src/lib/platform/index.ts';
 import { mergeHeadPageIntoInfiniteData } from '../../app/frontend/src/lib/list/cache.ts';
 
 test('withDesktopCache passes through in web mode without desktop runtime', async () => {
@@ -61,7 +63,7 @@ test('withDesktopCache persists on success, falls back on network error, and ret
   }
 });
 
-test('cancelled desktop reads never persist, index, or return a delayed cached result', async () => {
+test('cancelled desktop reads never persist or return a delayed cached result', async () => {
   const prev = globalThis.__TAURI_INTERNALS__;
   const writes = [];
   const late = new AbortController();
@@ -75,7 +77,7 @@ test('cancelled desktop reads never persist, index, or return a delayed cached r
       return null;
     },
   };
-  const options = { namespace: 'mail', cacheKey: 'synthetic', onFetched: () => writes.push('index') };
+  const options = { namespace: 'mail', cacheKey: 'synthetic' };
   try {
     const online = new AbortController();
     await assert.rejects(withDesktopCache({
@@ -98,7 +100,7 @@ test('cancelled desktop reads never persist, index, or return a delayed cached r
   }
 });
 
-test('withDesktopCache reads localReader immediately when navigator is offline and supports localFirst', async () => {
+test('desktop cache uses SQLite offline and the authoritative server when online', async () => {
   const prevTauri = globalThis.__TAURI_INTERNALS__;
   const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   let networkCalls = 0;
@@ -131,27 +133,102 @@ test('withDesktopCache reads localReader immediately when navigator is offline a
       configurable: true,
       value: { onLine: true },
     });
-    let refreshed = null;
-    const localFirstRes = await withDesktopCache({
+    const liveResult = await withDesktopCache({
       namespace: 'mail-inbox',
       cacheKey: 'localfirst:test',
-      localFirst: true,
       localReader: async () => ({ threads: [{ id: 't1' }], source: 'sqlite' }),
       fetcher: async () => {
         networkCalls += 1;
         return { threads: [{ id: 't2' }], source: 'archive' };
       },
-      onBackgroundRefresh: (fresh) => {
-        refreshed = fresh;
-      },
     });
-    assert.deepEqual(localFirstRes, { threads: [{ id: 't1' }], source: 'sqlite' });
-    await new Promise((r) => setTimeout(r, 10));
     assert.equal(networkCalls, 1);
-    assert.deepEqual(refreshed, { threads: [{ id: 't2' }], source: 'archive' });
+    assert.deepEqual(liveResult, { threads: [{ id: 't2' }], source: 'archive' });
   } finally {
     globalThis.__TAURI_INTERNALS__ = prevTauri;
     if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator);
+  }
+});
+
+test('authoritative deletion is remembered even while the native sync copy is stale', async () => {
+  const prev = globalThis.__TAURI_INTERNALS__;
+  const store = new Map();
+  globalThis.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      if (cmd === 'desktop_cache_put') store.set(args.cacheKey, args.payloadJson);
+      if (cmd === 'desktop_cache_get') return store.get(args.cacheKey) ?? null;
+      return null;
+    },
+  };
+  const options = {
+    namespace: 'mail-thread',
+    cacheKey: 'mail:thread:fixture',
+    localReader: async () => ({ messages: [{ id: 'old' }] }),
+  };
+  try {
+    await assert.rejects(withDesktopCache({
+      ...options,
+      fetcher: async () => { throw Object.assign(new Error('gone'), { status: 404 }); },
+    }), { status: 404 });
+    await assert.rejects(withDesktopCache({
+      ...options,
+      fetcher: async () => { throw new Error('offline'); },
+    }), /offline/);
+    assert.deepEqual(await withDesktopCache({
+      ...options,
+      fetcher: async () => ({ messages: [{ id: 'new' }] }),
+    }), { messages: [{ id: 'new' }] });
+    assert.deepEqual(await withDesktopCache({
+      ...options,
+      fetcher: async () => { throw new Error('offline'); },
+    }), { messages: [{ id: 'new' }] });
+  } finally {
+    globalThis.__TAURI_INTERNALS__ = prev;
+  }
+});
+
+test('offline favors a newer native projection over an older exact snapshot', async () => {
+  const prev = globalThis.__TAURI_INTERNALS__;
+  const nativeUpdatedAt = '2026-12-21T08:00:01.000Z';
+  globalThis.__TAURI_INTERNALS__ = {
+    invoke: async (cmd) => cmd === 'desktop_cache_get'
+      ? JSON.stringify({ desktopCacheAt: Date.parse('2026-12-21T08:00:00.000Z'), data: { messages: [] } })
+      : null,
+  };
+  try {
+    const local = { nativeUpdatedAt, messages: [{ id: 'cached-by-delta' }] };
+    assert.deepEqual(await withDesktopCache({
+      namespace: 'mail-thread',
+      cacheKey: 'mail:thread:fixture-newer',
+      localReader: async () => local,
+      fetcher: async () => { throw new Error('offline'); },
+    }), local);
+  } finally {
+    globalThis.__TAURI_INTERNALS__ = prev;
+  }
+});
+
+test('a completed HTTP read from the previous session is discarded', async () => {
+  const prev = globalThis.__TAURI_INTERNALS__;
+  const writes = [];
+  let scope = 'session-a';
+  registerDesktopCacheScope(() => scope);
+  globalThis.__TAURI_INTERNALS__ = {
+    invoke: async (cmd) => { if (cmd === 'desktop_cache_put') writes.push(cmd); return null; },
+  };
+  try {
+    await assert.rejects(withDesktopCache({
+      namespace: 'mail-thread',
+      cacheKey: 'mail:thread:scope',
+      fetcher: async () => {
+        scope = 'session-b';
+        return { messages: [{ id: 'a' }] };
+      },
+    }), { name: 'AbortError' });
+    assert.deepEqual(writes, []);
+  } finally {
+    registerDesktopCacheScope(null);
+    globalThis.__TAURI_INTERNALS__ = prev;
   }
 });
 

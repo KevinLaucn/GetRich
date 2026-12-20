@@ -31,9 +31,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir -p "$scratch/scripts" "$scratch/app/backend/migrations"
+mkdir -p "$scratch/scripts" "$scratch/app/backend/migrations" "$scratch/migration-source" "$scratch/sql-fixtures"
 cp scripts/facai-db.sh "$scratch/scripts/"
-cp app/backend/migrations/*.sql "$scratch/app/backend/migrations/"
+# Keep one immutable snapshot for fresh/upgrade checks; only the deployment
+# copy is edited later for the intentional checksum-drift assertion.
+cp app/backend/migrations/*.sql "$scratch/migration-source/"
+cp app/backend/tests/*-smoke.sql "$scratch/sql-fixtures/"
+cp "$scratch"/migration-source/*.sql "$scratch/app/backend/migrations/"
 : > "$FACAI_COMPOSE_ENV_FILE"
 test_db_password="$(openssl rand -hex 32)"
 mkdir -p "$scratch/secrets"
@@ -122,7 +126,7 @@ if [[ -n "$("${compose[@]}" --profile optional-mail ps -aq optional-role-secret-
   exit 1
 fi
 
-for file in "$root"/app/backend/tests/*-smoke.sql; do
+for file in "$scratch"/sql-fixtures/*-smoke.sql; do
   # Some smoke scripts provide their own transaction; other scripts need an outer one.
   if grep -Eiq '^[[:space:]]*BEGIN;[[:space:]]*$' "$file"; then
     "${runner[@]}" psql -q < "$file" > "$scratch/sql-smoke.log" || { cat "$scratch/sql-smoke.log"; exit 1; }
@@ -194,16 +198,59 @@ if (( count > 42 )); then
   cp "$scratch/scripts/facai-db.sh" "$upgrade_dir/scripts/"
   cp "$scratch/docker-compose.yml" "$upgrade_dir/docker-compose.yml"
   cp "$scratch/fixture.env" "$upgrade_dir/.env"
-  for m in "$root"/app/backend/migrations/00[0-3][0-9]_*.sql "$root"/app/backend/migrations/004[0-2]_*.sql; do
+  for m in "$scratch"/migration-source/00[0-3][0-9]_*.sql "$scratch"/migration-source/004[0-2]_*.sql; do
     [[ -e "$m" ]] && cp "$m" "$upgrade_dir/app/backend/migrations/"
   done
   upgrade_runner=(env FACAI_DEPLOY_DIR="$upgrade_dir" COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" bash "$upgrade_dir/scripts/facai-db.sh")
   "${upgrade_runner[@]}" migrate > "$scratch/upgrade-base.log" || { cat "$scratch/upgrade-base.log"; exit 1; }
-  cp "$root"/app/backend/migrations/*.sql "$upgrade_dir/app/backend/migrations/"
+  if (( count >= 56 )); then
+    for m in "$scratch"/migration-source/004[3-9]_*.sql "$scratch"/migration-source/005[0-5]_*.sql; do
+      cp "$m" "$upgrade_dir/app/backend/migrations/"
+    done
+    "${upgrade_runner[@]}" migrate > "$scratch/upgrade-before-mail-redaction.log" || {
+      cat "$scratch/upgrade-before-mail-redaction.log"; exit 1;
+    }
+    # Recreate legacy jobs before 0056 is applied. Never seed customer data.
+    "${upgrade_runner[@]}" psql -q <<'SQL'
+INSERT INTO facai.background_jobs
+  (workspace_id, queue, job_type, subject_ref, dedupe_key, status, payload)
+SELECT '00000000-0000-0000-0000-000000000001',
+  'mail_send', 'mail.send', 'fixture/legacy-send/' || status,
+  'fixture.legacy-send.' || status, status,
+  '{"accountId":"fixture","payload":{"body":"fixture envelope"}}'::jsonb
+FROM unnest(ARRAY['pending','running','succeeded','failed','blocked','cancelled']) AS status;
+INSERT INTO facai.background_jobs
+  (workspace_id, queue, job_type, subject_ref, dedupe_key, status, payload)
+VALUES ('00000000-0000-0000-0000-000000000001',
+  'fixture_other', 'fixture.noop', 'fixture/other', 'fixture.other', 'succeeded',
+  '{"payload":{"value":"this job is not mail"}}'::jsonb);
+SQL
+  fi
+  cp "$scratch"/migration-source/*.sql "$upgrade_dir/app/backend/migrations/"
   "${upgrade_runner[@]}" migrate > "$scratch/upgrade-head.log" || { cat "$scratch/upgrade-head.log"; exit 1; }
   "${upgrade_runner[@]}" psql -At -c 'SELECT version, checksum FROM facai.schema_migrations ORDER BY version' > "$scratch/upgrade-versions"
   diff -u "$scratch/expected" "$scratch/upgrade-versions"
   echo "Passed: upgrade from published 0042 baseline to $count migrations matches fresh ledger."
+  if (( count >= 56 )); then
+    "${upgrade_runner[@]}" psql -q <<'SQL'
+DO $fixture$
+BEGIN
+  IF (SELECT count(*) FROM facai.background_jobs
+      WHERE queue = 'mail_send' AND dedupe_key LIKE 'fixture.legacy-send.%'
+        AND status IN ('succeeded','failed','blocked','cancelled')
+        AND payload = '{"accountId":"fixture"}'::jsonb) <> 4
+    OR (SELECT count(*) FROM facai.background_jobs
+      WHERE queue = 'mail_send' AND dedupe_key LIKE 'fixture.legacy-send.%'
+        AND status IN ('pending','running') AND payload ? 'payload') <> 2
+    OR NOT EXISTS (SELECT 1 FROM facai.background_jobs
+      WHERE queue = 'fixture_other' AND dedupe_key = 'fixture.other'
+        AND payload ? 'payload')
+  THEN RAISE EXCEPTION 'mail send payload cleanup did not preserve the intended job boundaries';
+  END IF;
+END $fixture$;
+SQL
+    echo 'Passed: legacy terminal mail envelopes are stripped while job identity, active sends and other queues are retained.'
+  fi
 fi
 
 if [[ -n "$bootstrap_binary" ]]; then

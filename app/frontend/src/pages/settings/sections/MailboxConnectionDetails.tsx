@@ -70,9 +70,9 @@ import {
   readNylasMailboxConnectionDetails,
   readNylasMailboxWebhook,
   setNylasSenderDefaults,
-  setNylasSenderName,
   testNylasMailboxConnection,
 } from '@/services/integrations/nylas';
+import type { MailSenderDefaultsPatch } from '@/services/http-client';
 import { AccountChoice } from '../components/AccountChoice';
 
 export interface MailboxAccount {
@@ -653,6 +653,12 @@ function AccountSettingsDialog({
   onUpdated?: (id: string, data: Partial<MailboxAccount>) => void;
   onEditSignature?: () => void;
 }) {
+  const baseline = useRef({
+    senderName: account.senderName ?? '',
+    replyTo: account.replyTo ?? '',
+    defaultNewSignature: account.defaultNewSignature !== false,
+    defaultReplySignature: account.defaultReplySignature !== false,
+  }).current;
   const [senderName, setSenderName] = useState<string>(account.senderName ?? '');
   const [replyTo, setReplyTo] = useState<string>(account.replyTo ?? '');
   const [aliases, setAliases] = useState<string[]>(() =>
@@ -705,36 +711,35 @@ function AccountSettingsDialog({
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (!canSave || pending) return;
-    const trimmedReplyTo = replyTo.trim();
-    if (trimmedReplyTo && !isValidEmailAddress(trimmedReplyTo)) {
+    const patch: Pick<MailSenderDefaultsPatch, 'senderName' | 'replyTo' | 'defaultNewSignature' | 'defaultReplySignature'> = {};
+    const name = senderName.trim();
+    const address = replyTo.trim();
+    if (canEditName && name !== baseline.senderName) patch.senderName = name;
+    if (canEditDefaults && address !== baseline.replyTo) patch.replyTo = address;
+    if (canEditDefaults && (defaultNewSignature === 'default') !== baseline.defaultNewSignature) {
+      patch.defaultNewSignature = defaultNewSignature === 'default';
+    }
+    if (canEditDefaults && (defaultReplySignature === 'default') !== baseline.defaultReplySignature) {
+      patch.defaultReplySignature = defaultReplySignature === 'default';
+    }
+    if (patch.replyTo && !isValidEmailAddress(patch.replyTo)) {
       setError('请输入有效的回复地址（Reply-To）。');
+      return;
+    }
+    if (Object.keys(patch).length === 0) {
+      close();
       return;
     }
     setPending(true);
     setError('');
     try {
-      const next: Partial<MailboxAccount> = {};
-      if (canEditName) {
-        const value = senderName.trim();
-        const result = (sample
-          ? { senderName: value }
-          : await setNylasSenderName(account.id, value)) as { senderName?: string };
-        next.senderName = result.senderName ?? value;
-      }
-      if (canEditDefaults) {
-        const payload = {
-          replyTo: trimmedReplyTo,
-          defaultNewSignature: defaultNewSignature === 'default',
-          defaultReplySignature: defaultReplySignature === 'default',
-        };
-        const result = (sample
-          ? payload
-          : await setNylasSenderDefaults(account.id, payload)) as Partial<typeof payload>;
-        next.replyTo = result.replyTo ?? payload.replyTo;
-        next.defaultNewSignature = result.defaultNewSignature ?? payload.defaultNewSignature;
-        next.defaultReplySignature = result.defaultReplySignature ?? payload.defaultReplySignature;
-      }
-      onUpdated?.(account.id, next);
+      const saved = sample ? { ...baseline, ...patch } : await setNylasSenderDefaults(account.id, patch);
+      onUpdated?.(account.id, {
+        ...(saved.senderName != null ? { senderName: saved.senderName } : {}),
+        replyTo: saved.replyTo ?? baseline.replyTo,
+        defaultNewSignature: saved.defaultNewSignature ?? baseline.defaultNewSignature,
+        defaultReplySignature: saved.defaultReplySignature ?? baseline.defaultReplySignature,
+      });
       close();
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : '保存账户设置失败，请稍后重试。');

@@ -97,6 +97,13 @@ export function binaryApiHref(id: ApiRouteId, query: Record<string, string>): st
   return route.path + (entries.size ? '?' + entries.toString() : '');
 }
 
+// Older desktop bundles validate strict response shapes; these reads opt in
+// to new mail metadata regardless of which API adapter the caller uses.
+function operationHeaders(id: string): Record<string, string> | undefined {
+  if (id === 'mailSend' || id === 'mailSendStatus') return { 'x-getrich-mail-send-protocol': '2' };
+  return id === 'mailThread' || id === 'mailMessage' ? { 'x-getrich-mail-sent': '1' } : undefined;
+}
+
 const accountSessionRejected = new EventTarget();
 
 function isAccountLoginRequired(data: unknown): boolean {
@@ -138,8 +145,7 @@ export async function requestApi<T = unknown>(
   const transport = {
     signal,
     keepalive,
-    // Older desktop bundles validate strict response shapes; opt in to new mail metadata.
-    headers: id === 'mailThread' || id === 'mailMessage' ? { 'x-getrich-mail-sent': '1' } : undefined,
+    headers: operationHeaders(id),
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',
@@ -263,6 +269,7 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
     path?: unknown;
     query?: unknown;
     baseUrl: string;
+    headers?: HeadersInit;
     credentials: 'same-origin';
     cache: 'no-store';
     redirect: 'error';
@@ -273,6 +280,7 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
   const { response, data, error } = await request({
     ...options,
     baseUrl: resolveBaseUrl(),
+    headers: operationHeaders(String(id)),
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',

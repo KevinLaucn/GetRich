@@ -6,6 +6,10 @@ export interface StoredMailDraft {
   id: string;
   updatedAt: number;
   composer: LiveMailComposerSpec;
+  remote?: { id: string; revision: string };
+  remoteEditorId?: string;
+  syncedAt?: number;
+  syncWarning?: boolean;
 }
 
 // Scope keys by both the signed-in workspace account and the connected mailbox.
@@ -47,8 +51,35 @@ export function localMailDraftStore(owner: string, mailbox: string) {
     async put(draft: StoredMailDraft): Promise<void> {
       await transaction('readwrite', (store) => store.put(draft, key(draft.id)));
     },
+    async get(id: string): Promise<StoredMailDraft | undefined> {
+      return transaction('readonly', (store) => store.get(key(id)));
+    },
+    async update(id: string, apply: (previous?: StoredMailDraft) => StoredMailDraft | undefined): Promise<void> {
+      await transaction('readwrite', (store) => {
+        const request = store.get(key(id)) as IDBRequest<StoredMailDraft | undefined>;
+        request.onsuccess = () => {
+          const next = apply(request.result);
+          if (next) store.put(next, key(id));
+        };
+        return request;
+      });
+    },
     async remove(id: string): Promise<void> {
       await transaction('readwrite', (store) => store.delete(key(id)));
+    },
+    async removeIf(id: string, matches: (previous: StoredMailDraft) => boolean): Promise<boolean> {
+      let removed = false;
+      await transaction('readwrite', (store) => {
+        const request = store.get(key(id)) as IDBRequest<StoredMailDraft | undefined>;
+        request.onsuccess = () => {
+          if (request.result && matches(request.result)) {
+            removed = true;
+            store.delete(key(id));
+          }
+        };
+        return request;
+      });
+      return removed;
     },
   };
 }

@@ -69,6 +69,25 @@ impl NylasWebhookQueue {
         }))
     }
 
+    pub async fn record_hard_bounce(
+        &self,
+        grant: &str,
+        event_digest: &str,
+        origin_id: &str,
+        smtp_code: i16,
+    ) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.record_nylas_hard_bounce($1,$2,$3,$4,$5,$6)")
+            .bind(&self.application_id)
+            .bind(&self.region)
+            .bind(grant)
+            .bind(event_digest)
+            .bind(origin_id)
+            .bind(smtp_code)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn finish(
         &self,
         id: Uuid,

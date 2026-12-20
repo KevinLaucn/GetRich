@@ -72,7 +72,7 @@ const alignedLayoutTags = new Set<string>([
 const ownOpenPixel = /\/mail-open\/[A-Za-z0-9_-]{43}\.png(?:[?#]|$)/;
 
 export interface CleanMailHtmlOptions {
-  imageSource?: (src: string) => string | null | undefined;
+  imageSource?: (src: string, source: Element) => string | null | undefined;
   blockTrackers?: boolean;
   unavailableImage?: (source: Element) => HTMLElement | null;
   decorateMailElement?: (source: Element, target: HTMLElement, src?: string) => void;

@@ -4,7 +4,7 @@ import {
   boundedMailImageDimension,
   inlineMailImageDimensions,
   mailImageLayoutDimensions,
-} from '../../app/frontend/src/features/mail/mail-image-dimensions.ts';
+} from '../../app/frontend/src/lib/mail-image-dimensions.ts';
 
 const data = (format, header) => `data:image/${format};base64,${Buffer.from(header, 'hex').toString('base64')}`;
 

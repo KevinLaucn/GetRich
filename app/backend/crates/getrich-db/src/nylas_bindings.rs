@@ -21,6 +21,7 @@ pub struct StoredNylasAccount {
 
 #[derive(Debug, Clone)]
 pub struct StoredSenderDefaults {
+    pub sender_name: String,
     pub reply_to: String,
     pub aliases: Vec<String>,
     pub default_new_signature: bool,
@@ -81,14 +82,25 @@ impl PostgresNylasStore {
     }
 
     pub async fn list_accounts(&self) -> Result<Vec<StoredNylasAccount>, DbError> {
+        const BASIC_ACCOUNTS: &str = r#"SELECT id, email, provider, "senderName" AS sender_name,
+               NULL::text AS signature_html, NULL::text AS reply_to, NULL::text[] AS aliases,
+               NULL::boolean AS default_new_signature, NULL::boolean AS default_reply_signature
+               FROM facai.list_local_nylas_mail_accounts($1,$2)"#;
         let queries = if self.include_signatures {
             vec![
-                "SELECT * FROM facai.list_local_nylas_mailbox_settings_accounts($1,$2)",
-                "SELECT * FROM facai.list_local_nylas_signature_accounts($1,$2)",
-                "SELECT * FROM facai.list_local_nylas_mail_accounts($1,$2)",
+                r#"SELECT id, email, provider, "senderName" AS sender_name,
+                   "signatureHtml" AS signature_html, "replyTo" AS reply_to, aliases,
+                   "defaultNewSignature" AS default_new_signature,
+                   "defaultReplySignature" AS default_reply_signature
+                   FROM facai.list_local_nylas_mailbox_settings_accounts($1,$2)"#,
+                r#"SELECT id, email, provider, "senderName" AS sender_name,
+                   "signatureHtml" AS signature_html, NULL::text AS reply_to, NULL::text[] AS aliases,
+                   NULL::boolean AS default_new_signature, NULL::boolean AS default_reply_signature
+                   FROM facai.list_local_nylas_signature_accounts($1,$2)"#,
+                BASIC_ACCOUNTS,
             ]
         } else {
-            vec!["SELECT * FROM facai.list_local_nylas_mail_accounts($1,$2)"]
+            vec![BASIC_ACCOUNTS]
         };
 
         let mut last_err = None;
@@ -102,24 +114,20 @@ impl PostgresNylasStore {
                 Ok(rows) => {
                     return Ok(rows
                         .into_iter()
-                        .map(|row| StoredNylasAccount {
-                            id: row.get("id"),
-                            email: row.try_get("email").ok().flatten(),
-                            provider: row.try_get("provider").ok().flatten(),
-                            sender_name: row.try_get("sender_name").ok().flatten(),
-                            signature_html: row.try_get("signature_html").ok().flatten(),
-                            reply_to: row.try_get("reply_to").ok().flatten(),
-                            aliases: row.try_get("aliases").ok().flatten(),
-                            default_new_signature: row
-                                .try_get("default_new_signature")
-                                .ok()
-                                .flatten(),
-                            default_reply_signature: row
-                                .try_get("default_reply_signature")
-                                .ok()
-                                .flatten(),
+                        .map(|row| {
+                            Ok::<_, sqlx::Error>(StoredNylasAccount {
+                                id: row.try_get("id")?,
+                                email: row.try_get("email")?,
+                                provider: row.try_get("provider")?,
+                                sender_name: row.try_get("sender_name")?,
+                                signature_html: row.try_get("signature_html")?,
+                                reply_to: row.try_get("reply_to")?,
+                                aliases: row.try_get("aliases")?,
+                                default_new_signature: row.try_get("default_new_signature")?,
+                                default_reply_signature: row.try_get("default_reply_signature")?,
+                            })
                         })
-                        .collect());
+                        .collect::<Result<Vec<_>, _>>()?);
                 }
                 Err(err) if is_pg_undefined_or_permission(&err) => {
                     last_err = Some(err);
@@ -191,6 +199,17 @@ impl PostgresNylasStore {
         &self.pool
     }
 
+    pub async fn claim_draft_create(&self, scope: &str, local_id: Uuid) -> Result<bool, DbError> {
+        let result = sqlx::query(
+            "INSERT INTO facai.mail_draft_create_claims(mailbox_scope, local_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(scope)
+        .bind(local_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub async fn set_mailbox_signature(
         &self,
         grant: &str,
@@ -221,17 +240,18 @@ impl PostgresNylasStore {
         Ok(row.and_then(|r| r.try_get("name").ok().flatten()))
     }
 
-    pub async fn set_mailbox_sender_defaults(
+    pub async fn patch_mailbox_sender_profile(
         &self,
         grant: &str,
         reply_to: Option<&str>,
         aliases: Option<&[String]>,
         default_new_signature: Option<bool>,
         default_reply_signature: Option<bool>,
+        sender_name: Option<&str>,
     ) -> Result<Option<StoredSenderDefaults>, DbError> {
         let aliases_vec: Option<Vec<String>> = aliases.map(|a| a.to_vec());
         let row = sqlx::query(
-            "SELECT * FROM facai.set_local_mailbox_sender_defaults($1,$2,$3,$4,$5,$6,$7)",
+            "SELECT * FROM facai.patch_local_mailbox_sender_profile($1,$2,$3,$4,$5,$6,$7,$8)",
         )
         .bind(&self.application_id)
         .bind(&self.region)
@@ -240,31 +260,20 @@ impl PostgresNylasStore {
         .bind(aliases_vec)
         .bind(default_new_signature)
         .bind(default_reply_signature)
+        .bind(sender_name)
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(|r| StoredSenderDefaults {
-            reply_to: r
-                .try_get::<Option<String>, _>("reply_to")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            aliases: r
-                .try_get::<Option<Vec<String>>, _>("aliases")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            default_new_signature: r
-                .try_get::<Option<bool>, _>("default_new_signature")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-            default_reply_signature: r
-                .try_get::<Option<bool>, _>("default_reply_signature")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-        }))
+        row.map(|r| {
+            Ok(StoredSenderDefaults {
+                sender_name: r.try_get("senderName")?,
+                reply_to: r.try_get("replyTo")?,
+                aliases: r.try_get("aliases")?,
+                default_new_signature: r.try_get("defaultNewSignature")?,
+                default_reply_signature: r.try_get("defaultReplySignature")?,
+            })
+        })
+        .transpose()
     }
 
     pub async fn index_threads(

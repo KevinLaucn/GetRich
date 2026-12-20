@@ -45,6 +45,40 @@ pub struct EnqueueResult {
     pub job: BackgroundJob,
 }
 
+#[derive(Debug, Clone)]
+pub struct MailDraftSendSource {
+    pub owner_scope: String,
+    pub app_id: String,
+    pub region: String,
+    pub grant_ref: String,
+    pub local_draft_id: Uuid,
+    pub provider_draft_id: Option<String>,
+    pub provider_revision: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MailDraftSendState {
+    pub local_draft_id: Uuid,
+    pub provider_draft_id: Option<String>,
+    pub provider_revision: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MailSendHistoryRow {
+    pub id: Uuid,
+    pub status: String,
+    pub attempts: i32,
+    pub run_at: DateTime<Utc>,
+    pub lease_until: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub error_code: Option<String>,
+    pub sent_copy_confirmed_at: Option<String>,
+    pub bounce_smtp_code: Option<i16>,
+    pub bounce_reported_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Clone)]
 pub struct BackgroundJobQueue {
     pool: PgPool,
@@ -144,10 +178,245 @@ impl BackgroundJobQueue {
         })
     }
 
+    /// Claim a draft and admit its send atomically. A failed or cancelled
+    /// attempt can be replaced with a new intent; uncertainty and acceptance
+    /// keep the exact source draft bound across tabs, sessions and devices.
+    pub async fn enqueue_mail_from_draft(
+        &self,
+        source: &MailDraftSendSource,
+        subject_ref: &str,
+        dedupe_key: &str,
+        run_at: DateTime<Utc>,
+        payload: &serde_json::Value,
+    ) -> Result<Option<EnqueueResult>, DbError> {
+        if self.queue != "mail_send"
+            || !REF_RE.is_match(subject_ref)
+            || !REF_RE.is_match(dedupe_key)
+        {
+            return Err(DbError::InvalidInput("mail send reference".to_owned()));
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended(
+               jsonb_build_array($1::uuid,$2::text,$3::text,$4::text)::text, 2350826))",
+        )
+        .bind(self.workspace_id)
+        .bind(&source.app_id)
+        .bind(&source.region)
+        .bind(&source.grant_ref)
+        .execute(&mut *tx)
+        .await?;
+        // Serialize both provider-ID and local-ID claims with the same mailbox lock.
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+               SELECT 1 FROM facai.mail_draft_send_claims c
+               JOIN facai.background_jobs j ON (j.workspace_id,j.id)=(c.workspace_id,c.job_id)
+               WHERE c.workspace_id=$1 AND c.app_id=$2 AND c.region=$3 AND c.grant_ref=$4
+                 AND ((c.owner_scope=$5 AND c.local_draft_id=$6) OR c.provider_draft_id=$7)
+                 AND j.status IN ('pending','running','blocked','succeeded') AND j.dedupe_key<>$8
+             )",
+        )
+        .bind(self.workspace_id)
+        .bind(&source.app_id)
+        .bind(&source.region)
+        .bind(&source.grant_ref)
+        .bind(&source.owner_scope)
+        .bind(source.local_draft_id)
+        .bind(&source.provider_draft_id)
+        .bind(dedupe_key)
+        .fetch_one(&mut *tx)
+        .await?;
+        if held {
+            return Ok(None);
+        }
+        let row = sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+            .bind(self.workspace_id)
+            .bind(&self.queue)
+            .bind("mail.send")
+            .bind(subject_ref)
+            .bind(dedupe_key)
+            .bind(run_at)
+            .bind(3_i16)
+            .bind(payload)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(row) = row {
+            let job = row_to_job(&row);
+            sqlx::query(
+                "INSERT INTO facai.mail_draft_send_claims
+                   (workspace_id, job_id, owner_scope, app_id, region, grant_ref,
+                    local_draft_id, provider_draft_id, provider_revision)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            )
+            .bind(self.workspace_id)
+            .bind(job.id)
+            .bind(&source.owner_scope)
+            .bind(&source.app_id)
+            .bind(&source.region)
+            .bind(&source.grant_ref)
+            .bind(source.local_draft_id)
+            .bind(&source.provider_draft_id)
+            .bind(&source.provider_revision)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(Some(EnqueueResult { created: true, job }));
+        }
+        tx.commit().await?;
+        let Some(job) = self.find_mail_send(None, Some(dedupe_key)).await? else {
+            return Err(DbError::DedupeConflict);
+        };
+        if subject_ref != job.subject_ref {
+            return Err(DbError::DedupeConflict);
+        }
+        Ok(Some(EnqueueResult {
+            created: false,
+            job,
+        }))
+    }
+
+    pub async fn mail_draft_send_states(
+        &self,
+        owner_scope: &str,
+        app_id: &str,
+        region: &str,
+        grant_ref: &str,
+        local_ids: &[Uuid],
+        provider_ids: &[String],
+    ) -> Result<Vec<MailDraftSendState>, DbError> {
+        if self.queue != "mail_send" {
+            return Err(DbError::InvalidInput("mail send queue".to_owned()));
+        }
+        let rows = sqlx::query(
+            "SELECT c.local_draft_id, c.provider_draft_id, c.provider_revision, j.status
+               FROM facai.mail_draft_send_claims c
+               JOIN facai.background_jobs j ON (j.workspace_id,j.id)=(c.workspace_id,c.job_id)
+              WHERE c.workspace_id=$1 AND c.app_id=$2 AND c.region=$3 AND c.grant_ref=$4
+                AND ((c.owner_scope=$5 AND c.local_draft_id=ANY($6)) OR c.provider_draft_id=ANY($7))
+                AND j.status IN ('pending','running','blocked','succeeded')",
+        )
+        .bind(self.workspace_id)
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_ref)
+        .bind(owner_scope)
+        .bind(local_ids)
+        .bind(provider_ids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| MailDraftSendState {
+                local_draft_id: row.get("local_draft_id"),
+                provider_draft_id: row.get("provider_draft_id"),
+                provider_revision: row.get("provider_revision"),
+                status: row.get("status"),
+            })
+            .collect())
+    }
+
+    pub async fn draft_source_for_mail_job(
+        &self,
+        job: Uuid,
+    ) -> Result<Option<MailDraftSendSource>, DbError> {
+        if self.queue != "mail_send" {
+            return Err(DbError::InvalidInput("mail send queue".to_owned()));
+        }
+        let row = sqlx::query(
+            "SELECT owner_scope, app_id, region, grant_ref, local_draft_id,
+                    provider_draft_id, provider_revision
+               FROM facai.mail_draft_send_claims WHERE workspace_id=$1 AND job_id=$2",
+        )
+        .bind(self.workspace_id)
+        .bind(job)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| MailDraftSendSource {
+            owner_scope: row.get("owner_scope"),
+            app_id: row.get("app_id"),
+            region: row.get("region"),
+            grant_ref: row.get("grant_ref"),
+            local_draft_id: row.get("local_draft_id"),
+            provider_draft_id: row.get("provider_draft_id"),
+            provider_revision: row.get("provider_revision"),
+        }))
+    }
+
+    /// Atomically block a key if its original POST never entered the outbox.
+    /// The unique key is shared with admission, including in other processes.
+    pub async fn release_unadmitted_mail_send(
+        &self,
+        subject_ref: &str,
+        dedupe_key: &str,
+        scope: &serde_json::Value,
+    ) -> Result<BackgroundJob, DbError> {
+        if self.queue != "mail_send"
+            || !REF_RE.is_match(subject_ref)
+            || !REF_RE.is_match(dedupe_key)
+        {
+            return Err(DbError::InvalidInput("mail send reference".to_owned()));
+        }
+        sqlx::query(
+            "INSERT INTO facai.background_jobs
+                 (workspace_id, queue, job_type, subject_ref, dedupe_key, status, payload)
+             VALUES ($1, 'mail_send', 'mail.send', $2, $3, 'cancelled',
+                     $4::jsonb || jsonb_build_object('not_admitted', true))
+             ON CONFLICT (workspace_id, queue, job_type, dedupe_key) DO NOTHING",
+        )
+        .bind(self.workspace_id)
+        .bind(subject_ref)
+        .bind(dedupe_key)
+        .bind(scope)
+        .execute(&self.pool)
+        .await?;
+        self.find_mail_send(None, Some(dedupe_key))
+            .await?
+            .ok_or(DbError::DedupeConflict)
+    }
+
     pub async fn claim(
         &self,
         kinds: &[&str],
         lease_ms: i64,
+    ) -> Result<Option<BackgroundJob>, DbError> {
+        if self.queue == "mail_send" {
+            if kinds == ["mail.send"] {
+                return self.claim_mail_send(lease_ms).await;
+            }
+            return Err(DbError::InvalidInput("mail send queue kind".to_owned()));
+        }
+        self.claim_inner(kinds, lease_ms, true).await
+    }
+
+    /// A claimed send may already have reached the provider. An expired lease is
+    /// never a signal that this external side effect is safe to run again.
+    pub async fn claim_mail_send(&self, lease_ms: i64) -> Result<Option<BackgroundJob>, DbError> {
+        sqlx::query(
+            "WITH expired AS (
+                UPDATE facai.background_jobs SET
+                  status = 'blocked', lease_token = NULL, lease_until = NULL,
+                  payload = payload - 'payload', updated_at = clock_timestamp()
+                WHERE workspace_id = $1 AND queue = $2 AND job_type = 'mail.send'
+                  AND status = 'running' AND (lease_until IS NULL OR lease_until <= statement_timestamp())
+                RETURNING id, attempts
+              )
+              UPDATE facai.background_job_runs r
+              SET status = 'blocked', finished_at = clock_timestamp(), error_code = 'send_unconfirmed'
+              FROM expired WHERE r.workspace_id = $1 AND r.job_id = expired.id
+                AND r.attempt = expired.attempts AND r.status = 'running'",
+        )
+        .bind(self.workspace_id)
+        .bind(&self.queue)
+        .execute(&self.pool)
+        .await?;
+        self.claim_inner(&["mail.send"], lease_ms, false).await
+    }
+
+    async fn claim_inner(
+        &self,
+        kinds: &[&str],
+        lease_ms: i64,
+        recover_expired: bool,
     ) -> Result<Option<BackgroundJob>, DbError> {
         if kinds.is_empty() || kinds.iter().any(|k| !NAME_RE.is_match(k)) {
             return Err(DbError::InvalidInput("kinds".to_string()));
@@ -163,7 +432,7 @@ impl BackgroundJobQueue {
                SELECT id, status, attempts, max_attempts FROM facai.background_jobs
                WHERE workspace_id = $1 AND queue = $2 AND job_type = ANY($3::text[])
                  AND ((status = 'pending' AND next_run_at <= statement_timestamp())
-                   OR (status = 'running' AND (lease_until IS NULL OR lease_until <= statement_timestamp())))
+                   OR ($6 AND status = 'running' AND (lease_until IS NULL OR lease_until <= statement_timestamp())))
                ORDER BY CASE WHEN status = 'running' THEN lease_until ELSE next_run_at END NULLS FIRST, id
                LIMIT 1 FOR UPDATE SKIP LOCKED
              ), expired AS (
@@ -191,6 +460,7 @@ impl BackgroundJobQueue {
         .bind(&kinds_vec)
         .bind(lease_token)
         .bind(lease_ms)
+        .bind(recover_expired)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -244,6 +514,9 @@ impl BackgroundJobQueue {
                  status = CASE WHEN $5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts < max_attempts
                    THEN 'pending' ELSE $5 END,
                  next_run_at = COALESCE($7::timestamptz, next_run_at),
+                 payload = CASE WHEN job_type = 'mail.send' AND NOT
+                   ($5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts < max_attempts)
+                   THEN payload - 'payload' ELSE payload END,
                  lease_token = NULL, lease_until = NULL, updated_at = clock_timestamp()
                WHERE workspace_id = $1 AND queue = $2 AND id = $3 AND lease_token = $4
                  AND status = 'running' AND lease_until > clock_timestamp()
@@ -266,6 +539,191 @@ impl BackgroundJobQueue {
         .fetch_optional(&self.pool)
         .await?;
 
+        Ok(row.map(|r| row_to_job(&r)))
+    }
+
+    /// Record positive provider evidence before touching tracking, local threads,
+    /// or folders. That proof must never regress to a sendable state.
+    pub async fn record_mail_accept(
+        &self,
+        id: Uuid,
+        lease_token: Uuid,
+        message_id: &str,
+        thread_id: Option<&str>,
+        followup_warning: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let recorded = sqlx::query_scalar::<_, Uuid>(
+            "WITH accepted AS (
+                UPDATE facai.background_jobs SET
+                  status = 'succeeded', lease_token = NULL, lease_until = NULL,
+                  payload = (payload - 'payload') || jsonb_build_object(
+                    'provider_message_id', $5::text, 'provider_thread_id', $6::text,
+                    'accepted_at', clock_timestamp()
+                  ), updated_at = clock_timestamp()
+                WHERE workspace_id = $1 AND queue = $2 AND id = $3 AND lease_token = $4
+                  AND job_type = 'mail.send' AND status = 'running'
+                RETURNING id, attempts
+              ), finished AS (
+                UPDATE facai.background_job_runs r
+                SET status = 'succeeded', finished_at = clock_timestamp(), error_code = $7
+                FROM accepted WHERE r.workspace_id = $1 AND r.job_id = accepted.id
+                  AND r.attempt = accepted.attempts AND r.status = 'running'
+              ) SELECT id FROM accepted",
+        )
+        .bind(self.workspace_id)
+        .bind(&self.queue)
+        .bind(id)
+        .bind(lease_token)
+        .bind(message_id)
+        .bind(thread_id)
+        .bind(followup_warning)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(recorded.is_some())
+    }
+
+    pub async fn set_mail_followup_warning(
+        &self,
+        id: Uuid,
+        warning: Option<&str>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE facai.background_job_runs r SET error_code = $4
+             FROM facai.background_jobs j
+             WHERE j.workspace_id = $1 AND j.queue = $2 AND j.id = $3
+               AND j.job_type = 'mail.send' AND j.status = 'succeeded'
+               AND r.workspace_id = j.workspace_id AND r.job_id = j.id
+               AND r.attempt = j.attempts AND r.status = 'succeeded'",
+        )
+        .bind(self.workspace_id)
+        .bind(&self.queue)
+        .bind(id)
+        .bind(warning)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn find_mail_send(
+        &self,
+        id: Option<Uuid>,
+        intent: Option<&str>,
+    ) -> Result<Option<BackgroundJob>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts,
+                 next_run_at, lease_token, lease_until, payload - 'payload' AS payload
+             FROM facai.background_jobs
+             WHERE workspace_id = $1 AND queue = $2 AND job_type = 'mail.send'
+               AND (id = $3 OR dedupe_key = $4)",
+        )
+        .bind(self.workspace_id)
+        .bind(&self.queue)
+        .bind(id)
+        .bind(intent)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| row_to_job(&r)))
+    }
+
+    pub async fn list_mail_send_history(
+        &self,
+        owner_scope: &str,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+    ) -> Result<(Vec<MailSendHistoryRow>, bool), DbError> {
+        if self.queue != "mail_send" {
+            return Err(DbError::InvalidInput("mail send queue".to_owned()));
+        }
+        const LIMIT: usize = 40;
+        let rows = sqlx::query(
+            "WITH recent_bounces AS MATERIALIZED (
+               SELECT * FROM facai.recent_nylas_outbox_bounces($3, $4, $5, $2)
+             ), candidates AS (
+               SELECT j.id, j.workspace_id, j.status, j.attempts, j.next_run_at, j.lease_until,
+                      j.created_at, j.updated_at, j.payload->>'sent_copy_confirmed_at' AS sent_copy_confirmed_at,
+                      GREATEST(j.updated_at,b.reported_at) AS activity_at,
+                      CASE WHEN j.status IN ('pending', 'running') THEN 0
+                           WHEN j.status IN ('blocked', 'failed') OR b.job_id IS NOT NULL THEN 1
+                           ELSE 2 END AS priority
+               FROM facai.background_jobs j
+               LEFT JOIN recent_bounces b ON b.job_id=j.id
+               WHERE j.workspace_id = $1 AND j.queue = 'mail_send' AND j.job_type = 'mail.send'
+                 AND j.payload ? 'owner_scope' AND j.payload->>'owner_scope' = $2
+                 AND COALESCE(j.payload->>'not_admitted','false') <> 'true'
+                 AND j.payload->>'app_id' = $3 AND j.payload->>'region' = $4
+                 AND j.payload->>'account_id' = $5
+                 AND (j.status IN ('pending','running','blocked','failed')
+                      OR j.updated_at >= statement_timestamp() - interval '7 days'
+                      OR b.job_id IS NOT NULL)
+             ), ranked AS (
+               SELECT *, row_number() OVER (PARTITION BY priority ORDER BY activity_at DESC,id DESC) AS bucket_row
+               FROM candidates
+             ), visible AS MATERIALIZED (
+               SELECT * FROM ranked
+               ORDER BY CASE WHEN bucket_row <= CASE priority WHEN 0 THEN 8 ELSE 12 END
+                             THEN 0 ELSE 1 END,priority,activity_at DESC,id DESC
+               LIMIT $6
+             )
+             SELECT v.*, r.error_code, failure.smtp_code, failure.reported_at
+             FROM visible v
+             LEFT JOIN facai.background_job_runs r
+               ON r.workspace_id = v.workspace_id AND r.job_id = v.id AND r.attempt = v.attempts
+             LEFT JOIN LATERAL facai.get_nylas_mail_delivery_failure($3,$4,$5,v.id) failure
+               ON v.status = 'succeeded'
+             ORDER BY v.priority,v.activity_at DESC,v.id DESC",
+        )
+        .bind(self.workspace_id)
+        .bind(owner_scope)
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind((LIMIT + 1) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let truncated = rows.len() > LIMIT;
+        let items = rows
+            .into_iter()
+            .take(LIMIT)
+            .map(|row| MailSendHistoryRow {
+                id: row.get("id"),
+                status: row.get("status"),
+                attempts: row.get("attempts"),
+                run_at: row.get("next_run_at"),
+                lease_until: row.get("lease_until"),
+                created_at: row.get("created_at"),
+                updated_at: row.get("updated_at"),
+                error_code: row.get("error_code"),
+                sent_copy_confirmed_at: row.get("sent_copy_confirmed_at"),
+                bounce_smtp_code: row.get("smtp_code"),
+                bounce_reported_at: row.get("reported_at"),
+            })
+            .collect();
+        Ok((items, truncated))
+    }
+
+    pub async fn cancel_unsent_mail(&self, id: Uuid) -> Result<Option<BackgroundJob>, DbError> {
+        let row = sqlx::query(
+            "WITH cancelled AS (
+               UPDATE facai.background_jobs SET status = 'cancelled', payload = payload - 'payload',
+                 updated_at = clock_timestamp()
+               WHERE workspace_id = $1 AND queue = $2 AND id = $3 AND job_type = 'mail.send'
+                 AND status = 'pending' AND attempts = 0 AND next_run_at > clock_timestamp()
+               RETURNING *
+             ), unlinked AS (
+               SELECT facai.cancel_mail_send_intent(payload->>'app_id', payload->>'region',
+                 payload->>'account_id', payload->>'request_key')
+               FROM cancelled WHERE payload->>'source_thread' IS NOT NULL
+             )
+             SELECT id, workspace_id, queue, job_type, subject_ref, status, attempts, max_attempts,
+               next_run_at, lease_token, lease_until, payload FROM cancelled
+             CROSS JOIN (SELECT count(*) FROM unlinked) applied",
+        )
+        .bind(self.workspace_id)
+        .bind(&self.queue)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.map(|r| row_to_job(&r)))
     }
 

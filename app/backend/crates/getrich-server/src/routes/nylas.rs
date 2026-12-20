@@ -8,7 +8,9 @@ use getrich_core::contracts::{
     NylasSaveResponse, NylasStatusResponse, NylasTestRequest, NylasTestResponse,
 };
 use getrich_db::nylas_bindings::PostgresNylasStore;
-use getrich_integrations::nylas::{NylasError, NylasSettings, resolve_isolated_test_nylas_origin};
+use getrich_integrations::nylas::{
+    CORROBORATE_MESSAGE_ABSENCE, NylasError, NylasSettings, resolve_isolated_test_nylas_origin,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -759,6 +761,11 @@ pub async fn get_callback(
 }
 
 pub fn nylas_error_response(err: NylasError) -> Response {
+    // An interactive GET may report that a resource was not found; this HTTP
+    // response does not authorize deleting the cached copy in background sync.
+    if err.code == CORROBORATE_MESSAGE_ABSENCE {
+        return json_error(StatusCode::NOT_FOUND, "provider_not_found");
+    }
     let status = nylas_error_status(err.code);
     if err.code == "provider_limit"
         && let Some(wait) = err

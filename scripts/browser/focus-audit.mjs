@@ -92,9 +92,10 @@ audit: try {
   const rawMimeAudit = process.argv.includes('--mail-raw-mime');
   const blockSenderAudit = process.argv.includes('--mail-block-sender');
   const sendAudit = process.argv.includes('--mail-send-queue');
+  const sendHistoryAudit = process.argv.includes('--mail-send-history');
   const readStateAudit = process.argv.includes('--mail-read-state');
   let readAuditState;
-  const localRefreshAudit = readStateAudit || rawMimeAudit || blockSenderAudit || sendAudit || process.argv.includes('--mail-local-refresh');
+  const localRefreshAudit = readStateAudit || rawMimeAudit || blockSenderAudit || sendAudit || sendHistoryAudit || process.argv.includes('--mail-local-refresh');
   const rawFixture = (id) => id === 'c'.repeat(64)
     ? 'From: newer@example.test\r\nDate: Mon, 14 Dec 2026 02:00:00 GMT\r\nMessage-ID: <newest@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=browser-test\r\n\r\n--browser-test\r\nContent-Disposition: attachment; filename="proof.bin"\r\n\r\noriginal attachment\r\n--browser-test--\r\n'
     : 'MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nolder raw source\r\n';
@@ -115,6 +116,12 @@ audit: try {
   };
   let releaseInbox, releaseDetail, releaseSend;
   const sentPayloads = [];
+  const sendJobs = new Map();
+  const sendSubmissions = [];
+  const historyEvents = [];
+  const historyJob = '709e7777-0000-4000-8000-000000000002';
+  let historyCancelled = false;
+  let historyBounce = false;
   if (chatLoadingAudit) {
     await call('Page.addScriptToEvaluateOnNewDocument', {
       source: `(() => {
@@ -171,8 +178,31 @@ audit: try {
         body: Buffer.from(JSON.stringify(response)).toString('base64'),
       }).catch((error) => {
         // Closing the menu or switching routes aborts outstanding fixture reads.
-        if ((!blockSenderAudit && !sendAudit && !readStateAudit) || error.message !== 'Invalid InterceptionId.') throw error;
+        if ((!blockSenderAudit && !sendAudit && !sendHistoryAudit && !readStateAudit) || error.message !== 'Invalid InterceptionId.') throw error;
       });
+      if (sendHistoryAudit && path === base + 'send-history') {
+        const selected = new URL(request.url).searchParams.get('account');
+        historyEvents.push(['GET', selected]);
+        const stamp = new Date().toISOString();
+        const common = { submittedAt: stamp, updatedAt: stamp };
+        const rows = selected === mailbox ? [
+          { ...common, jobId: historyJob, state: historyCancelled ? 'cancelled' : 'pending',
+            ...(historyCancelled ? {} : { undoUntil: new Date(Date.now() + 30_000).toISOString() }) },
+          { ...common, jobId: '709e7777-0000-4000-8000-000000000003', state: 'sent',
+            sentCopyConfirmedAt: stamp,
+            ...(historyBounce ? { deliveryFailure: { smtpCode: 550, reportedAt: stamp } } : {}) },
+          { ...common, jobId: '709e7777-0000-4000-8000-000000000004', state: 'sent' },
+        ] : [];
+        return void await send({ items: rows, truncated: false });
+      }
+      if (sendHistoryAudit && path === base + 'send/' + historyJob + '/cancel' && request.method === 'POST') {
+        historyEvents.push(['POST', 'cancel']);
+        historyCancelled = true;
+        return void await send({ jobId: historyJob, state: 'cancelled', cancelled: true });
+      }
+      if (sendHistoryAudit && path === base + 'send') {
+        assert.fail('Reading cross-device history must never submit mail');
+      }
       if (blockSenderAudit && request.method !== 'GET') {
         mailWrites.push(path);
         if (path === '/api/account/mail-preferences' && request.method === 'PATCH') {
@@ -188,9 +218,32 @@ audit: try {
         return void await send({unread:fixtureUnread});
       }
       if (sendAudit && request.method === 'POST' && path === base + 'send') {
-        sentPayloads.push({ account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) });
-        await new Promise((resolve) => { releaseSend = resolve; });
-        return void await send({ sent: true });
+        const payload = { account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) };
+        const jobId = crypto.randomUUID();
+        const due = Date.now() + (payload.subject === 'message A' ? 30_000 : 5_000);
+        sendSubmissions.push(payload.requestKey);
+        sendJobs.set(jobId, { jobId, payload, due, state: 'pending' });
+        return void await send({ jobId, sent: false, state: 'pending', undoUntil: new Date(due).toISOString() });
+      }
+      if (sendAudit && path.startsWith(base + 'send/')) {
+        const [ref, action] = path.slice((base + 'send/').length).split('/');
+        const job = sendJobs.get(ref) ?? [...sendJobs.values()].find(({ payload }) => payload.requestKey === ref);
+        if (!job) return void await send({ error: 'not_found' }, 404);
+        if (request.method === 'POST' && action === 'cancel') {
+          const cancelled = job.state === 'pending' && Date.now() < job.due;
+          if (cancelled) job.state = 'cancelled';
+          return void await send({ jobId: job.jobId, cancelled, state: job.state });
+        }
+        if (job.state === 'pending' && Date.now() >= job.due) {
+          sentPayloads.push(job.payload);
+          job.state = 'running';
+          job.pending = new Promise((resolve) => { releaseSend = resolve; }).then(() => { job.state = 'sent'; });
+        }
+        if (job.state === 'running') await job.pending;
+        return void await send({
+          jobId: job.jobId, state: job.state,
+          ...(job.state === 'pending' ? { undoUntil: new Date(job.due).toISOString() } : {}),
+        });
       }
       if (sendAudit && request.method === 'POST' && path === '/api/account/logout') return void await send({});
       if (request.method !== 'GET') return void await send({ error: 'fixture_write_forbidden' }, 403);
@@ -583,6 +636,25 @@ audit: try {
     record.push(item);
     console.log(JSON.stringify(item));
   };
+  if (sendHistoryAudit) {
+    const historyButton = "document.querySelector('button[aria-label^=发送记录]')";
+    await check(`!!${historyButton}`);
+    await evaluate(`${historyButton}.click()`);
+    const historyDialog = "document.querySelector('[role=dialog]')";
+    await check(`${historyDialog}?.textContent.includes('等待发送') && ${historyDialog}?.textContent.includes('已发送箱已核对') && ${historyDialog}?.textContent.includes('已发送箱尚未核对')`);
+    assert.equal(await evaluate(`${historyDialog}.textContent.includes('00000002')`), true);
+    assert.equal(await evaluate("Object.keys(localStorage).some(k => k.includes('send-history'))"), false);
+    assert.ok(historyEvents.some(([method, box]) => method === 'GET' && box === 'a'.repeat(64)));
+    await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === '撤销发送').click()");
+    await check(`${historyDialog}?.textContent.includes('已撤销') && !${historyDialog}?.textContent.includes('等待发送')`);
+    historyBounce = true;
+    await check(`${historyDialog}?.textContent.includes('至少一位收件人退信（SMTP 550）')`);
+    await check("!!document.querySelector('button[aria-label=\"发送记录，有待核对的邮件\"]')");
+    assert.equal(historyEvents.filter(([method]) => method === 'POST').length, 1);
+    assert.equal(await evaluate("document.querySelectorAll('[data-sonner-toast]').length > 0"), true);
+    console.log('Mail history: fresh-profile recovery with no local send data, scoped mailbox, separate Sent/acceptance/bounce, server undo, and no resend or persistent history.');
+    break audit;
+  }
   if (sendAudit) {
     const button = (label) => `[...document.querySelectorAll('button')].find(el => el.textContent.trim() === ${JSON.stringify(label)})`;
     async function press(label) {
@@ -627,6 +699,7 @@ audit: try {
     await check("location.pathname === '/app/home' && !document.querySelector('.mx-nav')");
     for(let n=0;n<95 && !releaseSend;n++) await wait(100);
     assert.ok(releaseSend, 'Pending message should dispatch after route change');
+    assert.equal(sendSubmissions.length, 2, 'Each intent is durably submitted once, before any undo');
     assert.equal(await evaluate(`!!${button('撤销')}`), false);
     assert.equal(sentPayloads.length, 1);
     assert.equal(sentPayloads[0].account, 'e'.repeat(64));
@@ -640,7 +713,7 @@ audit: try {
     await check("location.pathname === '/app/settings/security' && document.body.innerText.includes('请完成后再退出')");
     assert.equal(await evaluate("!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"), true);
     releaseSend();
-    await check("document.body.innerText.includes('已成功发送')");
+    await check("document.body.innerText.includes('邮箱服务已受理')");
     await press('退出登录');
     await check("location.pathname === '/sign-in' && !!document.querySelector('input[type=password]')");
     console.log('Mail sending: verified independent undo, sender signature and attachment, in-app navigation, and sign-out guard; mock send only.');

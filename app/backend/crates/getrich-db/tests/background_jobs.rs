@@ -194,15 +194,17 @@ async fn background_jobs_are_scoped_and_recover_leases() {
     assert_eq!(dup_send.job.id, first_send.job.id);
 
     // Cancel during undo window prevents claim.
-    let cancelled = send_queue.cancel(first_send.job.id).await.unwrap().unwrap();
+    let cancelled = send_queue
+        .cancel_unsent_mail(first_send.job.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(cancelled.status, "cancelled");
-    assert!(
-        send_queue
-            .claim(&["mail.send"], lease)
-            .await
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        cancelled.payload.unwrap()["payload"],
+        serde_json::Value::Null
     );
+    assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
 
     // Ambiguous send failure transitions to blocked(send_unconfirmed) and records latest_error_code.
     let due_send = send_queue
@@ -216,25 +218,28 @@ async fn background_jobs_are_scoped_and_recover_leases() {
         )
         .await
         .unwrap();
-    let claimed_send = send_queue
-        .claim(&["mail.send"], lease)
-        .await
-        .unwrap()
-        .unwrap();
+    let claimed_send = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
     assert_eq!(claimed_send.id, due_send.job.id);
-    assert_eq!(claimed_send.payload, Some(send_payload));
+    assert_eq!(claimed_send.payload, Some(send_payload.clone()));
+    sqlx::query(
+        "UPDATE facai.background_jobs SET lease_until = now() - interval '2 hours' WHERE id = $1",
+    )
+    .bind(claimed_send.id)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
     let blocked_send = send_queue
-        .finish(
-            claimed_send.id,
-            claimed_send.lease_token.unwrap(),
-            "blocked",
-            Some("send_unconfirmed"),
-            None,
-        )
+        .find_mail_send(Some(claimed_send.id), None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(blocked_send.status, "blocked");
+    assert_eq!(blocked_send.attempts, 1);
+    assert_eq!(
+        blocked_send.payload.unwrap()["payload"],
+        serde_json::Value::Null
+    );
     assert_eq!(
         send_queue
             .latest_error_code(blocked_send.id)
@@ -242,5 +247,269 @@ async fn background_jobs_are_scoped_and_recover_leases() {
             .unwrap()
             .as_deref(),
         Some("send_unconfirmed")
+    );
+
+    let key = "1700000000000.00000000-0000-0000-0000-000000000003";
+    let mut retry_payload = send_payload;
+    retry_payload["request_key"] = serde_json::json!(key);
+    let pending = send_queue
+        .enqueue_with_payload(
+            "mail.send",
+            "nylas/acc-1/req-3",
+            key,
+            due,
+            3,
+            Some(&retry_payload),
+        )
+        .await
+        .unwrap();
+    let first = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
+    assert_eq!(first.id, pending.job.id);
+    send_queue
+        .finish(
+            first.id,
+            first.lease_token.unwrap(),
+            "failed",
+            Some("provider_limit"),
+            Some(due),
+        )
+        .await
+        .unwrap();
+    let second = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
+    assert_eq!(second.attempts, 2);
+    assert_eq!(second.payload, Some(retry_payload));
+    assert!(
+        send_queue
+            .record_mail_accept(
+                second.id,
+                second.lease_token.unwrap(),
+                "proof-1",
+                Some("thread-1"),
+                Some("mail_sent_archive_pending")
+            )
+            .await
+            .unwrap()
+    );
+    let accepted = send_queue
+        .find_mail_send(None, Some(key))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted.id, second.id);
+    assert_eq!(accepted.status, "succeeded");
+    let metadata = accepted.payload.unwrap();
+    assert_eq!(metadata["provider_message_id"], "proof-1");
+    assert_eq!(metadata["request_key"], key);
+    assert!(metadata.get("payload").is_none());
+    assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
+    send_queue
+        .set_mail_followup_warning(accepted.id, Some("mail_sent_archive_failed"))
+        .await
+        .unwrap();
+    assert_eq!(
+        send_queue
+            .latest_error_code(accepted.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("mail_sent_archive_failed")
+    );
+    assert!(
+        send_queue
+            .cancel_unsent_mail(accepted.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
+async fn late_retained_bounce_surfaces_old_send_for_its_original_owner() {
+    let port = std::env::var("GETRICH_JOB_FIXTURE_PORT")
+        .expect("use migration harness")
+        .parse::<u16>()
+        .unwrap();
+    assert!(port > 1023 && port != 5432);
+    let password = std::env::var("GETRICH_JOB_FIXTURE_PASSWORD").unwrap();
+    assert_eq!(password.len(), 64);
+    assert!(password.bytes().all(|b| b.is_ascii_hexdigit()));
+    let db = open_url_pool(
+        &format!("postgresql://facai_owner:{password}@127.0.0.1:{port}/facai"),
+        3,
+    )
+    .await
+    .unwrap();
+    let app = "bounce-outbox-fixture";
+    let grant = "bounce-outbox-grant";
+    sqlx::query(
+        "SELECT facai.upsert_local_nylas_binding($1,'us',$2,'sender@example.test','google')",
+    )
+    .bind(app)
+    .bind(grant)
+    .execute(&db)
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    let ws = getrich_db::jobs::SYSTEM_WORKSPACE_ID;
+    sqlx::query("INSERT INTO facai.background_jobs
+      (workspace_id,id,queue,job_type,status,subject_ref,dedupe_key,updated_at,payload)
+      VALUES($1,$2,'mail_send','mail.send','succeeded','bounce fixture',$3,
+        clock_timestamp()-interval '8 days',
+        jsonb_build_object('owner_scope','original-owner','app_id',$4::text,'region','us','account_id',$5::text,'provider_message_id','fixture-sent-id'))")
+      .bind(ws).bind(id).bind(id.to_string()).bind(app).bind(grant).execute(&db).await.unwrap();
+    let queue = BackgroundJobQueue::new(db.clone(), ws, "mail_send").unwrap();
+    assert!(
+        queue
+            .list_mail_send_history("original-owner", app, "us", grant)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    sqlx::query("SELECT facai.record_nylas_hard_bounce($1,'us',$2,repeat('e',64),'fixture-sent-id',550::smallint)")
+      .bind(app).bind(grant).execute(&db).await.unwrap();
+    let (rows, truncated) = queue
+        .list_mail_send_history("original-owner", app, "us", grant)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!truncated);
+    assert_eq!(rows[0].id, id);
+    assert_eq!(rows[0].bounce_smtp_code, Some(550));
+    assert!(rows[0].bounce_reported_at.unwrap() > rows[0].updated_at);
+    assert_eq!(rows[0].status, "succeeded");
+    for (owner, region, mailbox) in [
+        ("another-owner", "us", grant),
+        ("original-owner", "eu", grant),
+        ("original-owner", "us", "wrong-grant"),
+    ] {
+        assert!(
+            queue
+                .list_mail_send_history(owner, app, region, mailbox)
+                .await
+                .unwrap()
+                .0
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
+async fn mail_draft_admission_and_never_admitted_release_serialize() {
+    use getrich_db::jobs::MailDraftSendSource;
+    use serde_json::json;
+
+    let port = std::env::var("GETRICH_JOB_FIXTURE_PORT")
+        .expect("use scripts/check-db-migrations.sh")
+        .parse::<u16>()
+        .unwrap();
+    let password = std::env::var("GETRICH_JOB_FIXTURE_PASSWORD").unwrap();
+    assert_eq!(password.len(), 64);
+    assert!(password.bytes().all(|b| b.is_ascii_hexdigit()));
+    let db = open_url_pool(
+        &format!("postgresql://facai_owner:{password}@127.0.0.1:{port}/facai"),
+        6,
+    )
+    .await
+    .unwrap();
+    let workspace: Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.workspaces (slug,name) VALUES ('draft-ownership-fixture','Draft ownership fixture') RETURNING id",
+    ).fetch_one(&db).await.unwrap();
+    let queue = BackgroundJobQueue::new(db, workspace, "mail_send").unwrap();
+    let left = MailDraftSendSource {
+        owner_scope: "a".repeat(64),
+        app_id: "fixture-app".to_owned(),
+        region: "us".to_owned(),
+        grant_ref: "fixture-grant".to_owned(),
+        local_draft_id: Uuid::from_u128(1),
+        provider_draft_id: Some("shared-remote-draft".into()),
+        provider_revision: Some("b".repeat(64)),
+    };
+    let right = MailDraftSendSource {
+        local_draft_id: Uuid::from_u128(2),
+        ..left.clone()
+    };
+    let body = json!({"owner_scope":left.owner_scope,"app_id":left.app_id,"region":left.region,"account_id":left.grant_ref,
+        "payload":{"subject":"Fixture only","body":"Synthetic"}});
+    let future = Utc::now() + Duration::minutes(1);
+    let (a, b) = tokio::try_join!(
+        queue.enqueue_mail_from_draft(&left, "nylas/fixture/left", "fixture-left", future, &body),
+        queue.enqueue_mail_from_draft(
+            &right,
+            "nylas/fixture/right",
+            "fixture-right",
+            future,
+            &body
+        ),
+    )
+    .unwrap();
+    assert_ne!(a.is_some(), b.is_some());
+    let admitted = a.or(b).unwrap();
+    assert!(admitted.created);
+
+    let settled = queue
+        .mail_draft_send_states(
+            &left.owner_scope,
+            &left.app_id,
+            &left.region,
+            &left.grant_ref,
+            &[],
+            &["shared-remote-draft".into()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].status, "pending");
+    assert!(
+        queue
+            .cancel_unsent_mail(admitted.job.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        queue
+            .enqueue_mail_from_draft(
+                &right,
+                "nylas/fixture/after-cancel",
+                "fixture-after-cancel",
+                future,
+                &body,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .created
+    );
+
+    let another = MailDraftSendSource {
+        provider_draft_id: None,
+        provider_revision: None,
+        local_draft_id: Uuid::from_u128(3),
+        ..left.clone()
+    };
+    let scope = json!({"owner_scope":left.owner_scope,"app_id":left.app_id,"region":left.region,"account_id":left.grant_ref});
+    let (post, release) = tokio::try_join!(
+        queue.enqueue_mail_from_draft(
+            &another,
+            "nylas/fixture/race",
+            "fixture-race",
+            future,
+            &body
+        ),
+        queue.release_unadmitted_mail_send("nylas/fixture/race", "fixture-race", &scope),
+    )
+    .unwrap();
+    let post = post.unwrap();
+    assert_eq!(post.job.id, release.id);
+    assert_eq!(post.created, release.status == "pending");
+    assert_eq!(
+        release
+            .payload
+            .as_ref()
+            .and_then(|payload| payload["not_admitted"].as_bool()),
+        (!post.created).then_some(true),
     );
 }

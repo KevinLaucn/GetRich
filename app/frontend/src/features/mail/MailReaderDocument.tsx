@@ -50,6 +50,7 @@ export interface MailReaderDocumentProps {
   blockTrackers?: boolean;
   sent?: boolean;
   pendingInlineIds?: readonly string[];
+  onOpenHistory?: () => void;
 }
 
 export function MailReaderDocument({
@@ -61,33 +62,37 @@ export function MailReaderDocument({
   blockTrackers = true,
   sent = false,
   pendingInlineIds,
+  onOpenHistory,
 }: MailReaderDocumentProps) {
   const [manualLoaded, setManualLoaded] = useState(false);
+  const [historyOpened, setHistoryOpened] = useState(false);
   const mode =
     remoteImages === 'manual' || remoteImages === 'always' || remoteImages === 'never'
       ? remoteImages
       : remoteImages === true
         ? 'always'
         : 'manual';
-  const allowRemote = sent || mode === 'always' || (mode === 'manual' && manualLoaded);
+  const allowRemote = mode === 'always' || (mode === 'manual' && (sent || manualLoaded));
+  const allowHistoryRemote = historyOpened && (mode === 'always' || (mode === 'manual' && manualLoaded));
   const cache = useContext(MailReaderPreparationContext);
   const prepared = useMemo(() => {
     try {
       const prepare = () => prepareMailReaderDocument(body, {
         remoteImages: allowRemote,
+        remoteHistoryImages: allowHistoryRemote,
         inlineImages,
         blockTrackers: sent || blockTrackers,
         pendingInlineIds,
       });
       // The per-thread cache keeps common detached layouts, not CID data.
       if (!cache || !body || (inlineImages && Object.keys(inlineImages).length)) return prepare();
-      const policy = JSON.stringify([allowRemote, sent || blockTrackers, pendingInlineIds]);
+      const policy = JSON.stringify([allowRemote, allowHistoryRemote, sent || blockTrackers, pendingInlineIds]);
       return cache.read(body, policy, prepare);
     } catch {
       // Incorrect MIME/HTML should not blank the rest of the conversation.
       return null;
     }
-  }, [body, allowRemote, inlineImages, blockTrackers, sent, pendingInlineIds, cache]);
+  }, [body, allowRemote, allowHistoryRemote, inlineImages, blockTrackers, sent, pendingInlineIds, cache]);
   const hasLayout = !!(prepared?.content.childElementCount || prepared?.css);
   const mountBody = useCallback(
     (element: HTMLDivElement | null) => {
@@ -104,7 +109,7 @@ export function MailReaderDocument({
 
   return (
     <>
-      {mode === 'manual' && !allowRemote && prepared?.withheldExternalImages && (
+      {mode === 'manual' && !sent && !allowRemote && prepared?.withheldExternalImages && (
         <div className="mb-4 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span>已阻止加载外链图片</span>
           <Button
@@ -126,8 +131,13 @@ export function MailReaderDocument({
         </p>
       )}
       {prepared?.history && (
-        <MailQuote>
-          <div className="mx-provider-message" ref={mountHistory} />
+        <MailQuote onOpenChange={(open) => {
+          if (open && !historyOpened) {
+            setHistoryOpened(true);
+            onOpenHistory?.();
+          }
+        }}>
+          {historyOpened ? <div className="mx-provider-message" ref={mountHistory} /> : <span />}
         </MailQuote>
       )}
       {truncated && <p role="note">正文过长，此处仅显示前半部分。</p>}

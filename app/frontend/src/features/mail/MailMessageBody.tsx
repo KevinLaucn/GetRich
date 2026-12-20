@@ -20,16 +20,21 @@ import type { LocalEmlMessage } from './mail-mime';
 export function MailQuote({
   quotedText,
   children,
+  onOpenChange,
 }: {
   quotedText?: string | null;
   children?: ReactNode;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const quote = quotedText?.trim();
   const label = open ? '隐藏引用文本' : '显示引用文本';
 
   return quote || children ? (
-    <Collapsible className="mx-mail-quote" onOpenChange={setOpen}>
+    <Collapsible className="mx-mail-quote" onOpenChange={(next: boolean) => {
+      setOpen(next);
+      onOpenChange?.(next);
+    }}>
       <ActionTooltip
         label={label}
         side="bottom"

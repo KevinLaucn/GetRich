@@ -116,6 +116,8 @@ regression: try {
   const sendRequests = [];
   const cancelRequests = [];
   const replyOptionsAudit = process.argv.includes('--reply-send-options');
+  const archiveSiblingAudit = process.argv.includes('--archive-sibling');
+  let siblingArrived = false;
   const preferencesAudit = process.argv.includes('--mail-preferences');
   let failDirectory = process.argv.includes('--directory-error');
   let directoryReads = 0;
@@ -251,6 +253,11 @@ regression: try {
       const view = url.searchParams.get('view') || 'inbox';
       const cursor = url.searchParams.get('cursor') || '';
       inboxRequests.push({ account, view, cursor });
+      if (archiveSiblingAudit && siblingArrived) {
+        return reply(200, { threads: [{ id: T_COLD, subject: 'New sibling stays in Inbox',
+          snippet: 'New reply', unread: true, starred: false, hasAttachments: false, timestamp: 1700000190,
+          count: 2, participants: [] }], nextCursor: null, source: 'archive' });
+      }
       if (view === 'important' || view === 'other') {
         return reply(200, { threads: [{
           id: view === 'important' ? T_STARRED : T_PAGE2,
@@ -306,7 +313,7 @@ regression: try {
         nextCursor: CURSOR_P2,
       });
     }
-    if (replyOptionsAudit && (path.endsWith('/mail/thread') || path.endsWith('/mail/message'))) {
+    if ((replyOptionsAudit || archiveSiblingAudit) && (path.endsWith('/mail/thread') || path.endsWith('/mail/message'))) {
       const message = { id: '3'.repeat(64), subject: 'Cold Inbox Thread', body: '<p>Original fixture</p>',
         snippet: 'Original fixture', from: [{ name: 'Sender', email: 'sender@example.test' }],
         to: [{ name: 'Alice', email: 'alice@example.com' }], cc: [], replyTo: [], timestamp: 1700000090,
@@ -315,6 +322,10 @@ regression: try {
     }
     if (path === '/api/integrations/nylas/mail/archive') {
       await wait(80);
+      if (archiveSiblingAudit) {
+        siblingArrived = true;
+        return reply(200, { archived: true });
+      }
       if (archiveShouldFail) {
         return reply(500, { error: 'provider_unavailable' });
       }
@@ -452,6 +463,24 @@ regression: try {
     };
     tick();
   })`);
+  if (archiveSiblingAudit) {
+    const until = async (expression) => {
+      for (let i = 0; i < 150; i++) {
+        if (await evaluate(expression)) return;
+        await wait(40);
+      }
+      throw new Error('Not observed: ' + expression + '; ' + await evaluate('document.body.innerText.slice(0,750)'));
+    };
+    await evaluate("document.querySelector('.mx-row').click()");
+    const archive = '[data-mail-action=archive]:not(:disabled)';
+    await until(`!!document.querySelector('${archive}')`);
+    const before = inboxRequests.length;
+    await evaluate(`document.querySelector('${archive}').click()`);
+    await until("document.body.innerText.includes('New sibling stays in Inbox')");
+    assert.ok(siblingArrived && inboxRequests.length > before);
+    console.log('Verified archive re-reads the active list and presents new sibling with the same logical ID.');
+    break regression;
+  }
   if (process.argv.includes('--peer-clear')) {
     await evaluate(`(async () => {
       const mail = await import('/src/services/integrations/nylas.ts');
@@ -806,7 +835,7 @@ regression: try {
     assert.equal(sendPollCount, 1);
     const text = await evaluate('document.body.innerText');
     assert.ok(text.includes('未能确认发送结果'));
-    assert.ok(!text.includes('已成功发送') && !text.includes('等待发送'));
+    assert.ok(!text.includes('邮箱服务已受理') && !text.includes('等待发送'));
     console.log('Verified zero-delay queue polling and unconfirmed delivery.');
     break regression;
   }
@@ -859,7 +888,7 @@ regression: try {
     tick();
   })`);
   const bodyAfterUnconfirmed = await evaluate(`document.body.innerText`);
-  assert.ok(!bodyAfterUnconfirmed.includes('已成功发送'), 'Unconfirmed send must never display success');
+  assert.ok(!bodyAfterUnconfirmed.includes('邮箱服务已受理'), 'Unconfirmed send must never display success');
 
   // Confirm the same send on retry. Rendering the refreshed result must not start another read.
   const sentReads = () => inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'sent').length;

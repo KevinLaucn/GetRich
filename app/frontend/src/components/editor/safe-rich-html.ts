@@ -1,4 +1,4 @@
-export type RichHtmlImageSource = (src: string) => string | null | undefined;
+export type RichHtmlImageSource = (src: string, source: Element) => string | null | undefined;
 
 export interface RichHtmlLayout {
   allowedTags: ReadonlySet<string>;
@@ -90,7 +90,7 @@ export function cleanRichHtml(
     if (skipTags.has(sourceEl.tagName)) return;
     if (sourceEl.tagName === 'IMG') {
       if (layout?.skipImage(sourceEl)) return;
-      const src = imageSource?.(sourceEl.getAttribute('src') || '');
+      const src = imageSource?.(sourceEl.getAttribute('src') || '', sourceEl);
       if (src) {
         const image = clean.createElement('img');
         if (layout) layout.decorateImage(sourceEl, image, src);

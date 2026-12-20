@@ -28,11 +28,13 @@ const MailScheduleDialog = lazy(() =>
 
 export interface MailComposeFooterProps {
   canSend: boolean;
+  checkSendStatus?: boolean;
   defaultSendArchive?: boolean;
   onAlternateSend?: () => void;
   canSave?: boolean;
   busy?: boolean;
   error?: string;
+  draftStatus?: string;
   onDraft?: () => void;
   onSchedule?: (at?: number) => void;
   onFiles: (files: File[]) => void;
@@ -44,11 +46,13 @@ export interface MailComposeFooterProps {
 
 export function MailComposeFooter({
   canSend,
+  checkSendStatus = false,
   defaultSendArchive = false,
   onAlternateSend,
   canSave = false,
   busy = false,
   error,
+  draftStatus,
   onDraft,
   onSchedule,
   onFiles,
@@ -58,11 +62,11 @@ export function MailComposeFooter({
   live = false,
 }: MailComposeFooterProps) {
   const [custom, setCustom] = useState(false);
-  const sendLabel = defaultSendArchive ? '发送并归档' : '发送';
+  const sendLabel = checkSendStatus ? '查看发送状态' : defaultSendArchive ? '发送并归档' : '发送';
   const alternateLabel = defaultSendArchive ? '发送' : '发送并归档';
   const sendButton = (
     <ActionTooltip
-      label={live ? (defaultSendArchive ? sendLabel : '发送邮件') : '模拟发送，不会实际发信'}
+      label={checkSendStatus ? sendLabel : live ? (defaultSendArchive ? sendLabel : '发送邮件') : '模拟发送，不会实际发信'}
       disabled={!canSend || busy}
       trigger={
         <Button type="submit" className={onAlternateSend ? undefined : 'rounded-full'} disabled={!canSend || busy}>
@@ -207,6 +211,7 @@ export function MailComposeFooter({
           formatId={formatId}
           onFormatting={onFormatting}
         />
+        {draftStatus && <span role="status" className="text-muted-foreground">{draftStatus}</span>}
       </div>
     </>
   );

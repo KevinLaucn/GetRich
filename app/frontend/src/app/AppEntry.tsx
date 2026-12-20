@@ -173,6 +173,10 @@ export function AppEntry() {
       if (document.visibilityState === 'visible') verifySession(desktopMode);
     };
     const onDesktopResume = () => verifySession(true);
+    const onDesktopOnline = () => {
+      verifySession(true);
+      void desktopPlatform.triggerMailSync().catch(() => {});
+    };
     async function bootstrapAndVerify() {
       if (desktopMode) {
         try {
@@ -214,14 +218,14 @@ export function AppEntry() {
     const unsubscribe = subscribeAccountSessionRejected(() => verifySession());
     document.addEventListener('visibilitychange', onVisible);
     if (desktopMode) {
-      window.addEventListener('online', onDesktopResume);
+      window.addEventListener('online', onDesktopOnline);
       window.addEventListener('focus', onDesktopResume);
     }
     return () => {
       cancelled = true;
       unsubscribe();
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('online', onDesktopResume);
+      window.removeEventListener('online', onDesktopOnline);
       window.removeEventListener('focus', onDesktopResume);
       sessionCheck.current?.abort();
       sessionCheck.current = null;

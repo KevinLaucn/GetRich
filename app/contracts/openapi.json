@@ -5882,6 +5882,19 @@
                 "null"
               ]
             }
+          },
+          {
+            "name": "maxBytes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -6337,6 +6350,233 @@
         }
       }
     },
+    "/api/integrations/nylas/mail/drafts": {
+      "get": {
+        "operationId": "listNylasMailDrafts",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDraftList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/drafts/discard": {
+      "post": {
+        "operationId": "discardNylasMailDraft",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailDraftDiscard"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDraftDiscarded"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/drafts/save": {
+      "post": {
+        "operationId": "saveNylasMailDraft",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailDraftWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDraft"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/drafts/version": {
+      "get": {
+        "operationId": "readNylasMailDraftVersion",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftVersion"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/nylas/mail/inbox": {
       "get": {
         "operationId": "mailInbox",
@@ -6478,6 +6718,14 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MailMessagePurpose"
             }
           },
           {
@@ -6647,6 +6895,33 @@
         }
       }
     },
+    "/api/integrations/nylas/mail/send-history": {
+      "get": {
+        "operationId": "mailSendHistory",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded metadata only, scoped to original submitter and mailbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSendHistoryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/nylas/mail/send/{jobId}": {
       "get": {
         "operationId": "mailSendStatus",
@@ -6654,7 +6929,7 @@
           {
             "name": "jobId",
             "in": "path",
-            "description": "Mail send job ID",
+            "description": "Mail send job ID or client send intent key",
             "required": true,
             "schema": {
               "type": "string"
@@ -6696,6 +6971,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MailSendCancelResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/send/{jobId}/release": {
+      "post": {
+        "operationId": "mailSendRelease",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "description": "Original client send intent key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailSendReleaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Whether the original intent was never admitted and is now prevented from sending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSendReleaseResponse"
                 }
               }
             }
@@ -10210,6 +10523,7 @@
       "DesktopMailSyncItem": {
         "type": "object",
         "required": [
+          "cacheMessageId",
           "messageId",
           "threadId",
           "threadSubject",
@@ -10250,6 +10564,10 @@
           },
           "bodyMissing": {
             "type": "boolean"
+          },
+          "cacheMessageId": {
+            "type": "string",
+            "description": "Stable archive identity for desktop storage; not a message action handle."
           },
           "cc": {
             "type": "array",
@@ -10436,6 +10754,58 @@
           }
         },
         "additionalProperties": false
+      },
+      "DraftContent": {
+        "type": "object",
+        "required": [
+          "subject",
+          "text",
+          "to",
+          "cc",
+          "bcc"
+        ],
+        "properties": {
+          "bcc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "subject": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftVersion": {
+        "type": "object",
+        "required": [
+          "revision",
+          "readOnly"
+        ],
+        "properties": {
+          "readOnly": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string"
+          }
+        }
       },
       "EmptyObject": {
         "type": "object",
@@ -11740,6 +12110,14 @@
           "attachment": {
             "type": "string"
           },
+          "maxBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
           "message": {
             "type": "string"
           },
@@ -12210,6 +12588,156 @@
         },
         "additionalProperties": false
       },
+      "MailDraft": {
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "readOnly",
+          "hasAttachments",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/DraftContent"
+          },
+          "hasAttachments": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "localId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "replyMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stable local ID for the exact message this draft replies to, when known."
+          },
+          "revision": {
+            "type": "string"
+          },
+          "sendState": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailSendState"
+              }
+            ]
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "MailDraftDiscard": {
+        "type": "object",
+        "required": [
+          "id",
+          "revision"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailDraftDiscarded": {
+        "type": "object",
+        "required": [
+          "discarded"
+        ],
+        "properties": {
+          "discarded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MailDraftList": {
+        "type": "object",
+        "required": [
+          "drafts"
+        ],
+        "properties": {
+          "drafts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailDraft"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MailDraftWrite": {
+        "type": "object",
+        "required": [
+          "localId",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/DraftContent"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "localId": {
+            "type": "string"
+          },
+          "replyMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "MailHealthState": {
         "type": "string",
         "enum": [
@@ -12429,9 +12957,22 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "unread": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Mailbox-authoritative per-message state; omitted for legacy/unknown rows."
           }
         },
         "additionalProperties": false
+      },
+      "MailMessagePurpose": {
+        "type": "string",
+        "enum": [
+          "compose"
+        ]
       },
       "MailMessageQuery": {
         "type": "object",
@@ -12758,6 +13299,51 @@
         },
         "additionalProperties": false
       },
+      "MailSendDeliveryFailure": {
+        "type": "object",
+        "required": [
+          "smtpCode",
+          "reportedAt"
+        ],
+        "properties": {
+          "reportedAt": {
+            "type": "string"
+          },
+          "smtpCode": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendDraftSource": {
+        "type": "object",
+        "required": [
+          "mailbox",
+          "localId"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "localId": {
+            "type": "string"
+          },
+          "mailbox": {
+            "type": "string"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "MailSendFile": {
         "type": "object",
         "required": [
@@ -12786,6 +13372,77 @@
         },
         "additionalProperties": false
       },
+      "MailSendHistoryEntry": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "state",
+          "submittedAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "deliveryFailure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailSendDeliveryFailure"
+              }
+            ]
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "sentCopyConfirmedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailSendState"
+          },
+          "submittedAt": {
+            "type": "string"
+          },
+          "undoUntil": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendHistoryResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailSendHistoryEntry"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "MailSendKind": {
         "type": "string",
         "enum": [
@@ -12808,6 +13465,30 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendReleaseRequest": {
+        "type": "object",
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSendReleaseResponse": {
+        "type": "object",
+        "required": [
+          "released"
+        ],
+        "properties": {
+          "released": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -12856,6 +13537,16 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "draft": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailSendDraftSource"
+              }
+            ]
           },
           "files": {
             "type": [
@@ -12937,6 +13628,12 @@
           },
           "state": {
             "$ref": "#/components/schemas/MailSendState"
+          },
+          "undoUntil": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -12964,6 +13661,12 @@
           },
           "replyTo": {
             "type": "string"
+          },
+          "senderName": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -12993,6 +13696,12 @@
             ]
           },
           "replyTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "senderName": {
             "type": [
               "string",
               "null"
@@ -13054,6 +13763,12 @@
               {
                 "$ref": "#/components/schemas/MailSendState"
               }
+            ]
+          },
+          "undoUntil": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         },
@@ -13603,6 +14318,12 @@
           "unread"
         ],
         "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "thread": {
             "type": "string"
           },

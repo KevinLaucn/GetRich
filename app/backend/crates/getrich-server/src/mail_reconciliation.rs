@@ -4,8 +4,11 @@ use getrich_db::{
     nylas_bindings::{PostgresNylasStore, StoredNylasAccount},
     pool::DbError,
 };
-use getrich_integrations::nylas::{NylasClient, NylasError, NylasSettings};
+use getrich_integrations::nylas::{
+    CORROBORATE_MESSAGE_ABSENCE, NylasClient, NylasError, NylasSettings,
+};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -50,18 +53,52 @@ fn rows(page: &Value) -> Result<&[Value], ReconcileError> {
 fn valid_ref(value: &Value) -> Option<&str> {
     value
         .as_str()
-        .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 1024 && !s.contains('\0'))
+        .filter(|s| !s.is_empty() && s.len() <= 1024 && !s.contains('\0'))
 }
 
 fn next_cursor(page: &Value, current: Option<&str>) -> Result<Option<String>, ReconcileError> {
     match page.get("next_cursor") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if s.is_empty() => Ok(None),
-        Some(Value::String(s)) if s.len() <= 8192 && Some(s.as_str()) != current => {
-            Ok(Some(s.clone()))
+        Some(Value::String(s)) if Some(s.as_str()) == current => {
+            Err(NylasError::new("mail_cursor_expired", None).into())
         }
+        Some(Value::String(s)) if s.len() <= 8192 => Ok(Some(s.clone())),
         _ => Err(invalid()),
     }
+}
+
+// Bound both the checkpoint and loops that alternate provider cursors.
+fn remember_cursor(cp: &mut Value, next: Option<&str>) -> Result<(), ReconcileError> {
+    let Some(next) = next else {
+        clear(cp, &["cursorHistory", "folderPages", "cursorResets"]);
+        return Ok(());
+    };
+    let digest = format!("{:x}", Sha256::digest(next.as_bytes()));
+    let pages = cp["folderPages"].as_u64().unwrap_or(0);
+    let mut history = cp["cursorHistory"].as_array().cloned().unwrap_or_default();
+    if pages >= 50_000
+        || history
+            .iter()
+            .any(|cursor| cursor.as_str() == Some(&digest))
+    {
+        return Err(NylasError::new("mail_cursor_expired", None).into());
+    }
+    if history.len() >= 128 {
+        history.remove(0);
+    }
+    history.push(json!(digest));
+    cp["cursorHistory"] = json!(history);
+    cp["folderPages"] = json!(pages + 1);
+    Ok(())
+}
+
+fn defer_bad_row(cp: &mut Value) {
+    cp["unresolvedRows"] = json!(cp["unresolvedRows"].as_u64().unwrap_or(0).saturating_add(1));
+}
+
+fn is_invalid_record(error: &ReconcileError) -> bool {
+    matches!(error, ReconcileError::Provider(e) if e.code == "invalid_response")
 }
 
 fn time(cp: &Value, key: &str) -> Option<DateTime<Utc>> {
@@ -85,16 +122,17 @@ fn begin(cp: &mut Value, now: DateTime<Utc>) {
         return;
     }
     let full = time(cp, "lastFullAt");
-    let mode = if full.is_none_or(|t| now - t >= Duration::days(1)) {
-        "full"
-    } else if time(cp, "lastRepairAt")
-        .or(full)
-        .is_some_and(|t| now - t >= Duration::hours(1))
-    {
-        "repair"
-    } else {
-        "incremental"
-    };
+    let mode =
+        if cp["requireFullRetry"] == true || full.is_none_or(|t| now - t >= Duration::days(1)) {
+            "full"
+        } else if time(cp, "lastRepairAt")
+            .or(full)
+            .is_some_and(|t| now - t >= Duration::hours(1))
+        {
+            "repair"
+        } else {
+            "incremental"
+        };
     cp["mode"] = json!(mode);
     cp["runStartedAt"] = json!(now);
     if mode == "incremental" {
@@ -104,6 +142,15 @@ fn begin(cp: &mut Value, now: DateTime<Utc>) {
                 .map_or(1, |t| t.timestamp().max(1))
         );
     }
+    clear(
+        cp,
+        &[
+            "unresolvedRows",
+            "cursorHistory",
+            "folderPages",
+            "cursorResets",
+        ],
+    );
     cp["folderIndex"] = json!(0);
     cp["phase"] = json!("listing");
 }
@@ -111,24 +158,36 @@ fn begin(cp: &mut Value, now: DateTime<Utc>) {
 fn finish(cp: &mut Value, now: DateTime<Utc>, delay: Duration) {
     let full = cp["mode"] == "full";
     let repair = cp["mode"] == "repair";
-    cp["lastSyncedAt"] = json!(now);
-    if full {
-        if cp["lastCompletedAt"].is_null() {
-            cp["lastCompletedAt"] = json!(now);
+    let incomplete = cp["unresolvedRows"].as_u64().unwrap_or(0) != 0;
+    if incomplete {
+        // Keep good rows visible, never publish incomplete coverage as success,
+        // never sweep unseen records, and retry even without user intervention.
+        cp["requireFullRetry"] = json!(true);
+        cp["state"] = json!("retrying");
+        cp["error"] = json!("invalid_response");
+        cp["nextAt"] = json!(now + Duration::minutes(5));
+    } else {
+        clear(cp, &["requireFullRetry", "unresolvedRows", "error"]);
+        cp["lastSyncedAt"] = json!(now);
+        if full {
+            if cp["lastCompletedAt"].is_null() {
+                cp["lastCompletedAt"] = json!(now);
+            }
+            cp["lastFullAt"] = json!(now);
         }
-        cp["lastFullAt"] = json!(now);
+        if full || repair {
+            cp["lastRepairAt"] = json!(now);
+        }
+        if cp["manualRequestedAt"].is_string() {
+            cp["lastManualCompletedAt"] = json!(now);
+            clear(cp, &["manualRequestedAt"]);
+        }
+        if !repair {
+            cp["lastRunAt"] = cp["runStartedAt"].clone();
+        }
+        cp["state"] = json!("complete");
+        cp["nextAt"] = json!(now + delay);
     }
-    if full || repair {
-        cp["lastRepairAt"] = json!(now);
-    }
-    if cp["manualRequestedAt"].is_string() {
-        cp["lastManualCompletedAt"] = json!(now);
-    }
-    if !repair {
-        cp["lastRunAt"] = cp["runStartedAt"].clone();
-    }
-    cp["state"] = json!("complete");
-    cp["nextAt"] = json!(now + delay);
     clear(
         cp,
         &[
@@ -136,12 +195,15 @@ fn finish(cp: &mut Value, now: DateTime<Utc>, delay: Duration) {
             "folders",
             "folderIndex",
             "cursor",
+            "cursorHistory",
+            "folderPages",
+            "cursorResets",
             "runStartedAt",
             "receivedAfter",
             "phase",
             "repairRefs",
             "repairNextCursor",
-            "manualRequestedAt",
+            "reconcileAfter",
             "finishedAt",
         ],
     );
@@ -172,6 +234,7 @@ fn postpone(cp: &mut Value, error: ReconcileError, now: DateTime<Utc>) {
     let resets = cp["cursorResets"].as_u64().unwrap_or(0);
     if code == "mail_cursor_expired" && cp["cursor"].is_string() && resets < 2 {
         cp["cursor"] = Value::Null;
+        clear(cp, &["cursorHistory", "folderPages"]);
         cp["cursorResets"] = json!(resets + 1);
     }
     let attempts = cp["attempts"].as_u64().unwrap_or(0).saturating_add(1);
@@ -218,6 +281,7 @@ impl MailReconciliation {
         let mut cursor = None;
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
+        let mut seen_cursors = HashSet::new();
         for _ in 0..250 {
             let page = self
                 .client
@@ -261,8 +325,10 @@ impl MailReconciliation {
                     .await;
             }
             cursor = next_cursor(&page, cursor.as_deref())?;
-            if cursor.is_none() {
-                return Ok(ids);
+            match cursor.as_ref() {
+                None => return Ok(ids),
+                Some(cursor) if !seen_cursors.insert(cursor.clone()) => return Err(invalid()),
+                Some(_) => {}
             }
         }
         Err(invalid())
@@ -272,6 +338,7 @@ impl MailReconciliation {
         &self,
         account: &StoredNylasAccount,
         id: &str,
+        omitted_in_complete_scan: bool,
     ) -> Result<Option<Value>, ReconcileError> {
         match self.client.message(&self.settings, &account.id, id).await {
             Ok(page) => {
@@ -284,7 +351,15 @@ impl MailReconciliation {
                 }
                 Ok(Some(body.clone()))
             }
-            Err(error) if error.code == "provider_not_found" => Ok(None),
+            Err(error) if error.code == CORROBORATE_MESSAGE_ABSENCE => {
+                if omitted_in_complete_scan {
+                    Ok(None)
+                } else {
+                    // Positive listing evidence contradicts this generic
+                    // resource error; do not infer a deleted message.
+                    Err(invalid())
+                }
+            }
             Err(error) => Err(error.into()),
         }
     }
@@ -341,13 +416,13 @@ impl MailReconciliation {
         let full = cp["mode"] == "full";
         let repair = cp["mode"] == "repair";
         let sweep = if full {
-            Some(cp["runStartedAt"].as_str().ok_or_else(invalid)?)
+            Some(cp["runStartedAt"].as_str().ok_or_else(invalid)?.to_owned())
         } else {
             None
         };
         match cp["phase"].as_str() {
             Some("listing") if i >= folders.len() => {
-                if full {
+                if full && cp["unresolvedRows"].as_u64().unwrap_or(0) == 0 {
                     cp["phase"] = json!("reconciling");
                 } else {
                     let delay = self.interval().await;
@@ -378,13 +453,19 @@ impl MailReconciliation {
                 if messages.len() > if repair { 200 } else { 10 } {
                     return Err(invalid());
                 }
-                let mut ids = Vec::with_capacity(messages.len());
+                remember_cursor(cp, next.as_deref())?;
+                let mut identified = Vec::with_capacity(messages.len());
                 for row in messages {
-                    ids.push(valid_ref(&row["id"]).ok_or_else(invalid)?.to_owned());
-                    if !repair && valid_ref(&row["thread_id"]).is_none() {
-                        return Err(invalid());
+                    if let Some(id) = valid_ref(&row["id"]) {
+                        identified.push((row, id.to_owned()));
+                    } else {
+                        defer_bad_row(cp);
                     }
                 }
+                let ids = identified
+                    .iter()
+                    .map(|(_, id)| id.clone())
+                    .collect::<Vec<_>>();
                 let mut existing = self.archive.existing(app, region, grant, &ids).await?;
                 if repair {
                     cp["repairRefs"] = json!(
@@ -395,18 +476,40 @@ impl MailReconciliation {
                     cp["repairNextCursor"] = json!(next);
                     cp["phase"] = json!("repairing");
                 } else {
-                    for (row, id) in messages.iter().zip(ids) {
-                        if existing.contains(&id) {
-                            self.write(account, row, at, sweep).await?;
+                    for (row, id) in identified {
+                        let valid_metadata = valid_ref(&row["thread_id"]).is_some();
+                        if valid_metadata && existing.contains(&id) {
+                            self.write(account, row, at, sweep.as_deref()).await?;
                             continue;
                         }
                         let observed = Utc::now();
-                        if let Some(mut detailed) = self.full_message(account, &id).await? {
-                            let mut merged = row.as_object().cloned().ok_or_else(invalid)?;
-                            merged.append(detailed.as_object_mut().ok_or_else(invalid)?);
-                            self.write(account, &Value::Object(merged), observed, sweep)
+                        match self.full_message(account, &id, false).await {
+                            Ok(Some(mut detailed)) => {
+                                let mut merged = row.as_object().cloned().ok_or_else(invalid)?;
+                                merged.append(detailed.as_object_mut().ok_or_else(invalid)?);
+                                self.write(
+                                    account,
+                                    &Value::Object(merged),
+                                    observed,
+                                    sweep.as_deref(),
+                                )
                                 .await?;
-                            existing.insert(id);
+                                existing.insert(id);
+                            }
+                            Ok(None) => {
+                                self.archive
+                                    .mark_missing(app, region, grant, &id, observed)
+                                    .await?;
+                            }
+                            Err(error) if is_invalid_record(&error) => {
+                                // Persist trustworthy metadata/unread without inventing a body.
+                                // existing() excludes rows missing a body, so a later sweep retries it.
+                                if valid_metadata {
+                                    self.write(account, row, at, sweep.as_deref()).await?;
+                                }
+                                defer_bad_row(cp);
+                            }
+                            Err(error) => return Err(error),
                         }
                     }
                     if next.is_none() {
@@ -414,10 +517,9 @@ impl MailReconciliation {
                     }
                     cp["cursor"] = json!(next);
                 }
-                cp["cursorResets"] = json!(0);
             }
             Some("repairing") => {
-                let refs = cp["repairRefs"].as_array().ok_or_else(invalid)?;
+                let refs = cp["repairRefs"].as_array().cloned().ok_or_else(invalid)?;
                 let batch = refs
                     .iter()
                     .take(10)
@@ -429,8 +531,15 @@ impl MailReconciliation {
                         continue;
                     }
                     let observed = Utc::now();
-                    if let Some(row) = self.full_message(account, id).await? {
-                        self.write(account, &row, observed, None).await?;
+                    match self.full_message(account, id, false).await {
+                        Ok(Some(row)) => self.write(account, &row, observed, None).await?,
+                        Ok(None) => {
+                            self.archive
+                                .mark_missing(app, region, grant, id, observed)
+                                .await?
+                        }
+                        Err(error) if is_invalid_record(&error) => defer_bad_row(cp),
+                        Err(error) => return Err(error),
                     }
                 }
                 cp["repairRefs"] = json!(refs[batch.len()..]);
@@ -444,22 +553,31 @@ impl MailReconciliation {
                 }
             }
             Some("reconciling") if full => {
-                let sweep = sweep.ok_or_else(invalid)?;
-                let ids = self.archive.missing(app, region, grant, sweep).await?;
+                let sweep = sweep.as_deref().ok_or_else(invalid)?;
+                let ids = self
+                    .archive
+                    .missing(app, region, grant, sweep, cp["reconcileAfter"].as_str())
+                    .await?;
                 if ids.is_empty() {
                     let delay = self.interval().await;
                     finish(cp, at, delay);
                 } else {
-                    for id in ids {
+                    for id in &ids {
                         let observed = Utc::now();
-                        if let Some(row) = self.full_message(account, &id).await? {
-                            self.write(account, &row, observed, Some(sweep)).await?;
-                        } else {
-                            self.archive
-                                .mark_missing(app, region, grant, &id, sweep)
-                                .await?;
+                        match self.full_message(account, id, true).await {
+                            Ok(Some(row)) => {
+                                self.write(account, &row, observed, Some(sweep)).await?
+                            }
+                            Ok(None) => {
+                                self.archive
+                                    .mark_missing(app, region, grant, id, observed)
+                                    .await?
+                            }
+                            Err(error) if is_invalid_record(&error) => defer_bad_row(cp),
+                            Err(error) => return Err(error),
                         }
                     }
+                    cp["reconcileAfter"] = json!(ids.last());
                 }
             }
             _ => return Err(invalid()),
@@ -480,15 +598,19 @@ impl MailReconciliation {
         };
         clear(&mut checkpoint, &["lease", "leaseUntil", "nextAt"]);
         // Leave enough time to persist work or a retry before the five-minute DB lease expires.
+        let mut pending = checkpoint.clone();
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(240),
-            self.page(account, &mut checkpoint),
+            self.page(account, &mut pending),
         )
         .await;
         match result {
             Ok(Ok(())) => {
+                checkpoint = pending;
                 checkpoint["attempts"] = json!(0);
-                clear(&mut checkpoint, &["error"]);
+                if checkpoint["state"] != "retrying" {
+                    clear(&mut checkpoint, &["error"]);
+                }
             }
             Ok(Err(error)) => postpone(&mut checkpoint, error, Utc::now()),
             Err(_) => postpone(
@@ -500,6 +622,16 @@ impl MailReconciliation {
         self.archive
             .commit(&app, region, &account.id, &lease, &checkpoint)
             .await?;
+        // Piggyback on actual sync work; no new provider polling. Do not
+        // let an observation failure roll back the checkpoint or trigger sends.
+        if self
+            .archive
+            .confirm_synced_sent_copies(&app, region, &account.id, None)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Could not persist Sent folder observation");
+        }
         Ok(())
     }
 
@@ -570,6 +702,34 @@ mod tests {
             json!(later + Duration::seconds(10))
         );
         assert!(cp.get("manualRequestedAt").is_none());
+    }
+
+    #[test]
+    fn unresolved_row_cannot_publish_coverage_or_enable_a_sweep() {
+        let now = Utc::now();
+        let mut cp = json!({"lastCompletedAt": now - Duration::days(2), "lastFullAt": now});
+        begin(&mut cp, now);
+        defer_bad_row(&mut cp);
+        finish(&mut cp, now, Duration::seconds(30));
+        assert_eq!(cp["state"], "retrying");
+        assert_eq!(cp["unresolvedRows"], 1);
+        assert_eq!(cp["lastCompletedAt"], json!(now - Duration::days(2)));
+        assert_eq!(cp["lastFullAt"], json!(now));
+        begin(&mut cp, now + Duration::minutes(5));
+        assert_eq!(cp["mode"], "full");
+        finish(&mut cp, now + Duration::minutes(6), Duration::seconds(30));
+        assert_eq!(cp["state"], "complete");
+        assert!(cp.get("requireFullRetry").is_none());
+    }
+
+    #[test]
+    fn alternating_pagination_is_not_a_successful_page() {
+        let mut cp = json!({});
+        remember_cursor(&mut cp, Some("cursor-a")).unwrap();
+        remember_cursor(&mut cp, Some("cursor-b")).unwrap();
+        assert!(remember_cursor(&mut cp, Some("cursor-a")).is_err());
+        remember_cursor(&mut cp, None).unwrap();
+        remember_cursor(&mut cp, Some("cursor-a")).unwrap();
     }
 
     #[test]

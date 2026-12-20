@@ -98,6 +98,7 @@ function useImageOriginMotion(originRef?: RefObject<HTMLElement | null>) {
 export interface ImageLightboxProps {
   src?: string;
   loadImage?: (signal: AbortSignal) => Promise<Blob>;
+  onDownloadOriginal?: () => void;
   name: string;
   disabled?: boolean;
   originRef?: RefObject<HTMLElement | null>;
@@ -111,6 +112,7 @@ export interface ImageLightboxProps {
 export function ImageLightbox({
   src,
   loadImage,
+  onDownloadOriginal,
   name,
   disabled,
   originRef,
@@ -218,14 +220,20 @@ export function ImageLightbox({
           <DialogTitle className="truncate" title={name}>
             {name}
           </DialogTitle>
-          {loaded && (
+          {(loaded || onDownloadOriginal) && (
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label="下载原图"
-              title="下载原图"
-              onClick={() => downloadAttachmentBlob(loaded.blob, name)}
+              aria-label={onDownloadOriginal ? '下载原文件' : '下载原图'}
+              title={onDownloadOriginal ? '下载原文件' : '下载原图'}
+              onClick={() => {
+                if (onDownloadOriginal) {
+                  onDownloadOriginal();
+                } else if (loaded) {
+                  downloadAttachmentBlob(loaded.blob, name);
+                }
+              }}
             >
               <Download aria-hidden="true" />
             </Button>

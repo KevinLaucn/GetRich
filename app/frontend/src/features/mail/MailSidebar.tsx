@@ -42,6 +42,7 @@ export interface MailSidebarProps {
   onSearch: (value: string) => void;
   searchLabel?: string;
   onCompose?: () => void;
+  outboxAction?: ReactNode;
   accounts: MailAccountMenuOption[];
   selected?: MailAccountMenuOption | null;
   onAccountChange: (id: string) => void;
@@ -51,6 +52,7 @@ export interface MailSidebarProps {
   status?: ReactNode;
   showInboxClassification?: boolean;
   totalCount?: number | null;
+  totalCountDescription?: string;
   readOnly?: boolean;
   canCompose?: boolean;
   composeDisabled?: boolean;
@@ -62,6 +64,7 @@ export function MailSidebar({
   onSearch,
   searchLabel = '搜索邮件',
   onCompose,
+  outboxAction,
   accounts,
   selected,
   onAccountChange,
@@ -71,6 +74,7 @@ export function MailSidebar({
   status,
   showInboxClassification = true,
   totalCount = null,
+  totalCountDescription,
   readOnly = false,
   canCompose = !readOnly,
   composeDisabled = false,
@@ -123,6 +127,7 @@ export function MailSidebar({
           连接其他账号
         </WorkspaceAction>
       </div>
+      {outboxAction}
       <WorkspaceNavigation
         label="邮箱导航"
         current={folder ?? ''}
@@ -134,7 +139,9 @@ export function MailSidebar({
           compact: slug !== 'all' && index < (showInboxClassification ? 7 : 5),
           className: 'mx-folder',
           disabled: isPlannedMailFolder(slug) || (readOnly && !liveView && slug !== 'drafts'),
-          title: isPlannedMailFolder(slug) ? '暂未开放' : undefined,
+          title: isPlannedMailFolder(slug)
+            ? '暂未开放'
+            : slug === 'all' && totalLabel ? totalCountDescription : undefined,
           before: name === '所有邮件' ? <small className="mx-nav-section">资料库</small> : null,
           trailing:
             name === '所有邮件' && totalLabel ? (
@@ -142,7 +149,7 @@ export function MailSidebar({
                 className="mx-folder-count"
                 style={{ '--mail-count-length': countLength } as CSSProperties}
               >
-<span className="text-muted-foreground">{totalLabel}</span>
+                <span className="text-muted-foreground">{totalLabel}</span>
               </span>
             ) : null,
         }))}

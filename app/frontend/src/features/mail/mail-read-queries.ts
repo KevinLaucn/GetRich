@@ -33,7 +33,6 @@ export function mailThreadQuery(
         thread,
         pageParam,
         signal,
-        undefined,
         archiveOnly,
         scopeMode,
       );
@@ -61,7 +60,7 @@ export function mailBodyQuery(
     retry: false,
     networkMode: 'always',
     queryFn: async ({ signal }) => {
-      const { message: detail } = await readNylasMessage(account, thread, message, signal, true);
+      const { message: detail } = await readNylasMessage(account, thread, message, signal);
       signal.throwIfAborted();
       if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
       return detail;

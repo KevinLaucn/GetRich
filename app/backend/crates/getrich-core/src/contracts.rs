@@ -1857,6 +1857,9 @@ pub struct MailMessageDetail {
     /// Confirmed membership in this mailbox's Sent folder, not inferred from From.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<bool>,
+    /// Mailbox-authoritative per-message state; omitted for legacy/unknown rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<MailTrackingState>,
@@ -1908,6 +1911,9 @@ pub struct MailMessageResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DesktopMailSyncItem {
+    /// Stable archive identity for desktop storage; not a message action handle.
+    #[serde(rename = "cacheMessageId")]
+    pub cache_message_id: String,
     #[serde(rename = "messageId")]
     pub message_id: String,
     #[serde(rename = "threadId")]
@@ -2101,11 +2107,17 @@ pub struct MailAliasesResponse {
 pub struct MailUnreadRequest {
     pub thread: String,
     pub unread: bool,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 impl MailUnreadRequest {
     pub fn is_valid(&self) -> bool {
         is_thread_id(&self.thread)
+            && self
+                .message
+                .as_ref()
+                .is_none_or(|message| is_opaque_id(message))
     }
 }
 
@@ -2205,6 +2217,36 @@ pub enum MailSendKind {
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailSendDraftSource {
+    pub mailbox: String,
+    pub local_id: String,
+    pub id: Option<String>,
+    pub revision: Option<String>,
+}
+
+impl MailSendDraftSource {
+    pub fn is_valid(&self) -> bool {
+        AccountQuery {
+            account: self.mailbox.clone(),
+        }
+        .is_valid()
+            && uuid::Uuid::parse_str(&self.local_id).is_ok()
+            && self.id.is_some() == self.revision.is_some()
+            && self.id.as_deref().is_none_or(|id| {
+                !id.is_empty()
+                    && id.len() <= 1024
+                    && id != "."
+                    && id != ".."
+                    && !id.chars().any(char::is_control)
+            })
+            && self.revision.as_deref().is_none_or(|revision| {
+                revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSendRequest {
     pub kind: MailSendKind,
@@ -2225,10 +2267,14 @@ pub struct MailSendRequest {
     #[serde(rename = "archiveAfterSend")]
     pub archive_after_send: Option<bool>,
     pub files: Option<Vec<MailSendFile>>,
+    pub draft: Option<MailSendDraftSource>,
 }
 
 impl MailSendRequest {
     pub fn is_valid(&self) -> bool {
+        if self.draft.as_ref().is_some_and(|draft| !draft.is_valid()) {
+            return false;
+        }
         if self.archive_after_send == Some(true)
             && (self.kind != MailSendKind::Reply || self.thread.is_none() || self.message.is_none())
         {
@@ -2300,6 +2346,8 @@ pub struct MailSentResponse {
     pub job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<MailSendState>,
+    #[serde(rename = "undoUntil", skip_serializing_if = "Option::is_none")]
+    pub undo_until: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2310,6 +2358,39 @@ pub struct MailSendStatusResponse {
     pub state: MailSendState,
     #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    #[serde(rename = "undoUntil", skip_serializing_if = "Option::is_none")]
+    pub undo_until: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailSendHistoryEntry {
+    pub job_id: String,
+    pub state: MailSendState,
+    pub submitted_at: String,
+    pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_copy_confirmed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_failure: Option<MailSendDeliveryFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailSendDeliveryFailure {
+    pub smtp_code: i16,
+    pub reported_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSendHistoryResponse {
+    pub items: Vec<MailSendHistoryEntry>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2319,6 +2400,18 @@ pub struct MailSendCancelResponse {
     pub job_id: String,
     pub cancelled: bool,
     pub state: MailSendState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSendReleaseResponse {
+    pub released: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSendReleaseRequest {
+    pub account: String,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -2351,6 +2444,8 @@ pub struct MailSignatureResponse {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSenderDefaults {
+    #[serde(rename = "senderName", skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
     #[serde(rename = "replyTo")]
     pub reply_to: String,
     pub aliases: Vec<String>,
@@ -2363,6 +2458,8 @@ pub struct MailSenderDefaults {
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSenderDefaultsPatch {
+    #[serde(rename = "senderName")]
+    pub sender_name: Option<String>,
     #[serde(rename = "replyTo")]
     pub reply_to: Option<String>,
     pub aliases: Option<Vec<String>>,
@@ -2568,6 +2665,28 @@ impl MailMessageQuery {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MailMessagePurpose {
+    Compose,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct MailMessageReadQuery {
+    pub account: String,
+    pub thread: String,
+    pub message: String,
+    pub purpose: Option<MailMessagePurpose>,
+}
+
+impl MailMessageReadQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account) && is_thread_id(&self.thread) && is_opaque_id(&self.message)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailContactPictureQuery {
@@ -2609,6 +2728,8 @@ pub struct MailAttachmentQuery {
     pub message: String,
     pub attachment: String,
     pub preview: Option<String>,
+    #[serde(rename = "maxBytes")]
+    pub max_bytes: Option<u32>,
 }
 
 impl MailAttachmentQuery {
@@ -2618,6 +2739,9 @@ impl MailAttachmentQuery {
             && is_opaque_id(&self.message)
             && is_opaque_id(&self.attachment)
             && self.preview.as_deref().is_none_or(|mode| mode == "pdf")
+            && self
+                .max_bytes
+                .is_none_or(|size| (1..=32 * 1024 * 1024).contains(&size))
     }
 }
 

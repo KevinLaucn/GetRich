@@ -27,7 +27,7 @@ export interface MailSendQueue<TDraft = unknown> {
   takeDraft: () => TDraft | undefined;
   activate: () => void;
   deactivate: () => void;
-  schedule: <TResult = unknown>(config: MailSendJobConfig<TDraft, TResult>) => (() => boolean) | null;
+  schedule: <TResult = unknown>(config: MailSendJobConfig<TDraft, TResult>) => ((serverCancelled?: boolean) => boolean) | null;
 }
 
 // Owned by the signed-in workspace, not by the mail route.
@@ -106,8 +106,8 @@ export function createMailSendQueue<TDraft = unknown>({
           if (jobs.get(key) === job) jobs.delete(key);
         }
       }, delay);
-      return () => {
-        if (jobs.get(key) !== job || job.state !== 'waiting') return false;
+      return (serverCancelled = false) => {
+        if (jobs.get(key) !== job || (job.state !== 'waiting' && !serverCancelled)) return false;
         if (job.timer !== undefined) clearTimer(job.timer);
         jobs.delete(key);
         publish([...drafts, draft]);

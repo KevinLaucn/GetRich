@@ -1,6 +1,7 @@
 //! The production mailbox worker runs inside GetRich's Tokio runtime.
 use crate::integration_settings::SavedNylasSettings;
 use crate::mail_reconciliation::MailReconciliation;
+use crate::mail_send_recovery;
 use chrono::{Duration as ChronoDuration, Utc};
 use getrich_db::jobs::{BackgroundJob, BackgroundJobQueue, SYSTEM_WORKSPACE_ID};
 use getrich_db::pool::DbError;
@@ -8,7 +9,9 @@ use getrich_db::{
     mail_archive::MailArchiveStore, nylas_bindings::PostgresNylasStore,
     webhook_queue::NylasWebhookQueue,
 };
-use getrich_integrations::nylas::{NylasClient, NylasError, NylasSettings};
+use getrich_integrations::nylas::{
+    CORROBORATE_MESSAGE_ABSENCE, NylasClient, NylasError, NylasSettings,
+};
 use sqlx::PgPool;
 use std::time::{Duration, Instant};
 use tokio::{
@@ -234,6 +237,39 @@ pub async fn clean_archive_batch(
     Ok(Some(written))
 }
 
+async fn recover_uncertain_mail(
+    accounts: PostgresNylasStore,
+    archive: MailArchiveStore,
+    client: NylasClient,
+    settings: NylasSettings,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut offset = 0;
+    while poll_after(&mut stop, Duration::from_secs(15)).await {
+        let Ok(mut mailboxes) = accounts.list_accounts().await else {
+            continue;
+        };
+        mailboxes.retain(|account| mail_send_recovery::google(account.provider.as_deref()));
+        mailboxes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        for _ in 0..mailboxes.len() {
+            if *stop.borrow() || stop.has_changed().is_err() {
+                return;
+            }
+            offset %= mailboxes.len();
+            let grant = &mailboxes[offset].id;
+            offset += 1;
+            match mail_send_recovery::check_one(&archive, &client, &settings, grant).await {
+                Ok(false) => continue,
+                Ok(true) => break, // one bounded provider lookup per timer across mailboxes
+                Err(_) => {
+                    tracing::warn!("Could not verify an ambiguous mail send");
+                    break;
+                }
+            }
+        }
+    }
+}
+
 async fn clean_archived_bodies(
     accounts: PostgresNylasStore,
     archive: MailArchiveStore,
@@ -338,6 +374,20 @@ async fn consume(
                                 .await
                                 .is_ok()
                             {
+                                if archive
+                                    .confirm_synced_sent_copies(
+                                        &settings.application_id,
+                                        settings.region_str(),
+                                        &job.grant_ref,
+                                        Some(msg_ref),
+                                    )
+                                    .await
+                                    .is_err()
+                                {
+                                    tracing::warn!(
+                                        "Could not persist Sent folder observation after webhook"
+                                    );
+                                }
                                 let _ = queue.finish(job.id, token, None, None).await;
                             } else {
                                 let retry = if job.attempts < MAX_ATTEMPTS {
@@ -361,14 +411,16 @@ async fn consume(
                         }
                     }
                     Err(e) => {
-                        if job.event_kind == "message.deleted" && e.code == "provider_not_found" {
+                        if job.event_kind == "message.deleted"
+                            && e.code == CORROBORATE_MESSAGE_ABSENCE
+                        {
                             let stored = archive
                                 .mark_missing(
                                     &settings.application_id,
                                     settings.region_str(),
                                     &job.grant_ref,
                                     msg_ref,
-                                    &job.received_at.to_rfc3339(),
+                                    observed,
                                 )
                                 .await;
                             let retry = (stored.is_err() && job.attempts < MAX_ATTEMPTS)
@@ -382,6 +434,7 @@ async fn consume(
                                     | "provider_unavailable"
                                     | "provider_rejected"
                                     | "provider_not_found"
+                                    | CORROBORATE_MESSAGE_ABSENCE
                                     | "invalid_response"
                             );
                             let code = if retryable || e.code == "provider_auth" {
@@ -421,12 +474,126 @@ pub const MAIL_SEND_KIND: &str = "mail.send";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ReplyArchiveTarget {
     pub thread: String,
-    pub inbox_folder: String,
+    #[serde(default)]
+    pub inbox_folder: Option<String>,
     #[serde(default)]
     pub gmail: bool,
 }
 
 pub(crate) const MAIL_SENT_ARCHIVE_FAILED: &str = "mail_sent_archive_failed";
+pub(crate) const MAIL_SENT_ARCHIVE_PENDING: &str = "mail_sent_archive_pending";
+
+async fn resolve_reply_archive_folders(
+    client: &NylasClient,
+    settings: &NylasSettings,
+    grant: &str,
+    target: &ReplyArchiveTarget,
+) -> Result<(String, Option<String>), NylasError> {
+    let mut inbox = target
+        .inbox_folder
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(ToOwned::to_owned);
+    if target.gmail {
+        return Ok((inbox.unwrap_or_else(|| "INBOX".to_owned()), None));
+    }
+    let mut archive = None;
+    let mut cursor = None;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..10 {
+        let page = client.folders(settings, grant, cursor.as_deref()).await?;
+        let folders = page["data"]
+            .as_array()
+            .ok_or_else(|| NylasError::new("invalid_response", None))?;
+        for folder in folders {
+            let Some(id) = folder["id"].as_str().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let attribute = |name: &str| {
+                folder["attributes"].as_array().is_some_and(|values| {
+                    values.iter().any(|v| {
+                        v.as_str()
+                            .is_some_and(|attr| attr.eq_ignore_ascii_case(name))
+                    })
+                })
+            };
+            if inbox.is_none() && (id.eq_ignore_ascii_case("INBOX") || attribute("\\Inbox")) {
+                inbox = Some(id.to_owned());
+            }
+            if archive.is_none() && attribute("\\Archive") {
+                archive = Some(id.to_owned());
+            }
+        }
+        if let (Some(inbox), Some(archive)) = (&inbox, &archive)
+            && inbox != archive
+        {
+            return Ok((inbox.clone(), Some(archive.clone())));
+        }
+        match page.get("next_cursor") {
+            None | Some(serde_json::Value::Null) => break,
+            Some(serde_json::Value::String(next)) if next.is_empty() => break,
+            Some(serde_json::Value::String(next))
+                if next.len() <= 8192 && seen.insert(next.clone()) =>
+            {
+                cursor = Some(next.clone());
+            }
+            _ => return Err(NylasError::new("invalid_response", None)),
+        }
+    }
+    Err(NylasError::new("provider_not_found", None))
+}
+
+pub(crate) async fn archive_verified_reply(
+    client: &NylasClient,
+    settings: &NylasSettings,
+    grant: &str,
+    archive: Option<&MailArchiveStore>,
+    target: &ReplyArchiveTarget,
+) -> Result<(), NylasError> {
+    let (inbox, destination) = tokio::time::timeout(
+        Duration::from_secs(10),
+        resolve_reply_archive_folders(client, settings, grant, target),
+    )
+    .await
+    .map_err(|_| NylasError::new("provider_unavailable", None))??;
+    let report = client
+        .archive_inbox_messages(
+            settings,
+            grant,
+            &target.thread,
+            &inbox,
+            destination.as_deref(),
+        )
+        .await;
+    if let Some(archive) = archive
+        && !report.confirmed.is_empty()
+    {
+        let proofs: Vec<_> = report
+            .confirmed
+            .iter()
+            .map(|proof| {
+                serde_json::json!({
+                    "id":proof.provider_id, "observed_at":proof.observed_at,
+                })
+            })
+            .collect();
+        archive
+            .patch_verified_archive_members(
+                &settings.application_id,
+                settings.region_str(),
+                grant,
+                &target.thread,
+                &inbox,
+                destination.as_deref(),
+                &serde_json::Value::Array(proofs),
+            )
+            .await
+            .map_err(|_| NylasError::new("storage_error", None))?;
+    }
+    // A partial provider update is not success, even though its verified
+    // members are already mirrored and must not be silently forgotten.
+    report.error.map_or(Ok(()), Err)
+}
 
 pub(crate) async fn archive_sent_reply(
     client: &NylasClient,
@@ -435,42 +602,15 @@ pub(crate) async fn archive_sent_reply(
     archive: Option<&MailArchiveStore>,
     target: &ReplyArchiveTarget,
 ) -> bool {
-    let archive_request = async {
-        if target.gmail {
-            client
-                .archive_gmail_thread(settings, grant, &target.thread, &target.inbox_folder)
-                .await
-        } else {
-            client
-                .archive_thread(settings, grant, &target.thread, Some(&target.inbox_folder))
-                .await
-                .map(|_| ())
-        }
-    };
-    if !matches!(
-        tokio::time::timeout(Duration::from_secs(15), archive_request).await,
-        Ok(Ok(()))
-    ) {
-        return false;
-    }
-    if let Some(archive) = archive {
-        let _ = archive
-            .patch_thread(
-                &settings.application_id,
-                settings.region_str(),
-                grant,
-                &target.thread,
-                Utc::now(),
-                None,
-                Some(&target.inbox_folder),
-            )
-            .await;
-    }
-    true
+    archive_verified_reply(client, settings, grant, archive, target)
+        .await
+        .is_ok()
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MailSendPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_scope: Option<String>,
     pub account_id: String,
     pub app_id: String,
     pub region: String,
@@ -533,7 +673,30 @@ pub async fn supervise_mail_send(
         };
         let (stop_worker, worker_rx) = watch::channel(false);
         let config = snapshot.settings(override_origin.clone());
-        let job = run_mail_send(pool.clone(), config, settings.clone(), worker_rx);
+        let recovery = recover_uncertain_mail(
+            PostgresNylasStore::new(
+                pool.clone(),
+                &config.application_id,
+                config.region_str(),
+                &config.api_key,
+                false,
+            ),
+            MailArchiveStore::new(pool.clone()),
+            NylasClient::new(),
+            config.clone(),
+            worker_rx.clone(),
+        );
+        // Send and read-back have independent network schedules. Ordinary
+        // inbound auto-sync can be off while the outbound supervisor runs.
+        let sending = run_mail_send(pool.clone(), config, settings.clone(), worker_rx);
+        let job = async {
+            tokio::pin!(sending, recovery);
+            tokio::select! {
+                biased;
+                result = &mut sending => result,
+                _ = &mut recovery => Ok(()),
+            }
+        };
         tokio::pin!(job);
         let started = Instant::now();
         tokio::select! {
@@ -575,6 +738,13 @@ async fn run_mail_send(
 ) -> Result<(), DbError> {
     let queue = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, MAIL_SEND_QUEUE)?;
     let archive = MailArchiveStore::new(pool.clone());
+    let accounts = PostgresNylasStore::new(
+        pool.clone(),
+        &settings.application_id,
+        settings.region_str(),
+        &settings.api_key,
+        false,
+    );
     let client = NylasClient::new();
     let channel = queue.notify_channel_name();
     let mut listener = match sqlx::postgres::PgListener::connect_with(&pool).await {
@@ -601,10 +771,19 @@ async fn run_mail_send(
             if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
                 return Ok(());
             }
-            let Some(job) = queue.claim(&[MAIL_SEND_KIND], 120_000).await? else {
+            let Some(job) = queue.claim_mail_send(120_000).await? else {
                 break;
             };
-            execute_mail_send_job(&queue, &archive, &client, &settings, &live_settings, job).await;
+            execute_mail_send_job(
+                &queue,
+                &archive,
+                &accounts,
+                &client,
+                &settings,
+                &live_settings,
+                job,
+            )
+            .await?;
         }
 
         let fallback = tokio::time::sleep(Duration::from_secs(1));
@@ -634,17 +813,18 @@ async fn run_mail_send(
 async fn execute_mail_send_job(
     queue: &BackgroundJobQueue,
     archive: &MailArchiveStore,
+    accounts: &PostgresNylasStore,
     client: &NylasClient,
     settings: &NylasSettings,
     live_settings: &watch::Receiver<Option<SavedNylasSettings>>,
     job: BackgroundJob,
-) {
+) -> Result<(), DbError> {
     let Some(lease_token) = job.lease_token else {
-        return;
+        return Ok(());
     };
     if !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
         let retry_at = Utc::now() + ChronoDuration::seconds(60);
-        let _ = queue
+        queue
             .finish(
                 job.id,
                 lease_token,
@@ -652,8 +832,8 @@ async fn execute_mail_send_job(
                 Some("integration_disabled"),
                 Some(retry_at),
             )
-            .await;
-        return;
+            .await?;
+        return Ok(());
     }
 
     let send_job: MailSendPayload = match job
@@ -663,36 +843,116 @@ async fn execute_mail_send_job(
     {
         Some(p) => p,
         None => {
-            let _ = queue
+            queue
                 .finish(job.id, lease_token, "failed", Some("invalid_payload"), None)
-                .await;
-            return;
+                .await?;
+            return Ok(());
         }
     };
 
+    let mailbox =
+        if send_job.app_id == settings.application_id && send_job.region == settings.region_str() {
+            accounts
+                .list_accounts()
+                .await?
+                .into_iter()
+                .find(|account| account.id == send_job.account_id)
+        } else {
+            None
+        };
+    let Some(mailbox) = mailbox else {
+        queue
+            .finish(
+                job.id,
+                lease_token,
+                "failed",
+                Some("mail_not_connected"),
+                None,
+            )
+            .await?;
+        return Ok(());
+    };
+    // Do not submit a queued editor snapshot if its provider draft changed
+    // after enqueue. Nothing has gone to the provider on this attempt yet.
+    if let Some(source) = queue.draft_source_for_mail_job(job.id).await?
+        && source.provider_draft_id.is_some()
+    {
+        let unchanged = source.grant_ref == send_job.account_id
+            && source.app_id == send_job.app_id
+            && source.region == send_job.region
+            && matches!(
+                crate::routes::mail_drafts::draft_send_version_matches(client, settings, &source)
+                    .await,
+                Ok(true)
+            );
+        if !unchanged {
+            queue
+                .finish(
+                    job.id,
+                    lease_token,
+                    "failed",
+                    Some("mail_draft_conflict"),
+                    None,
+                )
+                .await?;
+            return Ok(());
+        }
+    }
+    let mut provider_payload = send_job.payload;
+    if mail_send_recovery::google(mailbox.provider.as_deref()) {
+        if !mail_send_recovery::arm(archive, job.id, lease_token).await? {
+            return Ok(());
+        }
+        mail_send_recovery::attach_marker(&mut provider_payload, job.id);
+    }
+    // An additional attempt is only made after a definitive rejection (429)
+    // or no provider call. Nylas caches 429s against the old key, so a new
+    // provider key must represent this distinct, durable attempt.
+    let provider_key = if job.attempts == 1 {
+        send_job.request_key.clone()
+    } else {
+        format!("{}.{}", send_job.request_key, job.attempts)
+    };
     match client
         .send_message(
             settings,
             &send_job.account_id,
-            &send_job.payload,
-            &send_job.request_key,
+            &provider_payload,
+            &provider_key,
         )
         .await
     {
-        Ok(send_res) => {
-            let Some(sent_id) = send_res.pointer("/data/id").and_then(|v| v.as_str()) else {
-                let _ = queue
-                    .finish(
-                        job.id,
-                        lease_token,
-                        "blocked",
-                        Some("send_unconfirmed"),
-                        None,
-                    )
-                    .await;
-                return;
-            };
-            let sent_thread = send_res.pointer("/data/thread_id").and_then(|v| v.as_str());
+        Ok(receipt) => {
+            let sent_id = receipt.message_id.as_str();
+            let sent_thread = receipt.thread_id.as_deref();
+            if !queue
+                .record_mail_accept(
+                    job.id,
+                    lease_token,
+                    sent_id,
+                    sent_thread,
+                    send_job
+                        .archive_target
+                        .as_ref()
+                        .map(|_| MAIL_SENT_ARCHIVE_PENDING),
+                )
+                .await?
+            {
+                tracing::warn!(job_id = %job.id, "Mail send accepted but its local lease was already superseded");
+                return Ok(());
+            }
+            if archive
+                .confirm_synced_sent_copies(
+                    &send_job.app_id,
+                    &send_job.region,
+                    &send_job.account_id,
+                    Some(sent_id),
+                )
+                .await
+                .is_err()
+            {
+                tracing::warn!(job_id = %job.id, "Could not persist existing Sent folder observation");
+            }
             if let Some(ref digest) = send_job.prepared_digest
                 && archive
                     .confirm_receipt(
@@ -706,16 +966,7 @@ async fn execute_mail_send_job(
                     .await
                     .is_err()
             {
-                let _ = queue
-                    .finish(
-                        job.id,
-                        lease_token,
-                        "blocked",
-                        Some("send_unconfirmed"),
-                        None,
-                    )
-                    .await;
-                return;
+                tracing::warn!(job_id = %job.id, "Mail send accepted but tracking could not be linked");
             }
             if send_job.source_thread.is_some() {
                 let conv_store = getrich_db::mail_conversations::MailConversationStore::new(
@@ -737,8 +988,8 @@ async fn execute_mail_send_job(
                     );
                 }
             }
-            let archive_warning = if let Some(target) = &send_job.archive_target {
-                (!archive_sent_reply(
+            if let Some(target) = &send_job.archive_target {
+                let archive_warning = (!archive_sent_reply(
                     client,
                     settings,
                     &send_job.account_id,
@@ -746,32 +997,23 @@ async fn execute_mail_send_job(
                     target,
                 )
                 .await)
-                    .then_some(MAIL_SENT_ARCHIVE_FAILED)
-            } else {
-                None
-            };
-            // Sending is already confirmed. Archive errors never retry delivery.
-            let _ = queue
-                .finish(job.id, lease_token, "succeeded", archive_warning, None)
-                .await;
+                    .then_some(MAIL_SENT_ARCHIVE_FAILED);
+                queue
+                    .set_mail_followup_warning(job.id, archive_warning)
+                    .await?;
+            }
         }
         Err(err) => match classify_send_error(err.code) {
             SendFailureDisposition::RetryRateLimit
                 if job.attempts < i32::from(job.max_attempts) =>
             {
-                let retry_at = retry_delay(err.retry_after.as_deref(), job.attempts);
-                let _ = queue
-                    .finish(
-                        job.id,
-                        lease_token,
-                        "failed",
-                        Some(err.code),
-                        Some(retry_at),
-                    )
-                    .await;
+                let retry_at = send_retry_at(err.retry_after.as_deref(), job.attempts);
+                queue
+                    .finish(job.id, lease_token, "failed", Some(err.code), retry_at)
+                    .await?;
             }
-            SendFailureDisposition::RetryRateLimit | SendFailureDisposition::UnconfirmedBlocked => {
-                let _ = queue
+            SendFailureDisposition::UnconfirmedBlocked => {
+                queue
                     .finish(
                         job.id,
                         lease_token,
@@ -779,20 +1021,118 @@ async fn execute_mail_send_job(
                         Some("send_unconfirmed"),
                         None,
                     )
-                    .await;
+                    .await?;
             }
-            SendFailureDisposition::TerminalFailed => {
-                let _ = queue
+            SendFailureDisposition::TerminalFailed | SendFailureDisposition::RetryRateLimit => {
+                queue
                     .finish(job.id, lease_token, "failed", Some(err.code), None)
-                    .await;
+                    .await?;
             }
         },
     }
+    Ok(())
+}
+
+fn send_retry_at(retry_after: Option<&str>, attempts: i32) -> Option<chrono::DateTime<Utc>> {
+    let now = Utc::now();
+    let absolute = retry_after
+        .and_then(|value| chrono::DateTime::parse_from_rfc2822(value).ok())
+        .map(|time| time.with_timezone(&Utc));
+    let retry_at = retry_delay(retry_after, attempts).max(absolute.unwrap_or(now));
+    (retry_at <= now + ChronoDuration::minutes(30)).then_some(retry_at)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unrecognized_404_is_not_message_absence_and_archive_keeps_partial_proofs() {
+        use axum::{
+            Json, Router,
+            extract::Path,
+            http::StatusCode,
+            response::IntoResponse,
+            routing::{get, put},
+        };
+        use getrich_core::contracts::NylasRegion;
+        use serde_json::json;
+        let provider = Router::new()
+            .route(
+                "/v3/grants/fixture/messages",
+                get(|| async {
+                    Json(json!({"data":[
+                        {"id":"one","thread_id":"target","folders":["INBOX"]},
+                        {"id":"two","thread_id":"target","folders":["INBOX"]}
+                    ]}))
+                }),
+            )
+            .route(
+                "/v3/grants/fixture/messages/{id}",
+                get(|Path(id): Path<String>| async move {
+                    if id == "html" {
+                        (
+                            StatusCode::NOT_FOUND,
+                            "<html>missing reverse proxy route</html>",
+                        )
+                            .into_response()
+                    } else {
+                        let kind = match id.as_str() {
+                            "grant" => "grant.not_found",
+                            "listed" => "api.not_found_error",
+                            "partial" => "api.partial_not_found_error",
+                            _ => "unexpected.kind",
+                        };
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"request_id":"fixture","error":{"type":kind}})),
+                        )
+                            .into_response()
+                    }
+                })
+                .merge(put(|Path(id): Path<String>| async move {
+                    if id == "one" {
+                        Json(json!({"data":{"id":"one","thread_id":"target","folders":[]}}))
+                    } else {
+                        // An HTTP 2xx response for the wrong id is not proof.
+                        Json(json!({"data":{"id":"sibling","thread_id":"target","folders":[]}}))
+                    }
+                })),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+        let settings = NylasSettings {
+            application_id: "fixture".into(),
+            api_key: "fixture-key".into(),
+            region: NylasRegion::Us,
+            base_url_override: Some(format!("http://{addr}")),
+        };
+        let client = NylasClient::new();
+        for (id, code) in [
+            ("grant", "provider_auth"),
+            ("listed", CORROBORATE_MESSAGE_ABSENCE),
+            ("partial", "invalid_response"),
+            ("html", "invalid_response"),
+            ("unknown", "invalid_response"),
+        ] {
+            assert_eq!(
+                client
+                    .message(&settings, "fixture", id)
+                    .await
+                    .unwrap_err()
+                    .code,
+                code
+            );
+        }
+        let report = client
+            .archive_inbox_messages(&settings, "fixture", "target", "INBOX", None)
+            .await;
+        assert_eq!(report.confirmed.len(), 1);
+        assert_eq!(report.confirmed[0].provider_id, "one");
+        assert_eq!(report.error.unwrap().code, "invalid_response");
+        server.abort();
+    }
 
     #[tokio::test]
     async fn stopped_or_disconnected_worker_does_not_start_another_poll() {
@@ -805,31 +1145,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reply_archive_preserves_labels_and_never_writes_without_inbox() {
-        use axum::{Json, Router, routing::get};
+    async fn reply_archive_moves_single_folder_members_and_never_guesses_missing_labels() {
+        use axum::{
+            Json, Router,
+            extract::Query,
+            routing::{get, put},
+        };
         use getrich_core::contracts::NylasRegion;
         use serde_json::{Value, json};
+        use std::collections::HashMap;
         let (writes, mut written) = tokio::sync::mpsc::unbounded_channel();
         let provider = Router::new()
-            .route(
-                "/v3/grants/fixture/threads/reply",
-                get(|| async { Json(json!({"data":{"folders":["INBOX","IMPORTANT","CUSTOM"]}})) })
-                    .put(move |Json(value): Json<Value>| {
-                        let writes = writes.clone();
-                        async move {
-                            writes.send(value).unwrap();
-                            Json(json!({"data":{"id":"reply"}}))
-                        }
-                    }),
-            )
-            .route(
-                "/v3/grants/fixture/threads/already-archived",
-                get(|| async { Json(json!({"data":{"folders":["IMPORTANT"]}})) }),
-            )
-            .route(
-                "/v3/grants/fixture/threads/missing-labels",
-                get(|| async { Json(json!({"data":{"id":"missing-labels"}})) }),
-            );
+            .route("/v3/grants/fixture/folders", get(|| async {
+                Json(json!({"data":[{"id":"archive-folder","attributes":["\\Archive"]}]}))
+            }))
+            .route("/v3/grants/fixture/messages", get(|Query(q): Query<HashMap<String,String>>| async move {
+                let row = match q["thread_id"].as_str() {
+                    "reply" => json!({"id":"one","thread_id":"reply","folders":["INBOX"]}),
+                    "unknown-cursor" => return Json(json!({"data":[],"next_cursor":1})),
+                    "already-archived" => json!({"id":"two","thread_id":"already-archived","folders":["archive-folder"]}),
+                    _ => json!({"id":"three","thread_id":"missing-labels"}),
+                };
+                Json(json!({"data":[row]}))
+            }))
+            .route("/v3/grants/fixture/messages/one", put(move |Json(value):Json<Value>| {
+                let writes = writes.clone();
+                async move {
+                    writes.send(value).unwrap();
+                    Json(json!({"data":{"id":"one","thread_id":"reply","folders":["archive-folder"]}}))
+                }
+            }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -846,10 +1191,11 @@ mod tests {
             ("reply", true),
             ("already-archived", true),
             ("missing-labels", false),
+            ("unknown-cursor", false),
         ] {
             let target = ReplyArchiveTarget {
                 thread: thread.into(),
-                inbox_folder: "INBOX".into(),
+                inbox_folder: Some("INBOX".into()),
                 gmail: false,
             };
             assert_eq!(
@@ -859,7 +1205,7 @@ mod tests {
         }
         assert_eq!(
             written.try_recv().unwrap(),
-            json!({"folders":["IMPORTANT","CUSTOM"]})
+            json!({"folders":["archive-folder"]})
         );
         assert!(written.try_recv().is_err());
         task.abort();
@@ -887,7 +1233,7 @@ mod tests {
                     let writes = writes.clone();
                     async move {
                         writes.send(body).unwrap();
-                        Json(json!({"data":{"id":"one","folders":["SENT","IMPORTANT","CUSTOM"]}}))
+                        Json(json!({"data":{"id":"one","thread_id":"target","folders":["SENT","IMPORTANT","CUSTOM"]}}))
                     }
                 }),
             );
@@ -904,7 +1250,7 @@ mod tests {
         };
         let target = ReplyArchiveTarget {
             thread: "target".into(),
-            inbox_folder: "INBOX".into(),
+            inbox_folder: Some("INBOX".into()),
             gmail: true,
         };
         assert!(archive_sent_reply(&NylasClient::new(), &settings, "fixture", None, &target).await);

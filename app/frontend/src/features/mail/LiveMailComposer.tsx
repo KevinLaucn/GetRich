@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatDateTime, getDateTimePreferences } from '@/lib/datetime';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Modal } from '@/components/common/Modal';
-import { cleanMailHtml } from './clean-mail-html';
+import { Button } from '@/components/ui/button';
 import {
   MailComposeForm,
   type MailComposeDraft,
   type MailComposeSenderOption,
 } from './MailComposeForm';
-import { ProviderMailBody } from './MailMessageBody';
+import { MailQuote, ProviderMailBody } from './MailMessageBody';
+import { MailFiles } from './MailMessageMeta';
+import { buildMailOriginalQuote, type LiveMailOriginalMessage } from './mail-original-quote';
+import { fileBase64, mailSendRawFileLimit, prepareMailForwardFiles } from './mail-forward-files';
 import { addressKey, mailRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
 import { defaultMailSignature } from './mail-send-identity';
 import type { MailContact, MailSendFile, MailSendRequest } from '@/services/http-client';
@@ -19,18 +21,7 @@ const titles: Record<'new' | 'reply' | 'forward', string> = {
   forward: '转发邮件',
 };
 
-export interface LiveMailOriginalMessage {
-  id: string;
-  subject: string;
-  body: string;
-  snippet: string;
-  timestamp: number | null;
-  from: MailContact[];
-  to: MailContact[];
-  cc: MailContact[];
-  replyTo: MailContact[];
-  inlineIds?: string[];
-}
+export type { LiveMailOriginalMessage } from './mail-original-quote';
 
 export interface LiveMailComposerSpec {
   kind: 'new' | 'reply' | 'forward';
@@ -42,6 +33,17 @@ export interface LiveMailComposerSpec {
   sendError?: string;
   localDraftId?: string;
   localDraftMailbox?: string;
+  localDraftUpdatedAt?: number;
+  draftEditorId?: string;
+  remoteDraftVersion?: { id: string; revision: string };
+  remoteDraftConflict?: boolean;
+}
+
+export interface MailDraftSendSource {
+  mailbox: string;
+  localId: string;
+  id?: string;
+  revision?: string;
 }
 
 export interface LiveMailComposerProps {
@@ -50,14 +52,17 @@ export interface LiveMailComposerProps {
   composer: LiveMailComposerSpec;
   onClose: () => void;
   draftMailbox: string;
-  onPersistDraft: (composer: LiveMailComposerSpec) => Promise<void>;
+  onPersistDraft: (composer: LiveMailComposerSpec, expectedIntent?: string) => Promise<number | undefined>;
+  onCheckDraftRevision: (composer: LiveMailComposerSpec) => Promise<MailDraftSendSource>;
+  draftFeedback?: { id: string; text: string };
   onScheduleSend: (args: {
     accountId: string;
     payload: MailSendRequest;
     draft: MailComposeDraft;
     composer: LiveMailComposerSpec;
     seconds: number;
-  }) => void;
+    checkOnly: boolean;
+  }) => Promise<number | undefined>;
   trackingRequested?: boolean;
   replyMode?: 'reply' | 'replyAll';
   undoSendSeconds?: number;
@@ -118,51 +123,6 @@ function composeDraft(
   };
 }
 
-function originalQuote(original: LiveMailOriginalMessage): HTMLElement {
-  const { clean } = cleanMailHtml(original.body || '', {
-    imageSource: (value) => {
-      const cid = value.startsWith('cid:') ? value.slice(4).replace(/^<|>$/g, '') : '';
-      return cid && original.inlineIds?.includes(cid) ? 'cid:' + cid : null;
-    },
-  });
-  const headings: Array<[string, string]> = [
-    [
-      '发件人',
-      original.from.map(({ name, email }) => [name, email].filter(Boolean).join(' ')).join(', '),
-    ],
-    ['日期', original.timestamp ? formatDateTime(original.timestamp, 'full', getDateTimePreferences()) : ''],
-    ['主题', original.subject],
-    [
-      '收件人',
-      original.to
-        .map(({ email }) => email)
-        .filter(Boolean)
-        .join(', '),
-    ],
-  ];
-  const envelope = clean.createElement('div');
-  envelope.append('---------- 转发邮件 ----------', clean.createElement('br'));
-  for (const [label, value] of headings) {
-    if (value) envelope.append(label + '：' + value, clean.createElement('br'));
-  }
-  if (!clean.body.hasChildNodes() && original.snippet) clean.body.append(original.snippet);
-  clean.body.prepend(envelope);
-  return clean.body;
-}
-
-function fileBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = typeof reader.result === 'string' ? reader.result : '';
-      resolve(res.split(',', 2)[1] ?? '');
-    };
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
-    reader.onabort = () => reject(new Error('读取文件已中止'));
-    reader.readAsDataURL(file);
-  });
-}
-
 export function LiveMailComposer({
   account,
   accounts,
@@ -170,6 +130,8 @@ export function LiveMailComposer({
   onClose,
   draftMailbox,
   onPersistDraft,
+  onCheckDraftRevision,
+  draftFeedback,
   onScheduleSend,
   trackingRequested,
   replyMode = 'reply',
@@ -187,32 +149,57 @@ export function LiveMailComposer({
   const currentDraft = useRef(draft);
   const currentSender = useRef(sendAccountId);
   const localDraftId = useRef(composer.localDraftId);
+  const localDraftUpdatedAt = useRef(composer.localDraftUpdatedAt);
+  const [draftEditorId] = useState(() => crypto.randomUUID());
   const queuedDraft = useRef<LiveMailComposerSpec | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const writeTail = useRef(Promise.resolve());
+  const lastSaveFailed = useRef(false);
+  const warnedBeforeDiscard = useRef(false);
+  const closing = useRef(false);
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(Boolean(composer.retryPayload));
   const [error, setError] = useState(composer.sendError ?? '');
   const inFlight = useRef(false);
+  const preparingSend = useRef<AbortController | null>(null);
+  useEffect(() => () => preparingSend.current?.abort(), []);
   const previous = useRef<MailSendRequest | null>(composer.retryPayload ?? null);
   const signature = Object.hasOwn(draft, 'signature')
     ? (draft.signature ?? null)
     : defaultMailSignature(sender, kind);
+  const includeOriginal = kind === 'forward' || (kind === 'reply' && draft.includeOriginalQuote !== false);
+  const originalComplete = Boolean(original && !original.truncated && !original.bodyMissing);
+  const originalQuote = useMemo(
+    () => original && originalComplete && kind !== 'new' ? buildMailOriginalQuote(original, kind) : null,
+    [kind, original, originalComplete],
+  );
 
   const writeDraft = useCallback((spec: LiveMailComposerSpec) => {
-    const write = writeTail.current.then(() => onPersistDraft(spec));
+    const write = writeTail.current.then(async () => {
+      try {
+        const savedVersion = await onPersistDraft({ ...spec, localDraftUpdatedAt: localDraftUpdatedAt.current, draftEditorId });
+        if (savedVersion === undefined) throw new Error('本机草稿已在别处更改，请重新打开草稿。');
+        localDraftUpdatedAt.current = savedVersion;
+        lastSaveFailed.current = false;
+      } catch (error) {
+        lastSaveFailed.current = true;
+        throw error;
+      }
+    });
     // A failed write must not prevent the next edit or an explicit send checkpoint.
     writeTail.current = write.catch(() => {});
     return write;
-  }, [onPersistDraft]);
+  }, [draftEditorId, onPersistDraft]);
 
   const flushDraft = useCallback(() => {
     clearTimeout(saveTimer.current);
     const spec = queuedDraft.current;
     queuedDraft.current = null;
-    if (!spec) return;
-    void writeDraft(spec).catch(() => {
-      toast.error('无法自动保存本地草稿', { id: `mail-autosave:${spec.localDraftId}` });
+    if (!spec) return writeTail.current.then(() => !lastSaveFailed.current);
+    return writeDraft(spec).then(() => true, (error) => {
+      const text = error instanceof Error && 'draftConflict' in error ? error.message : '无法自动保存本地草稿';
+      toast.error(text, { id: `mail-autosave:${spec.localDraftId}` });
+      return false;
     });
   }, [writeDraft]);
 
@@ -233,6 +220,8 @@ export function LiveMailComposer({
       accountId,
       localDraftId: localDraftId.current,
       localDraftMailbox: composer.localDraftMailbox ?? draftMailbox,
+      localDraftUpdatedAt: localDraftUpdatedAt.current,
+      draftEditorId,
       draft: { ...next, imagePending: false },
     };
   }
@@ -242,7 +231,7 @@ export function LiveMailComposer({
     const hasChanges =
       Boolean(next.body.trim() || next.files.length || next.editorState?.includes('"type":"mail-image"')) ||
       (['name', 'to', 'cc', 'bcc'] as const).some((field) => next[field].trim() !== initial[field].trim()) ||
-      next.signature !== initial.signature;
+      next.signature !== initial.signature || next.includeOriginalQuote !== initial.includeOriginalQuote;
     if (!localDraftId.current && !hasChanges) return;
     localDraftId.current ??= crypto.randomUUID();
     queuedDraft.current = draftSpec(next, accountId);
@@ -255,6 +244,7 @@ export function LiveMailComposer({
       kind !== 'new' ||
       inFlight.current ||
       uncertain ||
+      composer.remoteDraftVersion ||
       !writableAccounts.some((entry) => entry.id === id)
     ) {
       return;
@@ -268,6 +258,7 @@ export function LiveMailComposer({
 
   const change = (patch: Partial<MailComposeDraft>): void => {
     if (inFlight.current || uncertain) return;
+    warnedBeforeDiscard.current = false;
     previous.current = null;
     setError('');
     const next = { ...currentDraft.current, ...patch };
@@ -279,27 +270,42 @@ export function LiveMailComposer({
   };
 
   async function deliver(mode: 'send' | 'draft' | 'schedule', archiveAfterSend = false): Promise<void> {
-    if (mode !== 'send' || inFlight.current || !sender || sender.canWrite !== true) return;
+    if (mode !== 'send' || inFlight.current || (!uncertain && sender?.canWrite !== true)) return;
+    const accountId = sender?.id ?? composer.accountId;
+    if (!accountId) return;
     inFlight.current = true;
     setPending(true);
     setError('');
+    let checkpointed = uncertain;
     try {
       if (!previous.current) {
+        if (!await flushDraft()) throw new Error('当前草稿尚未保存。请复制本次修改，再重新打开草稿。');
+        localDraftId.current ??= crypto.randomUUID();
+        const sourceDraft = await onCheckDraftRevision(draftSpec(draft, accountId));
+        if (kind !== 'new' && (!original || !thread)) {
+          throw new Error('找不到原邮件。请重新打开原邮件后再操作。');
+        }
+        if (includeOriginal && !originalQuote) {
+          throw new Error(kind === 'forward'
+            ? '无法读取完整原文，邮件未发送。'
+            : '无法读取完整原文。请选择不附加引用，或重新打开原邮件后重试。');
+        }
         const requestKey = Date.now() + '.' + crypto.randomUUID();
         const { buildCidContent } = await import('./mail-rich-content');
         const rich = buildCidContent(
           {
             ...draft,
             signature,
-            cleanQuotedHtml: kind === 'forward' && original ? originalQuote(original) : null,
+            quotedText: kind === 'new' ? draft.quotedText : null,
+            cleanQuotedHtml: includeOriginal ? originalQuote?.body : null,
           },
           requestKey,
         );
         const local = draft.localAttachments ?? [];
-        if (local.reduce((sum, { size }) => sum + (size ?? 0), 0) > 2_100_000) {
+        if (local.reduce((sum, { size }) => sum + (size ?? 0), 0) > mailSendRawFileLimit) {
           throw new Error('附件超过当前发送大小限制，请减少附件。');
         }
-        const files: MailSendFile[] = [
+        let files: MailSendFile[] = [
           ...rich.inline.map(({ filename, contentType, data, cid }) => ({
             filename,
             content_type: contentType,
@@ -318,15 +324,25 @@ export function LiveMailComposer({
             }),
           )),
         ];
+        if (kind === 'forward' && original && thread && originalQuote) {
+          if (originalQuote.unavailableCids.length) {
+            throw new Error('原邮件有无法读取的内嵌图片，邮件未发送。请重新打开原邮件再试。');
+          }
+          const controller = new AbortController();
+          preparingSend.current = controller;
+          files = await prepareMailForwardFiles(accountId, thread, original, originalQuote.inlineCids, files, controller.signal);
+          controller.signal.throwIfAborted();
+        }
         const recipientList = (value: string) =>
           mailRecipients(value).map((entry) => recipientIdentity(entry, draft.recipientNames));
-        const payload: MailSendRequest = {
+        const payload: MailSendRequest & { draft?: MailDraftSendSource } = {
           kind,
           requestKey,
+          draft: sourceDraft,
           subject: draft.name,
           body: rich.html,
           files,
-          ...(trackingRequested && sender.canTrack ? { tracking: true } : {}),
+          ...(trackingRequested && sender?.canTrack ? { tracking: true } : {}),
           to: recipientList(draft.to),
           cc: recipientList(draft.cc),
           bcc: recipientList(draft.bcc),
@@ -338,8 +354,9 @@ export function LiveMailComposer({
         }
         previous.current = payload;
       }
-      const spec = draftSpec(draft, sender.id);
-      if (spec.localDraftId) {
+      localDraftId.current ??= crypto.randomUUID();
+      const spec = draftSpec({ ...draft, signature }, accountId);
+      if (!uncertain) {
         // Keep the request key before network I/O so opening this draft again
         // cannot silently turn an uncertain delivery into a fresh send.
         try {
@@ -349,45 +366,66 @@ export function LiveMailComposer({
             ...spec,
             draft: { ...draft, signature },
             retryPayload: previous.current,
-            sendError: '请先查看「已发送」；再次发送会使用同一发送编号。',
+            sendError: '发送结果待确认。可查看状态，不会再次提交。',
           });
         } catch {
+          previous.current = null;
           queuedDraft.current = spec;
           throw new Error('无法保存本地发送状态，邮件尚未发送。');
         }
+        checkpointed = true;
       }
       // Even a zero-delay submission can return a pending server job.
-      await onScheduleSend({
-        accountId: sender.id,
+      const releasedAt = await onScheduleSend({
+        accountId,
         payload: previous.current,
         draft,
         composer: spec,
         seconds: uncertain ? 0 : undoSendSeconds,
+        checkOnly: uncertain,
       });
+      if (releasedAt !== undefined) {
+        localDraftUpdatedAt.current = releasedAt;
+        previous.current = null;
+        setUncertain(false);
+        setError('原发送未进入发送队列。草稿已恢复，确认内容后可以重新发送。');
+      }
     } catch (cause: unknown) {
       const code =
         typeof cause === 'object' && cause !== null && 'code' in cause
           ? String((cause as { code?: unknown }).code)
           : '';
       const msg = cause instanceof Error ? cause.message : '';
-      if (
-        [
-          'provider_unavailable',
-          'provider_rejected',
-          'invalid_response',
-          'mail_send_expired',
-        ].includes(code)
-      ) {
+      const rejectedBeforeEnqueue = [
+        'invalid_mail_input', 'mail_size_limit', 'mail_reply_unavailable',
+        'mail_send_alias_unverified', 'mail_send_alias_lookup_failed',
+        'mail_not_connected', 'mail_tracking_unavailable', 'integration_disabled',
+        'login_required', 'request_not_allowed',
+        'mail_draft_send_active', 'mail_draft_conflict', 'mail_draft_check_unavailable', 'mail_send_intent_released',
+      ].includes(code);
+      if (checkpointed && !uncertain && rejectedBeforeEnqueue) {
+        try {
+          const intent = previous.current?.requestKey;
+          if (!intent) throw new Error('missing send checkpoint');
+          const releasedAt = await onPersistDraft({
+            ...draftSpec(draft, accountId), retryPayload: undefined, sendError: undefined,
+          }, intent);
+          if (releasedAt === undefined) throw new Error('send checkpoint changed');
+          localDraftUpdatedAt.current = releasedAt;
+          previous.current = null;
+          setError(msg || '邮件未进入发送队列。');
+        } catch {
+          setUncertain(true);
+          setError('邮件未进入发送队列，但未能更新本地草稿。');
+        }
+      } else if (checkpointed) {
         setUncertain(true);
-        setError(
-          code === 'mail_send_expired'
-            ? msg
-            : '未能确认发送结果。请先查看「已发送」；再次点击发送会使用同一发送编号。',
-        );
+        setError('未能确认发送结果。可再次查看状态，不会重新发信。');
       } else {
         setError(msg || '无法准备邮件，请检查附件。');
       }
     } finally {
+      preparingSend.current = null;
       inFlight.current = false;
       setPending(false);
     }
@@ -397,10 +435,15 @@ export function LiveMailComposer({
     <Modal
       title={titles[kind]}
       close={() => {
-        if (!inFlight.current) {
-          flushDraft();
-          onClose();
-        }
+        if (inFlight.current || closing.current) return;
+        closing.current = true;
+        void flushDraft().then((saved) => {
+          if (saved || warnedBeforeDiscard.current) onClose();
+          else {
+            warnedBeforeDiscard.current = true;
+            setError('本次修改未保存。请先复制需要保留的内容；再次关闭将放弃本次修改。');
+          }
+        }).finally(() => { closing.current = false; });
       }}
       width="wide"
       bodyLayout="flush"
@@ -416,7 +459,9 @@ export function LiveMailComposer({
           saving: pending,
           saveError: error || (sender?.canWrite ? '' : '此邮箱不可发信，草稿会自动保存在此浏览器。'),
         }}
-        sendDisabled={sender?.canWrite !== true}
+        sendDisabled={sender?.canWrite !== true || (!uncertain && includeOriginal && !originalQuote)}
+        checkSendStatus={uncertain}
+        draftStatus={draftFeedback?.id === localDraftId.current ? draftFeedback?.text : undefined}
         accounts={writableAccounts}
         sender={sender ?? account}
         directory={draft.recipientNames ?? {}}
@@ -426,15 +471,23 @@ export function LiveMailComposer({
         defaultSendArchive={kind === 'reply' && Boolean(thread && original) &&
           (previous.current ? previous.current.archiveAfterSend === true : defaultSendArchive)}
         onDeliver={(mode, _at, archiveAfterSend) => void deliver(mode, archiveAfterSend)}
-        quotedPreview={
-          kind === 'forward' &&
-          original && (
-            <>
-              <p>转发将包含原邮件正文和附件。</p>
-              <ProviderMailBody body={original.body} snippet={original.snippet} />
-            </>
-          )
-        }
+        quotedPreview={kind === 'forward' && original ? (
+          <>
+            {originalQuote && <ProviderMailBody body={originalQuote.body.innerHTML} />}
+            <MailFiles files={original.files} providerAttachments={original.attachments} readOnly />
+            {!originalQuote && <p role="status">无法读取完整原文，暂不能转发。</p>}
+          </>
+        ) : kind === 'reply' && original ? (
+          <>
+            {includeOriginal && (originalQuote ? (
+              <MailQuote><ProviderMailBody body={originalQuote.body.innerHTML} /></MailQuote>
+            ) : <p role="status">无法读取完整原文。可取消附加引用后回复。</p>)}
+            <Button type="button" variant="ghost" size="sm" disabled={pending || uncertain}
+              onClick={() => change({ includeOriginalQuote: !includeOriginal })}>
+              {includeOriginal ? '不附加原文' : '附加原文'}
+            </Button>
+          </>
+        ) : null}
       />
     </Modal>
   );

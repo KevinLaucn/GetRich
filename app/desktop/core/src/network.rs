@@ -336,6 +336,8 @@ impl DesktopHttpClient {
                 builder = builder.header(header::CONTENT_TYPE, v);
             } else if k.eq_ignore_ascii_case("x-getrich-mail-sent") && v == "1" {
                 builder = builder.header("x-getrich-mail-sent", "1");
+            } else if k.eq_ignore_ascii_case("x-getrich-mail-send-protocol") && v == "2" {
+                builder = builder.header("x-getrich-mail-send-protocol", "2");
             }
         }
         if let Some(body) = &req.body {

@@ -142,9 +142,25 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     let nylas_down = Arc::new(AtomicBool::new(false));
     let nylas_down_app = Arc::clone(&nylas_down);
     let nylas_down_redir = Arc::clone(&nylas_down);
+    let aliases_redacted = Arc::new(AtomicBool::new(false));
+    let aliases_down = Arc::new(AtomicBool::new(false));
+    let aliases_queries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fixture_aliases_redacted = aliases_redacted.clone();
+    let fixture_aliases_down = aliases_down.clone();
+    let fixture_aliases_queries = aliases_queries.clone();
 
     let sent_replies = Arc::new(Mutex::new(HashMap::<String, String>::new()));
     let fixture_sends = sent_replies.clone();
+    let provider_drafts = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
+    let draft_creates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let lost_draft_ack = Arc::new(AtomicBool::new(false));
+    let list_drafts = provider_drafts.clone();
+    let create_draft = provider_drafts.clone();
+    let fixture_draft_creates = draft_creates.clone();
+    let fixture_lost_draft_ack = lost_draft_ack.clone();
+    let read_draft = provider_drafts.clone();
+    let edit_draft = provider_drafts.clone();
+    let delete_draft = provider_drafts.clone();
     let fixture = Router::new()
         .route(
             "/v3/applications",
@@ -179,6 +195,92 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             }),
         )
         .route(
+            "/v3/grants/fixture-grant",
+            get(move |headers: HeaderMap, Query(query): Query<HashMap<String, String>>| {
+                let redacted = fixture_aliases_redacted.clone();
+                let down = fixture_aliases_down.clone();
+                let queries = fixture_aliases_queries.clone();
+                async move {
+                    assert!(bearer(&headers, NYLAS_KEY));
+                    assert_eq!(query.get("expose_aliases").map(String::as_str), Some("true"));
+                    queries.fetch_add(1, Ordering::SeqCst);
+                    if down.load(Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                    }
+                    let aliases = if redacted.load(Ordering::SeqCst) {
+                        Vec::<&str>::new()
+                    } else {
+                        vec!["alias@example.test"]
+                    };
+                    (StatusCode::OK, Json(json!({"data":{
+                        "id":"fixture-grant","email":"ops@example.test","email_aliases":aliases
+                    }})))
+                }
+            }),
+        )
+        .route(
+            "/v3/grants/fixture-grant/drafts",
+            get(move |headers: HeaderMap, Query(query): Query<HashMap<String, String>>| {
+                let drafts = list_drafts.clone();
+                async move {
+                    assert!(bearer(&headers, NYLAS_KEY));
+                    let key = query.get("metadata_pair").and_then(|v| v.strip_prefix("key1:"));
+                    let rows: Vec<_> = drafts.lock().await.values().filter(|v|
+                        key.is_none_or(|key| v["metadata"]["key1"] == key)).cloned().collect();
+                    Json(json!({"data":rows,"next_cursor":null}))
+                }
+            }).post(move |headers: HeaderMap, Json(mut draft): Json<Value>| {
+                let drafts = create_draft.clone();
+                let creates = fixture_draft_creates.clone();
+                let lost = fixture_lost_draft_ack.clone();
+                async move {
+                    assert!(bearer(&headers, NYLAS_KEY));
+                    let id = format!("fixture/draft#{}", creates.fetch_add(1, Ordering::SeqCst));
+                    draft["id"] = json!(id);
+                    draft["date"] = json!(1_700_000_000);
+                    draft["thread_id"] = json!("thread-local-1");
+                    let _ = drafts.lock().await.insert(id, draft.clone());
+                    if lost.swap(false, Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                    }
+                    (StatusCode::OK, Json(json!({"data":draft})))
+                }
+            }),
+        )
+        .route(
+            "/v3/grants/fixture-grant/drafts/{id}",
+            get(move |headers: HeaderMap, Path(id): Path<String>| {
+                let drafts = read_draft.clone();
+                async move {
+                    assert!(bearer(&headers, NYLAS_KEY));
+                    match drafts.lock().await.get(&id) {
+                        Some(v) => (StatusCode::OK, Json(json!({"data":v}))),
+                        None => (StatusCode::NOT_FOUND, Json(json!({}))),
+                    }
+                }
+            }).put(move |headers: HeaderMap, Path(id): Path<String>, Json(mut draft): Json<Value>| {
+                let drafts = edit_draft.clone();
+                async move {
+                    assert!(bearer(&headers, NYLAS_KEY));
+                    let mut drafts = drafts.lock().await;
+                    let Some(current) = drafts.get_mut(&id) else {
+                        return (StatusCode::NOT_FOUND, Json(json!({})));
+                    };
+                    draft["id"] = json!(id);
+                    draft["date"] = json!(1_700_000_001);
+                    draft["thread_id"] = json!("thread-local-1");
+                    *current = draft.clone();
+                    (StatusCode::OK, Json(json!({"data":draft})))
+                }
+            }).delete(move |headers: HeaderMap, Path(id): Path<String>| {
+                let drafts = delete_draft.clone();
+                async move {
+                    assert!(bearer(&headers, NYLAS_KEY));
+                    if drafts.lock().await.remove(&id).is_some() { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
+                }
+            }),
+        )
+        .route(
             "/v3/grants/fixture-grant/attachments/{id}/download",
             get(|Path(id): Path<String>, Query(query): Query<HashMap<String, String>>| async move {
                 if query.get("message_id").map(String::as_str) != Some("msg-local-1") {
@@ -192,15 +294,58 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             }),
         )
         .route(
+            "/v3/grants/fixture-grant/messages/msg-local-1",
+            get(|headers: HeaderMap| async move {
+                assert!(bearer(&headers, NYLAS_KEY));
+                Json(json!({"data":{"id":"msg-local-1","thread_id":"thread-local-1"}}))
+            })
+            .put(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert!(bearer(&headers, NYLAS_KEY));
+                assert_eq!(body, json!({"unread":false}));
+                Json(json!({"data":{"id":"msg-local-1","thread_id":"thread-local-1","unread":false}}))
+            }),
+        )
+        .route(
             "/v3/grants/fixture-grant/messages/send",
             post(|headers: HeaderMap, Json(body): Json<Value>| async move {
                 assert!(bearer(&headers, NYLAS_KEY));
                 assert_eq!(body["to"][0]["email"], "recipient@example.test");
-                assert_eq!(body["subject"], "Production-mode fixture");
+                if body["subject"] == "Fwd: Original attachment fixture" {
+                    assert!(body.get("reply_to_message_id").is_none());
+                    assert!(body["body"].as_str().unwrap().contains("src=\"cid:fixture-forward@example.test\""));
+                    assert_eq!(body["attachments"][0]["filename"], "proof.pdf");
+                    assert_eq!(STANDARD.decode(body["attachments"][0]["content"].as_str().unwrap()).unwrap(), b"%PDF-1.7\n%%EOF");
+                    assert_eq!(body["attachments"][1]["content_id"], "fixture-forward@example.test");
+                    assert_eq!(body["attachments"][1]["content"], "eA==");
+                    let key = headers["idempotency-key"].to_str().unwrap();
+                    // Nylas caches 429 for the original provider key. The
+                    // mock only accepts a distinct recorded retry attempt.
+                    if !key.ends_with(".2") {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error":{"type":"api.rate_limit_error"}})),
+                        );
+                    }
+                    return (
+                        StatusCode::OK,
+                        Json(json!({"data":{"id":"fixture-forward-sent","thread_id":"fixture-forward-thread"}})),
+                    );
+                }
+                if body["subject"] == "Production-mode fixture" {
+                    assert_eq!(body["from"], json!([{"email":"ops@example.test","name":"Fixture sender"}]));
+                    assert_eq!(body["reply_to"], json!([{"email":"replies@example.test"}]));
+                } else if body["subject"] == "Verified alias fixture" {
+                    assert_eq!(body["from"], json!([{"email":"alias@example.test","name":"Fixture sender"}]));
+                    assert!(body.get("reply_to").is_none());
+                } else {
+                    assert_eq!(body["subject"], "Default Reply-To fixture");
+                    assert_eq!(body["from"], json!([{"email":"ops@example.test","name":"Fixture sender"}]));
+                    assert!(body.get("reply_to").is_none());
+                }
                 assert_eq!(body["body"], "<p>Fixture only</p>");
                 assert_eq!(body["attachments"][0]["content_id"], "fixture-image@example.test");
                 assert!(headers.contains_key("idempotency-key"));
-                Json(json!({"data":{"id":"fixture-sent","thread_id":"fixture-thread"}}))
+                (StatusCode::OK, Json(json!({"data":{"id":"fixture-sent","thread_id":"fixture-thread"}})))
             }),
         )
         .route(
@@ -352,49 +497,54 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     admin.nylas_origin_override = Some(mock.clone());
     admin.zernio_origin_override = Some(format!("{mock}/v2"));
     let current = admin.nylas.subscribe();
-    let nylas_runtime = Arc::new(NylasRuntime {
-        client: NylasClient::new(),
-        managed: true,
-        tracking_available: false,
-        sync_available: true,
-        persisted: Some(PersistedNylasRuntime {
-            pool: pool.clone(),
-            settings: current.clone(),
-            api_origin_override: Some(mock.clone()),
-        }),
-        archive: Some(MailArchiveStore::new(pool.clone())),
-        local_json_path: Default::default(),
-        draft: Mutex::default(),
-        authorization: Mutex::default(),
-        op_lock: Mutex::default(),
-        handles: Default::default(),
-        handle_secret: [0; 32],
-        picture_cache: Default::default(),
-    });
-    let (codex, codex_enabled, agent_runtime) =
-        getrich_server::state::build_agent_subsystems(&config.app_data_dir, true);
-    let app = build_router(Arc::new(AppState {
-        config,
-        crypto: Some(
-            CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
-        ),
-        sessions: Some(sessions),
-        prefs_store: None,
-        mail_translation: None,
-        crm_store: None,
-        frankfurter_store: None,
-        frankfurter_mem: Mutex::default(),
-        http_client: reqwest::Client::new(),
-        nylas: Some(nylas_runtime),
-        push: None,
-        notifications: None,
-        tasks: None,
-        integrations: Some(admin),
-        codex,
-        codex_enabled,
-        agent_runtime,
-        agent_store: None,
-    }));
+    let fixture_router = |config: AppConfig, sessions, integrations, handle_secret| {
+        let nylas_runtime = Arc::new(NylasRuntime {
+            client: NylasClient::new(),
+            managed: true,
+            tracking_available: false,
+            sync_available: true,
+            persisted: Some(PersistedNylasRuntime {
+                pool: pool.clone(),
+                settings: current.clone(),
+                api_origin_override: Some(mock.clone()),
+            }),
+            archive: Some(MailArchiveStore::new(pool.clone())),
+            local_json_path: Default::default(),
+            draft: Mutex::default(),
+            authorization: Mutex::default(),
+            op_lock: Mutex::default(),
+            handles: Default::default(),
+            handle_secret,
+            picture_cache: Default::default(),
+        });
+        let (codex, codex_enabled, agent_runtime) =
+            getrich_server::state::build_agent_subsystems(&config.app_data_dir, true);
+        build_router(Arc::new(AppState {
+            config,
+            crypto: Some(
+                CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+                    .unwrap(),
+            ),
+            sessions: Some(sessions),
+            prefs_store: None,
+            mail_translation: None,
+            crm_store: None,
+            frankfurter_store: None,
+            frankfurter_mem: Mutex::default(),
+            http_client: reqwest::Client::new(),
+            nylas: Some(nylas_runtime),
+            push: None,
+            notifications: None,
+            tasks: None,
+            integrations,
+            codex,
+            codex_enabled,
+            agent_runtime,
+            agent_store: None,
+        }))
+    };
+    let app = fixture_router(config.clone(), sessions, Some(admin), [0; 32]);
+
     let failed_origin = request(
         &app,
         "PUT",
@@ -599,6 +749,92 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .to_string();
     assert_eq!(accounts_list["accounts"][0]["canWrite"], true);
     assert_eq!(accounts_list["accounts"][0]["canSetSenderDefaults"], true);
+    let defaults_path =
+        format!("/api/integrations/nylas/mail/sender-defaults?account={account_id}");
+    let (status, saved) = request(
+        &app,
+        "POST",
+        &defaults_path,
+        cookie,
+        ORIGIN,
+        json!({"aliases":["alias@example.test"],"defaultReplySignature":false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved,
+        json!({
+            "replyTo": "", "aliases":["alias@example.test"],
+            "defaultNewSignature":true,"defaultReplySignature":false
+        })
+    );
+    let (status, saved) = request(
+        &app,
+        "POST",
+        &defaults_path,
+        cookie,
+        ORIGIN,
+        json!({"senderName":"Fixture sender","replyTo":"replies@example.test"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved,
+        json!({
+            "senderName":"Fixture sender","replyTo":"replies@example.test",
+            "aliases":["alias@example.test"],"defaultNewSignature":true,"defaultReplySignature":false
+        })
+    );
+    let (status, invalid) = request(
+        &app,
+        "POST",
+        &defaults_path,
+        cookie,
+        ORIGIN,
+        json!({"senderName":"Must not partially save","replyTo":"invalid-address"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+    assert_eq!(invalid["error"], "invalid_mail_reply_to");
+    let signature_path = format!("/api/integrations/nylas/mail/signature?account={account_id}");
+    let (status, invalid) = request(
+        &app,
+        "POST",
+        &signature_path,
+        cookie,
+        ORIGIN,
+        json!({"signatureHtml":"é".repeat(2049)}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+    assert_eq!(invalid["error"], "invalid_mail_signature");
+    let (status, signature) = request(
+        &app,
+        "POST",
+        &signature_path,
+        cookie,
+        ORIGIN,
+        json!({"signatureHtml":"<p>Fixture signature</p>"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{signature}");
+    let (status, reloaded_accounts) = request(
+        &app,
+        "GET",
+        "/api/integrations/nylas/mail/accounts",
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let saved_account = &reloaded_accounts["accounts"][0];
+    assert_eq!(saved_account["senderName"], "Fixture sender");
+    assert_eq!(saved_account["signatureHtml"], "<p>Fixture signature</p>");
+    assert_eq!(saved_account["replyTo"], "replies@example.test");
+    assert_eq!(saved_account["aliases"], json!(["alias@example.test"]));
+    assert_eq!(saved_account["defaultNewSignature"], true);
+    assert_eq!(saved_account["defaultReplySignature"], false);
     let send_path = format!("/api/integrations/nylas/mail/send?account={account_id}");
     let send_body = json!({
         "kind": "new",
@@ -617,6 +853,96 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             request(&app, "POST", &send_path, session, origin, send_body.clone()).await;
         assert_eq!(status, expected, "fixture send response: {response}");
     }
+    let (status, cleared) = request(
+        &app,
+        "POST",
+        &defaults_path,
+        cookie,
+        ORIGIN,
+        json!({"replyTo":""}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["replyTo"], "");
+    assert_eq!(cleared["aliases"], json!(["alias@example.test"]));
+    assert_eq!(cleared["defaultReplySignature"], false);
+    let mut send_without_reply_to = send_body.clone();
+    send_without_reply_to["subject"] = json!("Default Reply-To fixture");
+    send_without_reply_to["requestKey"] = json!(format!(
+        "{}.00000000-0000-4000-8000-000000000009",
+        chrono::Utc::now().timestamp_millis()
+    ));
+    send_without_reply_to["fromEmail"] = json!("OPS@example.test");
+    let (status, response) = request(
+        &app,
+        "POST",
+        &send_path,
+        cookie,
+        ORIGIN,
+        send_without_reply_to,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    // Neither the default sender nor an explicit primary From requires an external lookup.
+    assert_eq!(aliases_queries.load(Ordering::SeqCst), 0);
+    let alias_request = |address: &str| {
+        let mut body = send_body.clone();
+        body["fromEmail"] = json!(address);
+        body["subject"] = json!("Verified alias fixture");
+        body["requestKey"] = json!(format!(
+            "{}.{}",
+            chrono::Utc::now().timestamp_millis(),
+            uuid::Uuid::new_v4()
+        ));
+        body
+    };
+    let (status, response) = request(
+        &app,
+        "POST",
+        &send_path,
+        cookie,
+        ORIGIN,
+        alias_request("unknown@example.test"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(response["error"], "mail_send_alias_unverified");
+    assert_eq!(aliases_queries.load(Ordering::SeqCst), 0);
+    let (status, response) = request(
+        &app,
+        "POST",
+        &send_path,
+        cookie,
+        ORIGIN,
+        alias_request("ALIAS@example.test"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    aliases_redacted.store(true, Ordering::SeqCst);
+    let (status, response) = request(
+        &app,
+        "POST",
+        &send_path,
+        cookie,
+        ORIGIN,
+        alias_request("alias@example.test"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(response["error"], "mail_send_alias_unverified");
+    aliases_down.store(true, Ordering::SeqCst);
+    let (status, response) = request(
+        &app,
+        "POST",
+        &send_path,
+        cookie,
+        ORIGIN,
+        alias_request("alias@example.test"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(response["error"], "mail_send_alias_lookup_failed");
+    assert_eq!(aliases_queries.load(Ordering::SeqCst), 3);
     let (status, unread) = request(
         &app,
         "GET",
@@ -954,7 +1280,277 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(local_msg["message"]["tracking"], "pending");
     nylas_down.store(false, Ordering::SeqCst);
 
+    // Drafts use the exact archived reply reference, not the most recent
+    // message/subject or a local guess. Simulate provider success with a lost
+    // response to prove the persistent create claim prevents a duplicate.
+    let draft_id = "71000000-0000-4000-8000-000000000001";
+    let list_draft_path = format!("/api/integrations/nylas/mail/drafts?account={account_id}");
+    let save_draft_path = format!("/api/integrations/nylas/mail/drafts/save?account={account_id}");
+    let discard_draft_path =
+        format!("/api/integrations/nylas/mail/drafts/discard?account={account_id}");
+    let draft = json!({
+        "localId":draft_id,"thread":local_thread_id,"replyMessage":local_msg["message"]["id"],
+        "content":{"subject":"Draft fixture","text":"First draft <safe>","to":[{"name":"Fixture","email":"reader@example.test"}],"cc":[],"bcc":[]}
+    });
+    let (status, _) = request(&app, "POST", &save_draft_path, None, ORIGIN, draft.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    lost_draft_ack.store(true, Ordering::SeqCst);
+    let (status, _) = request(
+        &app,
+        "POST",
+        &save_draft_path,
+        cookie,
+        ORIGIN,
+        draft.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (status, recovered_draft) = request(
+        &app,
+        "POST",
+        &save_draft_path,
+        cookie,
+        ORIGIN,
+        draft.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recovered_draft}");
+    assert_eq!(draft_creates.load(Ordering::SeqCst), 1);
+    assert_eq!(recovered_draft["localId"], draft_id);
+    assert_eq!(recovered_draft["content"]["text"], "First draft <safe>");
+    let provider_draft_id = recovered_draft["id"].as_str().unwrap();
+    assert_eq!(
+        provider_drafts.lock().await[provider_draft_id]["reply_to_message_id"],
+        "msg-local-1"
+    );
+    assert_eq!(
+        provider_drafts.lock().await[provider_draft_id]["body"],
+        "First draft &lt;safe&gt;"
+    );
+    let (status, list) = request(&app, "GET", &list_draft_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["drafts"][0]["thread"], local_thread_id);
+    let mut edited_draft = draft.clone();
+    edited_draft["id"] = recovered_draft["id"].clone();
+    edited_draft["revision"] = recovered_draft["revision"].clone();
+    edited_draft["content"]["text"] = json!("Second draft");
+    let (status, saved) = request(
+        &app,
+        "POST",
+        &save_draft_path,
+        cookie,
+        ORIGIN,
+        edited_draft.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, conflict) =
+        request(&app, "POST", &save_draft_path, cookie, ORIGIN, edited_draft).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(conflict["error"], "mail_draft_conflict");
+    let id_query: String =
+        url::form_urlencoded::byte_serialize(provider_draft_id.as_bytes()).collect();
+    let version_path =
+        format!("/api/integrations/nylas/mail/drafts/version?account={account_id}&id={id_query}");
+    let (status, version) = request(&app, "GET", &version_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(version["revision"], saved["revision"]);
+    assert_ne!(version["revision"], recovered_draft["revision"]);
+    assert_eq!(version["readOnly"], false);
+    let native_id = "external-draft";
+    provider_drafts.lock().await.insert(
+        native_id.into(),
+        json!({
+            "id":native_id,"thread_id":"thread-local-1","reply_to_message_id":"msg-local-1",
+            "body":"<p><b>External</b></p>", "attachments":[{"id":"attachment-1"}]
+        }),
+    );
+    let (_, list) = request(&app, "GET", &list_draft_path, cookie, ORIGIN, Value::Null).await;
+    let native = list["drafts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == native_id)
+        .unwrap();
+    assert_eq!(native["readOnly"], true);
+    assert_eq!(native["hasAttachments"], true);
+    let (status, _) = request(
+        &app,
+        "POST",
+        &discard_draft_path,
+        cookie,
+        ORIGIN,
+        json!({"id":native_id,"revision":native["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = request(
+        &app,
+        "POST",
+        &discard_draft_path,
+        cookie,
+        ORIGIN,
+        json!({"id":provider_draft_id,"revision":recovered_draft["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = request(
+        &app,
+        "POST",
+        &discard_draft_path,
+        cookie,
+        ORIGIN,
+        json!({"id":provider_draft_id,"revision":saved["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(provider_drafts.lock().await.contains_key(native_id));
+    assert!(!provider_drafts.lock().await.contains_key(provider_draft_id));
+    let (status, _) = request(&app, "GET", &version_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Draft identity is admitted with the send, not inferred from the editor.
+    // An unchanged copy becomes non-actionable after positive evidence, even
+    // while no browser is running its status watcher.
+    let owned_local = "71000000-0000-4000-8000-000000000201";
+    let owned_save = json!({
+        "localId": owned_local,
+        "content": { "subject": "Draft ledger fixture", "text": "Accepted snapshot",
+            "to": [{"name":"", "email":"recipient@example.test"}], "cc": [], "bcc": [] }
+    });
+    let (status, owned) = request(
+        &app,
+        "POST",
+        &save_draft_path,
+        cookie,
+        ORIGIN,
+        owned_save.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{owned}");
+    let owned_provider = owned["id"].as_str().unwrap();
+    let mut staged = json!({
+        "kind":"new", "subject":"Draft ledger fixture", "body":"<p>Accepted snapshot</p>",
+        "to":[{"email":"recipient@example.test"}], "delaySeconds":30,
+        "draft":{"mailbox":account_id,"localId":owned_local,"id":owned["id"],"revision":owned["revision"]}
+    });
+    let now = chrono::Utc::now().timestamp_millis();
+    let never_admitted = format!("{now}.71000000-0000-4000-8000-000000000202");
+    let release_path = |key: &str| format!("/api/integrations/nylas/mail/send/{key}/release");
+    let (status, released) = request(
+        &app,
+        "POST",
+        &release_path(&never_admitted),
+        cookie,
+        ORIGIN,
+        json!({"account":account_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{released}");
+    assert_eq!(released["released"], true);
+    staged["requestKey"] = json!(never_admitted);
+    let (status, old) = request(&app, "POST", &send_path, cookie, ORIGIN, staged.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{old}");
+    assert_eq!(old["error"], "mail_send_intent_released");
+
+    let admitted = format!("{now}.71000000-0000-4000-8000-000000000203");
+    staged["requestKey"] = json!(admitted);
+    let (status, accepted) =
+        request(&app, "POST", &send_path, cookie, ORIGIN, staged.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["state"], "pending");
+    let (status, repeated) =
+        request(&app, "POST", &send_path, cookie, ORIGIN, staged.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated["jobId"], accepted["jobId"]);
+    let (status, release_admitted) = request(
+        &app,
+        "POST",
+        &release_path(&admitted),
+        cookie,
+        ORIGIN,
+        json!({"account":account_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(release_admitted["released"], false);
+    staged["requestKey"] = json!(format!("{now}.71000000-0000-4000-8000-000000000204"));
+    staged["draft"]["localId"] = json!("71000000-0000-4000-8000-000000000205");
+    let (status, duplicated) = request(&app, "POST", &send_path, cookie, ORIGIN, staged).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(duplicated["error"], "mail_draft_send_active");
+    let (status, write) = request(&app, "POST", &save_draft_path, cookie, ORIGIN, owned_save).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(write["error"], "mail_draft_send_active");
+    let find_owned = |list: Value| {
+        list["drafts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|draft| draft["id"] == owned_provider)
+            .cloned()
+    };
+    let (_, pending_drafts) =
+        request(&app, "GET", &list_draft_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(find_owned(pending_drafts).unwrap()["sendState"], "pending");
+    // Isolated fixture simulates late positive evidence; no external send.
+    sqlx::query(
+        "UPDATE facai.background_jobs SET status='succeeded', payload=payload-'payload'
+                 WHERE id::text=$1",
+    )
+    .bind(accepted["jobId"].as_str().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, cleaned) = request(&app, "GET", &list_draft_path, cookie, ORIGIN, Value::Null).await;
+    assert!(find_owned(cleaned).is_none());
+    {
+        let mut provider_only = provider_drafts.lock().await;
+        provider_only.get_mut(owned_provider).unwrap()["body"] =
+            json!("Edited separately in native mailbox");
+    }
+    let (_, changed) = request(&app, "GET", &list_draft_path, cookie, ORIGIN, Value::Null).await;
+    let changed = find_owned(changed).unwrap();
+    assert_eq!(changed["sendState"], "sent");
+    assert_eq!(changed["readOnly"], true);
+    assert!(provider_drafts.lock().await.contains_key(owned_provider));
+
     let original_message = &local_msg["message"];
+    assert_eq!(original_message["unread"], true);
+    let (status, _) = request(
+        &app,
+        "POST",
+        &unread_path,
+        cookie,
+        ORIGIN,
+        json!({"thread":other_thread,"message":original_message["id"],"unread":false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, exact_read) = request(
+        &app,
+        "POST",
+        &unread_path,
+        cookie,
+        ORIGIN,
+        json!({"thread":local_thread_id,"message":original_message["id"],"unread":false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(exact_read, json!({"unread":false}));
+    let (status, after_exact_read) = request(
+        &app,
+        "GET",
+        &format!(
+            "/api/integrations/nylas/mail/thread?account={account_id}&thread={local_thread_id}"
+        ),
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after_exact_read["messages"][0]["unread"], false);
     let attachment_url = |filename: &str, preview: bool| {
         let attachment = original_message["attachments"]
             .as_array()
@@ -1026,6 +1622,260 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .await
         .0,
         StatusCode::UNAUTHORIZED
+    );
+
+    // Mirror what the composer does with the original attachment bytes. Both
+    // ordinary and inline files must survive the HTTP route and durable worker.
+    let attachment = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(attachment_url("proof.pdf", false))
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, session_cookie)
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(attachment.status(), StatusCode::OK);
+    let original_bytes = to_bytes(attachment.into_body(), 100).await.unwrap();
+    let forward_body = json!({
+        "kind": "forward",
+        "requestKey": format!("{}.00000000-0000-4000-8000-000000000013", chrono::Utc::now().timestamp_millis()),
+        "subject": "Fwd: Original attachment fixture",
+        "body": "<blockquote>Forwarded message<img src=\"cid:fixture-forward@example.test\"></blockquote>",
+        "to": [{"email":"recipient@example.test"}],
+        "thread": local_thread_id,
+        "message": original_message["id"],
+        "files": [
+            {"filename":"proof.pdf","content_type":"application/pdf","content":STANDARD.encode(original_bytes),"content_id":null},
+            {"filename":"inline.png","content_type":"image/png","content":"eA==","content_id":"fixture-forward@example.test"}
+        ],
+    });
+    let (status, forward) = request(
+        &app,
+        "POST",
+        &send_path,
+        cookie,
+        ORIGIN,
+        forward_body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{forward}");
+    assert_eq!(forward["state"], "pending");
+    let history_path = format!("/api/integrations/nylas/mail/send-history?account={account_id}");
+    assert_eq!(
+        request(&app, "GET", &history_path, None, ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (state_status, history) =
+        request(&app, "GET", &history_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(state_status, StatusCode::OK, "{history}");
+    assert!(
+        history["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["jobId"] == forward["jobId"] && row["state"] == "pending")
+    );
+    let safe_fields = [
+        "jobId",
+        "state",
+        "submittedAt",
+        "updatedAt",
+        "errorCode",
+        "undoUntil",
+        "sentCopyConfirmedAt",
+        "deliveryFailure",
+    ];
+    for row in history["items"].as_array().unwrap() {
+        assert!(
+            row.as_object()
+                .unwrap()
+                .keys()
+                .all(|key| safe_fields.contains(&key.as_str()))
+        );
+    }
+    let payload_json = history.to_string();
+    assert!(!payload_json.contains("fixture-forward@example.test"));
+    assert!(!payload_json.contains("Original attachment fixture"));
+    assert!(!payload_json.contains("recipient@example.test"));
+    let restart_sessions = Arc::new(AccountSessionStore::new(
+        config.admin_verifier.clone(),
+        config.admin_email.clone(),
+        true,
+        443,
+    ));
+    let (new_token, _) = restart_sessions
+        .authenticate(email, password, None)
+        .await
+        .unwrap();
+    let new_cookie = restart_sessions.cookie_header(&new_token, 600);
+    // A new router/session with completely new per-process handles must see
+    // the same durable outbox via the persisted application key.
+    let restarted = fixture_router(config.clone(), restart_sessions, None, [11; 32]);
+    let (status, recovered_history) = request(
+        &restarted,
+        "GET",
+        &history_path,
+        new_cookie.split(';').next(),
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recovered_history}");
+    assert!(
+        recovered_history["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["jobId"] == forward["jobId"])
+    );
+
+    let mut different_identity = config.clone();
+    different_identity.admin_email = Some("second-admin@example.test".into());
+    // The verifier is bound to the synthetic admin address, not just the password.
+    different_identity.admin_verifier = Some(
+        "3be67666241f2bdee1c74201f6165bad:7bbf573f127e419e7aeb83ff679941bc01173ac14517821457eeac987ae446e9".into(),
+    );
+    let different_sessions = Arc::new(AccountSessionStore::new(
+        different_identity.admin_verifier.clone(),
+        different_identity.admin_email.clone(),
+        true,
+        443,
+    ));
+    let (other_token, _) = different_sessions
+        .authenticate("second-admin@example.test", password, None)
+        .await
+        .unwrap();
+    let other_cookie = different_sessions.cookie_header(&other_token, 600);
+    let other_cookie = other_cookie.split(';').next();
+    let other = fixture_router(different_identity, different_sessions, None, [12; 32]);
+    let (status, hidden) = request(
+        &other,
+        "GET",
+        &history_path,
+        other_cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{hidden}");
+    assert_eq!(hidden["items"], json!([]));
+    let bare_job = format!(
+        "/api/integrations/nylas/mail/send/{}",
+        forward["jobId"].as_str().unwrap()
+    );
+    assert_eq!(
+        request(&other, "GET", &bare_job, other_cookie, ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(
+            &other,
+            "POST",
+            &format!("{bare_job}/cancel"),
+            other_cookie,
+            ORIGIN,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let recovery_by_intent = format!(
+        "/api/integrations/nylas/mail/send/{}",
+        forward_body["requestKey"].as_str().unwrap()
+    );
+    let (status, recovered) = request(
+        &app,
+        "GET",
+        &recovery_by_intent,
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recovered}");
+    assert_eq!(recovered["jobId"], forward["jobId"]);
+    let (status, retry) = request(
+        &app,
+        "POST",
+        &send_path,
+        cookie,
+        ORIGIN,
+        forward_body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
+    assert_eq!(retry["jobId"], forward["jobId"]);
+    let mut different = forward_body;
+    different["files"][0]["content"] = json!("eA==");
+    let (status, retained) = request(&app, "POST", &send_path, cookie, ORIGIN, different).await;
+    assert_eq!(status, StatusCode::OK, "{retained}");
+    assert_eq!(retained["jobId"], forward["jobId"]);
+
+    let (stop_worker, worker_rx) = tokio::sync::watch::channel(false);
+    let sync_url = std::env::var("GETRICH_PROVIDER_SETTINGS_SYNC_DB_URL")
+        .expect("fixture sync worker database URL");
+    let sync_scope = url::Url::parse(&sync_url).unwrap();
+    assert_eq!(sync_scope.host_str(), Some("127.0.0.1"));
+    assert_eq!(sync_scope.username(), "getrich_mail_sync");
+    assert_eq!(sync_scope.path(), "/provider_settings_fixture");
+    assert_eq!(sync_scope.port(), parsed.port());
+    let worker_pool = open_url_pool(&sync_url, 3).await.unwrap();
+    let worker = tokio::spawn(getrich_server::mail_worker::supervise_mail_send(
+        worker_pool,
+        current.clone(),
+        Some(mock.clone()),
+        worker_rx,
+    ));
+    let forward_status_path = format!(
+        "/api/integrations/nylas/mail/send/{}",
+        forward["jobId"].as_str().unwrap()
+    );
+    let delivered = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let (status, result) = request(
+                &app,
+                "GET",
+                &forward_status_path,
+                cookie,
+                ORIGIN,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            if result["state"] == "sent" {
+                break;
+            }
+            assert_ne!(result["state"], "failed", "{result}");
+            assert_ne!(result["state"], "unconfirmed", "{result}");
+            // Advance the synthetic database's clock for a documented 429
+            // backoff without sleeping the real minimum retry interval.
+            sqlx::query(
+                "UPDATE facai.background_jobs SET next_run_at = now()
+                WHERE id::text = $1 AND status = 'pending' AND attempts = 1",
+            )
+            .bind(forward["jobId"].as_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await;
+    stop_worker.send(true).unwrap();
+    worker.await.unwrap();
+    assert!(
+        delivered.is_ok(),
+        "forward job never reached the simulated Nylas send"
     );
 
     let (status, result) = request(

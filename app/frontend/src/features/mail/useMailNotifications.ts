@@ -3,6 +3,7 @@ import { showWorkspaceNotification } from '@/components/common/WorkspaceNotifica
 import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath, taskDetailPath } from '@/config/page-paths';
 import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
 import { appQueryClient, broadcastQueryInvalidation, queryKeys } from '@/lib/query-client';
+import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
   acknowledgeForegroundMail,
   activeMailPush,
@@ -31,6 +32,12 @@ import type {
 import { usesLocalAccountApi } from '@/services/auth/account-session';
 
 const interval = 60_000;
+
+function refreshDesktopMailbox(account: string | null | undefined): void {
+  if (account && isDesktopRuntime()) {
+    void desktopPlatform.triggerMailSync(account).catch(() => {});
+  }
+}
 
 export interface MailNotificationProfile {
   mailNotificationsEnabled?: boolean;
@@ -239,6 +246,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       }
       if (signal.aborted || !isMailForeground()) return;
       if (typeof account === 'string' && account) {
+        refreshDesktopMailbox(account);
         void appQueryClient.invalidateQueries({ queryKey: ['mail', account, 'inbox'] });
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(account) });
         broadcastQueryInvalidation(queryKeys.mail.unreadCount(account));
@@ -268,6 +276,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
     const onNotification = async (event: WorkspaceNotificationPayload) => {
       if (signal.aborted || !isMailForeground()) return;
       if (event.kind === 'mail_new') {
+        refreshDesktopMailbox(event.sourceAccountId);
         void appQueryClient.invalidateQueries({ queryKey: ['mail', event.sourceAccountId, 'inbox'] });
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(event.sourceAccountId) });
         broadcastQueryInvalidation(queryKeys.mail.unreadCount(event.sourceAccountId));

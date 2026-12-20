@@ -117,6 +117,7 @@ const message = z.strictObject({
   truncated: b,
   tracking: tracking.optional(),
   sent: optBool,
+  unread: optBool,
   inlineIds: z.array(s),
   attachments: z.array(
     z.strictObject({ id: opaqueId, filename: s, contentType: s, byteSize: count }),
@@ -157,6 +158,7 @@ const publicConfig = z.strictObject({
   accounts: z.array(z.strictObject({ email: nullableText, provider: nullableText })),
 });
 const senderDefaults = z.strictObject({
+  senderName: s.optional(),
   replyTo: s,
   aliases: z.array(s).max(10),
   defaultNewSignature: b,
@@ -168,6 +170,12 @@ const send = z.strictObject({
   subject: s.max(998),
   body: s.min(1),
   requestKey: s,
+  draft: z.strictObject({
+    mailbox: opaqueId,
+    localId: z.uuid(),
+    id: s.min(1).max(1024).optional(),
+    revision: s.regex(/^[a-fA-F0-9]{64}$/).optional(),
+  }).refine((draft) => (draft.id === undefined) === (draft.revision === undefined)).optional(),
   to: z.array(mailRecipient).min(1).max(50),
   cc: z.array(mailRecipient).max(50).nullish(),
   bcc: z.array(mailRecipient).max(50).nullish(),
@@ -196,16 +204,31 @@ const mailSendResult = z.strictObject({
   errorCode: s.optional(),
   jobId: s.optional(),
   state: mailSendState.optional(),
+  undoUntil: s.optional(),
 });
 const mailSendStatusResult = z.strictObject({
   jobId: s,
   state: mailSendState,
   errorCode: s.optional(),
+  undoUntil: s.optional(),
 });
 const mailSendCancelResult = z.strictObject({
   jobId: s,
   cancelled: b,
   state: mailSendState,
+});
+const mailSendHistoryResult = z.strictObject({
+  items: z.array(z.strictObject({
+    jobId: s,
+    state: mailSendState,
+    submittedAt: s,
+    updatedAt: s,
+    errorCode: s.optional(),
+    undoUntil: s.optional(),
+    sentCopyConfirmedAt: s.optional(),
+    deliveryFailure: z.strictObject({ smtpCode: z.number().int(), reportedAt: s }).optional(),
+  })).max(40),
+  truncated: b,
 });
 const mailRead = (path, result, query = account) =>
   n('GET', '/mail/' + path, { query, response: result });
@@ -384,7 +407,9 @@ export const routes = Object.freeze({
     z.strictObject({ account: opaqueId, thread: baseThread }),
     z.strictObject({ thread: uuid }),
   ),
-  mailMessage: mailRead('message', z.strictObject({ message }), messageQuery),
+  mailMessage: mailRead(
+    'message', z.strictObject({ message }), messageQuery.extend({ purpose: z.literal('compose').optional() }),
+  ),
   mailInlineImage: mailRead(
     'inline-image',
     z.strictObject({ url: s }),
@@ -392,7 +417,11 @@ export const routes = Object.freeze({
   ),
   mailRawMessage: n('GET', '/mail/raw-message', { query: messageQuery, transport: 'binary' }),
   mailAttachment: n('GET', '/mail/attachment', {
-    query: messageQuery.extend({ attachment: opaqueId, preview: z.literal('pdf').optional() }),
+    query: messageQuery.extend({
+      attachment: opaqueId,
+      preview: z.literal('pdf').optional(),
+      maxBytes: s.regex(/^[1-9]\d{0,7}$/).refine((value) => Number(value) <= 32 * 1024 * 1024).optional(),
+    }),
     transport: 'binary',
   }),
   mailUnreadCount: mailRead('unread-count', z.strictObject({ unreadCount: count })),
@@ -429,7 +458,7 @@ export const routes = Object.freeze({
   ),
   mailUnread: mailWrite(
     'unread',
-    z.strictObject({ thread: threadId, unread: b }),
+    z.strictObject({ thread: threadId, unread: b, message: opaqueId.optional() }),
     z.strictObject({ unread: b }),
   ),
   mailArchive: mailWrite('archive', z.strictObject({ thread: threadId }), ok('archived')),
@@ -440,6 +469,7 @@ export const routes = Object.freeze({
     z.union([ok('restored'), ok('trashed')]),
   ),
   mailSend: mailWrite('send', send, mailSendResult),
+  mailSendHistory: mailRead('send-history', mailSendHistoryResult),
   mailSendStatus: n('GET', '/mail/send/{jobId}', {
     params: z.strictObject({ jobId: s }),
     response: mailSendStatusResult,
@@ -447,6 +477,11 @@ export const routes = Object.freeze({
   mailSendCancel: n('POST', '/mail/send/{jobId}/cancel', {
     params: z.strictObject({ jobId: s }),
     response: mailSendCancelResult,
+  }),
+  mailSendRelease: n('POST', '/mail/send/{jobId}/release', {
+    params: z.strictObject({ jobId: s }),
+    body: z.strictObject({ account: opaqueId }),
+    response: z.strictObject({ released: b }),
   }),
   mailSenderName: mailWrite(
     'sender-name',

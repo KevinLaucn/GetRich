@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -18,6 +18,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("数据库完整性检查失败: {0}")]
     IntegrityFailed(String),
+    #[error("服务器未提供有效的邮件同步标识，请更新服务器后重新同步")]
+    MissingMailCacheIdentity,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +74,8 @@ pub struct DesktopMailSyncAttachment {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopMailSyncItemPayload {
+    #[serde(default)]
+    pub cache_message_id: Option<String>,
     pub message_id: String,
     pub thread_id: String,
     #[serde(default)]
@@ -109,7 +113,34 @@ pub struct MailSyncCheckpoint {
     pub incremental_watermark: Option<String>,
     pub inc_cursor_ts: Option<String>,
     pub inc_cursor_id: Option<String>,
+    #[serde(default)]
+    pub scan_started_at: Option<String>,
     pub last_synced_at: Option<String>,
+}
+
+impl MailSyncCheckpoint {
+    /// Pin the first server change watermark across all pages and resumes.
+    /// The value orders committed changes; it is not the local sync time.
+    pub fn record_scan_page(&mut self, server_time: &str, finished: bool) {
+        let started = self.scan_started_at.get_or_insert_with(|| {
+            // Checkpoints from older builds may have a cursor but no start time.
+            if self.inc_cursor_id.is_some() {
+                return self
+                    .incremental_watermark
+                    .clone()
+                    .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned());
+            }
+            if self.cursor_id.is_some() {
+                return "1970-01-01T00:00:00Z".to_owned();
+            }
+            server_time.to_owned()
+        });
+        if finished {
+            self.incremental_watermark = Some(started.clone());
+            self.last_synced_at = Some(Utc::now().to_rfc3339());
+            self.scan_started_at = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -290,6 +321,76 @@ impl LocalDatabase {
             tx.commit()?;
         }
 
+        if current < 4 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let migrated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 4)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !migrated {
+                // The old cache stored transient action handles. There is no
+                // reliable way to infer stable identities from those rows.
+                tx.execute_batch(
+                    "DROP TABLE mail_messages_cache;
+                     CREATE TABLE mail_messages_cache (
+                         account_id TEXT NOT NULL,
+                         cache_message_id TEXT NOT NULL,
+                         thread_id TEXT NOT NULL,
+                         message_handle TEXT NOT NULL,
+                         conversation_id TEXT,
+                         payload_json TEXT NOT NULL,
+                         updated_at TEXT NOT NULL,
+                         PRIMARY KEY (account_id, cache_message_id)
+                     );
+                     CREATE INDEX idx_mail_messages_thread
+                         ON mail_messages_cache(account_id, thread_id, message_handle);
+                     CREATE INDEX idx_mail_messages_conv
+                         ON mail_messages_cache(account_id, conversation_id);
+                     DELETE FROM mail_threads_cache;
+                     DELETE FROM attachments_index WHERE resource_kind = 'mail_message';
+                     DELETE FROM fts_items WHERE kind = 'mail';
+                     DELETE FROM kv_cache WHERE namespace IN ('mail-inbox', 'mail-thread', 'mail-message');
+                     DELETE FROM sync_cursors WHERE scope_kind IN ('mail_sync', 'mail_projection');",
+                )?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
+            tx.commit()?;
+        }
+
+        if current < 5 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let migrated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 5)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !migrated {
+                // Both old observation-date checkpoints and old transient mail
+                // references are incompatible with the durable feed contract.
+                tx.execute_batch(
+                    "DELETE FROM mail_messages_cache;
+                     DELETE FROM mail_threads_cache;
+                     DELETE FROM attachments_index WHERE resource_kind = 'mail_message';
+                     DELETE FROM fts_items WHERE kind = 'mail';
+                     DELETE FROM kv_cache WHERE namespace IN ('mail-inbox', 'mail-thread', 'mail-message');
+                     DELETE FROM sync_cursors WHERE scope_kind IN ('mail_sync', 'mail_projection');",
+                )?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -440,13 +541,15 @@ impl LocalDatabase {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// 清理可重建缓存（KV、邮件线程、聊天会话与 FTS 索引），严格保留 pending_operations 和同步游标之外的不可重建队列。
+    /// 清理可重建缓存；邮件缓存与其同步进度一同重置，保留待执行队列。
     pub fn clear_rebuildable_cache(&mut self) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
             "DELETE FROM kv_cache;
              DELETE FROM mail_threads_cache;
              DELETE FROM mail_messages_cache;
+             DELETE FROM attachments_index WHERE resource_kind = 'mail_message';
+             DELETE FROM sync_cursors WHERE scope_kind = 'mail_sync';
              DELETE FROM chat_conversations_cache;
              DELETE FROM fts_items;",
         )?;
@@ -480,22 +583,30 @@ impl LocalDatabase {
         let tx = self.conn.transaction()?;
         let mut touched_logical_ids: BTreeSet<String> = BTreeSet::new();
         let mut cleanup_row_ids: BTreeSet<String> = BTreeSet::new();
+        let mut invalidated_threads: BTreeSet<String> = BTreeSet::new();
+        let mut invalidate_list_snapshots = false;
 
         for item in items {
-            let prev_conv: Option<String> = tx
+            let stable_id = item
+                .cache_message_id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                .ok_or(StorageError::MissingMailCacheIdentity)?
+                .to_string();
+            let attachment_resource_id = format!("{mail_account_id}:{stable_id}");
+            let prev: Option<(String, Option<String>)> = tx
                 .query_row(
-                    "SELECT conversation_id FROM mail_messages_cache
-                     WHERE account_id = ?1 AND thread_id = ?2 LIMIT 1",
-                    params![mail_account_id, item.thread_id],
-                    |r| r.get(0),
+                    "SELECT thread_id, conversation_id FROM mail_messages_cache
+                     WHERE account_id = ?1 AND cache_message_id = ?2",
+                    params![mail_account_id, stable_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
-                .ok()
-                .flatten();
-            if let Some(old_conv) = prev_conv
-                && item.conversation_id.as_deref() != Some(old_conv.as_str())
-            {
-                touched_logical_ids.insert(old_conv.clone());
-                cleanup_row_ids.insert(old_conv);
+                .optional()?;
+            if let Some((old_thread, old_conv)) = &prev {
+                cleanup_row_ids.insert(old_thread.clone());
+                let old_logical = old_conv.as_ref().unwrap_or(old_thread).clone();
+                touched_logical_ids.insert(old_logical.clone());
+                cleanup_row_ids.insert(old_logical);
             }
             cleanup_row_ids.insert(item.thread_id.clone());
             let logical_id = item
@@ -505,30 +616,45 @@ impl LocalDatabase {
             touched_logical_ids.insert(logical_id.clone());
             cleanup_row_ids.insert(logical_id);
 
+            tx.execute(
+                "DELETE FROM attachments_index WHERE resource_kind = 'mail_message' AND resource_id = ?1",
+                [&attachment_resource_id],
+            )?;
             if item.deleted_at.is_some() {
+                // A local deletion update also invalidates older HTTP
+                // snapshots; otherwise offline fallback resurrects the row.
+                if let Some((old_thread, old_conversation)) = &prev {
+                    invalidated_threads.insert(old_thread.clone());
+                    if let Some(conversation) = old_conversation {
+                        invalidated_threads.insert(conversation.clone());
+                    }
+                }
+                invalidated_threads.insert(item.thread_id.clone());
+                if let Some(conversation) = &item.conversation_id {
+                    invalidated_threads.insert(conversation.clone());
+                }
+                invalidate_list_snapshots = true;
                 tx.execute(
                     "DELETE FROM mail_messages_cache
-                     WHERE account_id = ?1 AND thread_id = ?2 AND message_id = ?3",
-                    params![mail_account_id, item.thread_id, item.message_id],
-                )?;
-                tx.execute(
-                    "DELETE FROM attachments_index
-                     WHERE resource_kind = 'mail_message' AND resource_id = ?1",
-                    params![item.message_id],
+                     WHERE account_id = ?1 AND cache_message_id = ?2",
+                    params![mail_account_id, stable_id],
                 )?;
                 continue;
             }
 
             let payload_json = serde_json::to_string(item).unwrap_or_else(|_| "{}".to_string());
             tx.execute(
-                "INSERT INTO mail_messages_cache (account_id, thread_id, message_id, conversation_id, payload_json, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(account_id, thread_id, message_id) DO UPDATE SET
+                "INSERT INTO mail_messages_cache (account_id, cache_message_id, thread_id, message_handle, conversation_id, payload_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(account_id, cache_message_id) DO UPDATE SET
+                   thread_id = excluded.thread_id,
+                   message_handle = excluded.message_handle,
                    conversation_id = excluded.conversation_id,
                    payload_json = excluded.payload_json,
                    updated_at = excluded.updated_at",
                 params![
                     mail_account_id,
+                    stable_id,
                     item.thread_id,
                     item.message_id,
                     item.conversation_id,
@@ -537,12 +663,8 @@ impl LocalDatabase {
                 ],
             )?;
 
-            tx.execute(
-                "DELETE FROM attachments_index WHERE resource_kind = 'mail_message' AND resource_id = ?1",
-                params![item.message_id],
-            )?;
             for att in &item.attachments {
-                let att_key = format!("{}:{}", item.message_id, att.id);
+                let att_key = format!("{attachment_resource_id}:{}", att.id);
                 tx.execute(
                     "INSERT INTO attachments_index
                      (attachment_id, resource_kind, resource_id, relative_path, byte_size, content_type, last_accessed_at)
@@ -553,13 +675,36 @@ impl LocalDatabase {
                        last_accessed_at = excluded.last_accessed_at",
                     params![
                         att_key,
-                        item.message_id,
+                        attachment_resource_id,
                         att.byte_size.unwrap_or(0) as i64,
                         att.content_type,
                         now
                     ],
                 )?;
             }
+        }
+
+        for thread_id in invalidated_threads {
+            for key in [
+                format!("mail:thread:{mail_account_id}:{thread_id}:"),
+                format!("mail:message:{mail_account_id}:{thread_id}:"),
+            ] {
+                tx.execute(
+                    "DELETE FROM kv_cache
+                     WHERE substr(cache_key, 1, length(?1)) = ?1
+                       AND CASE WHEN json_valid(payload_json)
+                         THEN json_extract(payload_json, '$.desktopCacheAbsent') IS NULL
+                         ELSE true END",
+                    [key],
+                )?;
+            }
+        }
+        if invalidate_list_snapshots {
+            tx.execute(
+                "DELETE FROM kv_cache WHERE namespace = 'mail-inbox'
+                   AND substr(cache_key, 1, length(?1)) = ?1",
+                [format!("mail:inbox:{mail_account_id}:")],
+            )?;
         }
 
         for stale_id in &cleanup_row_ids {
@@ -760,6 +905,15 @@ impl LocalDatabase {
                 params![cursor_resource_key, cp_json, now],
             )?;
         }
+        if !items.is_empty() {
+            tx.execute(
+                "INSERT INTO sync_cursors (scope_kind, resource_key, cursor, updated_at)
+                 VALUES ('mail_projection', ?1, '', ?2)
+                 ON CONFLICT(scope_kind, resource_key) DO UPDATE SET
+                 updated_at = excluded.updated_at",
+                params![mail_account_id, now],
+            )?;
+        }
 
         tx.commit()?;
         self.read_mail_sync_stats(Some(mail_account_id))
@@ -809,8 +963,10 @@ impl LocalDatabase {
         let last_synced_at: Option<String> = self
             .conn
             .query_row(
-                "SELECT MAX(updated_at) FROM sync_cursors WHERE scope_kind = 'mail_sync'",
-                [],
+                "SELECT MAX(CASE WHEN json_valid(cursor) THEN json_extract(cursor, '$.lastSyncedAt') END)
+                 FROM sync_cursors WHERE scope_kind = 'mail_sync'
+                   AND (?1 IS NULL OR substr(resource_key, 1, length(?1) + 1) = ?1 || ':')",
+                params![mail_account_id],
                 |r| r.get(0),
             )
             .optional()?
@@ -834,11 +990,15 @@ impl LocalDatabase {
         &self,
         mail_account_id: &str,
         folder: &str,
+        range_key: &str,
         before_sort_ts: Option<i64>,
         before_thread_id: Option<&str>,
         limit: usize,
     ) -> Result<Option<Value>, StorageError> {
         let cap = limit.clamp(1, 50) as i64;
+        let native_updated_at = self
+            .get_sync_cursor("mail_projection", mail_account_id)?
+            .map(|entry| entry.updated_at);
         let rows: Vec<(i64, String, String)> =
             if let (Some(bts), Some(btid)) = (before_sort_ts, before_thread_id) {
                 let mut stmt = self.conn.prepare(
@@ -869,18 +1029,24 @@ impl LocalDatabase {
             };
 
         if rows.is_empty() && before_sort_ts.is_none() {
-            // Check whether this account has any synced data at all; if yes, empty folder is legitimately empty!
-            let has_any_sync: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM sync_cursors WHERE scope_kind = 'mail_sync'",
-                [],
+            // A partial cursor (especially another mailbox's) does not prove
+            // absence. Show an empty folder only after this mailbox backfilled.
+            let completed: bool = self.conn.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM sync_cursors WHERE scope_kind = 'mail_sync'
+                      AND resource_key = ?1
+                      AND CASE WHEN json_valid(cursor) THEN json_extract(cursor, '$.backfillDone') END = 1
+                 )",
+                params![format!("{mail_account_id}:{range_key}")],
                 |r| r.get(0),
             )?;
-            if has_any_sync == 0 {
+            if !completed {
                 return Ok(None);
             }
             return Ok(Some(json!({
                 "threads": [],
                 "nextCursor": Value::Null,
+                "nativeUpdatedAt": native_updated_at,
                 "source": "sqlite"
             })));
         }
@@ -903,6 +1069,7 @@ impl LocalDatabase {
         Ok(Some(json!({
             "threads": threads,
             "nextCursor": next_cursor,
+            "nativeUpdatedAt": native_updated_at,
             "source": "sqlite"
         })))
     }
@@ -913,17 +1080,24 @@ impl LocalDatabase {
         thread_id: &str,
     ) -> Result<Option<Value>, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT payload_json FROM mail_messages_cache
+            "SELECT payload_json, updated_at FROM mail_messages_cache
              WHERE account_id = ?1 AND (thread_id = ?2 OR conversation_id = ?2)",
         )?;
         let rows = stmt.query_map(params![mail_account_id, thread_id], |r| {
-            r.get::<_, String>(0)
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
         let mut msgs: Vec<DesktopMailSyncItemPayload> = Vec::new();
+        let mut native_updated_at = None::<String>;
         for row in rows {
-            if let Ok(raw) = row
+            if let Ok((raw, updated_at)) = row
                 && let Ok(parsed) = serde_json::from_str::<DesktopMailSyncItemPayload>(&raw)
             {
+                if native_updated_at
+                    .as_ref()
+                    .is_none_or(|previous| previous < &updated_at)
+                {
+                    native_updated_at = Some(updated_at);
+                }
                 msgs.push(parsed);
             }
         }
@@ -945,6 +1119,7 @@ impl LocalDatabase {
                     "snippet": m.snippet,
                     "body": m.body.unwrap_or_default(),
                     "bodyMissing": m.body_missing,
+                    "unread": m.unread,
                     "sent": m.folders.iter().any(|folder| folder == "sent"),
                     "truncated": m.truncated,
                     "inlineIds": m.inline_ids,
@@ -958,6 +1133,7 @@ impl LocalDatabase {
         Ok(Some(json!({
             "messages": projected,
             "nextCursor": Value::Null,
+            "nativeUpdatedAt": native_updated_at,
             "source": "sqlite"
         })))
     }
@@ -968,16 +1144,16 @@ impl LocalDatabase {
         thread_id: &str,
         message_id: &str,
     ) -> Result<Option<Value>, StorageError> {
-        let raw: Option<String> = self
+        let row: Option<(String, String)> = self
             .conn
             .query_row(
-                "SELECT payload_json FROM mail_messages_cache
-                 WHERE account_id = ?1 AND thread_id = ?2 AND message_id = ?3",
+                "SELECT payload_json, updated_at FROM mail_messages_cache
+                 WHERE account_id = ?1 AND thread_id = ?2 AND message_handle = ?3",
                 params![mail_account_id, thread_id, message_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some(raw) = raw else {
+        let Some((raw, native_updated_at)) = row else {
             return Ok(None);
         };
         let Ok(m) = serde_json::from_str::<DesktopMailSyncItemPayload>(&raw) else {
@@ -987,6 +1163,7 @@ impl LocalDatabase {
             return Ok(None);
         }
         Ok(Some(json!({
+            "nativeUpdatedAt": native_updated_at,
             "message": {
                 "id": m.message_id,
                 "from": m.from,
@@ -998,6 +1175,7 @@ impl LocalDatabase {
                 "snippet": m.snippet,
                 "body": m.body.unwrap_or_default(),
                 "bodyMissing": m.body_missing,
+                "unread": m.unread,
                 "sent": m.folders.iter().any(|folder| folder == "sent"),
                 "truncated": m.truncated,
                 "inlineIds": m.inline_ids,
@@ -1045,7 +1223,7 @@ mod tests {
         db.put_kv("mail", "inbox:1", "{\"ok\":true}").unwrap();
         db.enqueue_pending_operation("op-1", "mail_send", "req-123", "{\"subject\":\"hi\"}")
             .unwrap();
-        db.set_sync_cursor("mail", "acc-1", "cur-99").unwrap();
+        db.set_sync_cursor("mail_sync", "acc-1", "cur-99").unwrap();
 
         let backup_path = temp.path().join("snapshots/backup.db");
         db.backup_to(&backup_path).unwrap();
@@ -1057,6 +1235,7 @@ mod tests {
 
         db.clear_rebuildable_cache().unwrap();
         assert!(db.get_kv("inbox:1").unwrap().is_none());
+        assert!(db.get_sync_cursor("mail_sync", "acc-1").unwrap().is_none());
         assert_eq!(db.list_pending_operations().unwrap().len(), 1);
     }
 
@@ -1071,12 +1250,118 @@ mod tests {
     }
 
     #[test]
+    fn mail_sync_replays_from_the_first_page_after_resume() {
+        let temp = tempdir().unwrap();
+        let db_path = temp.path().join("watermark.db");
+        let key = "acc-1:days90";
+        let reload = |db: &LocalDatabase| -> MailSyncCheckpoint {
+            let row = db.get_sync_cursor("mail_sync", key).unwrap().unwrap();
+            serde_json::from_str(&row.cursor).unwrap()
+        };
+
+        let mut db = LocalDatabase::open(&db_path).unwrap();
+        let mut cp = MailSyncCheckpoint::default();
+        let backfill_start = "2026-12-19T00:01:00Z";
+        cp.record_scan_page(backfill_start, false);
+        cp.cursor_id = Some("backfill-cursor".into());
+        db.apply_mail_sync_batch("acc-1", &[], key, Some(&cp))
+            .unwrap();
+        drop(db);
+
+        let mut db = LocalDatabase::open(&db_path).unwrap();
+        let mut cp = reload(&db);
+        let backfill_end = "2026-12-19T00:02:00Z";
+        cp.record_scan_page(backfill_end, true);
+        cp.backfill_done = true;
+        cp.cursor_id = None;
+        assert_eq!(cp.incremental_watermark.as_deref(), Some(backfill_start));
+        assert!(cp.last_synced_at.is_some());
+        assert_ne!(cp.last_synced_at.as_deref(), Some(backfill_end));
+        assert!(cp.scan_started_at.is_none());
+
+        let delta_start = "2026-12-19T00:03:00Z";
+        cp.record_scan_page(delta_start, false);
+        cp.inc_cursor_id = Some("delta-cursor".into());
+        db.apply_mail_sync_batch("acc-1", &[], key, Some(&cp))
+            .unwrap();
+        drop(db);
+
+        let db = LocalDatabase::open(&db_path).unwrap();
+        let mut cp = reload(&db);
+        assert_eq!(cp.incremental_watermark.as_deref(), Some(backfill_start));
+        assert_eq!(cp.scan_started_at.as_deref(), Some(delta_start));
+        let delta_end = "2026-12-19T00:04:00Z";
+        cp.record_scan_page(delta_end, true);
+        assert_eq!(cp.incremental_watermark.as_deref(), Some(delta_start));
+        assert!(cp.last_synced_at.is_some());
+        assert_ne!(cp.last_synced_at.as_deref(), Some(delta_end));
+        assert!(cp.scan_started_at.is_none());
+    }
+
+    #[test]
+    fn v3_upgrade_rebuilds_only_mail_cache_and_its_checkpoint() {
+        let temp = tempdir().unwrap();
+        let db_path = temp.path().join("upgrade.db");
+        let db = LocalDatabase::open(&db_path).unwrap();
+        db.conn
+            .execute_batch(
+                "DELETE FROM schema_migrations WHERE version >= 4;
+             DROP TABLE mail_messages_cache;
+             CREATE TABLE mail_messages_cache (
+               account_id TEXT NOT NULL, thread_id TEXT NOT NULL, message_id TEXT NOT NULL,
+               conversation_id TEXT, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL,
+               PRIMARY KEY (account_id, thread_id, message_id)
+             );
+             INSERT INTO mail_messages_cache VALUES
+                ('acc-1', 'thread-1', 'old-handle', NULL, '{}', ''),
+                ('acc-1', 'thread-1', 'new-handle', NULL, '{}', '');",
+            )
+            .unwrap();
+        db.put_kv("mail-thread", "old-thread", "{}").unwrap();
+        db.put_kv("chat", "keep-chat", "{}").unwrap();
+        db.set_sync_cursor("mail_sync", "acc-1:days90", "old-checkpoint")
+            .unwrap();
+        db.set_sync_cursor("chat_sync", "channel-1", "keep-checkpoint")
+            .unwrap();
+        db.enqueue_pending_operation("op-1", "mail_send", "req-1", "{}")
+            .unwrap();
+        drop(db);
+
+        let db = LocalDatabase::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        assert!(
+            db.read_mail_thread_local("acc-1", "thread-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.read_mail_inbox_local("acc-1", "inbox", "days90", None, None, 15)
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.get_kv("old-thread").unwrap().is_none());
+        assert!(
+            db.get_sync_cursor("mail_sync", "acc-1:days90")
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.get_kv("keep-chat").unwrap().is_some());
+        assert!(
+            db.get_sync_cursor("chat_sync", "channel-1")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(db.list_pending_operations().unwrap().len(), 1);
+    }
+
+    #[test]
     fn mail_sync_batch_dedup_folder_move_delete_and_local_reads() {
         let temp = tempdir().unwrap();
         let db_path = temp.path().join("mail.db");
         let mut db = LocalDatabase::open(&db_path).unwrap();
 
         let msg1 = DesktopMailSyncItemPayload {
+            cache_message_id: Some(uuid::Uuid::from_u128(1).to_string()),
             message_id: "msg-1".into(),
             thread_id: "thr-1".into(),
             conversation_id: None,
@@ -1112,9 +1397,8 @@ mod tests {
         };
 
         let cp1 = MailSyncCheckpoint {
-            backfill_done: false,
-            cursor_ts: Some("2026-10-01T00:00:00Z".into()),
-            cursor_id: Some("thr-1".into()),
+            backfill_done: true,
+            last_synced_at: Some("2026-10-01T00:00:00Z".into()),
             ..Default::default()
         };
 
@@ -1128,15 +1412,31 @@ mod tests {
             .unwrap();
         assert_eq!(stats.synced_threads, 1);
         assert_eq!(stats.synced_bodies, 1);
+        assert!(
+            db.read_mail_inbox_local("acc-2", "inbox", "days90", None, None, 15)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.read_mail_inbox_local("acc-1", "archive", "days180", None, None, 15)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.read_mail_sync_stats(Some("acc-2"))
+                .unwrap()
+                .last_synced_at
+                .is_none()
+        );
 
         // Read inbox & unread & local message
         let inbox = db
-            .read_mail_inbox_local("acc-1", "inbox", None, None, 15)
+            .read_mail_inbox_local("acc-1", "inbox", "days90", None, None, 15)
             .unwrap()
             .unwrap();
         assert_eq!(inbox["threads"].as_array().unwrap().len(), 1);
         let unread = db
-            .read_mail_inbox_local("acc-1", "unread", None, None, 15)
+            .read_mail_inbox_local("acc-1", "unread", "days90", None, None, 15)
             .unwrap()
             .unwrap();
         assert_eq!(unread["threads"].as_array().unwrap().len(), 1);
@@ -1146,6 +1446,37 @@ mod tests {
             .unwrap();
         assert_eq!(local_msg["message"]["body"], "<p>Full body 1</p>");
 
+        // A server restart changes the action handles, never the archive ID.
+        let mut msg1 = msg1;
+        msg1.message_id = "handle-after-server-restart".into();
+        msg1.attachments[0].id = "attachment-after-server-restart".into();
+        let mut legacy = msg1.clone();
+        legacy.cache_message_id = None;
+        assert!(matches!(
+            db.apply_mail_sync_batch("acc-1", &[msg1.clone(), legacy], "acc-1:days90", None),
+            Err(StorageError::MissingMailCacheIdentity)
+        ));
+        assert!(
+            db.read_mail_message_local("acc-1", "thr-1", "msg-1")
+                .unwrap()
+                .is_some()
+        );
+        let stats = db
+            .apply_mail_sync_batch("acc-1", std::slice::from_ref(&msg1), "acc-1:days90", None)
+            .unwrap();
+        assert_eq!(stats.synced_bodies, 1);
+        let detail = db
+            .read_mail_thread_local("acc-1", "thr-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["messages"][0]["id"], msg1.message_id);
+        let attachment_count: i64 = db
+            .conn
+            .query_row("SELECT count(*) FROM attachments_index", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(attachment_count, 1);
+
         // Move to trash & mark read -> should disappear from inbox/unread and appear in trash
         let mut msg1_moved = msg1.clone();
         msg1_moved.unread = false;
@@ -1154,24 +1485,53 @@ mod tests {
             .unwrap();
 
         let inbox_after = db
-            .read_mail_inbox_local("acc-1", "inbox", None, None, 15)
+            .read_mail_inbox_local("acc-1", "inbox", "days90", None, None, 15)
             .unwrap()
             .unwrap();
         assert_eq!(inbox_after["threads"].as_array().unwrap().len(), 0);
         let trash_after = db
-            .read_mail_inbox_local("acc-1", "trash", None, None, 15)
+            .read_mail_inbox_local("acc-1", "trash", "days90", None, None, 15)
             .unwrap()
             .unwrap();
         assert_eq!(trash_after["threads"].as_array().unwrap().len(), 1);
 
         // Delete message -> thread removed cleanly
+        db.put_kv(
+            "mail-thread",
+            "mail:thread:acc-1:thr-1:conversation:first",
+            "{}",
+        )
+        .unwrap();
+        db.put_kv("mail-inbox", "mail:inbox:acc-1:inbox:first", "{}")
+            .unwrap();
+        db.put_kv("mail-inbox", "mail:inbox:acc-2:inbox:first", "{}")
+            .unwrap();
+        db.put_kv(
+            "mail-message",
+            "mail:message:acc-1:thr-1:msg-1",
+            "{\"desktopCacheAbsent\":1}",
+        )
+        .unwrap();
         let mut msg1_deleted = msg1;
+        msg1_deleted.message_id = "handle-after-another-restart".into();
         msg1_deleted.deleted_at = Some("2026-12-16T00:00:00Z".into());
         let stats_after_del = db
             .apply_mail_sync_batch("acc-1", &[msg1_deleted], "acc-1:days90", None)
             .unwrap();
         assert_eq!(stats_after_del.synced_threads, 0);
         assert_eq!(stats_after_del.synced_bodies, 0);
+        assert!(
+            db.get_kv("mail:thread:acc-1:thr-1:conversation:first")
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.get_kv("mail:inbox:acc-1:inbox:first").unwrap().is_none());
+        assert!(db.get_kv("mail:inbox:acc-2:inbox:first").unwrap().is_some());
+        assert!(
+            db.get_kv("mail:message:acc-1:thr-1:msg-1")
+                .unwrap()
+                .is_some()
+        );
         assert!(
             db.read_mail_thread_local("acc-1", "thr-1")
                 .unwrap()
@@ -1185,40 +1545,43 @@ mod tests {
         let db_path = temp.path().join("conv_mail.db");
         let mut db = LocalDatabase::open(&db_path).unwrap();
 
-        let base_msg = |msg_id: &str, thr_id: &str, conv_id: Option<&str>, ts: u64, subj: &str| {
-            DesktopMailSyncItemPayload {
-                message_id: msg_id.into(),
-                thread_id: thr_id.into(),
-                conversation_id: conv_id.map(ToString::to_string),
-                custom_subject: conv_id.map(|_| "Internal Topic".to_string()),
-                thread_subject: subj.into(),
-                thread_last_activity_at: Some(ts),
-                timestamp: Some(ts),
-                subject: subj.into(),
-                snippet: subj.into(),
-                from: vec![DesktopMailSyncContact {
-                    name: Some("Alice".into()),
-                    email: "alice@example.com".into(),
-                }],
-                to: vec![],
-                cc: vec![],
-                bcc: vec![],
-                reply_to: vec![],
-                unread: false,
-                starred: false,
-                deleted_at: None,
-                body: Some("<p>Body</p>".into()),
-                body_missing: false,
-                truncated: false,
-                folders: vec!["inbox".into()],
-                inline_ids: vec![],
-                attachments: vec![],
-                files: vec![],
-            }
-        };
+        let base_msg =
+            |id: u128, msg_id: &str, thr_id: &str, conv_id: Option<&str>, ts: u64, subj: &str| {
+                DesktopMailSyncItemPayload {
+                    cache_message_id: Some(uuid::Uuid::from_u128(id).to_string()),
+                    message_id: msg_id.into(),
+                    thread_id: thr_id.into(),
+                    conversation_id: conv_id.map(ToString::to_string),
+                    custom_subject: conv_id.map(|_| "Internal Topic".to_string()),
+                    thread_subject: subj.into(),
+                    thread_last_activity_at: Some(ts),
+                    timestamp: Some(ts),
+                    subject: subj.into(),
+                    snippet: subj.into(),
+                    from: vec![DesktopMailSyncContact {
+                        name: Some("Alice".into()),
+                        email: "alice@example.com".into(),
+                    }],
+                    to: vec![],
+                    cc: vec![],
+                    bcc: vec![],
+                    reply_to: vec![],
+                    unread: false,
+                    starred: false,
+                    deleted_at: None,
+                    body: Some("<p>Body</p>".into()),
+                    body_missing: false,
+                    truncated: false,
+                    folders: vec!["inbox".into()],
+                    inline_ids: vec![],
+                    attachments: vec![],
+                    files: vec![],
+                }
+            };
 
-        let m1 = base_msg("m1", "thr-a", Some("conv-1"), 1_700_000_100, "Order #1");
+        let m1 = base_msg(1, "m1", "thr-a", Some("conv-1"), 1_700_000_100, "Order #1");
         let m2 = base_msg(
+            2,
             "m2",
             "thr-b",
             Some("conv-1"),
@@ -1229,7 +1592,7 @@ mod tests {
             .unwrap();
 
         let inbox = db
-            .read_mail_inbox_local("acc-1", "inbox", None, None, 15)
+            .read_mail_inbox_local("acc-1", "inbox", "days90", None, None, 15)
             .unwrap()
             .unwrap();
         let threads = inbox["threads"].as_array().unwrap();
@@ -1250,13 +1613,20 @@ mod tests {
         assert_eq!(msgs[1]["originalThreadId"], "thr-b");
 
         // Unlink / split: both threads now arrive with conversation_id = None
-        let m1_unlinked = base_msg("m1", "thr-a", None, 1_700_000_100, "Order #1");
-        let m2_unlinked = base_msg("m2", "thr-b", None, 1_700_000_200, "Updated Artwork");
+        let m1_unlinked = base_msg(1, "m1-fresh", "thr-a", None, 1_700_000_100, "Order #1");
+        let m2_unlinked = base_msg(
+            2,
+            "m2-fresh",
+            "thr-b",
+            None,
+            1_700_000_200,
+            "Updated Artwork",
+        );
         db.apply_mail_sync_batch("acc-1", &[m1_unlinked, m2_unlinked], "acc-1:days90", None)
             .unwrap();
 
         let inbox_split = db
-            .read_mail_inbox_local("acc-1", "inbox", None, None, 15)
+            .read_mail_inbox_local("acc-1", "inbox", "days90", None, None, 15)
             .unwrap()
             .unwrap();
         assert_eq!(inbox_split["threads"].as_array().unwrap().len(), 2);

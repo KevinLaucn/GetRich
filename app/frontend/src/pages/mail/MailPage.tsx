@@ -45,7 +45,9 @@ export function MailPage({
     />
   );
   const prefs = accountMailPreferences?.preferences;
-  const remoteImages = resolveMailRemoteImagesMode(prefs);
+  // Never make a network request from default settings while the account's
+  // privacy preference is still loading or unavailable.
+  const remoteImages = accountMailPreferences?.ready ? resolveMailRemoteImagesMode(prefs) : 'never';
   const defaultSendAccount =
     typeof prefs?.mailDefaultSendAccount === 'string' ? prefs.mailDefaultSendAccount : 'primary';
   const defaultReplyMode = prefs?.mailDefaultReplyMode === 'replyAll' ? 'replyAll' : 'reply';

@@ -35,6 +35,7 @@ export interface MailComposeDraft {
   recipientNames?: Record<string, string>;
   signature?: string | null;
   quotedText?: string | null;
+  includeOriginalQuote?: boolean;
   imagePending?: boolean;
   saving?: boolean;
   saveError?: string;
@@ -177,6 +178,8 @@ export interface MailComposeFormProps {
   quotedPreview?: ReactNode;
   readOnlyFields?: boolean;
   sendDisabled?: boolean;
+  checkSendStatus?: boolean;
+  draftStatus?: string;
 }
 
 export function MailComposeForm({
@@ -193,6 +196,8 @@ export function MailComposeForm({
   quotedPreview,
   readOnlyFields = false,
   sendDisabled = false,
+  checkSendStatus = false,
+  draftStatus,
 }: MailComposeFormProps) {
   const [ccOpen, setCcOpen] = useState(() => Boolean(draft.cc));
   const [bccOpen, setBccOpen] = useState(() => Boolean(draft.bcc));
@@ -205,12 +210,12 @@ export function MailComposeForm({
   const canSave = Boolean(
     draft.body.trim() || draft.files?.length || (live && draft.kind === 'forward'),
   );
-  const canSend = !sendDisabled && canSave && hasMailAddress(draft.to);
+  const canSend = checkSendStatus || (!sendDisabled && canSave && hasMailAddress(draft.to));
   const busy = Boolean(draft.imagePending || draft.saving);
 
   function deliver(mode: 'send' | 'draft' | 'schedule', at?: number, archiveAfterSend = false): void {
     if (busy || !(mode === 'draft' ? canSave : canSend)) return;
-    if (mode !== 'draft' && !form.current?.reportValidity()) return;
+    if (!checkSendStatus && mode !== 'draft' && !form.current?.reportValidity()) return;
     onDeliver(mode, at, mode === 'send' && draft.kind === 'reply' && archiveAfterSend);
   }
 
@@ -384,11 +389,13 @@ export function MailComposeForm({
         formatId={formatId}
         onFormatting={() => setFormatting((open) => !open)}
         canSend={canSend}
+        checkSendStatus={checkSendStatus}
         defaultSendArchive={defaultSendArchive}
         onAlternateSend={canArchiveReply ? () => deliver('send', undefined, !defaultSendArchive) : undefined}
         canSave={canSave}
         busy={busy}
         error={draft.saveError || attachmentError}
+        draftStatus={draftStatus}
         onDraft={!live ? () => deliver('draft') : undefined}
         onSchedule={(at) => deliver('schedule', at)}
         onFiles={pickFiles}

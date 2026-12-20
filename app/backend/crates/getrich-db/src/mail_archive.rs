@@ -170,6 +170,25 @@ impl MailArchiveStore {
         self.compatible(q).await
     }
 
+    /// Records positive read-back evidence; absent rows never mean send failure.
+    pub async fn confirm_synced_sent_copies(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        exact_message: Option<&str>,
+    ) -> Result<i64, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT facai.confirm_synced_mail_sent_copies($1,$2,$3,$4)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .bind(exact_message)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
     pub async fn save_folder_roles(
         &self,
         app_id: &str,
@@ -210,6 +229,30 @@ impl MailArchiveStore {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn patch_message_unread(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        thread_id: &str,
+        message_id: &str,
+        observed: DateTime<Utc>,
+        unread: bool,
+    ) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.patch_local_mail_message_unread($1,$2,$3,$4,$5,$6,$7)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(thread_id)
+            .bind(message_id)
+            .bind(observed)
+            .bind(unread)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn visible_total(
         &self,
         app_id: &str,
@@ -218,6 +261,22 @@ impl MailArchiveStore {
     ) -> Result<Option<u64>, DbError> {
         let count: Option<i64> =
             sqlx::query_scalar("SELECT facai.local_mail_archive_visible_total($1,$2,$3)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count.and_then(|value| u64::try_from(value).ok()))
+    }
+
+    pub async fn inbox_conversation_total(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+    ) -> Result<Option<u64>, DbError> {
+        let count: Option<i64> =
+            sqlx::query_scalar("SELECT facai.local_mail_inbox_conversation_total($1,$2,$3)")
                 .bind(app_id)
                 .bind(region)
                 .bind(grant_id)
@@ -330,14 +389,16 @@ impl MailArchiveStore {
         region: &str,
         grant_id: &str,
         sweep: &str,
+        after_ref: Option<&str>,
     ) -> Result<Vec<String>, DbError> {
         let rows = sqlx::query(
-            "SELECT facai.missing_local_mail_archive($1,$2,$3,$4::text::timestamptz) AS ref",
+            "SELECT facai.page_local_mail_archive_missing($1,$2,$3,$4::text::timestamptz,$5) AS ref",
         )
         .bind(app_id)
         .bind(region)
         .bind(grant_id)
         .bind(sweep)
+        .bind(after_ref)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -346,25 +407,67 @@ impl MailArchiveStore {
             .collect())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn patch_verified_archive_members(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        thread_id: &str,
+        inbox: &str,
+        destination: Option<&str>,
+        proofs: &Value,
+    ) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.patch_verified_mail_archive_members($1,$2,$3,$4,$5,$6,$7)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(thread_id)
+            .bind(inbox)
+            .bind(destination)
+            .bind(proofs)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn mark_missing(
         &self,
         app_id: &str,
         region: &str,
         grant_id: &str,
         msg_ref: &str,
-        sweep: &str,
+        observed: DateTime<Utc>,
     ) -> Result<(), DbError> {
-        sqlx::query(
-            "SELECT facai.mark_local_mail_archive_missing($1,$2,$3,$4,$5::text::timestamptz)",
-        )
-        .bind(app_id)
-        .bind(region)
-        .bind(grant_id)
-        .bind(msg_ref)
-        .bind(sweep)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query("SELECT facai.mark_local_mail_archive_missing($1,$2,$3,$4,$5)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(msg_ref)
+            .bind(observed)
+            .execute(&self.pool)
+            .await?;
         Ok(())
+    }
+
+    pub async fn resolve_message_id(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        thread_id: &str,
+        message_id: Uuid,
+    ) -> Result<Option<String>, DbError> {
+        let provider_id =
+            sqlx::query_scalar("SELECT facai.resolve_local_mail_message($1,$2,$3,$4,$5)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .bind(thread_id)
+                .bind(message_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(provider_id)
     }
 
     pub async fn read_message(

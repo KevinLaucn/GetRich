@@ -11,14 +11,14 @@ use getrich_core::contracts::{
     MailContactPictureQuery, MailContactPictureResponse, MailDisconnectRequest,
     MailDisconnectedResponse, MailHealthState, MailInboxQuery, MailInboxResponse,
     MailInlineImageQuery, MailInlineImageResponse, MailMessageDetail, MailMessageQuery,
-    MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem, MailSendKind,
-    MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch, MailSenderNameRequest,
-    MailSenderNameResponse, MailSentResponse, MailSignatureRequest, MailSignatureResponse,
-    MailSpammedResponse, MailSyncStatus, MailThread, MailThreadActionRequest, MailThreadCacheMode,
-    MailThreadQuery, MailThreadResponse, MailThreadRouteQuery, MailThreadRouteResponse,
-    MailTotalCountResponse, MailTrackingState, MailTrashRequest, MailTrashResponse,
-    MailUnreadCountResponse, MailUnreadRequest, MailUnreadResponse, MailView,
-    MailWebhookStatusResponse, Mailbox,
+    MailMessageReadQuery, MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem,
+    MailSendKind, MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch,
+    MailSenderNameRequest, MailSenderNameResponse, MailSentResponse, MailSignatureRequest,
+    MailSignatureResponse, MailSpammedResponse, MailSyncStatus, MailThread,
+    MailThreadActionRequest, MailThreadCacheMode, MailThreadQuery, MailThreadResponse,
+    MailThreadRouteQuery, MailThreadRouteResponse, MailTotalCountResponse, MailTrackingState,
+    MailTrashRequest, MailTrashResponse, MailUnreadCountResponse, MailUnreadRequest,
+    MailUnreadResponse, MailView, MailWebhookStatusResponse, Mailbox,
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
@@ -39,6 +39,8 @@ use crate::state::{AppState, HandleEntry, NylasRuntime};
 
 pub(crate) const MAX_MAIL_SEND_BYTES: usize = 2_900_000;
 const MAX_BODY_BYTES: usize = 8192;
+const MAX_MAIL_SIGNATURE_BYTES: usize = 4096;
+const MAX_MAIL_SIGNATURE_JSON_BYTES: usize = MAX_MAIL_SIGNATURE_BYTES * 6 + 64;
 const HANDLE_TTL_MS: i64 = 15 * 60_000;
 const INBOX_PAGE_SIZE: usize = 50;
 
@@ -49,6 +51,14 @@ static EMAIL_ADDR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;.]+$").unwrap());
 static MIME_TYPE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\w.+-]+\/[\w.+-]+$").unwrap());
+
+fn valid_mailbox_sender_name(name: &str) -> bool {
+    name.chars().count() <= 100 && !name.chars().any(char::is_control)
+}
+
+fn valid_mailbox_address(email: &str) -> bool {
+    email.len() <= 320 && !email.chars().any(char::is_control) && EMAIL_ADDR_RE.is_match(email)
+}
 
 fn account_opaque_id(
     crypto: Option<&CredentialCrypto>,
@@ -418,6 +428,52 @@ async fn resolve_action_provider_threads(
         .map(|t| vec![t])
 }
 
+// A durable archive reference fits the existing 64-hex wire contract, but is
+// not an authorization token. Only an authenticated mailbox/thread lookup can
+// turn it into a provider reference. Legacy live handles remain accepted.
+const ARCHIVED_MESSAGE_PREFIX: &str = "676574726963682d6172636869766501";
+
+fn archived_message_ref(id: uuid::Uuid) -> String {
+    format!("{ARCHIVED_MESSAGE_PREFIX}{}", id.simple())
+}
+
+fn archived_message_id(reference: &str) -> Option<uuid::Uuid> {
+    let id = reference.strip_prefix(ARCHIVED_MESSAGE_PREFIX)?;
+    if id.len() != 32 {
+        return None;
+    }
+    uuid::Uuid::parse_str(id).ok()
+}
+
+fn archived_attachment_ref(message_ref: &str, attachment_provider_id: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"getrich-archived-attachment-v1\0");
+    digest.update(message_ref.as_bytes());
+    digest.update(attachment_provider_id.as_bytes());
+    format!("{:x}", digest.finalize())
+}
+
+#[cfg(test)]
+#[test]
+fn archived_references_fit_the_existing_wire_contract() {
+    let id = uuid::Uuid::from_u128(5);
+    let other_id = uuid::Uuid::from_u128(6);
+    let reference = archived_message_ref(id);
+    assert!(getrich_core::validation::is_opaque_id(&reference));
+    assert_eq!(archived_message_id(&reference), Some(id));
+    assert_eq!(archived_message_id(&"0".repeat(64)), None);
+    let attachment = archived_attachment_ref(&reference, "fixture-file");
+    assert!(getrich_core::validation::is_opaque_id(&attachment));
+    assert_ne!(
+        attachment,
+        archived_attachment_ref(&archived_message_ref(other_id), "fixture-file"),
+    );
+    assert_ne!(
+        attachment,
+        archived_attachment_ref(&reference, "other-file")
+    );
+}
+
 pub(super) async fn resolve_message_ref(
     nylas: &NylasRuntime,
     cfg: &LoadedNylasConfig,
@@ -427,6 +483,23 @@ pub(super) async fn resolve_message_ref(
     thread_id: &str,
 ) -> Result<(String, String), NylasError> {
     let provider_thread = resolve_thread_ref(nylas, cfg, scope, account_grant, thread_id).await?;
+    if let Some(id) = archived_message_id(message_id) {
+        let Some(archive) = nylas.archive.as_ref() else {
+            return Err(NylasError::new("provider_not_found", None));
+        };
+        return archive
+            .resolve_message_id(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                account_grant,
+                &provider_thread,
+                id,
+            )
+            .await
+            .map_err(|_| NylasError::new("storage_error", None))?
+            .map(|provider_id| (provider_id, provider_thread))
+            .ok_or_else(|| NylasError::new("provider_not_found", None));
+    }
     let now = chrono::Utc::now().timestamp_millis();
     if let Some(HandleEntry::Message {
         scope: h_scope,
@@ -513,6 +586,16 @@ fn project_reader_attachments(
     row: &Value,
     desktop: bool,
 ) -> (Vec<String>, Vec<MailAttachmentMeta>, Vec<String>) {
+    project_attachments(row, desktop, |id| {
+        nylas.opaque_handle(&["attachment", scope, message, id])
+    })
+}
+
+fn project_attachments(
+    row: &Value,
+    desktop: bool,
+    reference: impl Fn(&str) -> String,
+) -> (Vec<String>, Vec<MailAttachmentMeta>, Vec<String>) {
     let mut inline_ids = Vec::new();
     let mut attachments = Vec::new();
     let mut files = Vec::new();
@@ -525,7 +608,7 @@ fn project_reader_attachments(
             let filename = att.filename();
             files.push(filename.clone());
             attachments.push(MailAttachmentMeta {
-                id: nylas.opaque_handle(&["attachment", scope, message, att.id]),
+                id: reference(att.id),
                 filename,
                 content_type: att.content_type,
                 byte_size: att.byte_size,
@@ -533,6 +616,14 @@ fn project_reader_attachments(
         }
     }
     (inline_ids, attachments, files)
+}
+
+fn preserve_desktop_message_ref(message: &mut MailMessageDetail, reference: &str, row: &Value) {
+    if archived_message_id(reference).is_some() {
+        message.id = reference.to_owned();
+        message.attachments =
+            project_attachments(row, false, |id| archived_attachment_ref(reference, id)).1;
+    }
 }
 
 async fn project_message(
@@ -543,35 +634,78 @@ async fn project_message(
     tracking: Option<MailTrackingState>,
     gmail: bool,
 ) -> MailMessageDetail {
-    let msg_provider_id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let opaque_msg_id = nylas.opaque_handle(&["message", scope, provider_thread, msg_provider_id]);
-    let now = chrono::Utc::now().timestamp_millis();
-    nylas
-        .keep_handle(
-            opaque_msg_id.clone(),
-            HandleEntry::Message {
-                scope: scope.to_string(),
-                provider_id: msg_provider_id.to_string(),
-                provider_thread: provider_thread.to_string(),
-                expires_ms: now + HANDLE_TTL_MS,
-            },
-        )
-        .await;
+    let body = row.get("body").and_then(Value::as_str);
+    let preview = body.map(|text| {
+        text.char_indices()
+            .nth(64_000)
+            .map_or(text, |(end, _)| &text[..end])
+    });
+    project_message_with_body(nylas, scope, row, provider_thread, tracking, gmail, preview).await
+}
 
-    let raw_body = row.get("body").and_then(|v| v.as_str());
-    let body_missing = raw_body.is_none();
-    let full_body = raw_body.unwrap_or("");
-    let max_body_chars = 64_000;
-    let char_count = full_body.chars().count();
-    let truncated = char_count > max_body_chars;
-    let body: String = if truncated {
-        full_body.chars().take(max_body_chars).collect()
+// Reader previews are deliberately small. Compose explicitly requests a larger
+// bounded original without changing the pagination/desktop snapshot contract.
+fn utf8_mail_prefix(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+#[test]
+fn mail_compose_original_keeps_utf8_boundaries() {
+    let text = format!("{}完成", "a".repeat(512 * 1024 - 1));
+    let prefix = utf8_mail_prefix(&text, 512 * 1024);
+    assert_eq!(prefix.len(), 512 * 1024 - 1);
+    assert_eq!(utf8_mail_prefix("完整正文", 1024), "完整正文");
+}
+
+async fn project_message_with_body(
+    nylas: &NylasRuntime,
+    scope: &str,
+    row: &Value,
+    provider_thread: &str,
+    tracking: Option<MailTrackingState>,
+    gmail: bool,
+    body: Option<&str>,
+) -> MailMessageDetail {
+    let msg_provider_id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let archived_ref = row
+        .get("localId")
+        .and_then(Value::as_str)
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .map(archived_message_ref);
+    let opaque_msg_id = if let Some(reference) = &archived_ref {
+        reference.clone()
     } else {
-        full_body.to_string()
+        let now = chrono::Utc::now().timestamp_millis();
+        let id = nylas.opaque_handle(&["message", scope, provider_thread, msg_provider_id]);
+        nylas
+            .keep_handle(
+                id,
+                HandleEntry::Message {
+                    scope: scope.to_string(),
+                    provider_id: msg_provider_id.to_string(),
+                    provider_thread: provider_thread.to_string(),
+                    expires_ms: now + HANDLE_TTL_MS,
+                },
+            )
+            .await
     };
 
-    let (inline_ids, attachments, files) =
-        project_reader_attachments(nylas, scope, msg_provider_id, row, false);
+    let raw_body = row.get("body").and_then(Value::as_str);
+    let body_missing = raw_body.is_none();
+    let truncated = body
+        .zip(raw_body)
+        .is_some_and(|(prefix, full)| prefix.len() < full.len());
+    let body = body.unwrap_or_default().to_string();
+
+    let (inline_ids, attachments, files) = if let Some(reference) = archived_ref {
+        project_attachments(row, false, |id| archived_attachment_ref(&reference, id))
+    } else {
+        project_reader_attachments(nylas, scope, msg_provider_id, row, false)
+    };
 
     MailMessageDetail {
         id: opaque_msg_id,
@@ -585,6 +719,7 @@ async fn project_message(
         body,
         body_missing,
         truncated,
+        unread: row.get("unread").and_then(Value::as_bool),
         sent: row.get("sent").and_then(Value::as_bool).or_else(|| {
             gmail.then(|| {
                 row.get("folders")
@@ -1800,14 +1935,14 @@ pub(super) async fn load_scoped_message(
     get,
     path = "/api/integrations/nylas/mail/message",
     operation_id = "mailMessage",
-    params(MailMessageQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership")),
+    params(MailMessageReadQuery, ("X-GetRich-Mail-Sent" = Option<String>, Header, description = "Send 1 to receive message-level Sent membership")),
     responses((status = 200, description = "mailMessage", body = MailMessageResponse))
 )]
 pub async fn get_message(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uri: Uri,
-    Query(q): Query<MailMessageQuery>,
+    Query(q): Query<MailMessageReadQuery>,
 ) -> Response {
     let include_sent = headers
         .get("x-getrich-mail-sent")
@@ -1836,15 +1971,33 @@ pub async fn get_message(
         .await
         .get(&pid)
         .copied();
-    let mut msg = project_message(
-        &nylas,
-        &scope,
-        &data,
-        &pthread,
-        tracking,
-        is_gmail_account(&acc),
-    )
-    .await;
+    let mut msg = if q.purpose.is_some() {
+        let body = data
+            .get("body")
+            .and_then(Value::as_str)
+            .map(|text| utf8_mail_prefix(text, 512 * 1024));
+        project_message_with_body(
+            &nylas,
+            &scope,
+            &data,
+            &pthread,
+            tracking,
+            is_gmail_account(&acc),
+            body,
+        )
+        .await
+    } else {
+        project_message(
+            &nylas,
+            &scope,
+            &data,
+            &pthread,
+            tracking,
+            is_gmail_account(&acc),
+        )
+        .await
+    };
+    preserve_desktop_message_ref(&mut msg, &q.message, &data);
     if !include_sent {
         msg.sent = None;
     }
@@ -2015,9 +2168,14 @@ pub async fn get_attachment(
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
     };
+    let archived = archived_message_id(&q.message).is_some();
     let Some(file) = reader_attachments(&data, false).find(|part| {
         !part.inline_only
-            && nylas.opaque_handle(&["attachment", &scope, &pid, part.id]) == q.attachment
+            && if archived {
+                archived_attachment_ref(&q.message, part.id) == q.attachment
+            } else {
+                nylas.opaque_handle(&["attachment", &scope, &pid, part.id]) == q.attachment
+            }
     }) else {
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     };
@@ -2028,7 +2186,7 @@ pub async fn get_attachment(
             "attachment_preview_unavailable",
         );
     }
-    let limit = 32 * 1024 * 1024;
+    let limit = q.max_bytes.map_or(32 * 1024 * 1024, |limit| limit as usize);
     if file.byte_size.unwrap_or(0) > limit as u64 {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
     }
@@ -2153,7 +2311,7 @@ pub async fn get_total_count(
     };
     let total_count = if let Some(ref archive) = nylas.archive {
         match archive
-            .visible_total(
+            .inbox_conversation_total(
                 &cfg.settings.application_id,
                 cfg.settings.region_str(),
                 &acc.id,
@@ -2756,6 +2914,38 @@ pub async fn post_unread(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
+    if let Some(ref message) = req.message {
+        let (provider_message, provider_thread) =
+            match resolve_message_ref(&nylas, &cfg, &scope, &acc.id, message, &req.thread).await {
+                Ok(value) => value,
+                Err(error) => return nylas_error_response(error),
+            };
+        let observed = Utc::now();
+        if let Err(error) = nylas
+            .client
+            .update_message_unread(&cfg.settings, &acc.id, &provider_message, req.unread)
+            .await
+        {
+            return nylas_error_response(error);
+        }
+        if let Some(ref archive) = nylas.archive
+            && archive
+                .patch_message_unread(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                    &provider_thread,
+                    &provider_message,
+                    observed,
+                    req.unread,
+                )
+                .await
+                .is_err()
+        {
+            tracing::warn!("Could not mirror provider-confirmed message read state");
+        }
+        return json_ok(StatusCode::OK, &MailUnreadResponse { unread: req.unread });
+    }
     let provider_threads =
         match resolve_action_provider_threads(&nylas, &cfg, &scope, &acc.id, &req.thread).await {
             Ok(t) => t,
@@ -2833,40 +3023,22 @@ pub async fn post_archive(
             Ok(t) => t,
             Err(e) => return nylas_error_response(e),
         };
-    let gmail = is_gmail_account(&acc);
-    let inbox_id = match find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox").await {
-        Ok(id) => Some(id),
-        Err(e) if gmail => return nylas_error_response(e),
-        Err(_) => None,
-    };
-    for provider_thread in &provider_threads {
-        let archived = if let Some(id) = inbox_id.as_deref().filter(|_| gmail) {
-            nylas
-                .client
-                .archive_gmail_thread(&cfg.settings, &acc.id, provider_thread, id)
-                .await
-        } else {
-            nylas
-                .client
-                .archive_thread(&cfg.settings, &acc.id, provider_thread, inbox_id.as_deref())
-                .await
-                .map(|_| ())
+    for provider_thread in provider_threads {
+        let target = crate::mail_worker::ReplyArchiveTarget {
+            thread: provider_thread,
+            inbox_folder: None,
+            gmail: is_gmail_account(&acc),
         };
-        if let Err(e) = archived {
-            return nylas_error_response(e);
-        }
-        if let Some(ref archive) = nylas.archive {
-            let _ = archive
-                .patch_thread(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                    provider_thread,
-                    Utc::now(),
-                    None,
-                    inbox_id.as_deref(),
-                )
-                .await;
+        if let Err(error) = crate::mail_worker::archive_verified_reply(
+            &nylas.client,
+            &cfg.settings,
+            &acc.id,
+            nylas.archive.as_ref(),
+            &target,
+        )
+        .await
+        {
+            return nylas_error_response(error);
         }
     }
     json_ok(StatusCode::OK, &MailArchivedResponse { archived: true })
@@ -3029,9 +3201,9 @@ pub async fn post_send(
         Ok(v) => v,
         Err(r) => return r,
     };
-    if let Err(err) = require_nylas_enabled(&cfg) {
-        return err;
-    }
+    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    };
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
@@ -3053,6 +3225,35 @@ pub async fn post_send(
     let Some(caps) = REQUEST_KEY_RE.captures(&req.request_key) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
     };
+    let Some(ref archive) = nylas.archive else {
+        // Never switch to an untracked inline send if the durable outbox is unavailable.
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed");
+    };
+    let queue = match mail_send_queue(archive) {
+        Ok(queue) => queue,
+        Err(response) => return response,
+    };
+    match queue.find_mail_send(None, Some(&req.request_key)).await {
+        Ok(Some(job)) => {
+            if !mail_send_belongs_to(&job, &cfg, &owner_scope, Some(&acc.id)) {
+                return json_error(StatusCode::CONFLICT, "mail_send_conflict");
+            }
+            if job
+                .payload
+                .as_ref()
+                .and_then(|p| p["not_admitted"].as_bool())
+                == Some(true)
+            {
+                return json_error(StatusCode::CONFLICT, "mail_send_intent_released");
+            }
+            return build_mail_send_accepted(&queue, &job, &headers).await;
+        }
+        Ok(None) => {}
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+    }
+    if let Err(err) = require_nylas_enabled(&cfg) {
+        return err;
+    }
     let ts_ms: i64 = caps.get(1).unwrap().as_str().parse().unwrap_or(0);
     let age = Utc::now().timestamp_millis() - ts_ms;
     if !(-60_000..55 * 60_000).contains(&age) {
@@ -3111,28 +3312,39 @@ pub async fn post_send(
     payload.insert("subject".to_string(), Value::String(req.subject.clone()));
     let mut mail_body = req.body.clone();
 
-    let allowed_aliases: Vec<String> = acc
-        .aliases
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .map(|a| a.to_lowercase())
-        .collect();
-    let requested_from = req
-        .from_email
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .unwrap_or_default();
     let acc_email = acc.email.as_deref().unwrap_or("");
-    let sender_addr = if !requested_from.is_empty() && allowed_aliases.contains(&requested_from) {
-        requested_from
+    let sender_addr = if let Some(requested_from) = req.from_email.as_deref().map(str::trim)
+        && !requested_from.is_empty()
+        && !requested_from.eq_ignore_ascii_case(acc_email)
+    {
+        if !valid_mailbox_address(requested_from)
+            || !acc
+                .aliases
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(requested_from))
+        {
+            return json_error(StatusCode::CONFLICT, "mail_send_alias_unverified");
+        }
+        let live_aliases = match nylas.client.grant_aliases(&cfg.settings, &acc.id).await {
+            Ok(aliases) => aliases,
+            Err(_) => return json_error(StatusCode::BAD_GATEWAY, "mail_send_alias_lookup_failed"),
+        };
+        let Some(alias) = live_aliases
+            .into_iter()
+            .find(|alias| alias.eq_ignore_ascii_case(requested_from))
+        else {
+            return json_error(StatusCode::CONFLICT, "mail_send_alias_unverified");
+        };
+        alias
     } else {
         acc_email.to_string()
     };
     let sender_name = acc
         .sender_name
         .as_deref()
-        .filter(|n| !n.is_empty() && n.len() <= 200 && !n.chars().any(|c| c.is_control()))
+        .filter(|n| !n.is_empty() && valid_mailbox_sender_name(n))
         .unwrap_or("");
     if (!sender_name.is_empty() || (!sender_addr.is_empty() && sender_addr != acc_email))
         && !sender_addr.is_empty()
@@ -3145,6 +3357,13 @@ pub async fn post_send(
         payload.insert(
             "from".to_string(),
             Value::Array(vec![Value::Object(from_obj)]),
+        );
+    }
+
+    if let Some(reply_to) = acc.reply_to.as_deref().filter(|s| valid_mailbox_address(s)) {
+        payload.insert(
+            "reply_to".to_string(),
+            serde_json::json!([{ "email": reply_to }]),
         );
     }
 
@@ -3199,14 +3418,9 @@ pub async fn post_send(
         if req.kind == MailSendKind::Reply {
             reply_source = Some((pthread.clone(), pid.clone()));
             if req.archive_after_send == Some(true) {
-                let inbox_folder =
-                    match find_folder_id(&nylas, &cfg.settings, &acc.id, "inbox").await {
-                        Ok(id) => id,
-                        Err(e) => return nylas_error_response(e),
-                    };
                 archive_target = Some(crate::mail_worker::ReplyArchiveTarget {
                     thread: pthread,
-                    inbox_folder,
+                    inbox_folder: None,
                     gmail: is_gmail_account(&acc),
                 });
             }
@@ -3299,58 +3513,142 @@ pub async fn post_send(
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
     }
 
-    if let Some(ref archive) = nylas.archive {
-        let queue = match getrich_db::jobs::BackgroundJobQueue::new(
-            archive.pool().clone(),
-            getrich_db::jobs::SYSTEM_WORKSPACE_ID,
-            crate::mail_worker::MAIL_SEND_QUEUE,
-        ) {
-            Ok(q) => q,
-            Err(_) => {
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
-            }
+    let delay_secs = i64::from(req.delay_seconds.unwrap_or(0));
+    let subject_ref = mail_send_subject(&acc.id, &req.request_key);
+    let source = if let Some(ref draft) = req.draft {
+        let (original, original_scope) =
+            match resolve_scoped_account(&state, &nylas, &cfg, &draft.mailbox).await {
+                Ok(v) => v,
+                Err(response) => return response,
+            };
+        if draft.id.is_some() && original.id != acc.id {
+            return json_error(StatusCode::CONFLICT, "mail_draft_conflict");
+        }
+        let Ok(local_id) = uuid::Uuid::parse_str(&draft.local_id) else {
+            return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
         };
-        let delay_secs = i64::from(req.delay_seconds.unwrap_or(0));
-        let run_at = Utc::now() + chrono::Duration::seconds(delay_secs);
-        let subject_ref: String = format!("nylas/{}/{}", acc.id, req.request_key)
-            .chars()
-            .take(180)
-            .collect();
-        if let Some((ref src_thread, ref src_msg)) = reply_source {
-            let conv_store =
-                getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
-            if let Err(err) = conv_store
-                .record_send_intent(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                    &req.request_key,
-                    src_thread,
-                    Some(src_msg),
-                )
-                .await
-            {
-                tracing::warn!("Failed to record mail send conversation intent: {err}");
+        Some((
+            original_scope,
+            getrich_db::jobs::MailDraftSendSource {
+                owner_scope: owner_scope.clone(),
+                app_id: cfg.settings.application_id.clone(),
+                region: cfg.settings.region_str().to_owned(),
+                grant_ref: original.id,
+                local_draft_id: local_id,
+                provider_draft_id: draft.id.clone(),
+                provider_revision: draft.revision.clone(),
+            },
+        ))
+    } else {
+        None
+    };
+    let _draft_guard = if let Some((scope, source)) = &source {
+        let guard = super::mail_drafts::draft_lock(scope, &source.local_draft_id.to_string())
+            .lock()
+            .await;
+        match queue.find_mail_send(None, Some(&req.request_key)).await {
+            Ok(Some(job)) if mail_send_belongs_to(&job, &cfg, &owner_scope, Some(&acc.id)) => {
+                if job
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p["not_admitted"].as_bool())
+                    == Some(true)
+                {
+                    return json_error(StatusCode::CONFLICT, "mail_send_intent_released");
+                }
+                return build_mail_send_accepted(&queue, &job, &headers).await;
+            }
+            Ok(Some(_)) => return json_error(StatusCode::CONFLICT, "mail_send_conflict"),
+            Ok(None) => {}
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+        }
+        let remote: Vec<_> = source.provider_draft_id.iter().cloned().collect();
+        match queue
+            .mail_draft_send_states(
+                &source.owner_scope,
+                &source.app_id,
+                &source.region,
+                &source.grant_ref,
+                &[source.local_draft_id],
+                &remote,
+            )
+            .await
+        {
+            Ok(states) if !states.is_empty() => {
+                return json_error(StatusCode::CONFLICT, "mail_draft_send_active");
+            }
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+            Ok(_) => {}
+        }
+        match super::mail_drafts::draft_send_version_matches(&nylas.client, &cfg.settings, source)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return json_error(StatusCode::CONFLICT, "mail_draft_conflict"),
+            Err(e) if matches!(e.code, "provider_not_found" | "provider_auth") => {
+                return json_error(StatusCode::CONFLICT, "mail_draft_conflict");
+            }
+            Err(_) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "mail_draft_check_unavailable",
+                );
             }
         }
-        let job_payload = crate::mail_worker::MailSendPayload {
-            account_id: acc.id.clone(),
-            app_id: cfg.settings.application_id.clone(),
-            region: cfg.settings.region_str().to_string(),
-            request_key: req.request_key.clone(),
-            payload: payload_val,
-            prepared_digest,
-            archive_target,
-            source_thread: reply_source.as_ref().map(|(t, _)| t.clone()),
-            source_message: reply_source.as_ref().map(|(_, m)| m.clone()),
-        };
-        let payload_json = match serde_json::to_value(&job_payload) {
-            Ok(v) => v,
-            Err(_) => {
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
-            }
-        };
-        let outcome = match queue
+        Some(guard)
+    } else {
+        None
+    };
+    if let Some((ref src_thread, ref src_msg)) = reply_source {
+        let conv_store =
+            getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
+        if let Err(err) = conv_store
+            .record_send_intent(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                &req.request_key,
+                src_thread,
+                Some(src_msg),
+            )
+            .await
+        {
+            tracing::warn!("Failed to record mail send conversation intent: {err}");
+        }
+    }
+    let job_payload = crate::mail_worker::MailSendPayload {
+        owner_scope: Some(owner_scope.clone()),
+        account_id: acc.id.clone(),
+        app_id: cfg.settings.application_id.clone(),
+        region: cfg.settings.region_str().to_string(),
+        request_key: req.request_key.clone(),
+        payload: payload_val,
+        prepared_digest,
+        archive_target,
+        source_thread: reply_source.as_ref().map(|(t, _)| t.clone()),
+        source_message: reply_source.as_ref().map(|(_, m)| m.clone()),
+    };
+    let payload_json = match serde_json::to_value(&job_payload) {
+        Ok(v) => v,
+        Err(_) => {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+        }
+    };
+    // Provider revision lookup and preparation must not consume the user's
+    // undo window. Start it only when the prepared intent enters admission.
+    let run_at = Utc::now() + chrono::Duration::seconds(delay_secs);
+    let planned = if let Some((_, source)) = &source {
+        queue
+            .enqueue_mail_from_draft(
+                source,
+                &subject_ref,
+                &req.request_key,
+                run_at,
+                &payload_json,
+            )
+            .await
+    } else {
+        queue
             .enqueue_with_payload(
                 crate::mail_worker::MAIL_SEND_KIND,
                 &subject_ref,
@@ -3360,71 +3658,123 @@ pub async fn post_send(
                 Some(&payload_json),
             )
             .await
-        {
-            Ok(res) => res,
-            Err(getrich_db::pool::DbError::DedupeConflict) => {
-                return json_error(StatusCode::CONFLICT, "mail_send_conflict");
-            }
-            Err(_) => {
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
-            }
-        };
-        if delay_secs == 0 && outcome.created {
-            let _ = queue.notify_due().await;
-        }
-        let state = map_mail_send_state(&outcome.job.status);
-        return json_ok(
-            StatusCode::OK,
-            &MailSentResponse {
-                sent: state == getrich_core::contracts::MailSendState::Sent,
-                error_code: if state == getrich_core::contracts::MailSendState::Sent {
-                    queue.latest_error_code(outcome.job.id).await.ok().flatten()
-                } else {
-                    None
-                },
-                job_id: Some(outcome.job.id.to_string()),
-                state: Some(state),
-            },
-        );
-    }
-
-    let send_res = match nylas
-        .client
-        .send_message(&cfg.settings, &acc.id, &payload_val, &req.request_key)
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return nylas_error_response(e),
+            .map(Some)
     };
-
-    if send_res
-        .pointer("/data/id")
-        .and_then(|v| v.as_str())
-        .is_none()
-    {
-        return json_error(StatusCode::BAD_GATEWAY, "invalid_response");
+    let outcome = match planned {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => return json_error(StatusCode::CONFLICT, "mail_draft_send_active"),
+        Err(getrich_db::pool::DbError::DedupeConflict) => {
+            return json_error(StatusCode::CONFLICT, "mail_send_conflict");
+        }
+        Err(error) => {
+            tracing::warn!("Unable to admit mail send: {error}");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+        }
+    };
+    if !mail_send_belongs_to(&outcome.job, &cfg, &owner_scope, Some(&acc.id)) {
+        return json_error(StatusCode::CONFLICT, "mail_send_conflict");
     }
+    if outcome
+        .job
+        .payload
+        .as_ref()
+        .and_then(|p| p["not_admitted"].as_bool())
+        == Some(true)
+    {
+        return json_error(StatusCode::CONFLICT, "mail_send_intent_released");
+    }
+    if delay_secs == 0 && outcome.created {
+        let _ = queue.notify_due().await;
+    }
+    build_mail_send_accepted(&queue, &outcome.job, &headers).await
+}
 
-    let archive_warning = if let Some(target) = &archive_target {
-        (!crate::mail_worker::archive_sent_reply(
-            &nylas.client,
-            &cfg.settings,
-            &acc.id,
-            None,
-            target,
-        )
-        .await)
-            .then(|| crate::mail_worker::MAIL_SENT_ARCHIVE_FAILED.to_owned())
+fn mail_send_subject(grant: &str, intent: &str) -> String {
+    format!("nylas/{grant}/{intent}")
+        .chars()
+        .take(180)
+        .collect()
+}
+
+pub(super) fn mail_send_queue(
+    archive: &getrich_db::mail_archive::MailArchiveStore,
+) -> Result<getrich_db::jobs::BackgroundJobQueue, Response> {
+    getrich_db::jobs::BackgroundJobQueue::new(
+        archive.pool().clone(),
+        getrich_db::jobs::SYSTEM_WORKSPACE_ID,
+        crate::mail_worker::MAIL_SEND_QUEUE,
+    )
+    .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed"))
+}
+
+pub(super) async fn mail_send_owner_scope(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    let sessions = state
+        .sessions
+        .as_ref()
+        .filter(|sessions| sessions.is_configured())?;
+    let token = sessions.read_session_cookie(headers)?;
+    let session = sessions.get_session(&token).await?;
+    let email = session.email.trim().to_ascii_lowercase();
+    let crypto = state.crypto.as_ref()?;
+    sessions
+        .is_super_admin(&email)
+        .then(|| crypto.stable_id("mail-send-owner-v1", &[&email]))
+}
+
+fn mail_send_belongs_to(
+    job: &getrich_db::jobs::BackgroundJob,
+    cfg: &LoadedNylasConfig,
+    owner_scope: &str,
+    account_hint: Option<&str>,
+) -> bool {
+    let Some(p) = job.payload.as_ref() else {
+        return false;
+    };
+    // Ownerless jobs are legacy and remain readable only by direct recovery
+    // pointer under the current verified mailbox. They are never enumerable.
+    let owner_matches = p
+        .get("owner_scope")
+        .is_none_or(|owner| owner.as_str() == Some(owner_scope));
+    owner_matches
+        && p["app_id"].as_str() == Some(cfg.settings.application_id.as_str())
+        && p["region"].as_str() == Some(cfg.settings.region_str())
+        && p["account_id"].as_str().is_some_and(|grant| {
+            account_hint.is_none_or(|hint| hint == grant)
+                && cfg.accounts.iter().any(|account| account.id == grant)
+        })
+}
+
+fn initial_undo_until(
+    job: &getrich_db::jobs::BackgroundJob,
+    headers: &HeaderMap,
+) -> Option<String> {
+    // Previous desktop bundles reject unknown response fields.
+    let supported = headers
+        .get("x-getrich-mail-send-protocol")
+        .is_some_and(|value| value == "2");
+    (supported && job.status == "pending" && job.attempts == 0 && job.run_at > Utc::now())
+        .then(|| job.run_at.to_rfc3339())
+}
+
+async fn build_mail_send_accepted(
+    queue: &getrich_db::jobs::BackgroundJobQueue,
+    job: &getrich_db::jobs::BackgroundJob,
+    headers: &HeaderMap,
+) -> Response {
+    let state = effective_send_state(&job.status, job.lease_until);
+    let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed") {
+        queue.latest_error_code(job.id).await.ok().flatten()
     } else {
         None
     };
     json_ok(
         StatusCode::OK,
         &MailSentResponse {
-            sent: true,
-            error_code: archive_warning,
-            job_id: None,
-            state: Some(getrich_core::contracts::MailSendState::Sent),
+            sent: state == getrich_core::contracts::MailSendState::Sent,
+            error_code,
+            job_id: Some(job.id.to_string()),
+            state: Some(state),
+            undo_until: initial_undo_until(job, headers),
         },
     )
 }
@@ -3440,11 +3790,121 @@ fn map_mail_send_state(status: &str) -> getrich_core::contracts::MailSendState {
     }
 }
 
+fn effective_send_state(
+    status: &str,
+    lease_until: Option<chrono::DateTime<Utc>>,
+) -> getrich_core::contracts::MailSendState {
+    if status == "running" && lease_until.is_none_or(|deadline| deadline <= Utc::now()) {
+        return getrich_core::contracts::MailSendState::Unconfirmed;
+    }
+    map_mail_send_state(status)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/send-history",
+    operation_id = "mailSendHistory",
+    params(AccountQuery),
+    responses((status = 200, description = "Bounded metadata only, scoped to original submitter and mailbox", body = getrich_core::contracts::MailSendHistoryResponse))
+)]
+pub async fn get_send_history(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    use getrich_core::contracts::{
+        MailSendDeliveryFailure, MailSendHistoryEntry, MailSendHistoryResponse,
+    };
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(response) => return response,
+    };
+    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let Some(account) = cfg.accounts.iter().find(|acc| {
+        account_opaque_id(
+            state.crypto.as_ref(),
+            &nylas,
+            &cfg.settings.application_id,
+            &acc.id,
+        ) == q.account
+    }) else {
+        return json_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let queue = match mail_send_queue(archive) {
+        Ok(queue) => queue,
+        Err(response) => return response,
+    };
+    let (rows, truncated) = match queue
+        .list_mail_send_history(
+            &owner_scope,
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &account.id,
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!("Could not read scoped mail send history: {error}");
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed");
+        }
+    };
+    let items = rows
+        .into_iter()
+        .map(|row| MailSendHistoryEntry {
+            job_id: row.id.to_string(),
+            state: effective_send_state(&row.status, row.lease_until),
+            submitted_at: row.created_at.to_rfc3339(),
+            updated_at: row.updated_at.to_rfc3339(),
+            error_code: row.error_code.filter(|code| {
+                matches!(
+                    code.as_str(),
+                    "provider_limit"
+                        | "provider_auth"
+                        | "provider_not_found"
+                        | "mail_not_connected"
+                        | "mail_draft_conflict"
+                        | "integration_disabled"
+                        | "send_unconfirmed"
+                        | "mail_sent_archive_failed"
+                        | "mail_sent_archive_pending"
+                )
+            }),
+            undo_until: (row.status == "pending" && row.attempts == 0 && row.run_at > Utc::now())
+                .then(|| row.run_at.to_rfc3339()),
+            sent_copy_confirmed_at: row
+                .sent_copy_confirmed_at
+                .filter(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok()),
+            delivery_failure: row
+                .bounce_smtp_code
+                .zip(row.bounce_reported_at)
+                .filter(|(code, _)| (500..600).contains(code))
+                .map(|(smtp_code, time)| MailSendDeliveryFailure {
+                    smtp_code,
+                    reported_at: time.to_rfc3339(),
+                }),
+        })
+        .collect();
+    json_ok(
+        StatusCode::OK,
+        &MailSendHistoryResponse { items, truncated },
+    )
+}
+
 #[utoipa::path(
     get,
     path = "/api/integrations/nylas/mail/send/{jobId}",
     operation_id = "mailSendStatus",
-    params(("jobId" = String, Path, description = "Mail send job ID")),
+    params(("jobId" = String, Path, description = "Mail send job ID or client send intent key")),
     responses((status = 200, description = "mailSendStatus", body = getrich_core::contracts::MailSendStatusResponse))
 )]
 pub async fn get_send_status(
@@ -3453,34 +3913,41 @@ pub async fn get_send_status(
     uri: Uri,
     axum::extract::Path(job_id): axum::extract::Path<String>,
 ) -> Response {
-    let (nylas, _cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+    if state.sessions.as_ref().is_none_or(|s| !s.is_configured()) {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    }
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Ok(id) = uuid::Uuid::parse_str(&job_id) else {
-        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
     };
+    let id = uuid::Uuid::parse_str(&job_id).ok();
+    let intent = REQUEST_KEY_RE.is_match(&job_id).then_some(job_id.as_str());
+    if id.is_none() && intent.is_none() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
     let Some(ref archive) = nylas.archive else {
         return json_error(StatusCode::NOT_FOUND, "not_found");
     };
-    let Ok(queue) = getrich_db::jobs::BackgroundJobQueue::new(
-        archive.pool().clone(),
-        getrich_db::jobs::SYSTEM_WORKSPACE_ID,
-        crate::mail_worker::MAIL_SEND_QUEUE,
-    ) else {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+    let queue = match mail_send_queue(archive) {
+        Ok(queue) => queue,
+        Err(response) => return response,
     };
-    let Ok(Some(job)) = queue.get(id).await else {
-        return json_error(StatusCode::NOT_FOUND, "not_found");
+    let job = match queue.find_mail_send(id, intent).await {
+        Ok(Some(job)) if mail_send_belongs_to(&job, &cfg, &owner_scope, None) => job,
+        Ok(_) => return json_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
     };
-    let send_state = map_mail_send_state(&job.status);
+    let send_state = effective_send_state(&job.status, job.lease_until);
     let error_code = if matches!(
         send_state,
         getrich_core::contracts::MailSendState::Sent
             | getrich_core::contracts::MailSendState::Failed
             | getrich_core::contracts::MailSendState::Unconfirmed
     ) {
-        queue.latest_error_code(id).await.ok().flatten()
+        queue.latest_error_code(job.id).await.ok().flatten()
     } else {
         None
     };
@@ -3490,6 +3957,7 @@ pub async fn get_send_status(
             job_id: job.id.to_string(),
             state: send_state,
             error_code,
+            undo_until: initial_undo_until(&job, &headers),
         },
     )
 }
@@ -3507,9 +3975,12 @@ pub async fn post_send_cancel(
     uri: Uri,
     axum::extract::Path(job_id): axum::extract::Path<String>,
 ) -> Response {
-    let (nylas, _cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
+    };
+    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
     };
     let Ok(id) = uuid::Uuid::parse_str(&job_id) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
@@ -3517,55 +3988,118 @@ pub async fn post_send_cancel(
     let Some(ref archive) = nylas.archive else {
         return json_error(StatusCode::NOT_FOUND, "not_found");
     };
-    let Ok(queue) = getrich_db::jobs::BackgroundJobQueue::new(
-        archive.pool().clone(),
-        getrich_db::jobs::SYSTEM_WORKSPACE_ID,
-        crate::mail_worker::MAIL_SEND_QUEUE,
-    ) else {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed");
+    let queue = match mail_send_queue(archive) {
+        Ok(queue) => queue,
+        Err(response) => return response,
     };
-    match queue.cancel(id).await {
-        Ok(Some(job)) => {
-            if let Some(send_job) = job.payload.as_ref().and_then(|v| {
-                serde_json::from_value::<crate::mail_worker::MailSendPayload>(v.clone()).ok()
-            }) && send_job.source_thread.is_some()
-            {
-                let conv_store = getrich_db::mail_conversations::MailConversationStore::new(
-                    archive.pool().clone(),
-                );
-                let _ = conv_store
-                    .cancel_send_intent(
-                        &send_job.app_id,
-                        &send_job.region,
-                        &send_job.account_id,
-                        &send_job.request_key,
-                    )
-                    .await;
-            }
-            json_ok(
-                StatusCode::OK,
-                &getrich_core::contracts::MailSendCancelResponse {
-                    job_id: job.id.to_string(),
-                    cancelled: true,
-                    state: map_mail_send_state(&job.status),
-                },
-            )
-        }
+    match queue.find_mail_send(Some(id), None).await {
+        Ok(Some(job)) if mail_send_belongs_to(&job, &cfg, &owner_scope, None) => {}
+        Ok(_) => return json_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+    }
+    match queue.cancel_unsent_mail(id).await {
+        Ok(Some(job)) => json_ok(
+            StatusCode::OK,
+            &getrich_core::contracts::MailSendCancelResponse {
+                job_id: job.id.to_string(),
+                cancelled: true,
+                state: map_mail_send_state(&job.status),
+            },
+        ),
         Ok(None) => {
-            let Ok(Some(existing)) = queue.get(id).await else {
+            let Ok(Some(existing)) = queue.find_mail_send(Some(id), None).await else {
                 return json_error(StatusCode::NOT_FOUND, "not_found");
             };
             json_ok(
                 StatusCode::OK,
                 &getrich_core::contracts::MailSendCancelResponse {
                     job_id: existing.id.to_string(),
-                    cancelled: false,
+                    cancelled: existing.status == "cancelled",
                     state: map_mail_send_state(&existing.status),
                 },
             )
         }
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed"),
     }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/integrations/nylas/mail/send/{jobId}/release",
+    operation_id = "mailSendRelease",
+    params(("jobId" = String, Path, description = "Original client send intent key")),
+    request_body = getrich_core::contracts::MailSendReleaseRequest,
+    responses((status = 200, description = "Whether the original intent was never admitted and is now prevented from sending", body = getrich_core::contracts::MailSendReleaseResponse))
+)]
+pub async fn post_send_release(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    axum::extract::Path(intent): axum::extract::Path<String>,
+    body: Bytes,
+) -> Response {
+    use getrich_core::contracts::{MailSendReleaseRequest, MailSendReleaseResponse};
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(response) => return response,
+    };
+    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    };
+    let input: MailSendReleaseRequest =
+        match parse_mail_body(&headers, &body, 2048, "invalid_input") {
+            Ok(input) => input,
+            Err(response) => return response,
+        };
+    if !REQUEST_KEY_RE.is_match(&intent)
+        || !(AccountQuery {
+            account: input.account.clone(),
+        })
+        .is_valid()
+    {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let Some(account) = cfg.accounts.iter().find(|account| {
+        account_opaque_id(
+            state.crypto.as_ref(),
+            &nylas,
+            &cfg.settings.application_id,
+            &account.id,
+        ) == input.account
+    }) else {
+        return json_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed");
+    };
+    let queue = match mail_send_queue(archive) {
+        Ok(queue) => queue,
+        Err(response) => return response,
+    };
+    let scope = serde_json::json!({
+        "owner_scope": owner_scope,
+        "account_id": account.id,
+        "app_id": cfg.settings.application_id,
+        "region": cfg.settings.region_str(),
+        "request_key": intent,
+    });
+    let job = match queue
+        .release_unadmitted_mail_send(&mail_send_subject(&account.id, &intent), &intent, &scope)
+        .await
+    {
+        Ok(job) => job,
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+    };
+    if !mail_send_belongs_to(&job, &cfg, &owner_scope, Some(&account.id)) {
+        return json_error(StatusCode::NOT_FOUND, "not_found");
+    }
+    let released = job.status == "cancelled"
+        && job
+            .payload
+            .as_ref()
+            .and_then(|p| p["not_admitted"].as_bool())
+            == Some(true);
+    json_ok(StatusCode::OK, &MailSendReleaseResponse { released })
 }
 
 #[utoipa::path(
@@ -3604,7 +4138,7 @@ pub async fn post_sender_name(
         Err(r) => return r,
     };
     let trimmed = req.name.trim();
-    if trimmed.len() > 200 || trimmed.chars().any(|c| c.is_control()) {
+    if !valid_mailbox_sender_name(trimmed) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_sender_name");
     }
     let Some(ref pg) = cfg.pg_store else {
@@ -3649,13 +4183,13 @@ pub async fn post_signature(
     let req = match parse_mail_body::<MailSignatureRequest>(
         &headers,
         &body,
-        MAX_BODY_BYTES,
+        MAX_MAIL_SIGNATURE_JSON_BYTES,
         "invalid_mail_signature",
     ) {
         Ok(r) => r,
         Err(r) => return r,
     };
-    if req.signature_html.len() > 8000 {
+    if req.signature_html.len() > MAX_MAIL_SIGNATURE_BYTES {
         return json_error(StatusCode::BAD_REQUEST, "invalid_mail_signature");
     }
     let Some(ref pg) = cfg.pg_store else {
@@ -3709,22 +4243,32 @@ pub async fn post_sender_defaults(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_input"),
         Err(r) => return r,
     };
+    let sender_name = req.sender_name.as_deref().map(str::trim);
+    if sender_name.is_some_and(|name| !valid_mailbox_sender_name(name)) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_sender_name");
+    }
+    let reply_to = req.reply_to.as_deref().map(str::trim);
+    if reply_to.is_some_and(|email| !email.is_empty() && !valid_mailbox_address(email)) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_reply_to");
+    }
     let Some(ref pg) = cfg.pg_store else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
     match pg
-        .set_mailbox_sender_defaults(
+        .patch_mailbox_sender_profile(
             &acc.id,
-            req.reply_to.as_deref(),
+            reply_to,
             req.aliases.as_deref(),
             req.default_new_signature,
             req.default_reply_signature,
+            sender_name,
         )
         .await
     {
         Ok(Some(saved)) => json_ok(
             StatusCode::OK,
             &MailSenderDefaults {
+                sender_name: sender_name.map(|_| saved.sender_name),
                 reply_to: saved.reply_to,
                 aliases: saved.aliases,
                 default_new_signature: saved.default_new_signature,
@@ -3866,7 +4410,7 @@ pub async fn get_desktop_sync(
     let Ok(cursor_ts) = parse_optional_rfc3339(q.cursor_ts.as_deref()) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     };
-    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -3875,7 +4419,7 @@ pub async fn get_desktop_sync(
             StatusCode::OK,
             &DesktopMailSyncResponse {
                 archive_ready: false,
-                server_time: Utc::now().to_rfc3339(),
+                server_time: "1970-01-01T00:00:00Z".to_owned(),
                 has_more: false,
                 next_cursor_ts: None,
                 next_cursor_id: None,
@@ -3904,7 +4448,7 @@ pub async fn get_desktop_sync(
                 StatusCode::OK,
                 &DesktopMailSyncResponse {
                     archive_ready: false,
-                    server_time: Utc::now().to_rfc3339(),
+                    server_time: "1970-01-01T00:00:00Z".to_owned(),
                     has_more: false,
                     next_cursor_ts: None,
                     next_cursor_id: None,
@@ -3923,7 +4467,7 @@ pub async fn get_desktop_sync(
         .get("serverTime")
         .and_then(Value::as_str)
         .map(ToString::to_string)
-        .unwrap_or_else(|| Utc::now().to_rfc3339());
+        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned());
     let has_more = val.get("hasMore").and_then(Value::as_bool) == Some(true);
     let next_cursor_ts = val
         .get("nextCursorTs")
@@ -3942,6 +4486,14 @@ pub async fn get_desktop_sync(
 
     let mut items = Vec::with_capacity(raw_items.len());
     for row in raw_items {
+        let Some(cache_message_id) = row
+            .get("messageId")
+            .and_then(Value::as_str)
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        else {
+            tracing::error!("Desktop mail sync archive row is missing a stable message ID");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
+        };
         let provider_thread = row
             .get("providerThreadId")
             .and_then(Value::as_str)
@@ -3958,7 +4510,7 @@ pub async fn get_desktop_sync(
         if provider_thread.is_empty() || provider_msg.is_empty() || thread_id.is_empty() {
             continue;
         }
-        let message_id = nylas.opaque_handle(&["message", &scope, provider_thread, provider_msg]);
+        let message_id = archived_message_ref(cache_message_id);
         let raw_body = row.get("body").and_then(Value::as_str);
         let body_missing = raw_body.is_none();
         let max_body_chars = 64_000;
@@ -3972,7 +4524,7 @@ pub async fn get_desktop_sync(
         });
 
         let (inline_ids, attachments, files) =
-            project_reader_attachments(&nylas, &scope, provider_msg, &row, true);
+            project_attachments(&row, true, |id| archived_attachment_ref(&message_id, id));
 
         let folders = row
             .get("folders")
@@ -3985,6 +4537,7 @@ pub async fn get_desktop_sync(
             .unwrap_or_default();
 
         items.push(DesktopMailSyncItem {
+            cache_message_id: cache_message_id.to_string(),
             message_id,
             thread_id,
             conversation_id: row

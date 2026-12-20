@@ -70,6 +70,24 @@ test('undo no longer works once the send request has started', async () => {
   assert.equal(queue.hasPending(), false);
 });
 
+test('confirmed server undo may restore an editable draft after local polling starts', async () => {
+  const { enqueue, fire, queue } = fixture();
+  let finish;
+  const draft = { key: 'A', body: 'proof' };
+  const undo = enqueue('A', {
+    draft,
+    send: () => new Promise((resolve) => { finish = resolve; }),
+    onSuccess: () => assert.fail('A late poll must not replace authoritative cancellation'),
+  });
+  const running = fire(1);
+  assert.equal(undo(), false);
+  assert.equal(undo(true), true);
+  assert.deepEqual(queue.snapshot(), [draft]);
+  assert.equal(undo(true), false);
+  finish();
+  await running;
+});
+
 test('route subscribers may detach; session shutdown cancels delayed work and suppresses stale outcomes', async () => {
   const { enqueue, calls, fire, queue } = fixture();
   const leaveRoute = queue.subscribe(() => assert.fail('no draft state change expected'));

@@ -35,6 +35,7 @@ pub struct DesktopRuntime {
     sync: Mutex<SyncController>,
     sync_generation: AtomicU64,
     active_sync_job: Mutex<Option<String>>,
+    sync_commit: Mutex<()>,
     updates: Mutex<UpdateCoordinator>,
     deduper: Mutex<DesktopNotificationDeduper>,
     settings: Mutex<DesktopSettings>,
@@ -107,6 +108,7 @@ impl DesktopRuntime {
             sync: Mutex::new(sync),
             sync_generation: AtomicU64::new(1),
             active_sync_job: Mutex::new(None),
+            sync_commit: Mutex::new(()),
             updates: Mutex::new(updates),
             deduper: Mutex::new(DesktopNotificationDeduper::new(512)),
             settings: Mutex::new(settings),
@@ -115,6 +117,7 @@ impl DesktopRuntime {
 
     fn ensure_account_db(&self, server_origin: &str, email: &str) -> Result<String, String> {
         let scope = account_scope_hash(server_origin, email);
+        let _sync_commit = self.sync_commit.lock().unwrap();
         let mut guard = self.db.lock().unwrap();
         if let Some((current_scope, _)) = guard.as_ref()
             && current_scope == &scope
@@ -136,12 +139,24 @@ impl DesktopRuntime {
                 stats.last_synced_at,
             );
         }
+        // Retire an old writer before switching its destination database.
+        self.cancel_mail_sync_locked();
         *guard = Some((scope.clone(), db));
         Ok(scope)
     }
 
     fn active_scope(&self) -> Option<String> {
         self.db.lock().unwrap().as_ref().map(|(s, _)| s.clone())
+    }
+
+    fn cancel_mail_sync_locked(&self) {
+        self.sync_generation.fetch_add(1, Ordering::SeqCst);
+        *self.active_sync_job.lock().unwrap() = None;
+    }
+
+    fn mail_sync_current(&self, generation: u64, scope: &str) -> bool {
+        self.sync_generation.load(Ordering::SeqCst) == generation
+            && self.active_scope().as_deref() == Some(scope)
     }
 
     async fn with_scoped_db<T, F>(&self, op: F) -> Result<Option<T>, String>
@@ -178,6 +193,7 @@ fn spawn_background_mail_sync(
     mail_account_id: Option<String>,
     force: bool,
 ) {
+    let _sync_commit = runtime.sync_commit.lock().unwrap();
     let settings = runtime.settings.lock().unwrap().clone();
     let Some(scope) = runtime.active_scope() else {
         return;
@@ -187,8 +203,10 @@ fn spawn_background_mail_sync(
     };
 
     if settings.sync_mode == SyncMode::OnDemand {
-        runtime.sync_generation.fetch_add(1, Ordering::SeqCst);
-        *runtime.active_sync_job.lock().unwrap() = None;
+        if !force {
+            return;
+        }
+        runtime.cancel_mail_sync_locked();
         let db_path = runtime.paths.account_db_path(&scope);
         if let Ok(db) = LocalDatabase::open(&db_path)
             && let Ok(stats) = db.read_mail_sync_stats(mail_account_id.as_deref())
@@ -215,11 +233,8 @@ fn spawn_background_mail_sync(
         settings.sync_history_range
     );
 
-    if !force {
-        let active = runtime.active_sync_job.lock().unwrap();
-        if active.as_deref() == Some(job_key.as_str()) {
-            return;
-        }
+    if !force && runtime.active_sync_job.lock().unwrap().is_some() {
+        return;
     }
 
     let generation = runtime.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -231,29 +246,24 @@ fn spawn_background_mail_sync(
         sync.begin_bootstrap();
     }
 
+    drop(_sync_commit);
     tauri::async_runtime::spawn(async move {
-        let is_still_current = || -> bool {
-            runtime.sync_generation.load(Ordering::SeqCst) == generation
-                && runtime.active_scope().as_deref() == Some(scope.as_str())
-        };
-
         let result = run_mail_sync_loop(
             Arc::clone(&runtime),
             &server_origin,
             &scope,
             mail_account_id.as_deref(),
             settings.sync_history_range,
-            &is_still_current,
+            generation,
         )
         .await;
 
-        if is_still_current() {
+        let _sync_commit = runtime.sync_commit.lock().unwrap();
+        if runtime.mail_sync_current(generation, &scope) {
             let mut sync = runtime.sync.lock().unwrap();
             match result {
                 Ok(true) => sync.complete(),
-                Ok(false) => {
-                    // Cancelled before finishing
-                }
+                Ok(false) => sync.pause(),
                 Err(reason) => sync.fail(reason),
             }
             let mut active = runtime.active_sync_job.lock().unwrap();
@@ -283,8 +293,9 @@ async fn run_mail_sync_loop(
     scope: &str,
     explicit_account: Option<&str>,
     history_range: SyncHistoryRange,
-    is_still_current: &(dyn Fn() -> bool + Send + Sync),
+    generation: u64,
 ) -> Result<bool, String> {
+    let is_still_current = || runtime.mail_sync_current(generation, scope);
     if !is_still_current() {
         return Ok(false);
     }
@@ -346,243 +357,312 @@ async fn run_mail_sync_loop(
     };
 
     if account_ids.is_empty() {
-        return Ok(true);
+        return Ok(false);
     }
 
-    let db_path = runtime.paths.account_db_path(scope);
-    let since_at = history_range.since_rfc3339();
-    let range_key = history_range.as_key();
-
     {
+        let _commit = runtime.sync_commit.lock().unwrap();
+        if !is_still_current() {
+            return Ok(false);
+        }
         let mut sync = runtime.sync.lock().unwrap();
         sync.begin_background(None);
     }
 
+    let mut first_error = None;
+    let mut all_ready = true;
     for mail_account_id in account_ids {
-        if !is_still_current() {
-            return Ok(false);
+        let result = run_single_mailbox_sync(
+            &runtime,
+            server_origin,
+            scope,
+            &mail_account_id,
+            history_range,
+            generation,
+        )
+        .await;
+        match result {
+            Ok(true) => {}
+            Ok(false) if !is_still_current() => return Ok(false),
+            Ok(false) => all_ready = false,
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
         }
-        let cursor_key = format!("{mail_account_id}:{range_key}");
-        let mut checkpoint = {
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(all_ready)
+}
+
+async fn run_single_mailbox_sync(
+    runtime: &Arc<DesktopRuntime>,
+    server_origin: &str,
+    scope: &str,
+    mail_account_id: &str,
+    history_range: SyncHistoryRange,
+    generation: u64,
+) -> Result<bool, String> {
+    let is_still_current = || runtime.mail_sync_current(generation, scope);
+    let db_path = runtime.paths.account_db_path(scope);
+    let since_at = history_range.since_rfc3339();
+    let range_key = history_range.as_key();
+    if !is_still_current() {
+        return Ok(false);
+    }
+    let cursor_key = format!("{mail_account_id}:{range_key}");
+    let mut checkpoint = {
+        let path = db_path.clone();
+        let ck = cursor_key.clone();
+        tokio::task::spawn_blocking(move || -> Result<MailSyncCheckpoint, String> {
+            let db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
+            let existing = db
+                .get_sync_cursor("mail_sync", &ck)
+                .map_err(|e| e.to_string())?;
+            Ok(existing
+                .and_then(|c| serde_json::from_str::<MailSyncCheckpoint>(&c.cursor).ok())
+                .unwrap_or_default())
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    };
+
+    // Phase 1: Historical backfill for selected range
+    if !checkpoint.backfill_done {
+        loop {
+            if !is_still_current() {
+                return Ok(false);
+            }
+            let mut url = url::Url::parse(&format!(
+                "{server_origin}/api/integrations/nylas/mail/desktop-sync"
+            ))
+            .map_err(|e| e.to_string())?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("account", mail_account_id);
+                pairs.append_pair("limit", "25");
+                if let Some(ref sa) = since_at {
+                    pairs.append_pair("sinceAt", sa);
+                }
+                if let (Some(cts), Some(cid)) = (&checkpoint.cursor_ts, &checkpoint.cursor_id) {
+                    pairs.append_pair("cursorTs", cts);
+                    pairs.append_pair("cursorId", cid);
+                }
+            }
+            let api_path = format!(
+                "{}{}",
+                url.path(),
+                url.query().map(|q| format!("?{q}")).unwrap_or_default()
+            );
+
+            let resp = runtime
+                .http
+                .execute_api(
+                    server_origin,
+                    DesktopHttpRequest {
+                        method: "GET".to_string(),
+                        path: api_path,
+                        headers: HashMap::new(),
+                        body: None,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+
+            if matches!(resp.status, 401 | 403)
+                || getrich_desktop_core::network::response_error_is(&resp, "mail_not_connected")
+            {
+                return Err(mail_sync_access_error(&resp));
+            }
+            if resp.status < 200 || resp.status >= 300 {
+                return Err(format!("同步历史邮件失败 ({})", resp.status));
+            }
+
+            let batch: DesktopSyncApiResponse =
+                serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
+
+            if !is_still_current() {
+                return Ok(false);
+            }
+
+            let mut next_cp = checkpoint.clone();
+            if batch.has_more {
+                next_cp.record_scan_page(&batch.server_time, false);
+                next_cp.cursor_ts = batch.next_cursor_ts.clone();
+                next_cp.cursor_id = batch.next_cursor_id.clone();
+            } else if batch.archive_ready || !batch.items.is_empty() {
+                next_cp.record_scan_page(&batch.server_time, true);
+                next_cp.backfill_done = true;
+                next_cp.cursor_ts = None;
+                next_cp.cursor_id = None;
+            } else {
+                // An empty, not-yet-ready archive is not completed coverage.
+                return Ok(false);
+            }
+
             let path = db_path.clone();
+            let acc_id = mail_account_id.to_owned();
             let ck = cursor_key.clone();
-            tokio::task::spawn_blocking(move || -> Result<MailSyncCheckpoint, String> {
-                let db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
-                let existing = db
-                    .get_sync_cursor("mail_sync", &ck)
-                    .map_err(|e| e.to_string())?;
-                Ok(existing
-                    .and_then(|c| serde_json::from_str::<MailSyncCheckpoint>(&c.cursor).ok())
-                    .unwrap_or_default())
+            let items = batch.items;
+            let cp_to_save = next_cp.clone();
+            let write_runtime = Arc::clone(runtime);
+            let write_scope = scope.to_owned();
+            let Some(stats) = tokio::task::spawn_blocking(move || {
+                let _commit = write_runtime.sync_commit.lock().unwrap();
+                if !write_runtime.mail_sync_current(generation, &write_scope) {
+                    return Ok(None);
+                }
+                let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
+                db.apply_mail_sync_batch(&acc_id, &items, &ck, Some(&cp_to_save))
+                    .map(Some)
+                    .map_err(|e| e.to_string())
             })
             .await
             .map_err(|e| e.to_string())??
-        };
+            else {
+                return Ok(false);
+            };
 
-        // Phase 1: Historical backfill for selected range
-        if !checkpoint.backfill_done {
-            loop {
+            checkpoint = next_cp;
+            {
+                let _commit = runtime.sync_commit.lock().unwrap();
                 if !is_still_current() {
                     return Ok(false);
                 }
-                let mut url = url::Url::parse(&format!(
-                    "{server_origin}/api/integrations/nylas/mail/desktop-sync"
-                ))
-                .map_err(|e| e.to_string())?;
-                {
-                    let mut pairs = url.query_pairs_mut();
-                    pairs.append_pair("account", &mail_account_id);
-                    pairs.append_pair("limit", "25");
-                    if let Some(ref sa) = since_at {
-                        pairs.append_pair("sinceAt", sa);
-                    }
-                    if let (Some(cts), Some(cid)) = (&checkpoint.cursor_ts, &checkpoint.cursor_id) {
-                        pairs.append_pair("cursorTs", cts);
-                        pairs.append_pair("cursorId", cid);
-                    }
-                }
-                let api_path = format!(
-                    "{}{}",
-                    url.path(),
-                    url.query().map(|q| format!("?{q}")).unwrap_or_default()
+                let mut sync = runtime.sync.lock().unwrap();
+                sync.apply_persisted_stats(
+                    stats.synced_threads,
+                    stats.synced_bodies,
+                    stats.coverage_from,
+                    stats.coverage_to,
+                    stats.last_synced_at,
                 );
+            }
 
-                let resp = runtime
-                    .http
-                    .execute_api(
-                        server_origin,
-                        DesktopHttpRequest {
-                            method: "GET".to_string(),
-                            path: api_path,
-                            headers: HashMap::new(),
-                            body: None,
-                        },
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                if matches!(resp.status, 401 | 403)
-                    || getrich_desktop_core::network::response_error_is(&resp, "mail_not_connected")
-                {
-                    return Err(mail_sync_access_error(&resp));
-                }
-                if resp.status < 200 || resp.status >= 300 {
-                    return Err(format!("同步历史邮件失败 ({})", resp.status));
-                }
-
-                let batch: DesktopSyncApiResponse =
-                    serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
-
-                if !is_still_current() {
-                    return Ok(false);
-                }
-
-                let mut next_cp = checkpoint.clone();
-                if batch.has_more {
-                    next_cp.cursor_ts = batch.next_cursor_ts.clone();
-                    next_cp.cursor_id = batch.next_cursor_id.clone();
-                } else if batch.archive_ready || !batch.items.is_empty() {
-                    next_cp.backfill_done = true;
-                    next_cp.cursor_ts = None;
-                    next_cp.cursor_id = None;
-                    next_cp.incremental_watermark = Some(batch.server_time.clone());
-                    next_cp.last_synced_at = Some(batch.server_time.clone());
-                }
-
-                let path = db_path.clone();
-                let acc_id = mail_account_id.clone();
-                let ck = cursor_key.clone();
-                let items = batch.items;
-                let cp_to_save = next_cp.clone();
-                let stats = tokio::task::spawn_blocking(move || {
-                    let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
-                    db.apply_mail_sync_batch(&acc_id, &items, &ck, Some(&cp_to_save))
-                        .map_err(|e| e.to_string())
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-
-                checkpoint = next_cp;
-                if is_still_current() {
-                    let mut sync = runtime.sync.lock().unwrap();
-                    sync.apply_persisted_stats(
-                        stats.synced_threads,
-                        stats.synced_bodies,
-                        stats.coverage_from,
-                        stats.coverage_to,
-                        stats.last_synced_at,
-                    );
-                }
-
-                if !batch.has_more {
-                    break;
-                }
+            if !batch.has_more {
+                break;
             }
         }
+    }
 
-        // Phase 2: Incremental sync for changes (new mail, read/star/move, delete)
-        if let Some(watermark) = checkpoint.incremental_watermark.clone() {
-            let mut inc_ts = checkpoint.inc_cursor_ts.clone();
-            let mut inc_id = checkpoint.inc_cursor_id.clone();
+    // Phase 2: Incremental sync for changes (new mail, read/star/move, delete)
+    if let Some(watermark) = checkpoint.incremental_watermark.clone() {
+        let mut inc_ts = checkpoint.inc_cursor_ts.clone();
+        let mut inc_id = checkpoint.inc_cursor_id.clone();
 
-            loop {
-                if !is_still_current() {
-                    return Ok(false);
+        loop {
+            if !is_still_current() {
+                return Ok(false);
+            }
+            let mut url = url::Url::parse(&format!(
+                "{server_origin}/api/integrations/nylas/mail/desktop-sync"
+            ))
+            .map_err(|e| e.to_string())?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("account", mail_account_id);
+                pairs.append_pair("limit", "25");
+                pairs.append_pair("updatedAfter", &watermark);
+                if let Some(ref sa) = since_at {
+                    pairs.append_pair("sinceAt", sa);
                 }
-                let mut url = url::Url::parse(&format!(
-                    "{server_origin}/api/integrations/nylas/mail/desktop-sync"
-                ))
-                .map_err(|e| e.to_string())?;
-                {
-                    let mut pairs = url.query_pairs_mut();
-                    pairs.append_pair("account", &mail_account_id);
-                    pairs.append_pair("limit", "25");
-                    pairs.append_pair("updatedAfter", &watermark);
-                    if let Some(ref sa) = since_at {
-                        pairs.append_pair("sinceAt", sa);
-                    }
-                    if let (Some(cts), Some(cid)) = (&inc_ts, &inc_id) {
-                        pairs.append_pair("cursorTs", cts);
-                        pairs.append_pair("cursorId", cid);
-                    }
+                if let (Some(cts), Some(cid)) = (&inc_ts, &inc_id) {
+                    pairs.append_pair("cursorTs", cts);
+                    pairs.append_pair("cursorId", cid);
                 }
-                let api_path = format!(
-                    "{}{}",
-                    url.path(),
-                    url.query().map(|q| format!("?{q}")).unwrap_or_default()
-                );
+            }
+            let api_path = format!(
+                "{}{}",
+                url.path(),
+                url.query().map(|q| format!("?{q}")).unwrap_or_default()
+            );
 
-                let resp = runtime
-                    .http
-                    .execute_api(
-                        server_origin,
-                        DesktopHttpRequest {
-                            method: "GET".to_string(),
-                            path: api_path,
-                            headers: HashMap::new(),
-                            body: None,
-                        },
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                if matches!(resp.status, 401 | 403)
-                    || getrich_desktop_core::network::response_error_is(&resp, "mail_not_connected")
-                {
-                    return Err(mail_sync_access_error(&resp));
-                }
-                if resp.status < 200 || resp.status >= 300 {
-                    return Err(format!("增量同步失败 ({})", resp.status));
-                }
-
-                let batch: DesktopSyncApiResponse =
-                    serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
-                if !is_still_current() {
-                    return Ok(false);
-                }
-                let latest_server_time = batch.server_time.clone();
-
-                let mut next_cp = checkpoint.clone();
-                if batch.has_more {
-                    inc_ts = batch.next_cursor_ts.clone();
-                    inc_id = batch.next_cursor_id.clone();
-                    next_cp.inc_cursor_ts = inc_ts.clone();
-                    next_cp.inc_cursor_id = inc_id.clone();
-                } else {
-                    next_cp.inc_cursor_ts = None;
-                    next_cp.inc_cursor_id = None;
-                    next_cp.incremental_watermark = Some(latest_server_time.clone());
-                    next_cp.last_synced_at = Some(latest_server_time.clone());
-                }
-
-                let path = db_path.clone();
-                let acc_id = mail_account_id.clone();
-                let ck = cursor_key.clone();
-                let items = batch.items;
-                let cp_to_save = next_cp.clone();
-                let stats = tokio::task::spawn_blocking(move || {
-                    let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
-                    db.apply_mail_sync_batch(&acc_id, &items, &ck, Some(&cp_to_save))
-                        .map_err(|e| e.to_string())
-                })
+            let resp = runtime
+                .http
+                .execute_api(
+                    server_origin,
+                    DesktopHttpRequest {
+                        method: "GET".to_string(),
+                        path: api_path,
+                        headers: HashMap::new(),
+                        body: None,
+                    },
+                )
                 .await
-                .map_err(|e| e.to_string())??;
+                .map_err(|e| e.to_string())?;
 
-                checkpoint = next_cp;
-                if is_still_current() {
-                    let mut sync = runtime.sync.lock().unwrap();
-                    sync.apply_persisted_stats(
-                        stats.synced_threads,
-                        stats.synced_bodies,
-                        stats.coverage_from,
-                        stats.coverage_to,
-                        stats.last_synced_at,
-                    );
-                }
+            if matches!(resp.status, 401 | 403)
+                || getrich_desktop_core::network::response_error_is(&resp, "mail_not_connected")
+            {
+                return Err(mail_sync_access_error(&resp));
+            }
+            if resp.status < 200 || resp.status >= 300 {
+                return Err(format!("增量同步失败 ({})", resp.status));
+            }
 
-                if !batch.has_more {
-                    break;
+            let batch: DesktopSyncApiResponse =
+                serde_json::from_str(&resp.body).map_err(|e| e.to_string())?;
+            if !is_still_current() {
+                return Ok(false);
+            }
+            if !batch.archive_ready && !batch.has_more && batch.items.is_empty() {
+                // An unavailable archive has no authoritative watermark.
+                return Ok(false);
+            }
+            let mut next_cp = checkpoint.clone();
+            next_cp.record_scan_page(&batch.server_time, !batch.has_more);
+            if batch.has_more {
+                inc_ts = batch.next_cursor_ts.clone();
+                inc_id = batch.next_cursor_id.clone();
+                next_cp.inc_cursor_ts = inc_ts.clone();
+                next_cp.inc_cursor_id = inc_id.clone();
+            } else {
+                next_cp.inc_cursor_ts = None;
+                next_cp.inc_cursor_id = None;
+            }
+
+            let path = db_path.clone();
+            let acc_id = mail_account_id.to_owned();
+            let ck = cursor_key.clone();
+            let items = batch.items;
+            let cp_to_save = next_cp.clone();
+            let write_runtime = Arc::clone(runtime);
+            let write_scope = scope.to_owned();
+            let Some(stats) = tokio::task::spawn_blocking(move || {
+                let _commit = write_runtime.sync_commit.lock().unwrap();
+                if !write_runtime.mail_sync_current(generation, &write_scope) {
+                    return Ok(None);
                 }
+                let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
+                db.apply_mail_sync_batch(&acc_id, &items, &ck, Some(&cp_to_save))
+                    .map(Some)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??
+            else {
+                return Ok(false);
+            };
+
+            checkpoint = next_cp;
+            {
+                let _commit = runtime.sync_commit.lock().unwrap();
+                if !is_still_current() {
+                    return Ok(false);
+                }
+                let mut sync = runtime.sync.lock().unwrap();
+                sync.apply_persisted_stats(
+                    stats.synced_threads,
+                    stats.synced_bodies,
+                    stats.coverage_from,
+                    stats.coverage_to,
+                    stats.last_synced_at,
+                );
+            }
+
+            if !batch.has_more {
+                break;
             }
         }
     }
@@ -699,8 +779,8 @@ fn desktop_sign_out(
     server_url: Option<String>,
     email: Option<String>,
 ) -> Result<(), String> {
-    state.sync_generation.fetch_add(1, Ordering::SeqCst);
-    *state.active_sync_job.lock().unwrap() = None;
+    let _commit = state.sync_commit.lock().unwrap();
+    state.cancel_mail_sync_locked();
     if let (Some(srv), Some(mail)) = (server_url, email)
         && let Ok(origin) = normalize_server_url(&srv)
     {
@@ -799,19 +879,27 @@ async fn desktop_mail_inbox_local(
     cursor: Option<String>,
     limit: Option<usize>,
 ) -> Result<Option<serde_json::Value>, String> {
-    let (before_ts, before_tid) = if let Some(ref cur) = cursor
-        && let Some(rest) = cur.strip_prefix("sqlite:")
-        && let Some((ts_str, tid)) = rest.split_once(':')
-    {
-        (ts_str.parse::<i64>().ok(), Some(tid.to_string()))
-    } else {
-        (None, None)
+    let (before_ts, before_tid) = match cursor {
+        None => (None, None),
+        Some(cursor) => {
+            let parsed = cursor
+                .strip_prefix("sqlite:")
+                .and_then(|rest| rest.split_once(':'))
+                .and_then(|(ts, id)| Some((ts.parse::<i64>().ok()?, id)));
+            let Some((ts, id)) = parsed.filter(|(_, id)| !id.is_empty()) else {
+                // Not a native cursor: let the caller use the exact server page.
+                return Ok(None);
+            };
+            (Some(ts), Some(id.to_owned()))
+        }
     };
+    let range_key = state.settings.lock().unwrap().sync_history_range.as_key();
     let res = state
         .with_scoped_db(move |db| {
             db.read_mail_inbox_local(
                 &account_id,
                 &folder,
+                range_key,
                 before_ts,
                 before_tid.as_deref(),
                 limit.unwrap_or(15),
@@ -1195,8 +1283,8 @@ async fn desktop_download_and_install_update(
         {
             let settings = state.settings.lock().unwrap().clone();
             let _ = state.settings_store.save_settings(&settings);
-            state.sync_generation.fetch_add(1, Ordering::SeqCst);
-            *state.active_sync_job.lock().unwrap() = None;
+            let _commit = state.sync_commit.lock().unwrap();
+            state.cancel_mail_sync_locked();
             *state.db.lock().unwrap() = None;
         }
 
@@ -1316,6 +1404,15 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
+            let mail_runtime = Arc::clone(&runtime_for_setup);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    // Runs in the native process even when the WebView is
+                    // minimized to the tray or its timers are suspended.
+                    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+                    spawn_background_mail_sync(Arc::clone(&mail_runtime), None, false);
+                }
+            });
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(debug_assertions)]
                 if std::env::var("GETRICH_DESKTOP_DEVTOOLS").as_deref() == Ok("1") {

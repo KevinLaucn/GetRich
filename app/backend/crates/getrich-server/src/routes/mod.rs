@@ -7,6 +7,7 @@ pub mod google_translate;
 pub mod integration_settings;
 pub mod mail;
 pub mod mail_conversations;
+pub(crate) mod mail_drafts;
 mod mail_translation;
 pub mod nylas;
 pub mod shipping_integrations;
@@ -261,6 +262,10 @@ pub fn build_openapi_router(
             .routes(routes!(mail::get_desktop_sync))
             .routes(routes!(mail::get_thread))
             .routes(routes!(mail::get_thread_route))
+            .routes(routes!(mail_drafts::list_drafts))
+            .routes(routes!(mail_drafts::read_draft_version))
+            .routes(routes!(mail_drafts::save_draft))
+            .routes(routes!(mail_drafts::discard_draft))
             .routes(routes!(mail::get_message))
             .routes(routes!(mail::get_inline_image))
             .routes(routes!(mail::get_raw_message))
@@ -286,7 +291,9 @@ pub fn build_openapi_router(
                     .layer(DefaultBodyLimit::max(mail::MAX_MAIL_SEND_BYTES)),
             )
             .routes(routes!(mail::get_send_status))
+            .routes(routes!(mail::get_send_history))
             .routes(routes!(mail::post_send_cancel))
+            .routes(routes!(mail::post_send_release))
             .routes(routes!(mail::post_sender_name))
             .routes(routes!(mail::post_signature))
             .routes(routes!(mail::post_sender_defaults))

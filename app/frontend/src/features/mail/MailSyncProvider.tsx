@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { toast } from 'sonner';
+import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { createMailSendQueue, type MailSendQueue } from './mail-send-queue';
 import {
@@ -139,6 +140,12 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     latest.current.set(id, next);
     const changed = statusChanged(last, next);
     if (changed) rememberStatus(id, next);
+    if (isDesktopRuntime() && next.enabled && (
+      next.lastSyncedAt !== last?.lastSyncedAt ||
+      (last?.enabled === true && next.lastCompletedAt !== last.lastCompletedAt)
+    )) {
+      void desktopPlatform.triggerMailSync(id).catch(() => {});
+    }
     setEntries((current) =>
       !changed && current[id]?.status && !current[id]?.unavailable
         ? current

@@ -672,6 +672,10 @@ export type DesktopMailSyncItem = {
     bcc: Array<MailContact>;
     body?: string | null;
     bodyMissing: boolean;
+    /**
+     * Stable archive identity for desktop storage; not a message action handle.
+     */
+    cacheMessageId: string;
     cc: Array<MailContact>;
     conversationId?: string | null;
     customSubject?: string | null;
@@ -710,6 +714,19 @@ export type DesktopMailSyncResponse = {
     nextCursorId?: string | null;
     nextCursorTs?: string | null;
     serverTime: string;
+};
+
+export type DraftContent = {
+    bcc: Array<MailContact>;
+    cc: Array<MailContact>;
+    subject: string;
+    text: string;
+    to: Array<MailContact>;
+};
+
+export type DraftVersion = {
+    readOnly: boolean;
+    revision: string;
 };
 
 export type EmptyObject = {
@@ -1018,6 +1035,7 @@ export type MailAttachmentMeta = {
 export type MailAttachmentQuery = {
     account: string;
     attachment: string;
+    maxBytes?: number | null;
     message: string;
     preview?: string | null;
     thread: string;
@@ -1138,6 +1156,45 @@ export type MailDisconnectedResponse = {
     disconnected: boolean;
 };
 
+export type MailDraft = {
+    content: DraftContent;
+    hasAttachments: boolean;
+    id: string;
+    localId?: string | null;
+    readOnly: boolean;
+    /**
+     * Stable local ID for the exact message this draft replies to, when known.
+     */
+    replyMessage?: string | null;
+    revision: string;
+    sendState?: null | MailSendState;
+    thread?: string | null;
+    updatedAt?: number | null;
+};
+
+export type MailDraftDiscard = {
+    id: string;
+    revision: string;
+};
+
+export type MailDraftDiscarded = {
+    discarded: boolean;
+};
+
+export type MailDraftList = {
+    drafts: Array<MailDraft>;
+    nextCursor?: string | null;
+};
+
+export type MailDraftWrite = {
+    content: DraftContent;
+    id?: string | null;
+    localId: string;
+    replyMessage?: string | null;
+    revision?: string | null;
+    thread?: string | null;
+};
+
 export type MailHealthState = 'connected' | 'reauthorize' | 'unknown';
 
 export type MailInboxQuery = {
@@ -1186,7 +1243,13 @@ export type MailMessageDetail = {
     to: Array<MailContact>;
     tracking?: null | MailTrackingState;
     truncated: boolean;
+    /**
+     * Mailbox-authoritative per-message state; omitted for legacy/unknown rows.
+     */
+    unread?: boolean | null;
 };
+
+export type MailMessagePurpose = 'compose';
 
 export type MailMessageQuery = {
     account: string;
@@ -1262,11 +1325,39 @@ export type MailSendCancelResponse = {
     state: MailSendState;
 };
 
+export type MailSendDeliveryFailure = {
+    reportedAt: string;
+    smtpCode: number;
+};
+
+export type MailSendDraftSource = {
+    id?: string | null;
+    localId: string;
+    mailbox: string;
+    revision?: string | null;
+};
+
 export type MailSendFile = {
     content: string;
     content_id?: string | null;
     content_type?: string | null;
     filename: string;
+};
+
+export type MailSendHistoryEntry = {
+    deliveryFailure?: null | MailSendDeliveryFailure;
+    errorCode?: string | null;
+    jobId: string;
+    sentCopyConfirmedAt?: string | null;
+    state: MailSendState;
+    submittedAt: string;
+    undoUntil?: string | null;
+    updatedAt: string;
+};
+
+export type MailSendHistoryResponse = {
+    items: Array<MailSendHistoryEntry>;
+    truncated: boolean;
 };
 
 export type MailSendKind = 'new' | 'reply' | 'forward';
@@ -1276,12 +1367,21 @@ export type MailSendRecipient = {
     name?: string | null;
 };
 
+export type MailSendReleaseRequest = {
+    account: string;
+};
+
+export type MailSendReleaseResponse = {
+    released: boolean;
+};
+
 export type MailSendRequest = {
     archiveAfterSend?: boolean | null;
     bcc?: Array<MailSendRecipient> | null;
     body: string;
     cc?: Array<MailSendRecipient> | null;
     delaySeconds?: number | null;
+    draft?: null | MailSendDraftSource;
     files?: Array<MailSendFile> | null;
     fromEmail?: string | null;
     kind: MailSendKind;
@@ -1299,6 +1399,7 @@ export type MailSendStatusResponse = {
     errorCode?: string | null;
     jobId: string;
     state: MailSendState;
+    undoUntil?: string | null;
 };
 
 export type MailSenderDefaults = {
@@ -1306,6 +1407,7 @@ export type MailSenderDefaults = {
     defaultNewSignature: boolean;
     defaultReplySignature: boolean;
     replyTo: string;
+    senderName?: string | null;
 };
 
 export type MailSenderDefaultsPatch = {
@@ -1313,6 +1415,7 @@ export type MailSenderDefaultsPatch = {
     defaultNewSignature?: boolean | null;
     defaultReplySignature?: boolean | null;
     replyTo?: string | null;
+    senderName?: string | null;
 };
 
 export type MailSenderNameRequest = {
@@ -1328,6 +1431,7 @@ export type MailSentResponse = {
     jobId?: string | null;
     sent: boolean;
     state?: null | MailSendState;
+    undoUntil?: string | null;
 };
 
 export type MailSignatureRequest = {
@@ -1457,6 +1561,7 @@ export type MailUnreadCountResponse = {
 };
 
 export type MailUnreadRequest = {
+    message?: string | null;
     thread: string;
     unread: boolean;
 };
@@ -5621,6 +5726,7 @@ export type MailAttachmentData = {
         message: string;
         attachment: string;
         preview?: string | null;
+        maxBytes?: number | null;
     };
     url: '/api/integrations/nylas/mail/attachment';
 };
@@ -5852,6 +5958,96 @@ export type MailDisconnectResponses = {
 
 export type MailDisconnectResponse = MailDisconnectResponses[keyof MailDisconnectResponses];
 
+export type ListNylasMailDraftsData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        cursor?: string | null;
+    };
+    url: '/api/integrations/nylas/mail/drafts';
+};
+
+export type ListNylasMailDraftsErrors = {
+    '4XX': ApiErrorResponse;
+    '5XX': ApiErrorResponse;
+};
+
+export type ListNylasMailDraftsError = ListNylasMailDraftsErrors[keyof ListNylasMailDraftsErrors];
+
+export type ListNylasMailDraftsResponses = {
+    200: MailDraftList;
+};
+
+export type ListNylasMailDraftsResponse = ListNylasMailDraftsResponses[keyof ListNylasMailDraftsResponses];
+
+export type DiscardNylasMailDraftData = {
+    body: MailDraftDiscard;
+    path?: never;
+    query: {
+        account: string;
+    };
+    url: '/api/integrations/nylas/mail/drafts/discard';
+};
+
+export type DiscardNylasMailDraftErrors = {
+    '4XX': ApiErrorResponse;
+    '5XX': ApiErrorResponse;
+};
+
+export type DiscardNylasMailDraftError = DiscardNylasMailDraftErrors[keyof DiscardNylasMailDraftErrors];
+
+export type DiscardNylasMailDraftResponses = {
+    200: MailDraftDiscarded;
+};
+
+export type DiscardNylasMailDraftResponse = DiscardNylasMailDraftResponses[keyof DiscardNylasMailDraftResponses];
+
+export type SaveNylasMailDraftData = {
+    body: MailDraftWrite;
+    path?: never;
+    query: {
+        account: string;
+    };
+    url: '/api/integrations/nylas/mail/drafts/save';
+};
+
+export type SaveNylasMailDraftErrors = {
+    '4XX': ApiErrorResponse;
+    '5XX': ApiErrorResponse;
+};
+
+export type SaveNylasMailDraftError = SaveNylasMailDraftErrors[keyof SaveNylasMailDraftErrors];
+
+export type SaveNylasMailDraftResponses = {
+    200: MailDraft;
+};
+
+export type SaveNylasMailDraftResponse = SaveNylasMailDraftResponses[keyof SaveNylasMailDraftResponses];
+
+export type ReadNylasMailDraftVersionData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        id: string;
+    };
+    url: '/api/integrations/nylas/mail/drafts/version';
+};
+
+export type ReadNylasMailDraftVersionErrors = {
+    '4XX': ApiErrorResponse;
+    '5XX': ApiErrorResponse;
+};
+
+export type ReadNylasMailDraftVersionError = ReadNylasMailDraftVersionErrors[keyof ReadNylasMailDraftVersionErrors];
+
+export type ReadNylasMailDraftVersionResponses = {
+    200: DraftVersion;
+};
+
+export type ReadNylasMailDraftVersionResponse = ReadNylasMailDraftVersionResponses[keyof ReadNylasMailDraftVersionResponses];
+
 export type MailInboxData = {
     body?: never;
     path?: never;
@@ -5907,6 +6103,7 @@ export type MailMessageData = {
         account: string;
         thread: string;
         message: string;
+        purpose?: MailMessagePurpose;
     };
     url: '/api/integrations/nylas/mail/message';
 };
@@ -5992,11 +6189,29 @@ export type MailSendResponses = {
 
 export type MailSendResponse = MailSendResponses[keyof MailSendResponses];
 
+export type MailSendHistoryData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+    };
+    url: '/api/integrations/nylas/mail/send-history';
+};
+
+export type MailSendHistoryResponses = {
+    /**
+     * Bounded metadata only, scoped to original submitter and mailbox
+     */
+    200: MailSendHistoryResponse;
+};
+
+export type MailSendHistoryResponse2 = MailSendHistoryResponses[keyof MailSendHistoryResponses];
+
 export type MailSendStatusData = {
     body?: never;
     path: {
         /**
-         * Mail send job ID
+         * Mail send job ID or client send intent key
          */
         jobId: string;
     };
@@ -6033,6 +6248,27 @@ export type MailSendCancelResponses = {
 };
 
 export type MailSendCancelResponse2 = MailSendCancelResponses[keyof MailSendCancelResponses];
+
+export type MailSendReleaseData = {
+    body: MailSendReleaseRequest;
+    path: {
+        /**
+         * Original client send intent key
+         */
+        jobId: string;
+    };
+    query?: never;
+    url: '/api/integrations/nylas/mail/send/{jobId}/release';
+};
+
+export type MailSendReleaseResponses = {
+    /**
+     * Whether the original intent was never admitted and is now prevented from sending
+     */
+    200: MailSendReleaseResponse;
+};
+
+export type MailSendReleaseResponse2 = MailSendReleaseResponses[keyof MailSendReleaseResponses];
 
 export type MailSenderDefaultsData = {
     body: MailSenderDefaultsPatch;

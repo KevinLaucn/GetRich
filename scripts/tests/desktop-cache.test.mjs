@@ -15,17 +15,13 @@ test('desktop cache clears kv_cache, local mail mirror, and in-memory state on 4
     invoke: async () => null,
   };
 
-  const origDelete = desktopPlatform.deleteLocalCache;
   const origClear = desktopPlatform.clearRebuildableCache;
   const origGet = desktopPlatform.getLocalCache;
 
-  desktopPlatform.deleteLocalCache = async (key) => {
-    calls.push(['deleteLocalCache', key]);
-  };
   desktopPlatform.clearRebuildableCache = async () => {
     calls.push(['clearRebuildableCache']);
   };
-  desktopPlatform.getLocalCache = async () => ({ cached: true });
+  desktopPlatform.getLocalCache = async () => null;
 
   registerAuthoritativeInvalidationHandler(() => {
     invalidated += 1;
@@ -59,31 +55,25 @@ test('desktop cache clears kv_cache, local mail mirror, and in-memory state on 4
       (err) => err?.status === 401,
     );
     assert.deepEqual(calls, [
-      ['deleteLocalCache', 'mail:inbox:acc1'],
       ['clearRebuildableCache'],
     ]);
     assert.equal(invalidated, 1);
 
-    // 3. Background localFirst 403 rejection clears both cache layers and notifies in-memory state
+    // 3. An online 403 never returns local rows and clears/invalidates state.
     calls.length = 0;
-    const localFirstResult = await withDesktopCache({
+    await assert.rejects(withDesktopCache({
       namespace: 'mail-inbox',
       cacheKey: 'mail:inbox:acc2',
-      localFirst: true,
       fetcher: async () => {
         throw Object.assign(new Error('Forbidden'), { status: 403 });
       },
       localReader: async () => ({ threads: ['stale'] }),
-    });
-    assert.deepEqual(localFirstResult, { threads: ['stale'] });
-    await new Promise((r) => setTimeout(r, 20));
+    }), { status: 403 });
     assert.deepEqual(calls, [
-      ['deleteLocalCache', 'mail:inbox:acc2'],
       ['clearRebuildableCache'],
     ]);
     assert.equal(invalidated, 2);
   } finally {
-    desktopPlatform.deleteLocalCache = origDelete;
     desktopPlatform.clearRebuildableCache = origClear;
     desktopPlatform.getLocalCache = origGet;
     registerAuthoritativeInvalidationHandler(null);

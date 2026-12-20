@@ -79,6 +79,7 @@ e2e_address="$fixture_address"
 start_fixture mail_translation_fixture
 translation_address="$fixture_address"
 
+GETRICH_PROVIDER_SETTINGS_SYNC_DB_URL="postgres://getrich_mail_sync:$sync_password@$provider_address/provider_settings_fixture" \
 GETRICH_PROVIDER_SETTINGS_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$provider_address/provider_settings_fixture" \
   GETRICH_INTEGRATIONS_E2E_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$e2e_address/integrations_e2e_fixture" \
   GETRICH_MAIL_TRANSLATION_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$translation_address/mail_translation_fixture" \

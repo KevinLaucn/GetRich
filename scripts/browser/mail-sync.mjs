@@ -254,10 +254,16 @@ regression: try {
         if(route.endsWith('/mail/sender-name')||route.endsWith('/mail/sender-defaults')){
           if(account!=='mailbox-a'||init?.method!=='POST') throw Error('Unscoped sender preferences');
           const input=JSON.parse(init.body);
-          const changes=route.endsWith('/mail/sender-name')?{senderName:input.name}:input;
+          const legacy=route.endsWith('/mail/sender-name');
+          const changes=legacy?{senderName:input.name}:input;
           const current=JSON.parse(sessionStorage.getItem('speaker-fixture')||'{}');
-          sessionStorage.setItem('speaker-fixture',JSON.stringify({...current,...changes}));
-          return Promise.resolve(Response.json(changes));
+          const saved={replyTo:'',aliases:['alias@example.test'],defaultNewSignature:true,defaultReplySignature:true,...current,...changes};
+          const writes=JSON.parse(sessionStorage.getItem('speaker-writes')||'[]');
+          sessionStorage.setItem('speaker-writes',JSON.stringify([...writes,{legacy,input}]));
+          sessionStorage.setItem('speaker-fixture',JSON.stringify(saved));
+          const {senderName,...defaults}=saved;
+          return Promise.resolve(Response.json(legacy?{senderName}:
+            (Object.hasOwn(input,'senderName')?{...defaults,senderName}:defaults)));
         }
         if(route.endsWith('/mail/signature')){
           const data=JSON.parse(init.body);
@@ -825,6 +831,11 @@ regression: try {
     const saved = await evaluate("JSON.parse(sessionStorage.getItem('speaker-fixture'))");
     assert.equal(saved.senderName, 'QA Display Name');
     assert.equal(saved.replyTo, 'reply-qa@example.test');
+    assert.deepEqual(saved.aliases, ['alias@example.test']);
+    assert.deepEqual(await evaluate("JSON.parse(sessionStorage.getItem('speaker-writes'))"), [{
+      legacy: false,
+      input: {senderName:'QA Display Name',replyTo:'reply-qa@example.test'},
+    }]);
     await openSettings();
     await check(state(first, 'running'));
     await chooseMailboxAction('账户设置');
@@ -836,7 +847,9 @@ regression: try {
       await evaluate("document.querySelector('#mailbox-account-reply-to').value"),
       'reply-qa@example.test',
     );
-    await closeDialog();
+    await evaluate(`document.querySelector('${dialog} button[type=submit]').click()`);
+    await check(`!document.querySelector('${dialog}')`);
+    assert.equal(await evaluate("JSON.parse(sessionStorage.getItem('speaker-writes')).length"), 1);
     console.log(
       'Verified sender name and Reply-To from account settings through mailbox-scoped save and reload (fixture).',
     );

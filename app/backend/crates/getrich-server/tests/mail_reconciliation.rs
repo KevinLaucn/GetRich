@@ -66,7 +66,7 @@ async fn detail(State(calls): State<Arc<Calls>>, Path(id): Path<String>) -> impl
         _ => {
             return (
                 StatusCode::NOT_FOUND,
-                Json(json!({"error":{"type":"message.not_found"}})),
+                Json(json!({"request_id":"fixture-lookup","error":{"type":"api.not_found_error"}})),
             )
                 .into_response();
         }
@@ -76,7 +76,8 @@ async fn detail(State(calls): State<Arc<Calls>>, Path(id): Path<String>) -> impl
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     }
     Json(
-        json!({"data":{"id":id,"thread_id":"thread","body":"fixture full body","date":1700000000}}),
+        json!({"data":{"id":id,"thread_id":"thread","body":"fixture full body","date":1700000000,
+            "folders": if id == "one" { vec!["SENT"] } else { vec!["inbox"] } }}),
     )
     .into_response()
 }
@@ -142,6 +143,28 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     .execute(&owner)
     .await
     .unwrap();
+    // A successful send is not a confirmed Sent copy. Only the later sync
+    // from the fake Nylas endpoint may record that positive evidence.
+    let send_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.background_jobs(workspace_id,queue,job_type,subject_ref,status,dedupe_key,payload)
+         VALUES('00000000-0000-0000-0000-000000000001','mail_send','mail.send','fixture',
+         'succeeded','fixture-sent-readback',jsonb_build_object('app_id',$1::text,'region',$2::text,
+         'account_id',$3::text,'provider_message_id','one')) RETURNING id",
+    )
+    .bind(APP)
+    .bind(REGION)
+    .bind(GRANT)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let observed = || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT payload ? 'sent_copy_confirmed_at' FROM facai.background_jobs WHERE id=$1",
+        )
+        .bind(send_id)
+        .fetch_one(&owner)
+    };
+    assert!(!observed().await.unwrap());
     let control = MailArchiveStore::new(owner.clone());
     let status = || control.status(APP, REGION, GRANT);
 
@@ -191,6 +214,10 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     assert_eq!(calls.first_page.load(Ordering::SeqCst), 1);
     assert_eq!(calls.first_body.load(Ordering::SeqCst), 1);
     assert_eq!(status().await.unwrap()["cursor"], "second");
+    assert!(
+        observed().await.unwrap(),
+        "the real sync must record exact Sent copy evidence"
+    );
 
     drop(a);
     b.tick().await.unwrap();
@@ -470,4 +497,123 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     assert_eq!(calls.restart_body.load(Ordering::SeqCst), 1);
     assert_eq!(status().await.unwrap()["syncedCount"], 5);
     server.abort();
+    malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep(&owner).await;
+}
+
+async fn malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep(owner: &PgPool) {
+    let app = "fixture-poisoned-page-app";
+    let grant = "fixture-poisoned-page-grant";
+    sqlx::query(
+        "SELECT facai.upsert_local_nylas_binding($1,$2,$3,'fixture@example.test','google')",
+    )
+    .bind(app)
+    .bind(REGION)
+    .bind(grant)
+    .execute(owner)
+    .await
+    .unwrap();
+    let archive = MailArchiveStore::new(owner.clone());
+    archive
+        .write_message(
+            app,
+            REGION,
+            grant,
+            Some("fixture@example.test"),
+            &json!({"id":"unseen","thread_id":"unseen-thread","body":"do not remove"}),
+            chrono::Utc::now() - chrono::Duration::days(1),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let poison_requests = Arc::new(AtomicUsize::new(0));
+    let listing = Router::new()
+        .route(
+            "/v3/grants/{grant}/messages",
+            get(|| async {
+                Json(json!({"data":[
+                    {"id":"malformed","thread_id":"thread","unread":true,"folders":["INBOX"]},
+                    {"id":"healthy","thread_id":"thread","unread":true,"folders":["INBOX"]}
+                ]}))
+            }),
+        )
+        .route(
+            "/v3/grants/{grant}/messages/{id}",
+            get({
+                let poison_requests = poison_requests.clone();
+                move |Path((_grant, id)): Path<(String, String)>| {
+                    let poison_requests = poison_requests.clone();
+                    async move {
+                        if id == "malformed" && poison_requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                            Json(json!({"data":{"id":id,"thread_id":"thread","body":null}}))
+                                .into_response()
+                        } else if id == "unseen" {
+                            (StatusCode::NOT_FOUND, Json(json!({"request_id":"fixture-lookup","error":{"type":"api.not_found_error"}})))
+                                .into_response()
+                        } else {
+                            Json(json!({"data":{"id":id,"thread_id":"thread","body":"complete synthetic body"}}))
+                                .into_response()
+                        }
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let service = tokio::spawn(async move { axum::serve(listener, listing).await.unwrap() });
+    let mut runtime = worker(owner, &base);
+    runtime.accounts = PostgresNylasStore::new(owner.clone(), app, REGION, "fake", false);
+    runtime.settings.application_id = app.into();
+    for _ in 0..2 {
+        runtime.tick().await.unwrap();
+    }
+
+    let state: serde_json::Value =
+        sqlx::query_scalar("SELECT facai.status_local_mail_archive($1,$2,$3)")
+            .bind(app)
+            .bind(REGION)
+            .bind(grant)
+            .fetch_one(owner)
+            .await
+            .unwrap();
+    assert_eq!(state["state"], "retrying");
+    assert_eq!(state["unresolvedRows"], 1);
+    assert!(state["lastCompletedAt"].is_null());
+    let rows: Vec<(String, Option<bool>, bool, bool)> = sqlx::query_as(
+        "SELECT m.external_id,m.unread,m.deleted_at IS NOT NULL,b.message_id IS NOT NULL
+         FROM facai.local_tracking_account($1,$2,$3) a JOIN facai.mail_messages m USING(workspace_id,account_id)
+         LEFT JOIN facai.mail_message_bodies b ON (b.workspace_id,b.account_id,b.message_id)=(m.workspace_id,m.account_id,m.id)
+         ORDER BY m.external_id",
+    )
+    .bind(app)
+    .bind(REGION)
+    .bind(grant)
+    .fetch_all(owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("healthy".into(), Some(true), false, true),
+            ("malformed".into(), Some(true), false, false),
+            ("unseen".into(), None, false, true),
+        ]
+    );
+
+    archive.retry(app, REGION, grant).await.unwrap();
+    for _ in 0..4 {
+        runtime.tick().await.unwrap();
+    }
+    let state: serde_json::Value =
+        sqlx::query_scalar("SELECT facai.status_local_mail_archive($1,$2,$3)")
+            .bind(app)
+            .bind(REGION)
+            .bind(grant)
+            .fetch_one(owner)
+            .await
+            .unwrap();
+    assert_eq!(state["state"], "complete");
+    assert!(state["lastCompletedAt"].is_string());
+    assert_eq!(poison_requests.load(Ordering::SeqCst), 2);
+    service.abort();
 }

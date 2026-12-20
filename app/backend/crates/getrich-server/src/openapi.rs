@@ -135,6 +135,7 @@ use utoipa::OpenApi;
         DesktopMailSyncQuery,
         MailAttachmentMeta,
         MailMessageDetail,
+        MailMessagePurpose,
         MailThreadResponse,
         MailThreadRouteResponse,
         MailMessageResponse,
