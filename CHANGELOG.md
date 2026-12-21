@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-12-21
+
+### 修复
+
+- 在已迁移的隔离 PostgreSQL 和本地 Nylas 模拟服务中验证停用逻辑：新发送请求返回拒绝，不新增任务；已受理请求重复提交仍可查询原任务，不再次调用 Nylas。应用行为和数据库结构不变。
+
+### 发布
+
+- 仅发布服务端 Linux AMD64 镜像。Windows 安装包和在线更新源继续使用 v0.1.25。
+
 ## [0.1.25] - 2026-12-21
 
 ### 新增

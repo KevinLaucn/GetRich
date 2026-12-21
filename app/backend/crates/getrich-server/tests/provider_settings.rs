@@ -452,6 +452,14 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                 Json(json!({"data":data,"pagination":{"hasMore":!older,"nextCursor":if older { None } else { Some("older-cursor") }}}))
             }),
         );
+    let provider_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count_provider_calls = Arc::clone(&provider_calls);
+    let fixture = fixture.layer(axum::middleware::from_fn(
+        move |req: Request<Body>, next: axum::middleware::Next| {
+            count_provider_calls.fetch_add(1, Ordering::SeqCst);
+            async move { next.run(req).await }
+        },
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mock = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
@@ -496,6 +504,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         .unwrap();
     admin.nylas_origin_override = Some(mock.clone());
     admin.zernio_origin_override = Some(format!("{mock}/v2"));
+    let nylas_settings = admin.nylas.clone();
     let current = admin.nylas.subscribe();
     let fixture_router = |config: AppConfig, sessions, integrations, handle_secret| {
         let nylas_runtime = Arc::new(NylasRuntime {
@@ -844,6 +853,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         "to": [{"email":"recipient@example.test"}],
         "files": [{"filename":"fixture.png","content_type":"image/png","content":"eA==","content_id":"fixture-image@example.test"}]
     });
+    let mut admitted_job = Value::Null;
     for (session, origin, expected) in [
         (None, ORIGIN, StatusCode::UNAUTHORIZED),
         (cookie, "https://other.example.test", StatusCode::FORBIDDEN),
@@ -852,7 +862,40 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         let (status, response) =
             request(&app, "POST", &send_path, session, origin, send_body.clone()).await;
         assert_eq!(status, expected, "fixture send response: {response}");
+        if status == StatusCode::OK {
+            admitted_job = response["jobId"].clone();
+        }
     }
+    assert!(admitted_job.is_string());
+    // Toggle the same settings channel that the persisted router reads.
+    // No worker is running: this isolates admission, not delivery.
+    let mut disabled = current.borrow().clone().unwrap();
+    disabled.enabled = false;
+    let previous = nylas_settings.send_replace(Some(disabled));
+    let calls_before = provider_calls.load(Ordering::SeqCst);
+    let send_count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM facai.background_jobs WHERE job_type = 'mail.send'",
+        )
+        .fetch_one(&pool)
+    };
+    let count_before = send_count().await.unwrap();
+    let mut new_intent = send_body.clone();
+    new_intent["requestKey"] = json!(format!(
+        "{}.{}",
+        chrono::Utc::now().timestamp_millis(),
+        uuid::Uuid::new_v4()
+    ));
+    let (status, denied) = request(&app, "POST", &send_path, cookie, ORIGIN, new_intent).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+    assert_eq!(denied["error"], "integration_disabled");
+    let (status, replay) =
+        request(&app, "POST", &send_path, cookie, ORIGIN, send_body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["jobId"], admitted_job);
+    assert_eq!(send_count().await.unwrap(), count_before);
+    assert_eq!(provider_calls.load(Ordering::SeqCst), calls_before);
+    nylas_settings.send_replace(previous);
     let (status, cleared) = request(
         &app,
         "POST",

@@ -621,12 +621,9 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     let thread_body = serde_json::json!({ "thread": thread_handle }).to_string();
     let unread_body = serde_json::json!({ "thread": thread_handle, "unread": true }).to_string();
 
+    // Sending requires a migrated durable queue. The provider-settings
+    // PostgreSQL regression covers both disabled admission and replay.
     for (method, path, body) in [
-        (
-            "POST",
-            "/api/integrations/nylas/mail/send?account=acc-1",
-            r#"{"to":[{"email":"a@b.com"}],"subject":"s","body":"b"}"#.to_string(),
-        ),
         (
             "POST",
             "/api/integrations/nylas/mail/archive?account=acc-1",

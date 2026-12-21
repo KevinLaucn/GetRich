@@ -34,6 +34,8 @@ Zernio 的集成配置、Chat 收发与部署边界见 [Zernio 接入](zernio.md
 
 发布通过内置 `GITHUB_TOKEN` 的 `packages: write` 权限，无需配置发布 PAT；仓库必须启用 GitHub Actions，已有同名 GHCR 包须允许本仓库 Actions 写入。包的可见性单独在 GitHub Packages 设置；私有包的服务器拉取需要具有 `read:packages` 权限的凭据。
 
+仅发布服务端镜像时，在推送到 `main` 的最后一个提交消息中加 `[docker-only]`，并正常递增版本、写发布说明、推标签。服务端验证和镜像发布照常执行；Windows 安装包和 R2 更新源保持上次发布的版本。若另建 GitHub Release 记录本次服务端发布，设为非 Latest，避免取代 Windows 下载入口。
+
 Dockerfile 的 `production` 目标从当前源码在镜像构建阶段编译前端，只把生成的 `dist/` 和运行所需文件放进最终镜像；不读取主机现有的 `dist/`，不传入数据库、Nylas 或应用主密钥。运行检查只生成一次性测试密钥。工作流只发布镜像，不自动更新服务器或执行数据库迁移。
 
 本地可重复执行发布验收，无需真实密钥或连接现有数据库：
