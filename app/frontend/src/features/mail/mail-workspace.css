@@ -335,16 +335,21 @@
   display: block;
   block-size: calc(var(--spacing) * 18 - var(--workspace-pane-inset));
 }
+.mx-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 0.5);
+}
 .mx-row-more {
   color: var(--color-text-muted);
 }
 @media (hover: hover) {
-  .mx-row-more {
+  .mx-row-actions {
     opacity: 0;
   }
-  .mx-row-entry:hover .mx-row-more,
-  .mx-row-entry:focus-within .mx-row-more,
-  .mx-row-more[aria-expanded='true'] {
+  .mx-row-entry:hover .mx-row-actions,
+  .mx-row-entry:focus-within .mx-row-actions,
+  .mx-row-actions:has([aria-expanded='true']) {
     opacity: 1;
   }
 }

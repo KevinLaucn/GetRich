@@ -1520,6 +1520,178 @@ impl NylasClient {
         report
     }
 
+    /// Restore an archived thread back into Inbox when the user replies to it without
+    /// requesting archive-after-send. Never pulls Trash/Spam threads into Inbox.
+    pub async fn restore_archived_thread_to_inbox(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        preferred_message_id: Option<&str>,
+        inbox: &str,
+        gmail: bool,
+    ) -> Result<Option<(Value, DateTime<Utc>)>, NylasError> {
+        let invalid = || NylasError::new("invalid_response", None);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut messages: Vec<(String, Vec<String>)> = Vec::new();
+        let mut cursor = None;
+        let mut cursors = HashSet::new();
+        let mut seen_ids = HashSet::new();
+        loop {
+            let mut params = vec![
+                ("thread_id", thread_id),
+                ("limit", "50"),
+                ("select", "id,thread_id,grant_id,folders"),
+            ];
+            if let Some(value) = cursor.as_deref() {
+                params.push(("page_token", value));
+            }
+            let path = Self::mailbox_path(grant, "messages", &params);
+            let page = tokio::time::timeout_at(
+                deadline,
+                self.request_json(
+                    settings,
+                    &path,
+                    None,
+                    RequestOpts {
+                        json_limit: Some(512 * 1024),
+                        expected_success_status: Some(200),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await
+            .map_err(|_| NylasError::new("provider_unavailable", None))??;
+            let rows = page["data"]
+                .as_array()
+                .filter(|rows| rows.len() <= 50)
+                .ok_or_else(invalid)?;
+            for message in rows {
+                if message["thread_id"].as_str() != Some(thread_id)
+                    || !archive_reply_grant_matches(message, grant)
+                {
+                    return Err(invalid());
+                }
+                let id = message["id"]
+                    .as_str()
+                    .filter(|id| valid_archive_ref(id))
+                    .ok_or_else(invalid)?;
+                let labels = message["folders"]
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .map(|l| {
+                        l.as_str()
+                            .filter(|s| valid_archive_ref(s))
+                            .map(ToOwned::to_owned)
+                            .ok_or_else(invalid)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                if seen_ids.insert(id.to_owned()) {
+                    messages.push((id.to_owned(), labels));
+                }
+            }
+            let next = page
+                .get("next_cursor")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty());
+            match next {
+                Some(next) if next.len() <= 8192 && cursors.insert(next.to_owned()) => {
+                    cursor = Some(next.to_owned());
+                }
+                _ => break,
+            }
+        }
+        let is_inbox = |f: &str| f == inbox || (gmail && f.eq_ignore_ascii_case("INBOX"));
+        let is_isolated = |f: &str| {
+            f.eq_ignore_ascii_case("TRASH")
+                || f.eq_ignore_ascii_case("SPAM")
+                || f.eq_ignore_ascii_case("JUNK")
+        };
+        if messages
+            .iter()
+            .any(|(_, labels)| labels.iter().any(|l| is_inbox(l) || is_isolated(l)))
+        {
+            return Ok(None);
+        }
+        let is_sent_or_draft = |labels: &[String]| {
+            labels.iter().any(|l| {
+                l.eq_ignore_ascii_case("SENT")
+                    || l.eq_ignore_ascii_case("DRAFT")
+                    || l.eq_ignore_ascii_case("DRAFTS")
+            })
+        };
+        let is_draft = |labels: &[String]| {
+            labels
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case("DRAFT") || l.eq_ignore_ascii_case("DRAFTS"))
+        };
+        let candidate = preferred_message_id
+            .and_then(|pref| {
+                messages
+                    .iter()
+                    .find(|(id, labels)| id == pref && !is_sent_or_draft(labels))
+            })
+            .or_else(|| {
+                messages
+                    .iter()
+                    .rev()
+                    .find(|(_, labels)| !is_sent_or_draft(labels))
+            })
+            .or_else(|| {
+                preferred_message_id.and_then(|pref| {
+                    messages
+                        .iter()
+                        .find(|(id, labels)| id == pref && !is_draft(labels))
+                })
+            })
+            .or_else(|| messages.iter().rev().find(|(_, labels)| !is_draft(labels)));
+        let Some((target_id, current_labels)) = candidate else {
+            return Ok(None);
+        };
+        let mut next_folders: Vec<&str> = if gmail {
+            current_labels
+                .iter()
+                .map(String::as_str)
+                .filter(|l| !l.eq_ignore_ascii_case("SENT") && !is_inbox(l))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        next_folders.push(inbox);
+        let encoded: String = url::form_urlencoded::byte_serialize(target_id.as_bytes()).collect();
+        let path = Self::mailbox_path(grant, &format!("messages/{encoded}"), &[]);
+        let body = serde_json::json!({ "folders": next_folders });
+        let observed_at = Utc::now();
+        let reply = tokio::time::timeout_at(
+            deadline,
+            self.request_json(
+                settings,
+                &path,
+                Some(&body),
+                RequestOpts {
+                    method: Some(Method::PUT),
+                    json_limit: Some(512 * 1024),
+                    expected_success_status: Some(200),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await
+        .map_err(|_| NylasError::new("provider_unavailable", None))??;
+        let data = &reply["data"];
+        let confirmed = data["id"].as_str() == Some(target_id.as_str())
+            && data["thread_id"].as_str() == Some(thread_id)
+            && archive_reply_grant_matches(data, grant)
+            && data["folders"]
+                .as_array()
+                .is_some_and(|labels| labels.iter().any(|l| l.as_str().is_some_and(is_inbox)));
+        if !confirmed {
+            return Err(invalid());
+        }
+        Ok(Some((data.clone(), observed_at)))
+    }
+
     async fn list_archive_candidates(
         &self,
         settings: &NylasSettings,

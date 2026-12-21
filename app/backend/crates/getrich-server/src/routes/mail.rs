@@ -3772,6 +3772,17 @@ pub async fn post_send(
             tracing::warn!("Failed to record mail send conversation intent: {err}");
         }
     }
+    let restore_inbox_target = if req.kind == MailSendKind::Reply && archive_target.is_none() {
+        reply_source
+            .as_ref()
+            .map(|(pthread, _)| crate::mail_worker::ReplyArchiveTarget {
+                thread: pthread.clone(),
+                inbox_folder: None,
+                gmail: is_gmail_account(&acc),
+            })
+    } else {
+        None
+    };
     let job_payload = crate::mail_worker::MailSendPayload {
         owner_scope: Some(owner_scope.clone()),
         account_id: acc.id.clone(),
@@ -3781,6 +3792,7 @@ pub async fn post_send(
         payload: payload_val,
         prepared_digest,
         archive_target,
+        restore_inbox_target,
         source_thread: reply_source.as_ref().map(|(t, _)| t.clone()),
         source_message: reply_source.as_ref().map(|(_, m)| m.clone()),
     };

@@ -607,6 +607,64 @@ pub(crate) async fn archive_sent_reply(
         .is_ok()
 }
 
+pub(crate) async fn restore_archived_reply_to_inbox(
+    client: &NylasClient,
+    settings: &NylasSettings,
+    grant: &str,
+    archive: Option<&MailArchiveStore>,
+    target: &ReplyArchiveTarget,
+    preferred_message_id: Option<&str>,
+) -> Result<bool, NylasError> {
+    let inbox = if target.gmail {
+        target
+            .inbox_folder
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or("INBOX")
+            .to_owned()
+    } else {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            resolve_reply_archive_folders(client, settings, grant, target),
+        )
+        .await
+        .map_err(|_| NylasError::new("provider_unavailable", None))??
+        .0
+    };
+    let Some((data, observed_at)) = client
+        .restore_archived_thread_to_inbox(
+            settings,
+            grant,
+            &target.thread,
+            preferred_message_id,
+            &inbox,
+            target.gmail,
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    if let Some(archive) = archive
+        && data.get("body").and_then(|v| v.as_str()).is_some()
+        && let Err(err) = archive
+            .write_message(
+                &settings.application_id,
+                settings.region_str(),
+                grant,
+                None,
+                &data,
+                observed_at,
+                None,
+            )
+            .await
+    {
+        tracing::warn!(
+            "Restored archived reply to Inbox on provider but local mirror failed: {err}"
+        );
+    }
+    Ok(true)
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MailSendPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -620,6 +678,8 @@ pub struct MailSendPayload {
     pub prepared_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_target: Option<ReplyArchiveTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_inbox_target: Option<ReplyArchiveTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_thread: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1001,6 +1061,22 @@ async fn execute_mail_send_job(
                 queue
                     .set_mail_followup_warning(job.id, archive_warning)
                     .await?;
+            } else if let Some(target) = &send_job.restore_inbox_target
+                && let Err(err) = restore_archived_reply_to_inbox(
+                    client,
+                    settings,
+                    &send_job.account_id,
+                    Some(archive),
+                    target,
+                    send_job.source_message.as_deref(),
+                )
+                .await
+            {
+                tracing::warn!(
+                    job_id = %job.id,
+                    code = err.code,
+                    "Reply sent, but restoring archived thread to Inbox failed"
+                );
             }
         }
         Err(err) => match classify_send_error(err.code) {
@@ -1259,6 +1335,77 @@ mod tests {
             json!({"folders":["IMPORTANT","CUSTOM"]})
         );
         assert!(written.try_recv().is_err());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn gmail_reply_restores_archived_thread_to_inbox_preserving_labels() {
+        use axum::{Json, Router, routing::get};
+        use getrich_core::contracts::NylasRegion;
+        use serde_json::json;
+
+        let (tx, mut written) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let provider = Router::new()
+            .route(
+                "/v3/grants/fixture/messages",
+                get(|| async {
+                    Json(json!({
+                        "data": [
+                            {"id": "archived-msg", "thread_id": "t-arch", "grant_id": "fixture", "folders": ["IMPORTANT", "CUSTOM"]},
+                            {"id": "sent-msg", "thread_id": "t-arch", "grant_id": "fixture", "folders": ["SENT"]}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/v3/grants/fixture/messages/archived-msg",
+                axum::routing::put({
+                    let tx = tx.clone();
+                    move |Json(body): Json<serde_json::Value>| async move {
+                        tx.send(body).unwrap();
+                        Json(json!({
+                            "data": {
+                                "id": "archived-msg",
+                                "thread_id": "t-arch",
+                                "grant_id": "fixture",
+                                "folders": ["IMPORTANT", "CUSTOM", "INBOX"]
+                            }
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, provider).await.unwrap();
+        });
+        let settings = NylasSettings {
+            application_id: "fixture".into(),
+            api_key: "fixture-key".into(),
+            region: NylasRegion::Us,
+            base_url_override: Some(format!("http://{addr}")),
+        };
+        let target = ReplyArchiveTarget {
+            thread: "t-arch".into(),
+            inbox_folder: Some("INBOX".into()),
+            gmail: true,
+        };
+        assert!(
+            restore_archived_reply_to_inbox(
+                &NylasClient::new(),
+                &settings,
+                "fixture",
+                None,
+                &target,
+                Some("archived-msg"),
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            written.try_recv().unwrap(),
+            json!({"folders": ["IMPORTANT", "CUSTOM", "INBOX"]})
+        );
         task.abort();
     }
 

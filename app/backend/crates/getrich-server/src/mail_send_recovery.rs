@@ -291,6 +291,7 @@ mod tests {
             payload: json!({"to":[{"email":"recipient@example.test"}],"body":"synthetic only"}),
             prepared_digest: None,
             archive_target: None,
+            restore_inbox_target: None,
             source_thread: None,
             source_message: None,
         };

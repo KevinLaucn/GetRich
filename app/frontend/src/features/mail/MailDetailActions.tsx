@@ -18,6 +18,7 @@ import {
   Archive,
   ArchiveRestore,
   Ban,
+  Check,
   Clock,
   Code2,
   Copy,
@@ -97,8 +98,8 @@ export function MailDetailActions({
     [LucideIcon, string, boolean | undefined, boolean | undefined]
   > = {
     archive: [
-      archived ? ArchiveRestore : Archive,
-      archived ? '恢复到收件箱' : '归档',
+      archived ? ArchiveRestore : Check,
+      archived ? '恢复到收件箱' : '完成（归档）',
       undefined,
       draft || trashed,
     ],

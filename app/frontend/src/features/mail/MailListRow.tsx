@@ -35,6 +35,7 @@ export interface MailListRowProps {
   onOpen: () => void;
   onAction: (action: string, message: MailListRowMessage, value?: unknown) => void;
   readOnly?: boolean;
+  canDone?: boolean;
   canSetUnread?: boolean;
   canCopyThreadLink?: boolean;
   showTracking?: boolean;
@@ -67,6 +68,7 @@ export function MailListRow({
   onOpen,
   onAction,
   readOnly,
+  canDone,
   canSetUnread,
   canCopyThreadLink,
   showTracking,
@@ -170,6 +172,7 @@ export function MailListRow({
           message={message}
           onAction={onAction}
           readOnly={readOnly}
+          canDone={canDone}
           canSetUnread={canSetUnread}
           canCopyThreadLink={canCopyThreadLink}
           blockSender={blockSender}

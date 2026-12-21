@@ -23,6 +23,27 @@ const titles: Record<'new' | 'reply' | 'forward', string> = {
 
 export type { LiveMailOriginalMessage } from './mail-original-quote';
 
+const REJECTED_BEFORE_ENQUEUE_CODES = new Set([
+  'invalid_mail_input',
+  'mail_size_limit',
+  'mail_reply_unavailable',
+  'mail_send_alias_unverified',
+  'mail_send_alias_lookup_failed',
+  'mail_not_connected',
+  'mail_tracking_unavailable',
+  'integration_disabled',
+  'login_required',
+  'request_not_allowed',
+  'mail_draft_send_active',
+  'mail_draft_conflict',
+  'mail_draft_check_unavailable',
+  'mail_send_intent_released',
+]);
+
+export function isMailSendRejectedBeforeEnqueue(code?: string): boolean {
+  return Boolean(code && REJECTED_BEFORE_ENQUEUE_CODES.has(code));
+}
+
 export interface LiveMailComposerSpec {
   kind: 'new' | 'reply' | 'forward';
   accountId?: string;
@@ -396,13 +417,7 @@ export function LiveMailComposer({
           ? String((cause as { code?: unknown }).code)
           : '';
       const msg = cause instanceof Error ? cause.message : '';
-      const rejectedBeforeEnqueue = [
-        'invalid_mail_input', 'mail_size_limit', 'mail_reply_unavailable',
-        'mail_send_alias_unverified', 'mail_send_alias_lookup_failed',
-        'mail_not_connected', 'mail_tracking_unavailable', 'integration_disabled',
-        'login_required', 'request_not_allowed',
-        'mail_draft_send_active', 'mail_draft_conflict', 'mail_draft_check_unavailable', 'mail_send_intent_released',
-      ].includes(code);
+      const rejectedBeforeEnqueue = isMailSendRejectedBeforeEnqueue(code);
       if (checkpointed && !uncertain && rejectedBeforeEnqueue) {
         try {
           const intent = previous.current?.requestKey;

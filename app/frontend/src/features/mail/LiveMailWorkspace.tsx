@@ -135,6 +135,7 @@ import { mailReaderInlineRefs } from './mail-reader-document';
 import { queueMailPreview } from './mail-preview-queue';
 import { MailFiles } from './MailMessageMeta';
 import {
+  isMailSendRejectedBeforeEnqueue,
   LiveMailComposer,
   type LiveMailComposerSpec,
   type LiveMailOriginalMessage,
@@ -1291,7 +1292,7 @@ function LiveInbox({
     const wasOpened = opened?.id === thread.id;
     setMutationError('');
     // Spam remains in All Mail; Trash can hide only the deleted members.
-    const requiresReadback = kind === 'archive' || folder === defaultMailFolder;
+    const requiresReadback = kind === 'archive' ? !isInboxMailFolder(folder) : folder === defaultMailFolder;
     if (!requiresReadback) page.updateEntry(thread.id, () => null);
     if (wasOpened) closeThread();
     try {
@@ -1650,7 +1651,7 @@ function LiveInbox({
             canWrite={canWrite}
             setUnread={setUnread}
             onArchive={isInboxMailFolder(folder) && canWrite ? async (item) => {
-              if (await moveThread(item, 'archive')) notify.success({ title: '已归档' });
+              if (await moveThread(item, 'archive')) notify.success({ title: '已完成并归档' });
             } : undefined}
             onTrash={async (item) => {
               const restoring = folder === '废纸篓';
@@ -1746,6 +1747,7 @@ function LiveInbox({
                 <MailListRow
                   key={item.id}
                   readOnly={!canWrite}
+                  canDone={canWrite && isInboxMailFolder(folder)}
                   picked={picked.has(item.id)}
                   selecting={selecting}
                   onToggle={() => togglePick(item.id)}
@@ -1798,6 +1800,9 @@ function LiveInbox({
                       if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
                     }
                     if (action === 'unread') await setUnread(item, !item.unread);
+                    if (action === 'archive') {
+                      if (await moveThread(item, 'archive')) notify.success({ title: '已完成并归档' });
+                    }
                     if (action === 'trash') {
                       const restoring = folder === '废纸篓';
                       const ok = await moveThread(item, restoring ? 'restore' : 'trash');
@@ -2459,13 +2464,14 @@ function LocalInbox({
     payload: MailSendRequest,
     accountId: string,
     initial: { jobId: string; undoUntil?: string | null },
+    notificationId?: string,
   ) => {
     const editableDraft = { ...pendingComposer, accountId, retryPayload: undefined, sendError: undefined };
     const { jobId } = initial;
     const generation = getCacheSessionGeneration();
     const sameSession = () => generation === getCacheSessionGeneration() &&
       accountEmail === currentDraftOwner.current;
-    const id = `mail-outbox:${jobId}`;
+    const id = notificationId ?? `mail-outbox:${jobId}`;
     const archivePending = 'mail_sent_archive_pending';
     const archiveFailed = 'mail_sent_archive_failed';
     const remainingMs = Math.max(0, (Date.parse(initial.undoUntil ?? '') || 0) - Date.now());
@@ -2650,21 +2656,94 @@ function LocalInbox({
       accountEmail === currentDraftOwner.current;
     if (!sameSession()) throw new Error('登录已切换，请重新打开草稿。');
     const spec = { ...pendingComposer, accountId, draft: pendingComposer.draft ?? draft, retryPayload: payload };
-    const accepted = checkOnly ? await readNylasSendStatus(payload.requestKey).catch(async (error: unknown) => {
-      if (getErrorInfo(error).code !== 'not_found' || !sameSession()) throw error;
-      const result = await releaseNylasSend(accountId, payload.requestKey);
-      if (!sameSession()) throw new Error('登录已切换，请重新打开草稿。');
-      if (!result.released) return readNylasSendStatus(payload.requestKey);
-      const restoredAt = await persistDraft({ ...spec, retryPayload: undefined, sendError: undefined }, payload.requestKey);
-      if (restoredAt === undefined) throw new Error('本机草稿已更新，请重新打开。');
-      return { restoredAt };
-    }) : await sendNylasMessage(accountId, { ...payload, delaySeconds: seconds });
-    if (!sameSession()) return undefined;
-    if ('restoredAt' in accepted) return accepted.restoredAt;
-    if (!accepted.jobId) throw new Error('无法读取发送任务。');
-    invalidateOutboxHistory();
+    if (checkOnly) {
+      const accepted = await readNylasSendStatus(payload.requestKey).catch(async (error: unknown) => {
+        if (getErrorInfo(error).code !== 'not_found' || !sameSession()) throw error;
+        const result = await releaseNylasSend(accountId, payload.requestKey);
+        if (!sameSession()) throw new Error('登录已切换，请重新打开草稿。');
+        if (!result.released) return readNylasSendStatus(payload.requestKey);
+        const restoredAt = await persistDraft({ ...spec, retryPayload: undefined, sendError: undefined }, payload.requestKey);
+        if (restoredAt === undefined) throw new Error('本机草稿已更新，请重新打开。');
+        return { restoredAt };
+      });
+      if (!sameSession()) return undefined;
+      if ('restoredAt' in accepted) return accepted.restoredAt;
+      if (!accepted.jobId) throw new Error('无法读取发送任务。');
+      invalidateOutboxHistory();
+      setComposer(null);
+      watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId });
+      return undefined;
+    }
+
+    const notifyId = `mail-send:${payload.requestKey}`;
+    const recipientSummary = payload.to
+      .map((entry) => entry.name || entry.email)
+      .filter(Boolean)
+      .join('、') || undefined;
     setComposer(null);
-    watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId });
+    notify.loading({
+      id: notifyId,
+      event: 'mailSending',
+      source: 'mail',
+      title: '正在发送邮件…',
+      description: recipientSummary,
+    });
+
+    void sendNylasMessage(accountId, { ...payload, delaySeconds: seconds })
+      .then((accepted) => {
+        if (!sameSession()) return;
+        if (!accepted.jobId) throw new Error('无法读取发送任务。');
+        invalidateOutboxHistory();
+        watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId }, notifyId);
+      })
+      .catch(async (cause: unknown) => {
+        if (!sameSession()) return;
+        const info = getErrorInfo(cause);
+        if (isMailSendRejectedBeforeEnqueue(info.code)) {
+          let reopenSpec: LiveMailComposerSpec = spec;
+          try {
+            const releasedAt = await persistDraft(
+              { ...spec, retryPayload: undefined, sendError: undefined },
+              payload.requestKey,
+            );
+            if (releasedAt !== undefined) {
+              reopenSpec = {
+                ...spec,
+                localDraftUpdatedAt: releasedAt,
+                retryPayload: undefined,
+                sendError: undefined,
+              };
+            }
+          } catch {
+            // Keep checkpointed spec so user can still inspect without losing draft.
+          }
+          notify.error({
+            id: notifyId,
+            event: 'mailSendFailed',
+            source: 'mail',
+            duration: Infinity,
+            title: '邮件未发送',
+            description: info.message || '草稿已保留，可检查后重新发送。',
+            action: {
+              label: '打开草稿',
+              onClick: () => setComposer((current) => current ?? reopenSpec),
+            },
+          });
+          return;
+        }
+        notify.warning({
+          id: notifyId,
+          event: 'mailSendFailed',
+          source: 'mail',
+          duration: Infinity,
+          title: '未能确认发送结果',
+          description: '草稿已保留，查看状态不会重复发信。',
+          action: {
+            label: '查看状态',
+            onClick: () => setComposer((current) => current ?? spec),
+          },
+        });
+      });
     return undefined;
   }
 
