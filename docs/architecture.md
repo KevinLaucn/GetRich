@@ -160,7 +160,8 @@ flowchart LR
 
 ## 统一业务通知底座规范
 
-- **事件与反馈分离**：保存成功、同步完成、操作失败等界面反馈使用本地 Toast，不入库、不发系统通知；新邮件、新私信、未来任务提醒等业务事件统一写入 `facai.notification_events` 并在同一 PostgreSQL 事务内入队至 `facai.background_jobs`（`queue = 'notifications'`），业务模块只负责产生事件，禁止自建通知卡片、直接调用系统通知或另建队列。
+- **公共前端通知模块（`components/common/notifications/`）**：站内所有 Toast 反馈、邮件/私信前台卡片、同步进度、授权/健康告警与桌面更新提醒均统一收敛至 `app/frontend/src/components/common/notifications/`（对外暴露 `notify` 与 `NotificationHost`），复用 `Sonner` 作为唯一调度宿主、`theme.css` 语义令牌与公共 `Button` / `ChatAvatar`；架构门禁禁止业务层直接引入 `sonner`。
+- **事件与反馈分离**：保存成功、同步完成、操作失败等界面反馈仅通过 `notify` 在本地展示，不入库、不发系统通知；新邮件、新私信、系统健康告警与任务提醒等业务事件统一写入 `facai.notification_events` 并在同一 PostgreSQL 事务内入队至 `facai.background_jobs`（`queue = 'notifications'`），业务模块禁止自建通知卡片、直接调用系统通知或另建队列。
 - **契约、安全裁剪与去重**：统一通知契约由 `getrich-core` 定义（`WorkspaceNotificationEvent`、`NotificationTarget`、`NotificationDeliveryAdapter`），经 OpenAPI 生成前端 TypeScript/Zod/SDK；客户端按类型化目标映射站内路由，绝不信任外部跳转 URL。后台按接收主体、来源开关、免打扰（跨午夜按设备时区）与预览偏好裁剪载荷后投递；关闭预览时，发往前台 SSE 或 Web Push 的载荷均不得包含发件人、标题或正文摘要。同一浏览器设备通过前台 SSE + 2s ACK + Service Worker IndexedDB 账本实现前后台去重，应用聚焦时仅展示站内卡片不再发系统通知；Windows 已引入 Tauri 通知插件，但尚未接入 `NotificationDeliveryAdapter` 的业务事件投递。
 
 ## 页面状态与持久化缓存规范

@@ -57,7 +57,7 @@ import {
 import { usesExampleData } from '@/config/data-source';
 import { navigateTo } from '@/lib/browser-navigation';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import type { CrmTaskDto } from '@/generated/api/types.gen';
 
 export interface ContactDetailPageProps {
@@ -166,7 +166,7 @@ export function ContactDetailPage({
       try {
         await patchCrmRecordApi(kind, record.id, { starred: nextStarred });
       } catch {
-        toast.error('更新星标失败');
+        notify.error({ title: '更新星标失败' });
       }
       return;
     }
@@ -187,7 +187,7 @@ export function ContactDetailPage({
     if (!record) return;
     if (crm.isServerBacked) {
       await patchCrmRecordApi(kind, record.id, { note: nextNote || null });
-      toast.success('备注已更新');
+      notify.success({ title: '备注已更新' });
       return;
     }
     const snap = readCRM(storageKey);
@@ -201,7 +201,7 @@ export function ContactDetailPage({
       },
       storageKey,
     );
-    toast.success('备注已更新');
+    notify.success({ title: '备注已更新' });
   }
 
   async function handleToggleTask(task: CrmTaskDto) {
@@ -213,10 +213,10 @@ export function ContactDetailPage({
     if (crm.isServerBacked) {
       try {
         await deleteCrmRecordApi(kind, record.id);
-        toast.success('已删除客户记录');
+        notify.success({ title: '已删除客户记录' });
         navigateTo(workspacePaths.contacts);
       } catch {
-        toast.error('删除失败');
+        notify.error({ title: '删除失败' });
       }
       return;
     }
@@ -229,7 +229,7 @@ export function ContactDetailPage({
       },
       storageKey,
     );
-    toast.success('已删除客户记录');
+    notify.success({ title: '已删除客户记录' });
     navigateTo(workspacePaths.contacts);
   }
 
@@ -312,7 +312,7 @@ export function ContactDetailPage({
                 icon={Copy}
                 onClick={() => {
                   void navigator.clipboard?.writeText(window.location.href);
-                  toast.success('已复制客户链接');
+                  notify.success({ title: '已复制客户链接' });
                 }}
               />
               <WorkspaceMenuItem

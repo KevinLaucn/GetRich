@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 6;
+pub const CURRENT_SCHEMA_VERSION: i64 = 7;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -153,14 +153,14 @@ pub struct MailSyncStats {
     pub last_synced_at: Option<String>,
 }
 
-/// An All Mail row represents only non-Trash, non-tombstoned messages of a
-/// conversation. Spam is intentionally included in this product view.
+/// An All Mail row represents only non-Trash, non-Spam, non-tombstoned messages
+/// of a conversation.
 fn included_in_all_mail(message: &DesktopMailSyncItemPayload) -> bool {
     message.deleted_at.is_none()
         && !message
             .folders
             .iter()
-            .any(|folder| folder.trim() == "trash")
+            .any(|folder| matches!(folder.trim(), "trash" | "junk"))
 }
 
 fn read_projected_mail_messages(
@@ -626,6 +626,51 @@ impl LocalDatabase {
             tx.commit()?;
         }
 
+        if current < 7 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let migrated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 7)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !migrated {
+                let threads = {
+                    let mut stmt = tx.prepare(
+                        "SELECT account_id, thread_id FROM mail_threads_cache WHERE folder = 'all'",
+                    )?;
+                    stmt.query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?
+                };
+                tx.execute("DELETE FROM mail_threads_cache WHERE folder = 'all'", [])?;
+                let now = Utc::now().to_rfc3339();
+                for (account, id) in threads {
+                    let msgs = read_projected_mail_messages(&tx, &account, &id, true)?;
+                    let all: Vec<_> = msgs.iter().filter(|m| included_in_all_mail(m)).collect();
+                    if let Some(projection) = project_mail_thread(&id, &all) {
+                        write_mail_thread_view(&tx, &account, "all", &id, &projection, &now)?;
+                    }
+                }
+                tx.execute(
+                    "DELETE FROM kv_cache WHERE namespace = 'mail-inbox'
+                     AND (cache_key GLOB 'mail:inbox:*:all:*' OR cache_key GLOB 'mail:inbox:*:all-v2:*')",
+                    [],
+                )?;
+                tx.execute(
+                    "UPDATE sync_cursors SET updated_at = ?1 WHERE scope_kind = 'mail_projection'",
+                    [&now],
+                )?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
+                    [&now],
+                )?;
+            }
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -830,22 +875,24 @@ impl LocalDatabase {
                 .ok_or(StorageError::MissingMailCacheIdentity)?
                 .to_string();
             let attachment_resource_id = format!("{mail_account_id}:{stable_id}");
-            let prev: Option<(String, Option<String>, bool)> = tx
+            let prev: Option<(String, Option<String>, Option<String>)> = tx
                 .query_row(
-                    "SELECT thread_id, conversation_id, CASE WHEN json_valid(payload_json) THEN
-                         EXISTS (SELECT 1 FROM json_each(payload_json, '$.folders') WHERE trim(value) = 'trash')
-                       ELSE 0 END
+                    "SELECT thread_id, conversation_id, payload_json
                      FROM mail_messages_cache WHERE account_id = ?1 AND cache_message_id = ?2",
                     params![mail_account_id, stable_id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            if let Some((old_thread, old_conv, was_trash)) = &prev {
+            if let Some((old_thread, old_conv, prev_payload)) = &prev {
                 cleanup_row_ids.insert(old_thread.clone());
                 let old_logical = old_conv.as_ref().unwrap_or(old_thread).clone();
                 touched_logical_ids.insert(old_logical.clone());
                 cleanup_row_ids.insert(old_logical);
-                invalidate_all_snapshots |= *was_trash == included_in_all_mail(item);
+                let was_included = prev_payload
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<DesktopMailSyncItemPayload>(raw).ok())
+                    .is_some_and(|m| included_in_all_mail(&m));
+                invalidate_all_snapshots |= was_included != included_in_all_mail(item);
             }
             cleanup_row_ids.insert(item.thread_id.clone());
             let logical_id = item
@@ -1760,22 +1807,24 @@ mod tests {
             .read_mail_inbox_local("acc", "all", "days90", None, None, 1)
             .unwrap()
             .unwrap();
-        assert_eq!(first["threads"][0]["id"], "spam-only");
-        assert_eq!(first["nextCursor"], "sqlite:200:spam-only");
+        assert_eq!(first["threads"][0]["id"], "mixed");
+        assert_eq!(first["nextCursor"], "sqlite:100:mixed");
         let rest = db
-            .read_mail_inbox_local("acc", "all", "days90", Some(200), Some("spam-only"), 15)
+            .read_mail_inbox_local("acc", "all", "days90", Some(100), Some("mixed"), 15)
             .unwrap()
             .unwrap();
         let rows = rest["threads"].as_array().unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["id"], "mixed");
-        assert_eq!(rows[0]["snippet"], "Kept");
-        assert_eq!(rows[0]["count"], 1);
-        assert_eq!(rows[0]["providerThreadCount"], 1);
-        assert_eq!(rows[0]["timestamp"], 100);
-        assert_eq!(rows[0]["unread"], false);
-        assert_eq!(rows[0]["starred"], false);
-        assert_eq!(rows[1]["id"], "archive-only");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "archive-only");
+        assert_eq!(
+            db.read_mail_inbox_local("acc", "junk", "days90", None, None, 15)
+                .unwrap()
+                .unwrap()["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(
             db.read_mail_inbox_local("acc", "trash", "days90", None, None, 15)
                 .unwrap()
@@ -1820,8 +1869,26 @@ mod tests {
             .read_mail_inbox_local("acc", "all", "days90", None, None, 15)
             .unwrap()
             .unwrap();
-        assert_eq!(after_delete["threads"][0]["id"], "spam-only");
-        assert_eq!(after_delete["threads"][1]["count"], 1);
+        assert_eq!(after_delete["threads"][0]["id"], "mixed");
+        assert_eq!(after_delete["threads"][0]["count"], 1);
+
+        // Moving a message out of junk back to inbox must invalidate cached All Mail pages.
+        db.put_kv("mail-inbox", "mail:inbox:acc:all:restore-page", "{}")
+            .unwrap();
+        let mut restored_spam = base_msg(3, "spam", "spam-only", None, 200, "Restored from Spam");
+        restored_spam.folders = vec!["inbox".into()];
+        db.apply_mail_sync_batch("acc", &[restored_spam], "acc:days90", None)
+            .unwrap();
+        assert!(
+            db.get_kv("mail:inbox:acc:all:restore-page")
+                .unwrap()
+                .is_none()
+        );
+        let after_restore = db
+            .read_mail_inbox_local("acc", "all", "days90", Some(250), Some("top"), 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_restore["threads"][0]["id"], "spam-only");
     }
 
     #[test]
@@ -1867,7 +1934,7 @@ mod tests {
         db.enqueue_pending_operation("draft-1", "mail_send", "req-1", "{}")
             .unwrap();
         db.conn.execute_batch(
-            "DELETE FROM schema_migrations WHERE version = 6;
+            "DELETE FROM schema_migrations WHERE version >= 6;
              INSERT OR REPLACE INTO mail_threads_cache
                SELECT account_id, 'all', thread_id, subject, snippet, sender_label, unread,
                       sort_ts, payload_json, updated_at FROM mail_threads_cache WHERE folder = 'trash';"

@@ -6577,6 +6577,23 @@
         }
       }
     },
+    "/api/integrations/nylas/mail/health-summary": {
+      "get": {
+        "operationId": "mailHealthSummary",
+        "responses": {
+          "200": {
+            "description": "mailHealthSummary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailHealthSummaryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/nylas/mail/inbox": {
       "get": {
         "operationId": "mailInbox",
@@ -12058,6 +12075,86 @@
         },
         "additionalProperties": false
       },
+      "MailAccountHealthSummary": {
+        "type": "object",
+        "required": [
+          "accountId",
+          "address",
+          "provider",
+          "connected",
+          "syncState",
+          "syncAttempts",
+          "localMessageCount"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "disconnectedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastCompletedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastFullAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastRepairAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastSyncedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "localMessageCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "nextAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "syncAttempts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "syncError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "syncState": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MailAccountsResponse": {
         "type": "object",
         "required": [
@@ -12784,6 +12881,66 @@
           "reauthorize",
           "unknown"
         ]
+      },
+      "MailHealthSummaryResponse": {
+        "type": "object",
+        "required": [
+          "overallStatus",
+          "windowDescription",
+          "webhookPending",
+          "webhookErrors7d",
+          "sendSucceeded7d",
+          "sendUnconfirmed",
+          "sendFailed7d",
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAccountHealthSummary"
+            }
+          },
+          "latestWebhookFinishedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latestWebhookReceivedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overallStatus": {
+            "type": "string"
+          },
+          "sendFailed7d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sendSucceeded7d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sendUnconfirmed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "webhookErrors7d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "webhookPending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "windowDescription": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "MailInboxQuery": {
         "type": "object",
@@ -13832,6 +13989,22 @@
             "minimum": 0
           },
           "importantCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "junkUnreadCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "trashUnreadCount": {
             "type": [
               "integer",
               "null"

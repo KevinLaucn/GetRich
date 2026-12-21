@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
-import { toast } from 'sonner';
-import { CircleAlert, CircleCheck, ExternalLink, Mail, MailPlus, Plus, Send, Server, Shield, UserRound, type LucideIcon } from 'lucide-react';
+import { notify } from '@/components/common/notifications';
+import { Activity, CircleAlert, CircleCheck, ExternalLink, Mail, MailPlus, Plus, RefreshCw, Send, Server, Shield, UserRound, type LucideIcon } from 'lucide-react';
 import type { AccountMailPreferencesState, LocalProfile } from '@/app/App';
 import gmailLogo from '@/assets/brands/mail/gmail.png?inline';
 import outlookLogo from '@/assets/brands/mail/outlook.png?inline';
@@ -8,6 +8,7 @@ import { AccountRow } from '@/components/blocks/profile-4/components/account-row
 import { SettingsSection } from '@/components/blocks/profile-4/components/settings-section';
 import { Modal } from '@/components/common/Modal';
 import { Alert, AlertDescription } from '@/components/reui/alert';
+import { Badge } from '@/components/reui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import {
@@ -44,7 +45,11 @@ import {
   canUseNylasEndpoint,
   readNylasConnection,
   readNylasMailAccounts,
+  readNylasMailHealthSummary,
+  resyncNylasMail,
 } from '@/services/integrations/nylas';
+import type { MailHealthSummaryResponse } from '@/services/http-client';
+import { formatCompactDateTime } from '@/lib/datetime';
 
 const remoteImageModeOptions = [
   { value: 'manual', label: '询问后加载' },
@@ -255,7 +260,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         const account = (state.mailAccounts ?? []).find((item) => item.email === reauthorizeEmail);
         if (account) {
           setConnectionState((current) => ({ ...current, [account.id]: 'connected' }));
-          toast.success('示例邮箱已重新授权');
+          notify.success({ title: '示例邮箱已重新授权' });
         }
       } else {
         const next = nextSampleMailbox(
@@ -317,6 +322,46 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
     }));
   const notice = error || (outcome ? notices[outcome] : undefined);
   const [blockedModalOpen, setBlockedModalOpen] = useState<boolean>(false);
+  const [healthSummary, setHealthSummary] = useState<MailHealthSummaryResponse | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState('');
+  const [resyncingAccountId, setResyncingAccountId] = useState<string | null>(null);
+
+  const loadHealthSummary = async (signal?: AbortSignal) => {
+    if (!live || !canUseNylasEndpoint()) return;
+    setHealthLoading(true);
+    setHealthError('');
+    try {
+      const data = await readNylasMailHealthSummary(signal);
+      if (!signal?.aborted) setHealthSummary(data);
+    } catch (err) {
+      if (!signal?.aborted) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        setHealthError(
+          code === 'not_found'
+            ? '当前连接的后端服务暂未包含邮件健康摘要接口（需更新后端镜像）。'
+            : err instanceof Error && err.message
+              ? err.message
+              : '暂时无法读取邮件健康摘要',
+        );
+      }
+    } finally {
+      if (!signal?.aborted) setHealthLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!live || !canUseNylasEndpoint()) return;
+    const controller = new AbortController();
+    void loadHealthSummary(controller.signal);
+    return () => controller.abort();
+  }, [live]);
+
+  const formatHealthTime = (value?: string | null) =>
+    value ? formatCompactDateTime(value) || value : '暂无';
   const blockedSenders: readonly BlockedSender[] = Array.isArray(preferences.mailBlockedSenders)
     ? (preferences.mailBlockedSenders as BlockedSender[])
     : [];
@@ -573,6 +618,121 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         )}
       </SettingsGroup>
       {local && <MailTranslationSettings canManageIntegration={isSuperAdmin} />}
+      {live && (
+        <SettingsGroup id="mail-health-summary" title="邮件服务健康摘要" icon={Activity}>
+          <SettingsRow
+            title="运行状态"
+            description={healthSummary?.windowDescription || '实时同步与 Webhook 队列 + 最近 7 天发件/异常统计'}
+            loading={healthLoading && !healthSummary}
+          >
+            <div className="flex items-center gap-2">
+              {healthSummary && (
+                <Badge
+                  variant={
+                    healthSummary.overallStatus === 'error'
+                      ? 'destructive'
+                      : healthSummary.overallStatus === 'degraded'
+                        ? 'secondary'
+                        : 'outline'
+                  }
+                >
+                  {healthSummary.overallStatus === 'error'
+                    ? '存在异常'
+                    : healthSummary.overallStatus === 'degraded'
+                      ? '存在降级'
+                      : '运行正常'}
+                </Badge>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={healthLoading}
+                onClick={() => void loadHealthSummary()}
+              >
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+                刷新
+              </Button>
+            </div>
+          </SettingsRow>
+          {healthError && (
+            <div className="px-4 py-2.5">
+              <p role="alert" className="text-sm text-destructive">{healthError}</p>
+            </div>
+          )}
+          {healthSummary && (
+            <>
+              <SettingsRow
+                title="Webhook 队列"
+                description={`最近接收：${formatHealthTime(healthSummary.latestWebhookReceivedAt)} · 最近完成：${formatHealthTime(healthSummary.latestWebhookFinishedAt)}`}
+              >
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  待处理 {healthSummary.webhookPending} · 7 天失败 {healthSummary.webhookErrors7d}
+                </span>
+              </SettingsRow>
+              <SettingsRow
+                title="最近 7 天发件对账"
+                description="统计最近 7 天内已持久化发件任务的最终状态"
+              >
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  成功 {healthSummary.sendSucceeded7d} · 待确认 {healthSummary.sendUnconfirmed} · 失败 {healthSummary.sendFailed7d}
+                </span>
+              </SettingsRow>
+              {healthSummary.accounts.length > 0 && (
+                <ItemGroup className="gap-2 px-4 py-3">
+                  {healthSummary.accounts.map((acc) => (
+                    <Item key={acc.accountId} variant="outline" size="sm">
+                      <ItemContent className="min-w-0">
+                        <ItemTitle className="flex items-center gap-2 truncate">
+                          <span className="truncate">{acc.address || acc.accountId}</span>
+                          <Badge variant={acc.connected && acc.syncState !== 'failed' ? 'outline' : 'destructive'}>
+                            {!acc.connected
+                              ? '已断开'
+                              : acc.syncState === 'failed'
+                                ? '同步暂停'
+                                : acc.syncState === 'running' || acc.syncState === 'retrying'
+                                  ? '同步中'
+                                  : '已连接'}
+                          </Badge>
+                        </ItemTitle>
+                        <ItemDescription className="truncate">
+                          本地归档 {acc.localMessageCount.toLocaleString('zh-CN')} 封 · 最近同步 {formatHealthTime(acc.lastSyncedAt || acc.lastCompletedAt)} · 对账修复 {formatHealthTime(acc.lastRepairAt)} · 全量对账 {formatHealthTime(acc.lastFullAt)}
+                        </ItemDescription>
+                        {acc.syncError && (
+                          <p className="text-xs text-destructive truncate">{acc.syncError}</p>
+                        )}
+                      </ItemContent>
+                      <ItemActions>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={!acc.connected || resyncingAccountId === acc.accountId}
+                          onClick={async () => {
+                            setResyncingAccountId(acc.accountId);
+                            try {
+                              const res = await resyncNylasMail(acc.accountId);
+                              if (res.requested) notify.success({ title: '已开始手动对账与同步' });
+                              else notify.info({ title: '同步正在进行中' });
+                              await loadHealthSummary();
+                            } catch (err) {
+                              notify.error({ title: err instanceof Error && err.message ? err.message : '触发对账失败' });
+                            } finally {
+                              setResyncingAccountId(null);
+                            }
+                          }}
+                        >
+                          立即对账
+                        </Button>
+                      </ItemActions>
+                    </Item>
+                  ))}
+                </ItemGroup>
+              )}
+            </>
+          )}
+        </SettingsGroup>
+      )}
       {blockedModalOpen && (
         <Modal
           title="已屏蔽的发件人"
@@ -607,7 +767,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
                             (item) => item.email?.toLowerCase() !== entry.email?.toLowerCase(),
                           );
                           const ok = await savePreference({ mailBlockedSenders: next });
-                          if (ok) toast.success('已取消屏蔽');
+                          if (ok) notify.success({ title: '已取消屏蔽' });
                         }}
                       >
                         取消屏蔽

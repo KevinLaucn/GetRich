@@ -281,6 +281,7 @@ pub fn build_openapi_router(
             .routes(routes!(mail::get_connection_details))
             .routes(routes!(mail::get_connection_test))
             .routes(routes!(mail::get_webhook_status))
+            .routes(routes!(mail::get_health_summary))
             .routes(routes!(mail::get_aliases))
             .routes(routes!(mail::post_unread))
             .routes(routes!(mail::post_archive))

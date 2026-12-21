@@ -29,11 +29,29 @@ img,
 
 img {
   object-fit: contain;
+  opacity: 1;
+  transition: opacity 180ms ease-out;
+}
+
+img[data-mail-image-loading] {
+  opacity: 0;
 }
 
 span[data-mail-image-reserved] {
   display: inline-block;
   overflow: hidden;
+  vertical-align: middle;
+}
+
+span[data-mail-image-reserved]:not([data-mail-image-unavailable]) {
+  background-color: var(--muted);
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  img {
+    transition: none;
+  }
 }
 
 pre {

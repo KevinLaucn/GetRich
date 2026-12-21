@@ -42,24 +42,23 @@ test('mail list folder survives a thread deep-link without entering the shared U
   assert.equal(location.search, '?tab=drafts');
   assert.equal(readMailFolderFromUrl(), '草稿');
   assert.equal(readMailFolderFromUrl({ onlyLive: true }), '草稿');
-  for (const slug of ['shared', 'scheduled', 'reminders', 'inbox', 'unread']) {
+  for (const slug of ['shared', 'scheduled', 'reminders', 'important', 'other', 'unread']) {
     location.search = '?tab=' + slug;
-    assert.equal(readMailFolderFromUrl(), '所有邮件');
-    assert.equal(readMailFolderFromUrl({ onlyLive: true }), '所有邮件');
+    assert.equal(readMailFolderFromUrl(), '收件箱');
+    assert.equal(readMailFolderFromUrl({ onlyLive: true }), '收件箱');
   }
   assert.ok(!mailFolderRoutes.some(([, , slug]) => slug === 'shared'));
   assert.ok(isPlannedMailFolder('scheduled') && isPlannedMailFolder('reminders'));
   assert.equal(mailFolderRoutes.find(([name]) => name === '收藏')?.[1], 'starred');
 });
 
-test('sidebar order and inbox mappings keep Gmail partition separate from drafts and archive', () => {
+test('sidebar order and inbox mappings expose unified inbox and All Mail without Gmail partition', () => {
   assert.deepEqual(mailFolderRoutes.map(([label]) => label), [
-    '重要', '其他', '收藏', '草稿', '已发送', '定时发送', '提醒',
+    '收件箱', '收藏', '草稿', '已发送', '定时发送', '提醒',
     '所有邮件', '已归档', '垃圾邮件', '废纸篓',
   ]);
-  assert.deepEqual(mailFolderRoutes.filter(([label]) => ['重要', '其他', '所有邮件'].includes(label)), [
-    ['重要', 'important', 'important'],
-    ['其他', 'other', 'other'],
+  assert.deepEqual(mailFolderRoutes.filter(([label]) => ['收件箱', '所有邮件'].includes(label)), [
+    ['收件箱', 'inbox', 'inbox'],
     ['所有邮件', 'all', 'all'],
   ]);
 });

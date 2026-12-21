@@ -18,6 +18,7 @@ import {
   resetPersistentCacheScopeForTests,
   setActiveCacheScope,
   setUiViewState,
+  syncMailThreadUnreadCache,
   writePersistentCache,
 } from '../../app/frontend/src/lib/query-client.ts';
 
@@ -73,6 +74,51 @@ test('confirmed sends refresh active mail once and invalidate only the sender’
   for (const key of unrelated) {
     assert.equal(appQueryClient.getQueryState(key).isInvalidated, false);
   }
+});
+
+test('syncMailThreadUnreadCache updates list cache and invalidates sidebar unread and total counts', async (t) => {
+  const mail = queryKeys.mail;
+  const inbox = mail.inbox('acc-1', 'inbox');
+  const otherInbox = mail.inbox('acc-2', 'inbox');
+  const unread = mail.unreadCount('acc-1');
+  const sidebarCounts = [...mail.totalCount('acc-1'), 'sidebar-v2'];
+  const otherUnread = mail.unreadCount('acc-2');
+  t.after(() => appQueryClient.clear());
+
+  appQueryClient.setQueryData(inbox, {
+    pages: [{ threads: [{ id: 't-1', unread: true }, { id: 't-2', unread: true }] }],
+    pageParams: [null],
+  });
+  appQueryClient.setQueryData(otherInbox, {
+    pages: [{ threads: [{ id: 't-1', unread: true }] }],
+    pageParams: [null],
+  });
+  appQueryClient.setQueryData(unread, 5);
+  appQueryClient.setQueryData(sidebarCounts, { junkUnreadCount: 1, trashUnreadCount: 2 });
+  appQueryClient.setQueryData(otherUnread, 9);
+
+  await syncMailThreadUnreadCache({
+    accountId: 'acc-1',
+    threadId: 't-1',
+    unread: false,
+    patchList: false,
+    refetchLists: 'none',
+  });
+  assert.equal(appQueryClient.getQueryData(inbox).pages[0].threads[0].unread, true);
+
+  await syncMailThreadUnreadCache({
+    accountId: 'acc-1',
+    threadId: 't-1',
+    unread: false,
+    refetchLists: 'none',
+  });
+  assert.equal(appQueryClient.getQueryData(inbox).pages[0].threads[0].unread, false);
+  assert.equal(appQueryClient.getQueryData(inbox).pages[0].threads[1].unread, true);
+  assert.equal(appQueryClient.getQueryData(otherInbox).pages[0].threads[0].unread, true);
+  assert.equal(appQueryClient.getQueryState(inbox).isInvalidated, true);
+  assert.equal(appQueryClient.getQueryState(unread).isInvalidated, true);
+  assert.equal(appQueryClient.getQueryState(sidebarCounts).isInvalidated, true);
+  assert.equal(appQueryClient.getQueryState(otherUnread).isInvalidated, false);
 });
 
 test('cachePolicies define bounded staleTime and gcTime per data domain', () => {

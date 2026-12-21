@@ -82,7 +82,12 @@ export function useLiveMailTotal(account: string | null | undefined, archiveRevi
     queryFn: async ({ signal }) => {
       if (!account) return null;
       const res = await readNylasMailboxCounts(account, signal);
-      return { count: visibleCount(res.allCount), importantCount: visibleCount(res.importantCount) };
+      return {
+        count: visibleCount(res.allCount),
+        importantCount: visibleCount(res.importantCount),
+        junkUnreadCount: visibleCount(res.junkUnreadCount),
+        trashUnreadCount: visibleCount(res.trashUnreadCount),
+      };
     },
   });
   const refresh = useCallback(async () => {
@@ -98,6 +103,8 @@ export function useLiveMailTotal(account: string | null | undefined, archiveRevi
   return {
     count: account ? query.data?.count ?? null : null,
     importantCount: account ? query.data?.importantCount ?? null : null,
+    junkUnreadCount: account ? query.data?.junkUnreadCount ?? null : null,
+    trashUnreadCount: account ? query.data?.trashUnreadCount ?? null : null,
     refresh,
   };
 }

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } fr
 import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { AppShell } from '@/components/blocks/app-shell-31/components/app-shell';
-import { Toaster } from '@/components/ui/sonner';
+import { NotificationHost, notify } from '@/components/common/notifications';
 import { Tooltip } from '@base-ui/react/tooltip';
 import { setDateTimePreferences } from '@/lib/datetime';
 import { RecordContactPanel } from '@/features/records/RecordContactPanel';
@@ -38,12 +38,12 @@ import {
 import { WorkspaceShortcuts } from './WorkspaceShortcuts';
 import { readLocalProfile, saveLocalProfile } from '@/services/auth/local-profile';
 import { useAccountMailPreferences } from '@/features/mail/useAccountMailPreferences';
-import { MailSyncProvider, useMailSendQueue, useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
-import { toast } from 'sonner';
+import { MailSyncProvider, useMailSendQueue, useWatchMailSyncAccounts, type SyncAccountEntry } from '@/features/mail/MailSyncProvider';
 import { useQuietHours } from './useQuietHours';
 import { useMailNotifications } from '@/features/mail/useMailNotifications';
 import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
-import { canUseNylasEndpoint } from '@/services/integrations/nylas';
+import { canUseNylasEndpoint, readNylasMailAccounts } from '@/services/integrations/nylas';
+import { integrationStatuses } from '@/services/integrations/connection-state';
 import { usesLocalAccountApi } from '@/services/auth/account-session';
 
 export interface WorkspaceRecord {
@@ -134,11 +134,14 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const sendQueue = useMailSendQueue();
   function onSignOut(): Promise<void> | void {
     if (sendQueue.hasPending()) {
-      toast.warning('还有邮件正在等待或发送，请完成后再退出。', { id: 'mail-send-before-sign-out' });
+      notify.warning({ id: 'mail-send-before-sign-out', source: 'mail', title: '还有邮件正在等待或发送，请完成后再退出。' });
       return;
     }
     return endSession();
   }
+  useEffect(() => {
+    notify.setScope(accountEmail || '');
+  }, [accountEmail]);
   const [selections, setSelections] = useState<Partial<Record<WorkspaceRoute, string>>>({});
   const { resolvedTheme } = useTheme();
   const theme = resolvedTheme ?? 'light';
@@ -159,7 +162,61 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         ),
       }
     : localProfile;
-  useWatchMailSyncAccounts(usesLiveData(profile) ? undefined : noLiveMailboxes);
+  const [liveMailboxes, setLiveMailboxes] = useState<SyncAccountEntry[]>(noLiveMailboxes);
+  const liveMode = usesLiveData(profile);
+  useEffect(() => {
+    if (!liveMode || !canUseNylasEndpoint()) {
+      setLiveMailboxes(noLiveMailboxes);
+      return;
+    }
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let inFlight = false;
+    let loadedWithMailboxes = false;
+
+    const loadAccounts = () => {
+      if (inFlight || loadedWithMailboxes || controller.signal.aborted) return;
+      window.clearTimeout(timer);
+      inFlight = true;
+      void readNylasMailAccounts(controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          const next = (res.accounts ?? []).map((item) => ({ id: item.id, email: item.email }));
+          if (next.length > 0) {
+            loadedWithMailboxes = true;
+            setLiveMailboxes(next);
+          } else {
+            setLiveMailboxes(noLiveMailboxes);
+            timer = window.setTimeout(loadAccounts, 15_000);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            timer = window.setTimeout(loadAccounts, 15_000);
+          }
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    const resume = () => {
+      if (document.visibilityState === 'visible') loadAccounts();
+    };
+    const unsubscribeIntegrations = integrationStatuses.subscribe(() => {
+      if (!loadedWithMailboxes && document.visibilityState === 'visible') loadAccounts();
+    });
+    document.addEventListener('visibilitychange', resume);
+    loadAccounts();
+    return () => {
+      unsubscribeIntegrations();
+      document.removeEventListener('visibilitychange', resume);
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [liveMode, accountEmail]);
+  const suppressUnreadHints = useQuietHours(profile);
+  useWatchMailSyncAccounts(liveMode ? liveMailboxes : noLiveMailboxes, suppressUnreadHints);
   const example = usesExampleData(profile);
   const crm = useCRM(crmStorageKey(profile, accountEmail), profile, accountEmail);
   const customers = useMemo<WorkspaceRecord[]>(() => [
@@ -167,7 +224,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     ...(crmRows(crm, 'company') as WorkspaceRecord[]),
   ], [crm]);
   const visibleQuotes: WorkspaceRecord[] = example ? (quotes as unknown as WorkspaceRecord[]) : [];
-  const suppressUnreadHints = useQuietHours(profile);
   const lastProfile = useRef<LocalProfile>(localProfile);
   const updateProfile = (patch: Partial<LocalProfile>): boolean => {
     const next: LocalProfile = { ...lastProfile.current, ...patch };
@@ -389,20 +445,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
           }}
         />
       </AppShell>
-      <Toaster
-        position="bottom-right"
-        closeButton
-        containerAriaLabel="工作台通知"
-        offset={{
-          right: 'var(--workspace-toast-right)',
-          bottom: 'var(--workspace-toast-bottom)',
-        }}
-        mobileOffset={{
-          left: 'var(--workspace-corner-edge)',
-          right: 'var(--workspace-toast-right)',
-          bottom: 'var(--workspace-toast-bottom)',
-        }}
-      />
+      <NotificationHost />
       {search && (
         <GlobalSearch
           records={all}

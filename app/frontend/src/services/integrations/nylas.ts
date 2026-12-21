@@ -1,5 +1,5 @@
 import { desktopPlatform, isDesktopRuntime, withDesktopCache } from '../../lib/platform/index.ts';
-import { requestApi, requestGeneratedOperation, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailConversationMeta, type MailConversationSearchResponse, type MailConversationSplitResponse, type MailConversationUnlinkResponse, type MailDisconnectedResponse, type MailMessageResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailThreadScopeMode, type MailSidebarCountsResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
+import { requestApi, requestGeneratedOperation, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailConversationMeta, type MailConversationSearchResponse, type MailConversationSplitResponse, type MailConversationUnlinkResponse, type MailDisconnectedResponse, type MailHealthSummaryResponse, type MailMessageResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailThreadScopeMode, type MailSidebarCountsResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
 import { usesLocalAccountApi } from '../auth/account-session.ts';
 import { binaryApiHref } from '../http-client.ts';
 import type { MailSenderDefaults, MailSenderDefaultsPatch } from '../http-client.ts';
@@ -235,6 +235,11 @@ export const resyncNylasMail = (
   signal?: AbortSignal,
 ): Promise<MailSyncStatus> =>
   request<MailSyncStatus>('mailResync', { account }, {}, signal);
+
+export const readNylasMailHealthSummary = (
+  signal?: AbortSignal,
+): Promise<MailHealthSummaryResponse> =>
+  request<MailHealthSummaryResponse>('mailHealthSummary', {}, null, signal);
 
 export const readNylasContactPicture = (
   account: string,

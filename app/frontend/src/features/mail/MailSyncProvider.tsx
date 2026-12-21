@@ -9,11 +9,12 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { createMailSendQueue, type MailSendQueue } from './mail-send-queue';
 import {
+  readNylasMailHealthSummary,
   readNylasMailSync,
   retryNylasMailSync,
   resyncNylasMail,
@@ -42,6 +43,7 @@ export interface MailSyncEntryState {
 
 export interface MailSyncContextValue {
   watchAccounts: (mailboxes: SyncAccountEntry[]) => void;
+  setQuietHours: (quiet: boolean) => void;
   entries: Record<string, MailSyncEntryState>;
   retry: (id: string, action?: 'retry' | 'resync') => Promise<void>;
   resync: (id: string) => Promise<void>;
@@ -51,6 +53,8 @@ export interface MailSyncContextValue {
 const MailSyncContext = createContext<MailSyncContextValue | null>(null);
 const activePollInterval = 4_000;
 const inactivePollInterval = 30_000;
+const healthPollInterval = 120_000;
+const alertCooldownMs = 5 * 60_000;
 const seenKey = 'getrich-mail-sync-observed:';
 const requestStatus = '暂时无法读取同步进度';
 
@@ -118,6 +122,27 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
   const latest = useRef(new Map<string, NormalizedMailSyncStatus>());
   const retryRequests = useRef(new Map<string, AbortController>());
   const version = useRef(new Map<string, number>());
+  const notifiedAlerts = useRef(new Map<string, number>());
+  const quietHoursRef = useRef(false);
+
+  const setQuietHours = useCallback((quiet: boolean) => {
+    quietHoursRef.current = quiet;
+  }, []);
+
+  const emitErrorToast = useCallback((key: string, title: string, description: string) => {
+    if (quietHoursRef.current) return;
+    const now = Date.now();
+    const lastSent = notifiedAlerts.current.get(key);
+    if (lastSent !== undefined && now - lastSent < alertCooldownMs) return;
+    notifiedAlerts.current.set(key, now);
+    notify.error({
+      id: key,
+      event: key.includes('disconnected') ? 'connectionLost' : 'syncFailed',
+      source: 'sync',
+      title,
+      description,
+    });
+  }, []);
 
   const watchAccounts = useCallback((mailboxes: SyncAccountEntry[]) => {
     const next = mailboxes
@@ -152,17 +177,27 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         : { ...current, [id]: { status: next } },
     );
     if (event === 'complete' && next.enabled) {
-      toast.success('邮件同步完成', {
+      notify.success({
         id: `mail-sync:${id}:complete:${next.lastManualCompletedAt ?? next.lastCompletedAt}`,
+        event: 'syncCompleted',
+        source: 'sync',
+        title: '邮件同步完成',
         description: [email, syncCountLabel(next)].filter(Boolean).join(' · '),
       });
-    } else if (event === 'failed' && next.enabled) {
-      toast.error('邮件同步暂停', {
-        id: `mail-sync:${id}:failed:${next.finishedAt ?? ''}`,
-        description: [email, syncFailureHint(next)].filter(Boolean).join(' · '),
-      });
+    } else if (next.enabled && next.state === 'failed') {
+      emitErrorToast(
+        `mail-sync:${id}:failed:${next.finishedAt ?? ''}`,
+        '邮件同步暂停',
+        [email, syncFailureHint(next)].filter(Boolean).join(' · '),
+      );
+    } else if (next.enabled && next.state === 'retrying' && next.error) {
+      emitErrorToast(
+        `mail-sync:${id}:retrying:${next.error}`,
+        '邮件同步重试中',
+        [email, next.error].filter(Boolean).join(' · '),
+      );
     }
-  }, []);
+  }, [emitErrorToast]);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -195,6 +230,11 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
                 ...current,
                 [id]: { ...current[id], unavailable: requestStatus },
               }));
+              emitErrorToast(
+                `mail-sync:${id}:unavailable`,
+                '邮件同步状态异常',
+                [account.email, requestStatus].filter(Boolean).join(' · '),
+              );
             }
           }
         }),
@@ -219,7 +259,66 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [accounts, apply, pollRevision, nylasSyncEnabled]);
+  }, [accounts, apply, emitErrorToast, pollRevision, nylasSyncEnabled]);
+
+  useEffect(() => {
+    if (!accounts.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number | undefined;
+    let inFlight = false;
+
+    async function checkHealth(): Promise<void> {
+      if (inFlight || signal.aborted || document.visibilityState !== 'visible') return;
+      window.clearTimeout(timer);
+      inFlight = true;
+      try {
+        const summary = await readNylasMailHealthSummary(signal);
+        if (signal.aborted) return;
+        for (const item of summary.accounts ?? []) {
+          if (!item.connected) {
+            emitErrorToast(
+              `mail-health:disconnected:${item.accountId}`,
+              '邮箱授权已断开',
+              `${item.address || item.accountId} · 请前往系统设置重新授权`,
+            );
+          }
+        }
+        if (summary.sendFailed7d > 0 || summary.sendUnconfirmed > 0) {
+          emitErrorToast(
+            `mail-health:send:${summary.sendFailed7d}:${summary.sendUnconfirmed}`,
+            '邮件发件存在异常',
+            `最近 7 天失败 ${summary.sendFailed7d} 封，待确认 ${summary.sendUnconfirmed} 封`,
+          );
+        }
+        if (summary.webhookErrors7d > 0) {
+          emitErrorToast(
+            `mail-health:webhook:${summary.webhookErrors7d}`,
+            '邮件 Webhook 处理异常',
+            `最近 7 天存在 ${summary.webhookErrors7d} 条失败任务`,
+          );
+        }
+      } catch {
+        // Ignore transient network errors here; sync poll already reports connectivity issues.
+      } finally {
+        inFlight = false;
+        if (!signal.aborted) {
+          timer = window.setTimeout(checkHealth, healthPollInterval);
+        }
+      }
+    }
+
+    const resume = () => {
+      if (document.visibilityState === 'visible') void checkHealth();
+    };
+    document.addEventListener('visibilitychange', resume);
+    void checkHealth();
+    return () => {
+      document.removeEventListener('visibilitychange', resume);
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [accounts, emitErrorToast]);
 
   useEffect(
     () => () => {
@@ -249,8 +348,8 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
           apply(account, value);
           if (action === 'resync') {
             setPollRevision((current) => current + 1);
-            if (value.requested) toast.success('已开始重新同步');
-            else toast.info(value.state === 'failed' ? '同步已暂停，请先重试。' : '同步正在进行中');
+            if (value.requested) notify.success({ event: 'syncCompleted', source: 'sync', title: '已开始重新同步' });
+            else notify.info({ source: 'sync', title: value.state === 'failed' ? '同步已暂停，请先重试。' : '同步正在进行中' });
           }
         }
       } catch (error: unknown) {
@@ -294,7 +393,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
 
   return (
     <MailSyncContext.Provider
-      value={{ watchAccounts, entries, retry, resync: (id) => retry(id, 'resync'), sendQueue }}
+      value={{ watchAccounts, setQuietHours, entries, retry, resync: (id) => retry(id, 'resync'), sendQueue }}
     >
       {children}
     </MailSyncContext.Provider>
@@ -307,11 +406,17 @@ export function useMailSendQueue(): MailSendQueue {
   return ctx.sendQueue;
 }
 
-export function useWatchMailSyncAccounts(accounts: SyncAccountEntry[] | null | undefined): void {
-  const { watchAccounts } = useContext(MailSyncContext) ?? {};
+export function useWatchMailSyncAccounts(
+  accounts: SyncAccountEntry[] | null | undefined,
+  quietHours?: boolean,
+): void {
+  const { watchAccounts, setQuietHours } = useContext(MailSyncContext) ?? {};
   useEffect(() => {
     if (Array.isArray(accounts)) watchAccounts?.(accounts);
   }, [accounts, watchAccounts]);
+  useEffect(() => {
+    if (typeof quietHours === 'boolean') setQuietHours?.(quietHours);
+  }, [quietHours, setQuietHours]);
 }
 
 export function useMailSyncStatus(accountId: string) {

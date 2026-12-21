@@ -3,7 +3,7 @@ import { BellOff, Mail, Monitor } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
+import { notify } from '@/components/common/notifications';
 import { isMailThreadId, mailThreadPath } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
 import {
@@ -176,8 +176,11 @@ export function NotificationSettings({
         primeNotificationSound();
         playNotificationSound();
       }
-      showWorkspaceNotification({
+      notify.show({
         id: 'facai-notification-preview',
+        event: 'mailReceived',
+        source: 'mail',
+        tone: 'info',
         title,
         subtitle,
         description,

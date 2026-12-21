@@ -32,7 +32,7 @@ import {
 import { usesLocalAccountApi } from '@/services/auth/account-session';
 import { isDesktopRuntime } from '@/lib/platform';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 
 export interface ExternalContactSummary {
   name: string;
@@ -230,10 +230,10 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
         displayName: name || undefined,
         linkSource: route === 'mail' ? 'mail' : 'chat',
       });
-      toast.success('已关联到客户档案');
+      notify.success({ title: '已关联到客户档案' });
       setLinking(false);
     } catch {
-      toast.error('关联客户失败');
+      notify.error({ title: '关联客户失败' });
     } finally {
       setLinkingBusy(false);
     }
@@ -402,10 +402,10 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
                         },
                       ],
                     });
-                    toast.success('已创建并关联客户');
+                    notify.success({ title: '已创建并关联客户' });
                     setCreating(false);
                   } catch {
-                    toast.error('创建客户失败');
+                    notify.error({ title: '创建客户失败' });
                   } finally {
                     setCreatingBusy(false);
                   }
@@ -517,10 +517,10 @@ export function ContactNotesView({ source }: { source?: ContactSource | null }) 
     setSaving(true);
     try {
       await patchCrmRecordApi('contact', matchedId, { note: draft.trim() || null });
-      toast.success('备注已同步更新');
+      notify.success({ title: '备注已同步更新' });
       setEditing(false);
     } catch {
-      toast.error('保存备注失败');
+      notify.error({ title: '保存备注失败' });
     } finally {
       setSaving(false);
     }

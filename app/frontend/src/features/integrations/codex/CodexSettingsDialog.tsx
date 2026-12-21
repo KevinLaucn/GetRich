@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { Badge } from '@/components/reui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -135,7 +135,7 @@ export function CodexSettingsDialog({
       }
       await refreshAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '发起 ChatGPT 授权失败');
+      notify.error({ title: err instanceof Error ? err.message : '发起 ChatGPT 授权失败' });
     } finally {
       setBusy(false);
     }
@@ -148,7 +148,7 @@ export function CodexSettingsDialog({
       setPendingAuth(null);
       await refreshAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '取消授权失败');
+      notify.error({ title: err instanceof Error ? err.message : '取消授权失败' });
     } finally {
       setBusy(false);
     }
@@ -159,10 +159,10 @@ export function CodexSettingsDialog({
     try {
       await logoutCodexAccount();
       setPendingAuth(null);
-      toast.success('已断开 ChatGPT 账号');
+      notify.success({ title: '已断开 ChatGPT 账号' });
       await refreshAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '断开账号失败');
+      notify.error({ title: err instanceof Error ? err.message : '断开账号失败' });
     } finally {
       setBusy(false);
     }
@@ -190,10 +190,10 @@ export function CodexSettingsDialog({
         defaultModelId: selectedModel || undefined,
         defaultReasoningEffort: selectedReasoning,
       });
-      toast.success('已保存默认模型与推理强度');
+      notify.success({ title: '已保存默认模型与推理强度' });
       await refreshAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '保存默认配置失败');
+      notify.error({ title: err instanceof Error ? err.message : '保存默认配置失败' });
     } finally {
       setBusy(false);
     }

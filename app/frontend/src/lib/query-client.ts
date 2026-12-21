@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, type InfiniteData } from '@tanstack/react-query';
 import { globalListScrollStore } from './list/scroll.ts';
 import { isDesktopRuntime, registerAuthoritativeInvalidationHandler, registerDesktopCacheScope } from './platform/index.ts';
 
@@ -416,6 +416,50 @@ export async function invalidateMailAfterSend(accountId: string, threadId?: stri
     );
   }
   await Promise.all(refreshes);
+}
+
+export interface SyncMailUnreadCacheOptions {
+  accountId: string;
+  threadId: string;
+  unread: boolean;
+  patchList?: boolean;
+  refetchLists?: 'active' | 'inactive' | 'all' | 'none';
+  cancelRefetch?: boolean;
+}
+
+export async function syncMailThreadUnreadCache({
+  accountId,
+  threadId,
+  unread,
+  patchList = true,
+  refetchLists = 'active',
+  cancelRefetch = true,
+}: SyncMailUnreadCacheOptions): Promise<void> {
+  const { mail } = queryKeys;
+  const lists = mail.lists(accountId);
+  if (patchList) {
+    appQueryClient.setQueriesData<InfiniteData<{ threads: Array<{ id: string; unread?: boolean }> }>>(
+      { queryKey: lists },
+      (cached) =>
+        cached && {
+          ...cached,
+          pages: cached.pages.map((entry) => ({
+            ...entry,
+            threads: entry.threads.map((item) =>
+              item.id === threadId ? { ...item, unread } : item,
+            ),
+          })),
+        },
+    );
+  }
+  await Promise.all([
+    appQueryClient.invalidateQueries(
+      { queryKey: lists, refetchType: refetchLists },
+      { cancelRefetch },
+    ),
+    appQueryClient.invalidateQueries({ queryKey: mail.unreadCount(accountId) }),
+    appQueryClient.invalidateQueries({ queryKey: mail.totalCount(accountId) }),
+  ]);
 }
 
 const QUERY_SYNC_CHANNEL = 'getrich-query-sync';

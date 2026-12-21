@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
-import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
+import { NOTIFICATION_INTERACTION_POLICY, notify } from '@/components/common/notifications';
 import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath, taskDetailPath } from '@/config/page-paths';
 import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
 import { appQueryClient, broadcastQueryInvalidation, queryKeys } from '@/lib/query-client';
@@ -53,6 +53,9 @@ export interface MailNotificationProfile {
 }
 
 function resolveNotificationPath(event: WorkspaceNotificationPayload): string {
+  if (event.path === '/app/settings/mail') {
+    return '/app/settings/mail';
+  }
   const target = event.target;
   if (target.type === 'mail_thread' && isMailThreadId(target.threadId)) {
     return mailThreadPath(target.threadId);
@@ -78,25 +81,59 @@ function canNotify(profile: MailNotificationProfile, accountId: string): boolean
   );
 }
 
+const mailBurstBuckets = new Map<string, { timer: number; ids: Set<string> }>();
+
 function showMailCard({
   id,
+  accountId,
   title,
   subtitle,
   description,
   path,
   email,
   avatarSrc,
+  allowPreview = true,
 }: {
   id: string;
+  accountId?: string;
   title: string;
   subtitle?: string;
   description: string;
   path?: string;
   email?: string;
   avatarSrc?: string;
+  allowPreview?: boolean;
 }): void {
-  showWorkspaceNotification({
+  if (accountId) {
+    const bucket = mailBurstBuckets.get(accountId);
+    if (bucket) {
+      bucket.ids.add(id);
+      window.clearTimeout(bucket.timer);
+      bucket.timer = window.setTimeout(() => mailBurstBuckets.delete(accountId), NOTIFICATION_INTERACTION_POLICY.aggregationWindowMs);
+      if (bucket.ids.size > 1) {
+        notify.show({
+          id: `mail-agg:${accountId}`,
+          event: 'mailReceived',
+          source: 'mail',
+          tone: 'info',
+          title: `收到 ${bucket.ids.size} 封新邮件`,
+          description: allowPreview ? `最新：${title}${subtitle ? ` · ${subtitle}` : ''}` : '请前往收件箱查看新邮件。',
+          href: '/app/mail',
+          linkLabel: '查看收件箱',
+        });
+        return;
+      }
+    } else {
+      const ids = new Set([id]);
+      const timer = window.setTimeout(() => mailBurstBuckets.delete(accountId), NOTIFICATION_INTERACTION_POLICY.aggregationWindowMs);
+      mailBurstBuckets.set(accountId, { timer, ids });
+    }
+  }
+  notify.show({
     id: `mail-new:${id}`,
+    event: 'mailReceived',
+    source: 'mail',
+    tone: 'info',
     title,
     subtitle,
     description,
@@ -267,7 +304,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
           latest.current.mailNotificationPreview === false
             ? mailNotificationContent(latest.current)
             : { title, subtitle, description };
-        showMailCard({ id, path, ...content });
+        showMailCard({ id, accountId: account, path, allowPreview: latest.current.mailNotificationPreview !== false, ...content });
         if (latest.current.mailNotificationSound === true) playNotificationSound();
         await reserveForegroundMail(id, 'commit');
       }
@@ -287,13 +324,16 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
         broadcastQueryInvalidation(queryKeys.tasks.all);
       }
+      const isHealthAlert = event.path === '/app/settings/mail';
       const allowed =
         !quietHoursActive(latest.current) &&
-        (event.kind === 'mail_new'
-          ? canNotify(latest.current, event.sourceAccountId)
-          : event.kind === 'chat_message'
-            ? latest.current.chatNotificationsEnabled !== false
-            : latest.current.taskNotificationsEnabled !== false);
+        (isHealthAlert
+          ? latest.current.mailNotificationsEnabled !== false
+          : event.kind === 'mail_new'
+            ? canNotify(latest.current, event.sourceAccountId)
+            : event.kind === 'chat_message'
+              ? latest.current.chatNotificationsEnabled !== false
+              : latest.current.taskNotificationsEnabled !== false);
       if (!allowed) {
         void acknowledgeForegroundMail(event.receipt);
         return;
@@ -323,19 +363,38 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
             : event.kind === 'task_reminder'
               ? '您有一条新的任务提醒。'
               : '您有一封新邮件。';
-        showWorkspaceNotification({
+        notify.show({
           id: `${event.kind}:${event.id}`,
+          event:
+            path === '/app/settings/mail'
+              ? 'systemCriticalError'
+              : event.kind === 'chat_message'
+                ? 'chatReceived'
+                : event.kind === 'mail_new'
+                  ? 'mailReceived'
+                  : 'info',
+          source:
+            path === '/app/settings/mail'
+              ? 'system'
+              : event.kind === 'chat_message'
+                ? 'chat'
+                : event.kind === 'mail_new'
+                  ? 'mail'
+                  : 'system',
+          tone: path === '/app/settings/mail' ? 'error' : 'info',
           title,
           subtitle,
           description,
           channel: event.channel ?? undefined,
           href: path,
           linkLabel:
-            event.kind === 'chat_message'
-              ? '打开会话'
-              : event.kind === 'task_reminder'
-                ? '打开任务详情'
-                : '打开邮件线程',
+            path === '/app/settings/mail'
+              ? '查看健康摘要'
+              : event.kind === 'chat_message'
+                ? '打开会话'
+                : event.kind === 'task_reminder'
+                  ? '打开任务详情'
+                  : '打开邮件线程',
         });
         if (latest.current.mailNotificationSound === true) playNotificationSound();
         await reserveForegroundMail(event.id, 'commit');

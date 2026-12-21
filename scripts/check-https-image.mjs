@@ -101,7 +101,7 @@ createServer(async (req, res) => {
 }).listen(9033, '0.0.0.0');
 `;
 
-function writeFixture(port) {
+function writeFixture(port, pixelOrigin = 'https://' + pixelHost) {
   // JSON is valid YAML. No inherited .env, live ports, user mounts or real credentials.
   writeFileSync(composeFile, JSON.stringify({
     name: project,
@@ -134,7 +134,7 @@ function writeFixture(port) {
           GETRICH_RUNTIME: 'docker', PORT: String(port),
           GETRICH_PUBLIC_ORIGIN: origin, GETRICH_ADMIN_EMAIL: email, GETRICH_ADMIN_VERIFIER: verifier,
           GETRICH_MASTER_KEY: masterKey, ...rolePasswords,
-          GETRICH_MAIL_PIXEL_ORIGIN: 'https://' + pixelHost,
+          GETRICH_MAIL_PIXEL_ORIGIN: pixelOrigin,
           GETRICH_ISOLATED_TEST_MODE: '1',
           GETRICH_TEST_NYLAS_API_ORIGIN: 'http://mock:9033',
         },
@@ -368,9 +368,13 @@ https://${pixelHost} {
     "fetch('http://127.0.0.1:9033/health').then(r=>r.text()).then(console.log)");
   assert.deepEqual(JSON.parse(exchanges), { exchanges: 1 }, 'Only a valid callback reaches the mock token endpoint');
 
-  writeFixture(18481);
+  writeFixture(18481, origin);
   compose('up', '-d', '--force-recreate', '--no-deps', '--wait', '--wait-timeout', '40', 'app', 'proxy');
   await waitForProxy();
+  const sameOriginPixel = requireStatus(await call(pixelPath), 200, 'Same-origin tracking pixel on app hostname');
+  assert.equal(sameOriginPixel.headers['content-type'], 'image/png');
+  assert.equal(sameOriginPixel.headers['cache-control'], 'no-store');
+  requireStatus(await call(sessionPath), 401, 'Same-origin protected API still requires session');
   const freshCookie = await session();
   assert.equal(freshCookie.split('=')[0], cookie.split('=')[0], 'Internal port change must not rename session cookie');
   const changedPort = requireStatus(await call(statusPath, { cookie: freshCookie }), 200, 'Integration status after changing PORT');

@@ -2,7 +2,7 @@ use crate::integration_settings::SavedNylasSettings;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, uri::Authority};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::Response;
 use axum::routing::any;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -100,10 +100,11 @@ async fn handle_pixel(
     res
 }
 
-/// Do not scope the public pixel to the application's cookie hostname, even
-/// when it would use another port. Hosts are part of the boundary, not URLs
-/// supplied by request headers or the reverse proxy.
-pub fn dedicated_host(origin: &str, app_hosts: &[String]) -> Result<String, String> {
+/// Validate the public HTTPS origin used for mail open tracking pixels.
+/// Accepts either a dedicated HTTPS domain or the same HTTPS origin as the app
+/// (path-routed under `/mail-open/{file}`). Hosts are validated against the
+/// configured origin, never from request headers.
+pub fn dedicated_host(origin: &str, _app_hosts: &[String]) -> Result<String, String> {
     let invalid = || "Expected a dedicated HTTPS mail pixel origin.".to_string();
     let url = Url::parse(origin).map_err(|_| invalid())?;
     let Some(Host::Domain(domain)) = url.host() else {
@@ -116,14 +117,6 @@ pub fn dedicated_host(origin: &str, app_hosts: &[String]) -> Result<String, Stri
         || domain.ends_with('.')
         || url.port() == Some(0)
         || !(origin == normalized || origin.strip_suffix('/') == Some(normalized.as_str()))
-        || app_hosts.iter().any(|host| {
-            host.parse::<Authority>().is_ok_and(|authority| {
-                authority
-                    .host()
-                    .trim_end_matches('.')
-                    .eq_ignore_ascii_case(domain)
-            })
-        })
     {
         return Err(invalid());
     }
@@ -196,10 +189,16 @@ mod tests {
             dedicated_host("https://pixel.example.test/", &app_hosts).unwrap(),
             "pixel.example.test"
         );
+        assert_eq!(
+            dedicated_host("https://desk.example.test/", &app_hosts).unwrap(),
+            "desk.example.test"
+        );
+        assert_eq!(
+            dedicated_host("https://desk.example.test:8443", &app_hosts).unwrap(),
+            "desk.example.test:8443"
+        );
         for invalid in [
             "http://pixel.example.test",
-            "https://desk.example.test",
-            "https://desk.example.test:4433",
             "https://pixel.example.test/./",
             "https://pixel.example.test?query",
             "https://user@pixel.example.test",
@@ -207,6 +206,100 @@ mod tests {
         ] {
             assert!(dedicated_host(invalid, &app_hosts).is_err(), "{invalid}");
         }
+    }
+
+    #[tokio::test]
+    async fn same_origin_pixel_host_tracks_only_when_enabled_and_valid() {
+        let app_host = "desk.example.test";
+        let resolved = dedicated_host("https://desk.example.test", &[app_host.into()]).unwrap();
+        assert_eq!(resolved, app_host);
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://unused@127.0.0.1/unused")
+            .unwrap();
+        let (tx, rx) = watch::channel(Some(SavedNylasSettings {
+            enabled: true,
+            application_id: "app".into(),
+            region: getrich_core::contracts::NylasRegion::Us,
+            api_key: "key".into(),
+            webhook_secret: None,
+            webhook_destination_id: None,
+            webhook_enabled: false,
+            sync_enabled: false,
+            tracking_enabled: true,
+            callback_state: Default::default(),
+            callback_checked_url: None,
+        }));
+        let app = router_from_settings(resolved, pool, rx);
+        let path = format!("/mail-open/{}.png", "B".repeat(43));
+
+        for (method, req_host, uri, status, length) in [
+            (
+                Method::GET,
+                app_host,
+                path.as_str(),
+                StatusCode::OK,
+                PIXEL_PNG.len(),
+            ),
+            (Method::HEAD, app_host, path.as_str(), StatusCode::OK, 0),
+            (
+                Method::GET,
+                "other.example.test",
+                path.as_str(),
+                StatusCode::NOT_FOUND,
+                0,
+            ),
+            (
+                Method::POST,
+                app_host,
+                path.as_str(),
+                StatusCode::NOT_FOUND,
+                0,
+            ),
+            (
+                Method::GET,
+                app_host,
+                "/mail-open/not-a-token.png",
+                StatusCode::NOT_FOUND,
+                0,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("host", req_host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{uri}");
+            assert_eq!(
+                to_bytes(response.into_body(), 256).await.unwrap().len(),
+                length
+            );
+        }
+
+        // Disabling tracking immediately rejects pixel requests with 404.
+        tx.send_modify(|cfg| {
+            if let Some(c) = cfg {
+                c.tracking_enabled = false;
+            }
+        });
+        let disabled = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(path)
+                    .header("host", app_host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

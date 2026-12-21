@@ -3,10 +3,17 @@ const chatConversation = /^\/app\/chat\?conversation=[A-Za-z0-9_.:-]+$/;
 const taskDetail = /^\/app\/tasks(?:\?task=[A-Za-z0-9-]+)?$/;
 const chatInbox = '/app/chat';
 const tasksRoot = '/app/tasks';
+const mailSettings = '/app/settings/mail';
 const defaultPath = '/app/mail';
 function safePath(path, kind) {
   if (typeof path === 'string') {
-    if (mailThread.test(path) || chatConversation.test(path) || taskDetail.test(path) || path === chatInbox) {
+    if (
+      mailThread.test(path) ||
+      chatConversation.test(path) ||
+      taskDetail.test(path) ||
+      path === chatInbox ||
+      path === mailSettings
+    ) {
       return path;
     }
   }

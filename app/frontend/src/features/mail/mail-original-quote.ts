@@ -59,6 +59,8 @@ export function buildMailOriginalQuote(
     timeZone: 'UTC',
   });
   const header = clean.createElement('div');
+  header.className = 'gmail_attr';
+  header.setAttribute('dir', 'ltr');
   if (forwarded) {
     header.append('---------- Forwarded message ---------', clean.createElement('br'));
     const headings = [
@@ -77,6 +79,24 @@ export function buildMailOriginalQuote(
     );
   }
   header.append(clean.createElement('br'));
-  clean.body.prepend(header);
+
+  const container = clean.createElement('div');
+  container.className = 'gmail_quote gmail_quote_container';
+  const bodyNodes = Array.from(clean.body.childNodes);
+
+  if (forwarded) {
+    container.append(header, clean.createElement('br'), ...bodyNodes);
+  } else {
+    const blockquote = clean.createElement('blockquote');
+    blockquote.className = 'gmail_quote';
+    blockquote.setAttribute(
+      'style',
+      'margin:0px 0px 0px 0.8ex;border-left:1px solid;padding-left:1ex',
+    );
+    blockquote.append(...bodyNodes);
+    container.append(header, blockquote);
+  }
+
+  clean.body.replaceChildren(container);
   return { body: clean.body, inlineCids: [...inlineCids], unavailableCids: [...unavailableCids] };
 }

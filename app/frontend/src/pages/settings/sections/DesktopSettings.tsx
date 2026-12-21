@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { HardDrive, Info, RefreshCw, Settings2, UploadCloud } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { Badge } from '@/components/reui/badge';
 import { openDesktopUpdateDialog } from '@/features/desktop/DesktopUpdateDialog';
 import { Button } from '@/components/ui/button';
@@ -71,7 +71,7 @@ export function DesktopSettings({ section }: { section: string }) {
       const saved = await desktopPlatform.saveSettings(next);
       setSettings(saved);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '保存设置失败');
+      notify.error({ title: err instanceof Error ? err.message : '保存设置失败' });
     }
   }
 
@@ -134,8 +134,8 @@ export function DesktopSettings({ section }: { section: string }) {
               setBusy(true);
               void desktopPlatform
                 .backupDatabase()
-                .then((dest) => toast.success(`已创建一致性备份：${dest}`))
-                .catch((err) => toast.error(String(err)))
+                .then((dest) => notify.success({ title: `已创建一致性备份：${dest}` }))
+                .catch((err) => notify.error({ title: String(err) }))
                 .finally(() => setBusy(false));
             }}
           >
@@ -152,7 +152,7 @@ export function DesktopSettings({ section }: { section: string }) {
               void desktopPlatform
                 .clearAttachments()
                 .then((bytes) => {
-                  toast.success(`已清理附件缓存 ${formatBytes(bytes)}`);
+                  notify.success({ title: `已清理附件缓存 ${formatBytes(bytes)}` });
                   return refreshAll();
                 })
                 .finally(() => setBusy(false));
@@ -171,7 +171,7 @@ export function DesktopSettings({ section }: { section: string }) {
               void desktopPlatform
                 .clearRebuildableCache()
                 .then(() => {
-                  toast.success('已清理可重建缓存');
+                  notify.success({ title: '已清理可重建缓存' });
                   return refreshAll();
                 })
                 .finally(() => setBusy(false));
@@ -277,7 +277,7 @@ export function DesktopSettings({ section }: { section: string }) {
                   void desktopPlatform
                     .triggerMailSync(null, true)
                     .then((next) => setSync(next))
-                    .catch((err) => toast.error(String(err)))
+                    .catch((err) => notify.error({ title: String(err) }))
                     .finally(() => setBusy(false));
                 }}
               >
@@ -313,10 +313,10 @@ export function DesktopSettings({ section }: { section: string }) {
                   .checkUpdates()
                   .then((next) => {
                     setUpdates(next);
-                    if (next.state === 'up_to_date') toast.success('当前已是最新版本');
+                    if (next.state === 'up_to_date') notify.success({ title: '当前已是最新版本' });
                     else if (next.available) openDesktopUpdateDialog();
                   })
-                  .catch((err) => toast.error(String(err)))
+                  .catch((err) => notify.error({ title: String(err) }))
                   .finally(() => setBusy(false));
               }}
             >

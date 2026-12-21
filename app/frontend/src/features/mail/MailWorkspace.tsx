@@ -653,21 +653,19 @@ export function MailWorkspace({
       (x) =>
         (workflowView
           ? matchesMailWorkflow(x, view)
-          : folder === '重要'
-            ? inInbox(x) && Boolean(x.important)
-            : folder === '其他'
-              ? inInbox(x) && !x.important
-              : folder === '收藏'
-                ? x.star && x.folder !== '废纸篓'
-                : folder === '所有邮件'
-                  ? inInbox(x)
-                  : folder === '提醒'
-                    ? isSnoozed(x) || (x.taskAdded && x.folder !== '废纸篓')
-                    : x.folder === folder) &&
+          : folder === '收件箱'
+            ? inInbox(x)
+            : folder === '收藏'
+              ? x.star && x.folder !== '废纸篓'
+              : folder === '所有邮件'
+                ? x.folder !== '废纸篓' && x.folder !== '垃圾邮件'
+                : folder === '提醒'
+                  ? isSnoozed(x) || (x.taskAdded && x.folder !== '废纸篓')
+                  : x.folder === folder) &&
         matches(q, x.name, x.from, x.body, x.tag, ...(x.labels ?? [])),
     )
     .sort((a, b) =>
-      !workflowView && folder === '所有邮件'
+      !workflowView && (folder === '收件箱' || folder === '所有邮件')
         ? (isSnoozed(b) ? 0 : b.snoozeUntil || 0) - (isSnoozed(a) ? 0 : a.snoozeUntil || 0) ||
           dateOf(b).localeCompare(dateOf(a))
         : dateOf(b).localeCompare(dateOf(a)),
@@ -770,7 +768,9 @@ export function MailWorkspace({
         onFolderChange={changeFolder}
         note={example ? '当前演示账号 · 未连接邮箱服务' : undefined}
         status={example ? '演示邮箱 · 未连接 Nylas' : undefined}
-        totalCount={items.filter(inInbox).length}
+        inboxUnreadCount={items.filter((x) => inInbox(x) && x.unread).length}
+        junkUnreadCount={items.filter((x) => x.folder === '垃圾邮件' && x.unread).length}
+        trashUnreadCount={items.filter((x) => x.folder === '废纸篓' && x.unread).length}
       />
       <WorkspaceSplitMain className="mx-main" ref={navigation.detail} aria-label={listTitle}>
         {read ? (

@@ -98,7 +98,11 @@ export function MailListRow({
         (count > 1 ? ` · ${count} 封` : '')
       }
     >
-      <Icon className="mx-row-icon size-3.5" aria-hidden="true" />
+      {sendFailure ? (
+        <CircleAlert className="mx-row-icon size-3.5 text-destructive" aria-hidden="true" />
+      ) : (
+        <Icon className="mx-row-icon size-3.5" aria-hidden="true" />
+      )}
       <span className="mx-row-columns">
         <span
           className="mx-from"

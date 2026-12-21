@@ -31,7 +31,7 @@ import {
 } from './crm-browser-store';
 import { contactDetailPath, mailThreadPath, workspacePaths } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import type {
   CrmCommunicationItemDto,
   CrmTaskDto,
@@ -84,8 +84,8 @@ export function ContactOverviewTab({
 
   function copyValue(value: string) {
     void navigator.clipboard?.writeText(value).then(
-      () => toast.success('已复制联系方式'),
-      () => toast.error('复制失败'),
+      () => notify.success({ title: '已复制联系方式' }),
+      () => notify.error({ title: '复制失败' }),
     );
   }
 

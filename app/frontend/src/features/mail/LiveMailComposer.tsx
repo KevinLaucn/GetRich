@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
 import { Button } from '@/components/ui/button';
 import {
@@ -198,7 +198,7 @@ export function LiveMailComposer({
     if (!spec) return writeTail.current.then(() => !lastSaveFailed.current);
     return writeDraft(spec).then(() => true, (error) => {
       const text = error instanceof Error && 'draftConflict' in error ? error.message : '无法自动保存本地草稿';
-      toast.error(text, { id: `mail-autosave:${spec.localDraftId}` });
+      notify.error({ id: `mail-autosave:${spec.localDraftId}`, title: text });
       return false;
     });
   }, [writeDraft]);

@@ -373,6 +373,24 @@ for (const forbiddenField of ['apiKey', 'webhookSecret', 'password', 'secret', '
   );
 }
 
+// 5c. Enforce unified notification entry (no direct 'sonner' imports outside notifications/ and ui/sonner.jsx)
+for (const file of walk(frontendSrc)) {
+  if (!/\.(jsx?|tsx?)$/.test(file)) continue;
+  const rel = relRoot(file);
+  if (
+    rel === 'app/frontend/src/components/ui/sonner.jsx' ||
+    rel === 'app/frontend/src/services/tasks.ts' ||
+    rel.startsWith('app/frontend/src/components/common/notifications/')
+  ) {
+    continue;
+  }
+  const { imports } = collectSpecifiers(file);
+  assert(
+    !imports.includes('sonner'),
+    `${rel}: import notify from '@/components/common/notifications' instead of 'sonner' directly`,
+  );
+}
+
 // 6. Desktop client architecture boundaries & unified VERSION check
 assert(!existsSync(join(root, 'app/updates')), 'Desktop updater belongs under app/desktop/updates, not app/updates');
 for (const dir of ['app/desktop/core', 'app/desktop/updates', 'app/desktop/windows/src-tauri', 'app/frontend/src/lib/platform']) {

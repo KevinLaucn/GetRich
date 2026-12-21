@@ -161,6 +161,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     let read_draft = provider_drafts.clone();
     let edit_draft = provider_drafts.clone();
     let delete_draft = provider_drafts.clone();
+    let concurrent_reader = MailArchiveStore::new(pool.clone());
     let fixture = Router::new()
         .route(
             "/v3/applications",
@@ -290,6 +291,24 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                     "proof" => (StatusCode::OK, "%PDF-1.7\n%%EOF"),
                     "fake-pdf" => (StatusCode::OK, "<html>Not a PDF</html>"),
                     _ => (StatusCode::NOT_FOUND, ""),
+                }
+            }),
+        )
+        .route(
+            "/v3/grants/fixture-grant/threads/thread-local-1",
+            axum::routing::put(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let archive = concurrent_reader.clone();
+                async move {
+                    assert!(bearer(&headers, NYLAS_KEY));
+                    let unread = body["unread"].as_bool().unwrap();
+                    if !unread {
+                        // Record a newer observation before the older upstream request returns.
+                        archive.patch_message_unread(
+                            "fixture-app", "us", "fixture-grant", "thread-local-1", "msg-local-1",
+                            chrono::Utc::now(), true,
+                        ).await.unwrap();
+                    }
+                    Json(json!({"data":{"id":"thread-local-1","unread":unread}}))
                 }
             }),
         )
@@ -1116,7 +1135,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         empty_total,
-        json!({"allCount":null,"importantCount":0}),
+        json!({"allCount":null,"importantCount":0,"junkUnreadCount":null,"trashUnreadCount":null}),
         "an empty archive without sync checkpoint has no mailbox total"
     );
     archive
@@ -1154,7 +1173,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         partial_total,
-        json!({"allCount":1,"importantCount":0}),
+        json!({"allCount":1,"importantCount":0,"junkUnreadCount":0,"trashUnreadCount":0}),
         "committed visible inbox messages report totalCount even before initial checkpoint"
     );
     archive.write_message(
@@ -1186,7 +1205,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         complete_total,
-        json!({"allCount":2,"importantCount":0}),
+        json!({"allCount":2,"importantCount":0,"junkUnreadCount":0,"trashUnreadCount":0}),
         "the sidebar total includes the Sent-only message without changing Important"
     );
     let legacy_total = format!("/api/integrations/nylas/mail/total-count?account={account_id}");
@@ -1611,6 +1630,32 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(after_exact_read["messages"][0]["unread"], false);
+    for unread in [true, false] {
+        let (status, result) = request(
+            &app,
+            "POST",
+            &unread_path,
+            cookie,
+            ORIGIN,
+            json!({"thread":local_thread_id,"unread":unread}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["unread"], unread);
+        let stored = archive
+            .thread_page(
+                "fixture-app",
+                "us",
+                "fixture-grant",
+                "thread-local-1",
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored["messages"][0]["unread"], true);
+    }
     let attachment_url = |filename: &str, preview: bool| {
         let attachment = original_message["attachments"]
             .as_array()

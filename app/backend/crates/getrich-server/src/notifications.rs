@@ -1,13 +1,18 @@
 use crate::config::AppConfig;
-use crate::state::{AppState, MailForegroundHub, PushRuntime, push_encryption_workspace};
+use crate::integration_settings::SavedNylasSettings;
+use crate::state::{
+    AppState, MailForegroundHub, PushRuntime, notification_subject, push_encryption_workspace,
+};
 use getrich_core::contracts::{
-    NotificationDeliveryAdapter, NotificationDeliveryEndpoint, NotificationDeliveryOutcome,
-    NotificationKind, NotificationTarget, SocialInboxChannel, WorkspaceNotificationEvent,
+    MailAccountHealthSummary, NotificationDeliveryAdapter, NotificationDeliveryEndpoint,
+    NotificationDeliveryOutcome, NotificationKind, NotificationTarget, SocialInboxChannel,
+    WorkspaceNotificationEvent,
 };
 use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use getrich_core::navigation::mail_thread_path;
+use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::notifications::{
-    NOTIFICATION_JOB_TYPE, NotificationTargetDevice, StoredNotificationEvent,
+    NOTIFICATION_JOB_TYPE, NewNotificationEvent, NotificationTargetDevice, StoredNotificationEvent,
     UnifiedNotificationStore,
 };
 use getrich_integrations::web_push::send_web_push_with_client;
@@ -23,6 +28,7 @@ use uuid::Uuid;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
+const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(120);
 const LEASE_DURATION_MS: i64 = 120_000;
 
 pub struct WebPushDeliveryAdapter {
@@ -100,6 +106,21 @@ fn parse_channel(raw: Option<&str>) -> Option<SocialInboxChannel> {
 }
 
 fn resolve_target_and_path(stored: &StoredNotificationEvent) -> (NotificationTarget, String) {
+    if stored.event_key.starts_with("mail_health:") {
+        let path = stored
+            .target_payload
+            .get("path")
+            .and_then(|v| v.as_str())
+            .filter(|p| p.starts_with('/'))
+            .unwrap_or("/app/settings/mail")
+            .to_owned();
+        return (
+            NotificationTarget::MailThread {
+                thread_id: String::new(),
+            },
+            path,
+        );
+    }
     match stored.target_type.as_str() {
         "mail_thread" => {
             let thread_id = stored
@@ -194,9 +215,15 @@ pub fn build_event_for_target(
     let (target, path) = resolve_target_and_path(stored);
     let channel = parse_channel(stored.channel.as_deref());
 
+    let event_id = if stored.event_key.starts_with("mail_health:") {
+        stored.id.simple().to_string()
+    } else {
+        stored.event_key.clone()
+    };
+
     if !allow_preview {
         return WorkspaceNotificationEvent {
-            id: stored.event_key.clone(),
+            id: event_id,
             receipt: Uuid::new_v4().to_string(),
             kind,
             workspace_scope: stored.workspace_scope.clone(),
@@ -218,7 +245,7 @@ pub fn build_event_for_target(
     let snippet = compact_text(stored.preview_snippet.as_deref(), 240);
 
     WorkspaceNotificationEvent {
-        id: stored.event_key.clone(),
+        id: event_id,
         receipt: Uuid::new_v4().to_string(),
         kind,
         workspace_scope: stored.workspace_scope.clone(),
@@ -249,6 +276,9 @@ fn target_allows_event(
 ) -> bool {
     if target.quiet_now {
         return false;
+    }
+    if stored.event_key.starts_with("mail_health:") {
+        return target.mail_notifications_enabled;
     }
     match stored.kind.as_str() {
         "mail_new" => {
@@ -399,12 +429,110 @@ pub async fn deliver_stored_event(
     Ok(needs_retry)
 }
 
+async fn check_mail_health_alerts(
+    store: &UnifiedNotificationStore,
+    config: &AppConfig,
+    archive: &MailArchiveStore,
+    cfg: &SavedNylasSettings,
+) {
+    if !cfg.enabled || !cfg.sync_enabled {
+        return;
+    }
+    let Some(admin_email) = config.admin_email.as_deref() else {
+        return;
+    };
+    let settings = cfg.settings(None);
+    let Ok(raw) = archive
+        .health_summary(&settings.application_id, settings.region_str())
+        .await
+    else {
+        return;
+    };
+    let accounts: Vec<MailAccountHealthSummary> = raw
+        .get("accounts")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let webhook_errors_7d = raw["webhookErrors7d"].as_i64().unwrap_or(0);
+    let send_unconfirmed = raw["sendUnconfirmed"].as_i64().unwrap_or(0);
+    let send_failed_7d = raw["sendFailed7d"].as_i64().unwrap_or(0);
+
+    let bucket = chrono::Utc::now().timestamp() / 21_600;
+    let workspace_scope = push_encryption_workspace(config).to_owned();
+    let recipient_subject = notification_subject(config, admin_email);
+
+    let mut alerts: Vec<(String, String, String, String)> = Vec::new();
+    for account in &accounts {
+        let label = if account.address.is_empty() {
+            account.account_id.as_str()
+        } else {
+            account.address.as_str()
+        };
+        if !account.connected {
+            alerts.push((
+                format!("mail_health:disconnected:{}:{bucket}", account.account_id),
+                account.account_id.clone(),
+                format!("邮箱授权已断开：{label}"),
+                "请前往系统设置重新授权邮箱，以免影响收发与同步。".to_owned(),
+            ));
+        } else if account.sync_state == "failed" {
+            alerts.push((
+                format!("mail_health:sync_failed:{}:{bucket}", account.account_id),
+                account.account_id.clone(),
+                format!("邮件同步异常：{label}"),
+                account
+                    .sync_error
+                    .clone()
+                    .unwrap_or_else(|| "邮件后台同步暂停，请检查邮箱连接状态。".to_owned()),
+            ));
+        }
+    }
+    if webhook_errors_7d > 0 {
+        alerts.push((
+            format!("mail_health:webhook_errors:{bucket}"),
+            "system".to_owned(),
+            format!("邮件 Webhook 存在 {webhook_errors_7d} 条失败任务"),
+            "请前往「系统设置 → 邮箱」查看邮件服务健康摘要。".to_owned(),
+        ));
+    }
+    if send_failed_7d > 0 || send_unconfirmed > 0 {
+        alerts.push((
+            format!("mail_health:send_issue:{bucket}"),
+            "system".to_owned(),
+            "存在异常或待确认的发件任务".to_owned(),
+            format!("最近 7 天失败 {send_failed_7d} 封，待确认 {send_unconfirmed} 封。"),
+        ));
+    }
+
+    for (event_key, source_account_id, title_label, preview_snippet) in alerts {
+        let event = NewNotificationEvent {
+            event_key,
+            kind: "mail_new".to_owned(),
+            workspace_scope: workspace_scope.clone(),
+            recipient_subject: recipient_subject.clone(),
+            source_account_id,
+            channel: None,
+            target_type: "mail_thread".to_owned(),
+            target_payload: json!({ "path": "/app/settings/mail" }),
+            sender_label: Some("邮件系统健康监控".to_owned()),
+            title_label: Some(title_label),
+            preview_snippet: Some(preview_snippet),
+        };
+        let _ = store.enqueue_event_tx(&event).await;
+    }
+}
+
 pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<JoinHandle<()>> {
     let runtime = Arc::clone(state.notifications.as_ref()?);
     let pool = state
         .nylas
         .as_ref()
         .and_then(|n| n.persisted.as_ref().map(|p| p.pool.clone()));
+    let mail_archive = state.nylas.as_ref().and_then(|n| n.archive.clone());
+    let nylas_settings = state
+        .nylas
+        .as_ref()
+        .and_then(|n| n.persisted.as_ref().map(|p| p.settings.clone()));
     let config = state.config.clone();
     let crypto = state.crypto.clone();
     let push = state.push.clone();
@@ -426,6 +554,7 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
         let mut poll = tokio::time::interval(POLL_INTERVAL);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut pruned_at = Instant::now();
+        let mut health_checked_at = Instant::now() - HEALTH_CHECK_INTERVAL;
 
         loop {
             loop {
@@ -498,6 +627,18 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
             if pruned_at.elapsed() >= PRUNE_INTERVAL {
                 let _ = runtime.store.prune().await;
                 pruned_at = Instant::now();
+            }
+
+            if health_checked_at.elapsed() >= HEALTH_CHECK_INTERVAL {
+                if let (Some(archive), Some(settings_rx)) =
+                    (mail_archive.as_ref(), nylas_settings.as_ref())
+                {
+                    let maybe_cfg = settings_rx.borrow().clone();
+                    if let Some(cfg) = maybe_cfg {
+                        check_mail_health_alerts(&runtime.store, &config, archive, &cfg).await;
+                    }
+                }
+                health_checked_at = Instant::now();
             }
 
             tokio::select! {

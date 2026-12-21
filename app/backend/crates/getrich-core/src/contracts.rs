@@ -2008,6 +2008,10 @@ pub struct MailSidebarCountsResponse {
     pub all_count: Option<u64>,
     #[serde(rename = "importantCount")]
     pub important_count: Option<u64>,
+    #[serde(rename = "junkUnreadCount")]
+    pub junk_unread_count: Option<u64>,
+    #[serde(rename = "trashUnreadCount")]
+    pub trash_unread_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2100,6 +2104,40 @@ pub struct MailWebhookStatusResponse {
     pub state: String,
     #[serde(rename = "messageEvents")]
     pub message_events: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailAccountHealthSummary {
+    pub account_id: String,
+    pub address: String,
+    pub provider: String,
+    pub connected: bool,
+    pub disconnected_at: Option<String>,
+    pub sync_state: String,
+    pub sync_error: Option<String>,
+    pub sync_attempts: i64,
+    pub local_message_count: i64,
+    pub last_synced_at: Option<String>,
+    pub last_full_at: Option<String>,
+    pub last_repair_at: Option<String>,
+    pub last_completed_at: Option<String>,
+    pub next_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailHealthSummaryResponse {
+    pub overall_status: String,
+    pub window_description: String,
+    pub webhook_pending: i64,
+    pub webhook_errors_7d: i64,
+    pub latest_webhook_received_at: Option<String>,
+    pub latest_webhook_finished_at: Option<String>,
+    pub send_succeeded_7d: i64,
+    pub send_unconfirmed: i64,
+    pub send_failed_7d: i64,
+    pub accounts: Vec<MailAccountHealthSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

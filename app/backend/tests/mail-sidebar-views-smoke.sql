@@ -7,6 +7,7 @@ DECLARE
   counts record;
   all_rows jsonb;
   important_rows jsonb;
+  junk_rows jsonb;
   item record;
 BEGIN
   PERFORM facai.upsert_local_nylas_binding(aid,'us',gid,'sidebar@example.test','google');
@@ -37,11 +38,15 @@ BEGIN
   SELECT * INTO counts FROM facai.local_mail_sidebar_counts(aid,'us',gid);
   all_rows := facai.list_local_mail_conversations(aid,'us',gid,'all',NULL,NULL,NULL);
   important_rows := facai.list_local_mail_conversations(aid,'us',gid,'important',NULL,NULL,NULL);
-  IF counts.all_count IS DISTINCT FROM 5::bigint OR jsonb_array_length(all_rows) IS DISTINCT FROM 5
+  junk_rows := facai.list_local_mail_conversations(aid,'us',gid,'junk',NULL,NULL,NULL);
+  IF counts.all_count IS DISTINCT FROM 4::bigint OR jsonb_array_length(all_rows) IS DISTINCT FROM 4
      OR counts.important_count IS DISTINCT FROM 1::bigint OR jsonb_array_length(important_rows) IS DISTINCT FROM 1
-     OR NOT all_rows @> '[{"subject":"outgoing"},{"subject":"junk"},{"subject":"archive-important"},{"subject":"plain","count":1}]'
+     OR jsonb_array_length(junk_rows) IS DISTINCT FROM 1
+     OR NOT all_rows @> '[{"subject":"outgoing"},{"subject":"archive-important"},{"subject":"plain","count":1}]'
+     OR all_rows @> '[{"subject":"junk"}]'
+     OR NOT junk_rows @> '[{"subject":"junk"}]'
      OR NOT important_rows @> '[{"subject":"important-2","count":2}]' THEN
-    RAISE EXCEPTION 'Sidebar membership/count mismatch: %, %, %',counts,all_rows,important_rows;
+    RAISE EXCEPTION 'Sidebar membership/count mismatch: %, %, %, %',counts,all_rows,important_rows,junk_rows;
   END IF;
   IF EXISTS (SELECT 1 FROM facai.local_mail_sidebar_counts(aid,'eu',gid)) THEN
     RAISE EXCEPTION 'Count escaped region scope';

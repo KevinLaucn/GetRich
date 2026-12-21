@@ -12,6 +12,9 @@ test('only verified failures and hard bounces appear on Sent', () => {
   assert.deepEqual(projected.failedAttempts, [failed]);
   assert.deepEqual([...projected.bouncedThreadIds], ['known', 'original']);
   assert.equal(projected.hasFailure, true);
+  assert.equal(projected.failureCount, 3);
   assert.equal(projectMailSendFailures([legacyBounce]).hasFailure, true);
+  assert.equal(projectMailSendFailures([legacyBounce]).failureCount, 1);
   assert.equal(projectMailSendFailures([complete, ambiguous, { state: 'cancelled' }, { state: 'pending' }]).hasFailure, false);
+  assert.equal(projectMailSendFailures([complete, ambiguous, { state: 'cancelled' }, { state: 'pending' }]).failureCount, 0);
 });

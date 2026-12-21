@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertCircle, Blocks, CheckCircle2, Link2 } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { Button } from '@/components/ui/button';
 import {
   Empty,
@@ -262,9 +262,9 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     } catch (error) {
       if (generation !== integrationStatuses.getGeneration()) return;
       const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
-      toast.error(code === 'integration_changed'
+      notify.error({ title: code === 'integration_changed'
         ? '配置已在其他窗口更新，请核对当前状态后重试。'
-        : '未能更新服务启用状态，请重试。');
+        : '未能更新服务启用状态，请重试。' });
     } finally {
       busyToggles.current.delete(providerId);
       setToggleBusyIds(new Set(busyToggles.current));
@@ -295,7 +295,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     void refreshIntegrationAfterWrite('lifecycle');
     const provider = targetService === 'etsy' ? 'Etsy' : 'Amazon Ads';
     if (oauthOutcome === 'connected') {
-      toast.success(`${provider} 授权已完成。`, { id: 'integration-oauth-result' });
+      notify.success({ id: 'integration-oauth-result', title: `${provider} 授权已完成。` });
     } else {
       let detail = '授权或账号验证未完成，请检查配置，或在弹窗中重新验证。';
       if (oauthOutcome === 'denied') detail = '授权已取消，可重新发起授权。';
@@ -305,7 +305,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
       else if (oauthOutcome === 'unavailable' || oauthOutcome === 'rate_limited') {
         detail = '服务暂时无法完成授权或验证，请稍后重试。';
       }
-      toast.error(`${provider}：${detail}`, { id: 'integration-oauth-result' });
+      notify.error({ id: 'integration-oauth-result', title: `${provider}：${detail}` });
     }
     const location = new URL(window.location.href);
     location.searchParams.delete('oauth');
@@ -514,7 +514,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                                     await setCodexIntegrationEnabled(checked);
                                     await refreshIntegrationAfterWrite('lifecycle');
                                   } catch {
-                                    toast.error('未能更新服务启用状态，请重试。');
+                                    notify.error({ title: '未能更新服务启用状态，请重试。' });
                                   } finally {
                                     setCodexBusy(false);
                                   }

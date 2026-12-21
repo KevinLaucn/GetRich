@@ -57,20 +57,33 @@ export function buildCidContent(
     );
     root.append(footer);
   }
-  if (quotedText) {
+  function wrapGmailQuote(nodes: Node[]) {
+    const container = root.ownerDocument.createElement('div');
+    container.className = 'gmail_quote gmail_quote_container';
     const quote = root.ownerDocument.createElement('blockquote');
+    quote.className = 'gmail_quote';
+    quote.setAttribute('style', 'margin:0px 0px 0px 0.8ex;border-left:1px solid;padding-left:1ex');
+    quote.append(...nodes);
+    container.append(quote);
+    return container;
+  }
+  if (quotedText) {
+    const nodes: Node[] = [];
     quotedText.split(/\r?\n/).forEach((line, index) => {
-      if (index) quote.append(root.ownerDocument.createElement('br'));
-      quote.append(line);
+      if (index) nodes.push(root.ownerDocument.createElement('br'));
+      nodes.push(root.ownerDocument.createTextNode(line));
     });
-    root.append(quote);
+    root.append(wrapGmailQuote(nodes));
   }
   if (cleanQuotedHtml) {
-    const quote = root.ownerDocument.createElement('blockquote');
-    quote.append(
-      ...Array.from(cleanQuotedHtml.childNodes, (node) => root.ownerDocument.importNode(node, true)),
+    const imported = Array.from(cleanQuotedHtml.childNodes, (node) =>
+      root.ownerDocument.importNode(node, true),
     );
-    root.append(quote);
+    const hasGmailQuoteContainer =
+      cleanQuotedHtml.classList.contains('gmail_quote') ||
+      cleanQuotedHtml.classList.contains('gmail_quote_container') ||
+      Boolean(cleanQuotedHtml.querySelector('.gmail_quote, .gmail_quote_container'));
+    root.append(...(hasGmailQuoteContainer ? imported : [wrapGmailQuote(imported)]));
   }
   function extractText(node: Node): string {
     if (node.nodeType === 3) return node.textContent ?? '';

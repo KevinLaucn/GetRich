@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { History } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
-import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { DateTimeText } from '@/components/common/datetime';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -77,9 +75,6 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
   }, []);
   const allRows = history.data?.items ?? [];
   const rows = focusedJobId ? allRows.filter(({ jobId }) => jobId === focusedJobId) : allRows;
-  const needsReview = allRows.some((entry) => (
-    entry.state === 'unconfirmed' || entry.state === 'failed' || Boolean(entry.deliveryFailure)
-  ));
   useEffect(() => {
     if (!history.data || history.isError || !onSentJobs) return;
     const jobs = new Set(history.data.items.filter(({ state }) => state === 'sent').map(({ jobId }) => jobId));
@@ -102,22 +97,29 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
       return entry.state === 'failed' || entry.state === 'unconfirmed'
         ? [{ id: `${entry.state}:${entry.jobId}`, job: entry.jobId, bounce: false }] : [];
     });
+    const newFindings = previous
+      ? findings.filter(({ id }) => !previous.has(id))
+      : findings;
     if (!previous) {
-      // First visit shows a badge; don't replay every historical error toast.
       reviewedBySession.set(scope, new Set(findings.map(({ id }) => id)));
-      return;
+    } else {
+      for (const { id } of newFindings) previous.add(id);
     }
-    const newFindings = findings.filter(({ id }) => !previous.has(id));
-    for (const { id } of newFindings) previous.add(id);
     if (newFindings.length === 0) return;
     const one = newFindings.length === 1 ? newFindings[0] : null;
-    toast.warning(one
-      ? (one.bounce ? '邮箱服务报告退信' : '有一封邮件的发送需要查看')
-      : `有 ${newFindings.length} 封邮件的发送需要查看`, {
+    notify.warning({
       id: one ? `mail-outbox:${one.job}` : `mail-outbox-history:${mailbox}`,
-      action: { label: '查看发送记录', onClick: () => {
-        if (active.current && session === getCacheSessionGeneration()) onOpen();
-      } },
+      event: 'mailSendFailed',
+      source: 'mail',
+      title: one
+        ? (one.bounce ? '邮箱服务报告退信' : '有一封邮件的发送需要查看')
+        : `有 ${newFindings.length} 封邮件的发送需要查看`,
+      action: {
+        label: '查看发送记录',
+        onClick: () => {
+          if (active.current && session === getCacheSessionGeneration()) onOpen();
+        },
+      },
     });
   }, [history.data, history.isError, owner, mailbox, onOpen]);
 
@@ -132,13 +134,13 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
       const result = await cancelNylasSend(row.jobId);
       if (!active.current || session !== getCacheSessionGeneration()) return;
       if (result.cancelled) {
-        toast.success('已撤销发送。');
+        notify.success({ source: 'mail', title: '已撤销发送。' });
       } else {
-        toast.warning('这封邮件已无法撤销，请查看最新状态。');
+        notify.warning({ source: 'mail', title: '这封邮件已无法撤销，请查看最新状态。' });
       }
     } catch {
       if (active.current && session === getCacheSessionGeneration()) {
-        toast.error('撤销结果待确认，请查看最新状态。');
+        notify.error({ source: 'mail', title: '撤销结果待确认，请查看最新状态。' });
       }
     } finally {
       if (active.current && session === getCacheSessionGeneration()) {
@@ -148,20 +150,9 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
     }
   }
 
+  if (!open) return null;
   return (
-    <>
-      <WorkspaceAction
-        type="button"
-        onClick={() => onOpen()}
-        className="justify-start gap-2"
-        aria-label={needsReview ? '发送记录，有待核对的邮件' : '发送记录'}
-      >
-        <History className="size-4" aria-hidden="true" />
-        发送记录
-        {needsReview && <span className="text-xs text-muted-foreground">待核对</span>}
-      </WorkspaceAction>
-      {open && (
-        <Modal title="发送记录" close={onClose} width="wide">
+    <Modal title="发送记录" close={onClose} width="wide">
           <div className="space-y-3">
             <p className="break-all text-sm text-muted-foreground">{address} · 优先显示处理中及待核对的邮件，其他记录保留最近 7 天。</p>
             {history.isPending && (
@@ -218,7 +209,5 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
             <p className="text-xs text-muted-foreground">受理或出现在「已发送」不代表收件人已收到。</p>
           </div>
         </Modal>
-      )}
-    </>
   );
 }

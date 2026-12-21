@@ -2366,26 +2366,29 @@ pub async fn get_sidebar_counts(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let (all_count, important_count) = if let Some(ref archive) = nylas.archive {
-        match archive
-            .sidebar_conversation_counts(
-                &cfg.settings.application_id,
-                cfg.settings.region_str(),
-                &acc.id,
-            )
-            .await
-        {
-            Ok(total) => total,
-            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-        }
-    } else {
-        (None, None)
-    };
+    let (all_count, important_count, junk_unread_count, trash_unread_count) =
+        if let Some(ref archive) = nylas.archive {
+            match archive
+                .sidebar_conversation_counts(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                )
+                .await
+            {
+                Ok(total) => total,
+                Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+            }
+        } else {
+            (None, None, None, None)
+        };
     json_ok(
         StatusCode::OK,
         &MailSidebarCountsResponse {
             all_count,
             important_count,
+            junk_unread_count,
+            trash_unread_count,
         },
     )
 }
@@ -2858,6 +2861,93 @@ pub async fn get_webhook_status(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/health-summary",
+    operation_id = "mailHealthSummary",
+    responses((status = 200, description = "mailHealthSummary", body = getrich_core::contracts::MailHealthSummaryResponse))
+)]
+pub async fn get_health_summary(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(ref archive) = nylas.archive else {
+        return json_ok(
+            StatusCode::OK,
+            &getrich_core::contracts::MailHealthSummaryResponse {
+                overall_status: "degraded".to_owned(),
+                window_description: "本地归档存储未启用".to_owned(),
+                webhook_pending: 0,
+                webhook_errors_7d: 0,
+                latest_webhook_received_at: None,
+                latest_webhook_finished_at: None,
+                send_succeeded_7d: 0,
+                send_unconfirmed: 0,
+                send_failed_7d: 0,
+                accounts: Vec::new(),
+            },
+        );
+    };
+    let raw = match archive
+        .health_summary(&cfg.settings.application_id, cfg.settings.region_str())
+        .await
+    {
+        Ok(val) => val,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
+    let accounts: Vec<getrich_core::contracts::MailAccountHealthSummary> = raw
+        .get("accounts")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let webhook_pending = raw["webhookPending"].as_i64().unwrap_or(0);
+    let webhook_errors_7d = raw["webhookErrors7d"].as_i64().unwrap_or(0);
+    let send_succeeded_7d = raw["sendSucceeded7d"].as_i64().unwrap_or(0);
+    let send_unconfirmed = raw["sendUnconfirmed"].as_i64().unwrap_or(0);
+    let send_failed_7d = raw["sendFailed7d"].as_i64().unwrap_or(0);
+    let has_error = send_failed_7d > 0
+        || accounts
+            .iter()
+            .any(|a| !a.connected || a.sync_state == "failed");
+    let has_degraded = !cfg.sync_enabled
+        || send_unconfirmed > 0
+        || webhook_errors_7d > 0
+        || accounts
+            .iter()
+            .any(|a| a.sync_error.is_some() || a.sync_attempts > 0);
+    let overall_status = if has_error {
+        "error"
+    } else if has_degraded {
+        "degraded"
+    } else {
+        "healthy"
+    };
+    json_ok(
+        StatusCode::OK,
+        &getrich_core::contracts::MailHealthSummaryResponse {
+            overall_status: overall_status.to_owned(),
+            window_description: "实时同步与 Webhook 队列 + 最近 7 天发件/异常统计".to_owned(),
+            webhook_pending,
+            webhook_errors_7d,
+            latest_webhook_received_at: raw["latestWebhookReceivedAt"]
+                .as_str()
+                .map(ToOwned::to_owned),
+            latest_webhook_finished_at: raw["latestWebhookFinishedAt"]
+                .as_str()
+                .map(ToOwned::to_owned),
+            send_succeeded_7d,
+            send_unconfirmed,
+            send_failed_7d,
+            accounts,
+        },
+    )
+}
+
 // A destination ID enables upstream diagnostics; it is not required to receive signed events.
 fn webhook_status_lookup(
     receiver: IntegrationWebhookState,
@@ -3005,7 +3095,7 @@ pub async fn post_unread(
                 .await
                 .is_err()
         {
-            tracing::warn!("Could not mirror provider-confirmed message read state");
+            tracing::error!("Could not mirror provider-confirmed message read state");
         }
         return json_ok(StatusCode::OK, &MailUnreadResponse { unread: req.unread });
     }
@@ -3018,6 +3108,7 @@ pub async fn post_unread(
         return err;
     }
     for provider_thread in &provider_threads {
+        let observed = Utc::now();
         if let Err(e) = nylas
             .client
             .update_unread(&cfg.settings, &acc.id, provider_thread, req.unread)
@@ -3025,18 +3116,20 @@ pub async fn post_unread(
         {
             return nylas_error_response(e);
         }
-        if let Some(ref archive) = nylas.archive {
-            let _ = archive
-                .patch_thread(
+        if let Some(ref archive) = nylas.archive
+            && archive
+                .patch_thread_unread(
                     &cfg.settings.application_id,
                     cfg.settings.region_str(),
                     &acc.id,
                     provider_thread,
-                    Utc::now(),
-                    Some(req.unread),
-                    None,
+                    observed,
+                    req.unread,
                 )
-                .await;
+                .await
+                .is_err()
+        {
+            tracing::error!("Could not mirror provider-confirmed thread read state");
         }
     }
     json_ok(StatusCode::OK, &MailUnreadResponse { unread: req.unread })

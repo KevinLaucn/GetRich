@@ -738,6 +738,23 @@ export const zLoginRequest = z.object({
     password: z.string()
 });
 
+export const zMailAccountHealthSummary = z.object({
+    accountId: z.string(),
+    address: z.string(),
+    connected: z.boolean(),
+    disconnectedAt: z.string().nullish(),
+    lastCompletedAt: z.string().nullish(),
+    lastFullAt: z.string().nullish(),
+    lastRepairAt: z.string().nullish(),
+    lastSyncedAt: z.string().nullish(),
+    localMessageCount: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    nextAt: z.string().nullish(),
+    provider: z.string(),
+    syncAttempts: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    syncError: z.string().nullish(),
+    syncState: z.string()
+});
+
 export const zMailAliasesResponse = z.object({
     aliases: z.array(z.string()),
     providerSenderName: z.string().nullish()
@@ -951,6 +968,19 @@ export const zMailConnectionTestResponse = z.object({
     state: zMailHealthState
 });
 
+export const zMailHealthSummaryResponse = z.object({
+    accounts: z.array(zMailAccountHealthSummary),
+    latestWebhookFinishedAt: z.string().nullish(),
+    latestWebhookReceivedAt: z.string().nullish(),
+    overallStatus: z.string(),
+    sendFailed7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    sendSucceeded7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    sendUnconfirmed: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    webhookErrors7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    webhookPending: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    windowDescription: z.string()
+});
+
 export const zMailInlineImageQuery = z.object({
     account: z.string(),
     cid: z.string(),
@@ -1131,7 +1161,9 @@ export const zMailSentResponse = z.object({
 
 export const zMailSidebarCountsResponse = z.object({
     allCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
-    importantCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
+    importantCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    junkUnreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    trashUnreadCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
 export const zMailSignatureRequest = z.object({
@@ -3526,6 +3558,11 @@ export const zReadNylasMailDraftVersionQuery = z.object({
 });
 
 export const zReadNylasMailDraftVersionResponse = zDraftVersion;
+
+/**
+ * mailHealthSummary
+ */
+export const zMailHealthSummaryResponse2 = zMailHealthSummaryResponse;
 
 export const zMailInboxQuery2 = z.object({
     account: z.string(),

@@ -206,26 +206,24 @@ impl MailArchiveStore {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn patch_thread(
+    pub async fn patch_thread_unread(
         &self,
         app_id: &str,
         region: &str,
         grant_id: &str,
         thread_id: &str,
         observed: DateTime<Utc>,
-        unread: Option<bool>,
-        remove_folder: Option<&str>,
+        unread: bool,
     ) -> Result<(), DbError> {
-        let q = sqlx::query("SELECT facai.patch_local_mail_thread($1,$2,$3,$4,$5,$6,$7) AS value")
+        sqlx::query("SELECT facai.patch_local_mail_thread($1,$2,$3,$4,$5,$6,NULL::text)")
             .bind(app_id)
             .bind(region)
             .bind(grant_id)
             .bind(thread_id)
             .bind(observed)
             .bind(unread)
-            .bind(remove_folder);
-        let _ = self.compatible(q).await?;
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -290,9 +288,10 @@ impl MailArchiveStore {
         app_id: &str,
         region: &str,
         grant_id: &str,
-    ) -> Result<(Option<u64>, Option<u64>), DbError> {
-        let counts: (Option<i64>, Option<i64>) = sqlx::query_as(
-            "SELECT all_count, important_count FROM facai.local_mail_sidebar_counts($1,$2,$3)",
+    ) -> Result<(Option<u64>, Option<u64>, Option<u64>, Option<u64>), DbError> {
+        let counts: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT all_count, important_count, junk_unread_count, trash_unread_count
+             FROM facai.local_mail_sidebar_counts($1,$2,$3)",
         )
         .bind(app_id)
         .bind(region)
@@ -303,6 +302,8 @@ impl MailArchiveStore {
         Ok((
             counts.0.and_then(|v| u64::try_from(v).ok()),
             counts.1.and_then(|v| u64::try_from(v).ok()),
+            counts.2.and_then(|v| u64::try_from(v).ok()),
+            counts.3.and_then(|v| u64::try_from(v).ok()),
         ))
     }
 
@@ -316,6 +317,17 @@ impl MailArchiveStore {
             .bind(app_id)
             .bind(region)
             .bind(grant_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row
+            .and_then(|r| r.try_get::<Option<Value>, _>("value").ok().flatten())
+            .unwrap_or_else(|| Value::Object(Map::new())))
+    }
+
+    pub async fn health_summary(&self, app_id: &str, region: &str) -> Result<Value, DbError> {
+        let row = sqlx::query("SELECT facai.read_local_mail_health_summary($1,$2) AS value")
+            .bind(app_id)
+            .bind(region)
             .fetch_optional(&self.pool)
             .await?;
         Ok(row

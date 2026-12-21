@@ -480,12 +480,13 @@ export function MailThreadReader({
     () => new MailReaderPreparationCache<PreparedMailReaderDocument>(),
     [preparationScope],
   );
-  const historicalFocus = focusId !== messages.at(-1)?.id ? focusId : null;
+  const latestId = messages.at(-1)?.id;
+  const historicalFocus = focusId && focusId !== latestId ? focusId : null;
   const renderCard = (message: MailThreadReaderMessage) => (
     <MailThreadCard
       key={JSON.stringify([translationSource?.scope, message.id])}
       message={message}
-      openInitially={message.id === historicalFocus}
+      openInitially={message.id === latestId || message.id === historicalFocus}
       address={address}
       readOnly={readOnly}
       canRespond={canRespond}

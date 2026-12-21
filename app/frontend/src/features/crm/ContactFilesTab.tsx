@@ -36,7 +36,7 @@ import {
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import { mailThreadPath } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import type { CrmFileDto } from '@/generated/api/types.gen';
 
 export interface ContactFilesTabProps {
@@ -108,7 +108,7 @@ export function ContactFilesTab({ kind, recordId, profile }: ContactFilesTabProp
     event.target.value = '';
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
-      toast.error('单个文件不能超过 10 MB');
+      notify.error({ title: '单个文件不能超过 10 MB' });
       return;
     }
     setUploading(true);
@@ -121,9 +121,9 @@ export function ContactFilesTab({ kind, recordId, profile }: ContactFilesTabProp
         mimeType: file.type || 'application/octet-stream',
         contentBase64,
       });
-      toast.success('文件已上传');
+      notify.success({ title: '文件已上传' });
     } catch {
-      toast.error('文件上传失败，请稍后重试');
+      notify.error({ title: '文件上传失败，请稍后重试' });
     } finally {
       setUploading(false);
     }
@@ -133,9 +133,9 @@ export function ContactFilesTab({ kind, recordId, profile }: ContactFilesTabProp
     if (file.sourceChannel !== 'manual') return;
     try {
       await deleteCrmFileApi(file.id);
-      toast.success('已删除客户文件');
+      notify.success({ title: '已删除客户文件' });
     } catch {
-      toast.error('删除失败');
+      notify.error({ title: '删除失败' });
     }
   }
 

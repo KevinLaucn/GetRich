@@ -8,7 +8,7 @@ import {
   Plus,
   RefreshCw,
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SegmentedControl } from '@/components/common/SegmentedControl';
@@ -316,12 +316,12 @@ export function TasksPage({
         links: [],
       };
       setDemoTasks((prev) => [created, ...prev]);
-      toast.success('已创建示例待办');
+      notify.success({ title: '已创建示例待办' });
       return created;
     }
 
     const created = await mutations.createMutation.mutateAsync(payload);
-    toast.success('待办已创建');
+    notify.success({ title: '待办已创建' });
     return created;
   };
 
@@ -365,7 +365,7 @@ export function TasksPage({
             : item,
         ),
       );
-      toast.success('已更新示例待办');
+      notify.success({ title: '已更新示例待办' });
       return;
     }
 
@@ -373,7 +373,7 @@ export function TasksPage({
       taskId,
       body: payload,
     });
-    toast.success('待办已保存');
+    notify.success({ title: '待办已保存' });
     return updated;
   };
 
@@ -395,7 +395,7 @@ export function TasksPage({
             : item,
         ),
       );
-      toast.success(nextStatus === 'completed' ? '已完成' : '状态已更新');
+      notify.success({ title: nextStatus === 'completed' ? '已完成' : '状态已更新' });
       return;
     }
     try {
@@ -403,17 +403,13 @@ export function TasksPage({
         taskId: task.id,
         body: { expectedVersion: task.version, status: nextStatus },
       });
-      toast.success(
-        nextStatus === 'completed'
+      notify.success({ title: nextStatus === 'completed'
           ? '待办已完成'
           : nextStatus === 'cancelled'
             ? '待办已取消'
-            : '状态已更新',
-      );
+            : '状态已更新' });
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : '更新状态失败，请刷新重试',
-      );
+      notify.error({ title: err instanceof Error ? err.message : '更新状态失败，请刷新重试' });
       throw err;
     }
   };
@@ -496,18 +492,18 @@ export function TasksPage({
           }}
           onReminderSave={async (input) => {
             if (!liveMode) {
-              toast.success('示例模式已记录提醒配置');
+              notify.success({ title: '示例模式已记录提醒配置' });
               return;
             }
             if (input.preset === 'none') {
               await mutations.deleteReminderMutation.mutateAsync(activeTask.id);
-              toast.success('已关闭提醒');
+              notify.success({ title: '已关闭提醒' });
             } else {
               await mutations.upsertReminderMutation.mutateAsync({
                 taskId: activeTask.id,
                 body: input,
               });
-              toast.success('提醒设置已保存');
+              notify.success({ title: '提醒设置已保存' });
             }
           }}
           onAddNote={async (content) => {
@@ -524,14 +520,14 @@ export function TasksPage({
                 ...prev,
                 [activeTask.id]: [entry, ...(prev[activeTask.id] ?? [])],
               }));
-              toast.success('已添加处理记录');
+              notify.success({ title: '已添加处理记录' });
               return;
             }
             await mutations.noteMutation.mutateAsync({
               taskId: activeTask.id,
               body: { content },
             });
-            toast.success('已添加处理记录');
+            notify.success({ title: '已添加处理记录' });
           }}
           onLoadMoreActivities={() => void activitiesQuery.fetchNextPage()}
         />
@@ -776,14 +772,12 @@ export function TasksPage({
             rules={visibleRoutineRules}
             onToggleAutoRun={(id, enabled) => {
               routines.toggleAutoRun(id, enabled);
-              toast.success(
-                enabled ? '已开启模拟自动运行' : '已关闭模拟自动运行',
-              );
+              notify.success({ title: enabled ? '已开启模拟自动运行' : '已关闭模拟自动运行' });
             }}
             onRunNow={(id) => {
               const rec = routines.runRuleNow(id);
               if (rec) {
-                toast.success('已完成一次模拟立即运行（可在运行记录查看）');
+                notify.success({ title: '已完成一次模拟立即运行（可在运行记录查看）' });
               }
             }}
             onEdit={(rule) => {
@@ -813,7 +807,7 @@ export function TasksPage({
         rule={editingRule}
         onSave={(draft, editingId) => {
           routines.saveRule(draft, editingId);
-          toast.success(editingId ? '例行规则已更新（模拟）' : '例行规则已创建（模拟）');
+          notify.success({ title: editingId ? '例行规则已更新（模拟）' : '例行规则已创建（模拟）' });
         }}
       />
     </>

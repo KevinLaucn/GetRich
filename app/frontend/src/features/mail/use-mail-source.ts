@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 
 const previewLimit = 256 * 1024;
@@ -51,7 +51,7 @@ export function useMailSource() {
       if (controller.signal.aborted) return;
       if (download) {
         save(source);
-        if (source.kind === 'mime') toast.info('邮箱服务只提供 MIME 内容，已保存为 .mime。');
+        if (source.kind === 'mime') notify.info({ source: 'mail', title: '邮箱服务只提供 MIME 内容，已保存为 .mime。' });
         return;
       }
       const trimmed = source.blob.size > previewLimit;
@@ -61,7 +61,7 @@ export function useMailSource() {
       if (controller.signal.aborted) return;
       const message =
         error instanceof Error && error.message ? error.message : '暂时无法读取邮件原文。';
-      if (download) toast.error(message);
+      if (download) notify.error({ source: 'mail', title: message });
       else setState({ open: true, error: message });
     }
   }

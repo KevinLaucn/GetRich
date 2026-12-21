@@ -28,11 +28,26 @@ function renderReader(element: HTMLDivElement, content: HTMLElement, css: string
   const preparedImages = content.querySelectorAll('img');
   rendered.querySelectorAll('img').forEach((img, index) => {
     const source = preparedImages[index];
-    if (!source.hasAttribute('data-mail-image-reserved')) {
-      img.addEventListener('load', () => rememberDecodedMailImage(source, img), { once: true });
+    if (!(img.complete && img.naturalWidth > 0)) {
+      img.dataset.mailImageLoading = '';
     }
+    const reveal = () => {
+      if (!img.isConnected) return;
+      delete img.dataset.mailImageLoading;
+    };
+    img.addEventListener(
+      'load',
+      () => {
+        if (!source.hasAttribute('data-mail-image-reserved')) {
+          rememberDecodedMailImage(source, img);
+        }
+        reveal();
+      },
+      { once: true },
+    );
     img.addEventListener('error', () => {
       if (!img.isConnected) return;
+      delete img.dataset.mailImageLoading;
       img.dataset.mailImageFailed = '';
       img.after(mailImageUnavailable(img));
     }, { once: true });

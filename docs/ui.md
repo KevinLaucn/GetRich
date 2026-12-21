@@ -116,8 +116,9 @@ Nylas、Zernio 和 Frankfurter 的配置复用现有居中弹窗、ReUI Frame �
 
 ## 通知卡片与设置规范
 
-- 业务通知（新邮件、新私信、未来任务提醒）统一通过 `WorkspaceNotification`（`showWorkspaceNotification`）渲染，按「发件人/联系人 → 邮件主题/会话标题 → 最多两行摘要」展示，可传 `channel` 显示渠道角标；整卡可点击进入对应站内路由，`×` 仅关闭不跳转，支持键盘操作。
-- 业务模块禁止自建通知卡片组件或直接调用 `new Notification()`；普通操作反馈（保存成功、同步完成、操作失败）继续使用本地 Toast，不入库、不发系统通知。
+- 所有站内通知（操作反馈、邮件/私信事件、系统与授权异常、同步/更新进度）统一通过 `app/frontend/src/components/common/notifications/`（唯一入口 `notify`、`NotificationHost`、`NotificationCard`）渲染，底层复用 `Sonner` 宿主并由 `check-architecture.mjs` 强制拦截业务层直接引入 `sonner`。
+- 统一卡片骨架采用 `var(--popover)` 背景、`var(--border)` 边框、`var(--shadow-panel)` 阴影、`var(--radius-field)` 圆角与 `356px` 最大宽度；左侧为 `36×36px` 浅色语义图标容器（或头像/渠道标识），右上角显示相对时间或百分比及 `24×24px` 关闭按钮，最多同时展示 3 条并自动避让 `46px` 右侧工具栏及 `ContextPanel`。
+- 通知显示时长与生命周期由 `notification-policy.ts`（`NOTIFICATION_DURATION`）集中管理（如保存成功 `3000ms`、发件成功 `4000ms`、新邮件/操作失败 `8000ms`、发件失败/授权即将过期 `15000ms`、断连/授权过期/重要异常/进行中任务 `Infinity`），禁止业务层自建通知卡片、硬编码通知色值或随意指定超时。
 - 「设置 → 通知」统一按「通知来源（邮件 / Chat）→ 免打扰与内容预览（共用）→ 系统通知（按设备配置权限与 Web Push）」分组，不按渠道重复堆砌免打扰与预览开关，不展示尚未实现的桌面端占位选项。
 
 ## 全局右侧固定工具栏与上下文面板

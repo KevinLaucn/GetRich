@@ -28,10 +28,15 @@ BEGIN
     OR (SELECT count(*) FROM facai.mail_messages WHERE account_id IN (acct_a,acct_b) AND unread IS TRUE) <> 3 THEN
     RAISE EXCEPTION 'Read acknowledgment escaped its exact message scope';
   END IF;
+  SET LOCAL ROLE getrich_mail_app;
   PERFORM facai.patch_local_mail_thread(app_ref,region_ref,a,'thread-1',now_ts + interval '1 second',true,NULL);
   PERFORM facai.patch_local_mail_message_unread(app_ref,region_ref,a,'thread-1','seen',now_ts,false);
+  -- A slow thread action must also keep the observation time from when its
+  -- provider request started; arriving last does not make that action newer.
+  PERFORM facai.patch_local_mail_thread(app_ref,region_ref,a,'thread-1',now_ts,false,NULL);
+  RESET ROLE;
   IF NOT EXISTS (SELECT FROM facai.mail_messages WHERE account_id = acct_a AND external_id = 'seen' AND unread IS TRUE) THEN
-    RAISE EXCEPTION 'Old automatic acknowledgment undid newer manual unread';
+    RAISE EXCEPTION 'Old message or thread acknowledgment undid newer manual unread';
   END IF;
   IF has_function_privilege('getrich_mail_sync',
       'facai.patch_local_mail_message_unread(text,text,text,text,text,timestamptz,boolean)', 'EXECUTE') THEN

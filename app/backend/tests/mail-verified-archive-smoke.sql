@@ -29,16 +29,27 @@ BEGIN
   PERFORM facai.write_local_mail_archive(app,'us',other_grant,fixture||'{"id":"confirmed"}',before_write,NULL);
   PERFORM facai.write_local_mail_archive(app,'us',one_folder_grant,
     fixture||'{"id":"confirmed", "folders":["ms-inbox"]}',before_write,NULL);
+  -- A send-and-archive job runs as the sync role. It may mirror verified
+  -- members but must not use the interactive thread-wide mutation.
+  SET LOCAL ROLE getrich_mail_sync;
+  IF has_function_privilege(current_user,
+      'facai.patch_local_mail_thread(text,text,text,text,timestamptz,boolean,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'The send worker can unexpectedly mutate the whole thread';
+  END IF;
   PERFORM facai.patch_verified_mail_archive_members(app,'us',grant_id,'target','INBOX',NULL,
     jsonb_build_array(jsonb_build_object('id','confirmed','observed_at',proof_time),
                       jsonb_build_object('id','re-inboxed','observed_at',proof_time)));
+  RESET ROLE;
   IF pg_temp.fixture_archive_folders(app,grant_id,'confirmed') IS DISTINCT FROM ARRAY['STARRED']
      OR NOT 'INBOX'=ANY(pg_temp.fixture_archive_folders(app,grant_id,'new-sibling'))
      OR NOT 'INBOX'=ANY(pg_temp.fixture_archive_folders(app,grant_id,'re-inboxed'))
      OR NOT 'INBOX'=ANY(pg_temp.fixture_archive_folders(app,other_grant,'confirmed'))
   THEN RAISE EXCEPTION 'exact archive mirror changed a sibling, newer observation, or other grant'; END IF;
+  -- Manual archive uses the application's separate database role.
+  SET LOCAL ROLE getrich_mail_app;
   PERFORM facai.patch_verified_mail_archive_members(app,'us',one_folder_grant,'target','ms-inbox','ms-archive',
     jsonb_build_array(jsonb_build_object('id','confirmed','observed_at',proof_time)));
+  RESET ROLE;
   IF pg_temp.fixture_archive_folders(app,one_folder_grant,'confirmed')
      IS DISTINCT FROM ARRAY['ms-archive']
   THEN RAISE EXCEPTION 'single folder archive did not record the confirmed destination'; END IF;

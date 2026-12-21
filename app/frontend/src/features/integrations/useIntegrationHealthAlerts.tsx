@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
-import { AlertTriangle, KeyRound } from 'lucide-react';
-import { showWorkspaceNotification } from '@/components/common/WorkspaceNotification';
+import { KeyRound, AlertTriangle } from 'lucide-react';
+import { notify } from '@/components/common/notifications';
 import { workspaceSettingsPath } from '@/config/page-paths';
 import {
   integrationRefreshInterval,
@@ -58,25 +58,17 @@ function notifyIntegrationHealthAlert({
   const isExpired = status === 'auth_expired';
   const Icon = isExpired ? KeyRound : AlertTriangle;
 
-  showWorkspaceNotification({
+  notify.show({
     id: `integration-alert:${id}`,
+    event: isExpired ? 'authorizationExpired' : 'connectionLost',
+    source: 'system',
+    tone: isExpired ? 'warning' : 'error',
     title: isExpired ? `${name} 授权已过期` : `${name} 连接失败`,
     subtitle: isExpired ? '需要重新授权' : '连接异常',
     description: detail || (isExpired ? '请查看授权状态' : '请查看连接详情'),
     href: href || workspaceSettingsPath('connections'),
     linkLabel: `前往查看 ${name} 连接状态`,
-    duration: 8000,
-    icon: (
-      <div
-        className={`flex size-9 items-center justify-center rounded-lg ${
-          isExpired
-            ? 'bg-warning/15 text-warning-foreground'
-            : 'bg-destructive/15 text-destructive-foreground'
-        }`}
-      >
-        <Icon className="size-4.5" aria-hidden="true" />
-      </div>
-    ),
+    icon: <Icon aria-hidden="true" />,
   });
   return true;
 }
@@ -133,13 +125,32 @@ export function useIntegrationHealthAlerts({
         if (isSuperAdmin) probes.push(integrationStatuses.refresh('zernio'));
         if (canUseNylasEndpoint()) probes.push(readNylasMailAccounts(signal).then(({ accounts }) => {
           if (signal.aborted) return;
-          for (const account of accounts ?? []) {
+          const invalid = (accounts ?? []).filter((account) => {
             const accountExtra = account as { grantStatus?: string | null; status?: string | null };
             const rawStatus = String(accountExtra.grantStatus ?? accountExtra.status ?? '').toLowerCase();
-            if (mailInvalidStatuses.has(rawStatus)) notifyIntegrationHealthAlert({
-              id: `mail:${account.id}`,
+            return mailInvalidStatuses.has(rawStatus);
+          });
+          if (invalid.length === 0) {
+            notify.dismiss('integration-alert:mail:summary');
+            return;
+          }
+          if (invalid.length === 1) {
+            const account = invalid[0];
+            const accountExtra = account as { grantStatus?: string | null; status?: string | null };
+            const rawStatus = String(accountExtra.grantStatus ?? accountExtra.status ?? '').toLowerCase();
+            notifyIntegrationHealthAlert({
+              id: 'mail:summary',
               name: account.email ? `邮箱 ${account.email}` : '邮箱账户',
               status: rawStatus === 'error' ? 'error' : 'auth_expired',
+              href: workspaceSettingsPath('mail'),
+              accountEmail,
+            });
+          } else {
+            notifyIntegrationHealthAlert({
+              id: 'mail:summary',
+              name: `${invalid.length} 个邮箱`,
+              status: 'auth_expired',
+              detail: `${invalid.length} 个邮箱需要重新授权`,
               href: workspaceSettingsPath('mail'),
               accountEmail,
             });

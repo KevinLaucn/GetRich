@@ -11,9 +11,11 @@ export type MailRowSendFailure = '未发送' | '退信';
 export function projectMailSendFailures(rows: ReadonlyArray<MailSendHistoryEntry>) {
   const failedAttempts = rows.filter((row) => row.state === 'failed');
   const bounced = rows.filter((row) => row.state === 'sent' && row.deliveryFailure);
+  const failureCount = failedAttempts.length + bounced.length;
   return {
     failedAttempts,
     bouncedThreadIds: new Set(bounced.flatMap((row) => row.deliveryFailure?.threadIds ?? [])),
-    hasFailure: failedAttempts.length > 0 || bounced.length > 0,
+    failureCount,
+    hasFailure: failureCount > 0,
   };
 }

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-12-22
+
+### 新增
+
+- 建立公共通知基础设施 [notifications](app/frontend/src/components/common/notifications/index.ts)，统一右下角通知卡片布局、状态色调、展示时长、去重聚合与平滑堆叠动画，并移除旧版 `WorkspaceNotification.tsx`。
+- 邮件工作区支持悬浮显示单选勾选框、`Ctrl+A` / `Esc` 快捷选择与批量操作栏。
+- 新增 `0070_mail_health_summary.sql`、`0071_mail_all_exclude_junk.sql` 与 `0072_mail_junk_trash_unread_counts.sql` 数据库迁移，补全邮件服务健康摘要、所有邮件排除垃圾邮件及垃圾/废纸篓未读数统计。
+
+### 改善
+
+- 邮件详情页默认展开最新一封邮件，外链图片采用平滑淡入与等高占位，减少阅读布局跳动。
+- 邮件打开追踪像素支持复用现有 APP 域名同域 `/mail-open/{file}` 路径。
+- 邮件回复历史引用序列化保留 `gmail_quote` 与 `gmail_attr` 语义容器，提升跨客户端折叠兼容性。
+
+### 修复
+
+- 修复邮件列表行勾选/悬浮态圆角被底部间距边框挤压变形的样式问题。
+- 收敛邮件已读状态缓存同步函数 `syncMailThreadUnreadCache` 并补充回归测试，修复自动/手动标已读后列表与侧栏未读计数未同步刷新的问题。
+- 修复健康告警在前台认领、通知点击跳转路由、免打扰抑制、首页邮箱列表首次为空后的轮询恢复及桌面离线缓存排除垃圾邮件等问题。
+
 ## [0.1.27] - 2026-12-21
 
 ### 改善

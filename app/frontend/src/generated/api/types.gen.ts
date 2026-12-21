@@ -1012,6 +1012,23 @@ export type LoginRequest = {
     password: string;
 };
 
+export type MailAccountHealthSummary = {
+    accountId: string;
+    address: string;
+    connected: boolean;
+    disconnectedAt?: string | null;
+    lastCompletedAt?: string | null;
+    lastFullAt?: string | null;
+    lastRepairAt?: string | null;
+    lastSyncedAt?: string | null;
+    localMessageCount: number;
+    nextAt?: string | null;
+    provider: string;
+    syncAttempts: number;
+    syncError?: string | null;
+    syncState: string;
+};
+
 export type MailAccountsResponse = {
     accounts: Array<Mailbox>;
 };
@@ -1196,6 +1213,19 @@ export type MailDraftWrite = {
 };
 
 export type MailHealthState = 'connected' | 'reauthorize' | 'unknown';
+
+export type MailHealthSummaryResponse = {
+    accounts: Array<MailAccountHealthSummary>;
+    latestWebhookFinishedAt?: string | null;
+    latestWebhookReceivedAt?: string | null;
+    overallStatus: string;
+    sendFailed7d: number;
+    sendSucceeded7d: number;
+    sendUnconfirmed: number;
+    webhookErrors7d: number;
+    webhookPending: number;
+    windowDescription: string;
+};
 
 export type MailInboxQuery = {
     account: string;
@@ -1441,6 +1471,8 @@ export type MailSentResponse = {
 export type MailSidebarCountsResponse = {
     allCount?: number | null;
     importantCount?: number | null;
+    junkUnreadCount?: number | null;
+    trashUnreadCount?: number | null;
 };
 
 export type MailSignatureRequest = {
@@ -6056,6 +6088,22 @@ export type ReadNylasMailDraftVersionResponses = {
 };
 
 export type ReadNylasMailDraftVersionResponse = ReadNylasMailDraftVersionResponses[keyof ReadNylasMailDraftVersionResponses];
+
+export type MailHealthSummaryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/nylas/mail/health-summary';
+};
+
+export type MailHealthSummaryResponses = {
+    /**
+     * mailHealthSummary
+     */
+    200: MailHealthSummaryResponse;
+};
+
+export type MailHealthSummaryResponse2 = MailHealthSummaryResponses[keyof MailHealthSummaryResponses];
 
 export type MailInboxData = {
     body?: never;

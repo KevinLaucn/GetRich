@@ -70,6 +70,24 @@ const alignedLayoutTags = new Set<string>([
   'ADDRESS',
 ]);
 const ownOpenPixel = /\/mail-open\/[A-Za-z0-9_-]{43}\.png(?:[?#]|$)/;
+const allowedQuoteClasses = new Set(['gmail_quote', 'gmail_attr', 'gmail_quote_container']);
+const allowedDirections = new Set(['ltr', 'rtl', 'auto']);
+
+function preserveMailQuoteSemantics(source: Element, element: HTMLElement) {
+  const rawClasses = (source.getAttribute('class') || '').split(/\s+/).filter(Boolean);
+  for (const name of rawClasses) {
+    if (allowedQuoteClasses.has(name)) {
+      element.classList.add(name);
+    }
+  }
+  if (element.tagName === 'BLOCKQUOTE' && source.getAttribute('type')?.trim().toLowerCase() === 'cite') {
+    element.setAttribute('type', 'cite');
+  }
+  const dir = source.getAttribute('dir')?.trim().toLowerCase();
+  if (dir && allowedDirections.has(dir)) {
+    element.setAttribute('dir', dir);
+  }
+}
 
 export interface CleanMailHtmlOptions {
   imageSource?: (src: string, source: Element) => string | null | undefined;
@@ -117,6 +135,7 @@ export function cleanMailHtml(
           decorateMailElement(source, element);
         } else {
           if (source.tagName === 'CENTER') element.style.textAlign = 'center';
+          preserveMailQuoteSemantics(source, element);
           safeMailStyle(source, element, { preserveAlignment });
         }
         if (!['TD', 'TH'].includes(element.tagName)) return;

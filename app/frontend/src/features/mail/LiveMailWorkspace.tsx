@@ -13,7 +13,7 @@ import {
 import type { InfiniteData } from '@tanstack/react-query';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
 import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickTaskDialog';
 import { batchLookupTaskLinks, createTaskWithFeedback } from '@/services/tasks';
@@ -40,10 +40,15 @@ import {
   invalidateMailAfterSend,
   queryKeys,
   setUiViewState,
+  syncMailThreadUnreadCache,
 } from '@/lib/query-client';
-import { ariaShortcut, mailNavigationBindings } from '@/lib/shortcuts/bindings';
+import { ariaShortcut, mailListBindings, mailNavigationBindings } from '@/lib/shortcuts/bindings';
+import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
+import { hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
+import { MailBulkToolbar } from './MailBulkToolbar';
+import type { MailBatchAction } from './mail-action-state';
 import { useMailNavigationKeys } from './useMailNavigationKeys';
-import { useLiveMailTotal } from './useLiveMailCount';
+import { useLiveMailTotal, useLiveUnreadCount } from './useLiveMailCount';
 import {
   useMailSendQueue,
   useMailSyncStatus,
@@ -568,10 +573,10 @@ function LiveThread({
       setConvBusy(true);
       try {
         await mergeNylasMailConversations(account, targets);
-        toast.success('会话已归并。');
+        notify.success({ title: '会话已归并。' });
         await invalidateConversationQueries();
       } catch (err: unknown) {
-        toast.error(getErrorInfo(err).message);
+        notify.error({ title: getErrorInfo(err).message });
       } finally {
         setConvBusy(false);
       }
@@ -589,10 +594,10 @@ function LiveThread({
         if (activeOriginalThreadId === targetThreadId || res.dissolved) {
           setActiveOriginalThreadId(null);
         }
-        toast.success(res.dissolved ? '已解除关联并恢复独立线程。' : '已解除该线程关联。');
+        notify.success({ title: res.dissolved ? '已解除关联并恢复独立线程。' : '已解除该线程关联。' });
         await invalidateConversationQueries();
       } catch (err: unknown) {
-        toast.error(getErrorInfo(err).message);
+        notify.error({ title: getErrorInfo(err).message });
       } finally {
         setConvBusy(false);
       }
@@ -607,10 +612,10 @@ function LiveThread({
     try {
       await splitNylasMailConversation(account, convId);
       setActiveOriginalThreadId(null);
-      toast.success('已拆分内部会话，各原始线程已恢复独立展示。');
+      notify.success({ title: '已拆分内部会话，各原始线程已恢复独立展示。' });
       await invalidateConversationQueries();
     } catch (err: unknown) {
-      toast.error(getErrorInfo(err).message);
+      notify.error({ title: getErrorInfo(err).message });
     } finally {
       setConvBusy(false);
     }
@@ -623,10 +628,10 @@ function LiveThread({
       setConvBusy(true);
       try {
         await renameNylasMailConversation(account, convId, customSubject);
-        toast.success(customSubject ? '已更新内部会话标题。' : '已恢复默认邮件标题。');
+        notify.success({ title: customSubject ? '已更新内部会话标题。' : '已恢复默认邮件标题。' });
         await invalidateConversationQueries();
       } catch (err: unknown) {
-        toast.error(getErrorInfo(err).message);
+        notify.error({ title: getErrorInfo(err).message });
       } finally {
         setConvBusy(false);
       }
@@ -642,6 +647,8 @@ function LiveThread({
       message.id,
       (message as LiveReaderMessageExtra).bodyRevision ?? null,
     );
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
   const { status: syncStatus } = useMailSyncStatus(account);
   const syncedAt = syncStatus?.enabled ? lastSyncTimestamp(syncStatus) : null;
   const previousSync = useRef<string | null>(null);
@@ -673,8 +680,8 @@ function LiveThread({
   const readRequests = useRef(new Set<string>());
   const readQueue = useRef<Promise<unknown>>(Promise.resolve());
   const preserveManualUnread = useRef(false);
-  const currentReadState = useRef({ account, canWrite, scope });
-  currentReadState.current = { account, canWrite, scope };
+  const currentReadState = useRef({ account, canWrite, scope, messages });
+  currentReadState.current = { account, canWrite, scope, messages };
   const effectiveUnread = messages.some((message) => message.unread === true) ||
     ((!messages.length || !!page.cursor || !!page.error || activeOriginalThreadId !== null ||
       messages.some((message) => message.unread == null)) && thread.unread);
@@ -735,13 +742,19 @@ function LiveThread({
               await updateNylasUnread(account, target, false, message.id);
               if (getMemoryCacheScope() !== scope) return;
               page.updateEntry(message.id, (item) => ({ ...item, unread: false }));
-              void appQueryClient.invalidateQueries(
-                { queryKey: queryKeys.mail.lists(account) }, { cancelRefetch: false },
+              const hasRemainingUnread = currentReadState.current.messages.some(
+                (item) => item.id !== message.id && item.unread === true,
               );
-              void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(account) });
+              void syncMailThreadUnreadCache({
+                accountId: account,
+                threadId: thread.id,
+                unread: false,
+                patchList: !hasRemainingUnread,
+                cancelRefetch: false,
+              });
             } catch (error) {
               if (header.isConnected && getMemoryCacheScope() === scope) {
-                toast.error(`未能标记为已读：${getErrorInfo(error).message}`);
+                notify.error({ title: `未能标记为已读：${getErrorInfo(error).message}` });
               }
             }
           });
@@ -1182,6 +1195,8 @@ function LiveInbox({
   const updating = useRef(new Set<string>());
   const threadOpSeq = useRef(new Map<string, number>());
   const canBlockSender = typeof onUpdateBlockedSenders === 'function';
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
   const { status: syncStatus } = useMailSyncStatus(account);
   const classifiedFolder = isClassifiedMailFolder(folder);
   const syncInProgress = Boolean(syncStatus?.enabled && isSyncInProgress(syncStatus));
@@ -1332,14 +1347,14 @@ function LiveInbox({
     ];
     const saved = await onUpdateBlockedSenders(next);
     if (!saved) {
-      toast.error('保存屏蔽列表失败，请重试');
+      notify.error({ title: '保存屏蔽列表失败，请重试' });
       return;
     }
     if (moveToSpam && thread) {
       const moved = await moveThread(thread, 'spam');
-      toast.success(moved ? '已屏蔽该发件人并将当前邮件移入垃圾邮件' : '已屏蔽该发件人');
+      notify.success({ title: moved ? '已屏蔽该发件人并将当前邮件移入垃圾邮件' : '已屏蔽该发件人' });
     } else {
-      toast.success('已屏蔽该发件人');
+      notify.success({ title: '已屏蔽该发件人' });
     }
   }
 
@@ -1349,8 +1364,8 @@ function LiveInbox({
     const normalizedEmail = email.trim().toLowerCase();
     const next = blockedSenders.filter((item) => item.email?.toLowerCase() !== normalizedEmail);
     const saved = await onUpdateBlockedSenders(next);
-    if (saved) toast.success('已取消屏蔽');
-    else toast.error('取消屏蔽失败，请重试');
+    if (saved) notify.success({ title: '已取消屏蔽' });
+    else notify.error({ title: '取消屏蔽失败，请重试' });
   }
 
   async function setUnread(thread: BaseThread, desiredUnread: boolean): Promise<boolean> {
@@ -1381,7 +1396,13 @@ function LiveInbox({
       const { unread } = await updateNylasUnread(account, thread.id, desiredUnread);
       if (getCacheSessionGeneration() !== session) return false;
       patchUnread(unread);
-      void appQueryClient.invalidateQueries({ queryKey: lists, refetchType: 'none' });
+      void syncMailThreadUnreadCache({
+        accountId: account,
+        threadId: thread.id,
+        unread,
+        patchList: false,
+        refetchLists: 'none',
+      });
       return true;
     } catch (error: unknown) {
       if (getCacheSessionGeneration() !== session) return false;
@@ -1435,6 +1456,72 @@ function LiveInbox({
       });
     return [...sorted, ...attempts].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
   }, [view, sendFailures.failedAttempts, sorted, term]);
+  useEffect(() => {
+    setPicked(new Set());
+    setBulkMenuOpen(false);
+  }, [account, folder, view]);
+  const selecting = canWrite && !opened && picked.size > 0;
+  const clearSelection = useCallback(() => {
+    setPicked(new Set());
+    setBulkMenuOpen(false);
+  }, []);
+  const togglePick = useCallback((id: string) => {
+    if (!canWrite) return;
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, [canWrite]);
+  const selectedThreads = useMemo(
+    () => page.entries.filter((item) => picked.has(item.id)),
+    [page.entries, picked],
+  );
+  useEffect(() => {
+    if (!canWrite || opened) return;
+    function onListKey(event: KeyboardEvent) {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        (target !== document.body && !navigation.list.current?.contains(target)) ||
+        hasOpenKeyboardLayer()
+      ) {
+        return;
+      }
+      const action = matchShortcut(event, mailListBindings, { allowCheckbox: true });
+      if (action === 'selectAll' && page.entries.length > 0) {
+        event.preventDefault();
+        setPicked(new Set(page.entries.map((item) => item.id)));
+        setBulkMenuOpen(false);
+      } else if (action === 'bulkMenu' && selecting) {
+        event.preventDefault();
+        setBulkMenuOpen(true);
+      } else if (action === 'clear' && selecting) {
+        event.preventDefault();
+        clearSelection();
+      }
+    }
+    return listenForShortcuts(document, onListKey, { capture: true });
+  }, [canWrite, opened, page.entries, selecting, clearSelection, navigation.list]);
+  async function applyBatch(actionId: MailBatchAction, label: string) {
+    if (!canWrite || selectedThreads.length === 0) return;
+    const targets = [...selectedThreads];
+    clearSelection();
+    let changed = 0;
+    for (const item of targets) {
+      let ok = false;
+      if (actionId === 'read') ok = item.unread ? await setUnread(item, false) : false;
+      else if (actionId === 'unread') ok = !item.unread ? await setUnread(item, true) : false;
+      else if (actionId === 'archive') ok = await moveThread(item, 'archive');
+      else if (actionId === 'trash') ok = await moveThread(item, 'trash');
+      else if (actionId === 'restoreTrash') ok = await moveThread(item, 'restore');
+      if (ok) changed += 1;
+    }
+    if (changed > 0) {
+      notify.success({ title: `已对 ${changed} 个会话执行「${label}」` });
+    }
+  }
   const groups = useMemo(
     () => Map.groupBy(listEntries, (item) => group(dateFields(item.timestamp).date)),
     [group, listEntries],
@@ -1563,12 +1650,12 @@ function LiveInbox({
             canWrite={canWrite}
             setUnread={setUnread}
             onArchive={isInboxMailFolder(folder) && canWrite ? async (item) => {
-              if (await moveThread(item, 'archive')) toast.success('已归档');
+              if (await moveThread(item, 'archive')) notify.success({ title: '已归档' });
             } : undefined}
             onTrash={async (item) => {
               const restoring = folder === '废纸篓';
               const ok = await moveThread(item, restoring ? 'restore' : 'trash');
-              if (ok) toast.success(restoring ? '已恢复到收件箱' : '已移至废纸篓');
+              if (ok) notify.success({ title: restoring ? '已恢复到收件箱' : '已移至废纸篓' });
             }}
             onCompose={onCompose}
             remoteImages={remoteImages}
@@ -1585,7 +1672,7 @@ function LiveInbox({
         </div>
       ) : (
         <div
-          className="mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset workspace-scroll-no-gutter"
+          className={`mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset workspace-scroll-no-gutter${selecting ? ' mx-selecting' : ''}`}
           onScroll={(event) => {
             saveScroll();
             preload.scheduleIdle();
@@ -1658,7 +1745,10 @@ function LiveInbox({
               return (
                 <MailListRow
                   key={item.id}
-                  readOnly
+                  readOnly={!canWrite}
+                  picked={picked.has(item.id)}
+                  selecting={selecting}
+                  onToggle={() => togglePick(item.id)}
                   canSetUnread={canWrite}
                   canCopyThreadLink={isMailThreadId(item.id)}
                   showTracking={showTracking}
@@ -1711,7 +1801,7 @@ function LiveInbox({
                     if (action === 'trash') {
                       const restoring = folder === '废纸篓';
                       const ok = await moveThread(item, restoring ? 'restore' : 'trash');
-                      if (ok) toast.success(restoring ? '已恢复到收件箱' : '已移至废纸篓');
+                      if (ok) notify.success({ title: restoring ? '已恢复到收件箱' : '已移至废纸篓' });
                     }
                     if (
                       action === 'copySubject' ||
@@ -1756,6 +1846,21 @@ function LiveInbox({
             </div>
           )}
         </div>
+      )}
+      {selecting && (
+        <MailBulkToolbar
+          messages={selectedThreads.map((item) => ({
+            id: item.id,
+            folder,
+            unread: item.unread,
+            star: item.starred,
+          }))}
+          selectionCount={selectedThreads.length}
+          open={bulkMenuOpen}
+          setOpen={setBulkMenuOpen}
+          onClear={clearSelection}
+          onApply={(actionId, label) => void applyBatch(actionId, label)}
+        />
       )}
     </WorkspaceSplitMain>
   );
@@ -2141,7 +2246,7 @@ function LocalInbox({
       const store = localMailDraftStore(accountEmail, mailbox);
       const local = await store.get(id);
       if (local?.composer.retryPayload) {
-        toast.warning('此草稿的发送结果待确认，请先查看发送状态。');
+        notify.warning({ title: '此草稿的发送结果待确认，请先查看发送状态。' });
         return;
       }
       const attached = localOnly ? undefined : remote
@@ -2150,7 +2255,7 @@ function LocalInbox({
         try {
           await discardProviderMailDraft(mailbox, attached);
         } catch {
-          toast.warning('未能移除邮箱草稿，已保留本机版本。请先检查邮箱里的草稿。');
+          notify.warning({ title: '未能移除邮箱草稿，已保留本机版本。请先检查邮箱里的草稿。' });
           return;
         }
       }
@@ -2159,7 +2264,7 @@ function LocalInbox({
       setDraftRevision((revision) => revision + 1);
       void appQueryClient.invalidateQueries({ queryKey: remoteDraftKey(mailbox) });
     } catch {
-      toast.error('未能移除本机草稿，请重试。');
+      notify.error({ title: '未能移除本机草稿，请重试。' });
     }
   }, [accountEmail, remoteDraftKey]);
 
@@ -2177,7 +2282,7 @@ function LocalInbox({
       void appQueryClient.invalidateQueries({ queryKey: remoteDraftKey(spec.localDraftMailbox) });
       setComposer((active) => active?.retryPayload?.requestKey === intent ? null : active);
     } catch {
-      toast.error('确认发送后未能移除本机草稿，请刷新后查看。');
+      notify.error({ title: '确认发送后未能移除本机草稿，请刷新后查看。' });
     }
   }, [accountEmail, remoteDraftKey]);
 
@@ -2203,10 +2308,11 @@ function LocalInbox({
   }, [accountEmail, removeSentDraft]);
 
   const { status: archiveStatus } = useMailSyncStatus(account?.id ?? '');
-  const total = useLiveMailTotal(
+  const sidebarCounts = useLiveMailTotal(
     account?.id,
     archiveStatus?.enabled ? archiveStatus.lastCompletedAt : null,
   );
+  const inboxUnread = useLiveUnreadCount(account?.id);
   const goSettings = () => navigateTo(workspaceSettingsPath('mail'));
   const closeThread = () => {
     setOpened(null);
@@ -2220,7 +2326,7 @@ function LocalInbox({
 
   async function openMailDraft(row: typeof draftRows[number]) {
     if (!mailboxId || sendQueue.hasPending()) {
-      toast.info('请先等待邮件发送完成或撤销发送。');
+      notify.info({ title: '请先等待邮件发送完成或撤销发送。' });
       return;
     }
     openDraftAttempt.current?.abort();
@@ -2242,18 +2348,18 @@ function LocalInbox({
       try {
         latest = await localMailDraftStore(accountEmail, mailboxId).get(row.local.id);
       } catch {
-        if (current()) toast.error('无法读取本机草稿，请重试。');
+        if (current()) notify.error({ title: '无法读取本机草稿，请重试。' });
         return;
       }
       if (!current()) return;
       if (latest?.updatedAt !== row.local.updatedAt) {
         setDraftRevision((revision) => revision + 1);
-        toast.warning('本机草稿已在别处更改，请重新打开。');
+        notify.warning({ title: '本机草稿已在别处更改，请重新打开。' });
         return;
       }
       const item = { ...latest.composer, localDraftUpdatedAt: latest.updatedAt, remoteDraftVersion: latest.remote };
       if (!accounts.some(({ id }) => id === item.accountId)) {
-        toast.warning('原发件邮箱未连接，草稿仍保存在本机。');
+        notify.warning({ title: '原发件邮箱未连接，草稿仍保存在本机。' });
         return;
       }
       navigateToDraftThread(item.thread);
@@ -2293,7 +2399,7 @@ function LocalInbox({
       if (!current()) return;
       if (latestRemote.revision !== remote.revision || latestRemote.readOnly) {
         void upstream.refetch();
-        toast.warning('邮箱草稿已更改，请重新打开。');
+        notify.warning({ title: '邮箱草稿已更改，请重新打开。' });
         return;
       }
       let accepted = false;
@@ -2307,12 +2413,12 @@ function LocalInbox({
           remote: { id: remote.id, revision: remote.revision } };
       });
       if (!accepted) {
-        if (current()) toast.warning('本机草稿刚刚更新。请在草稿列表比较两个版本。');
+        if (current()) notify.warning({ title: '本机草稿刚刚更新。请在草稿列表比较两个版本。' });
         return;
       }
     } catch {
       if (!current()) return;
-      toast.error('无法保存本机副本，请重试。邮箱草稿没有改动。');
+      notify.error({ title: '无法保存本机副本，请重试。邮箱草稿没有改动。' });
       return;
     }
     if (!current()) return;
@@ -2364,7 +2470,7 @@ function LocalInbox({
     const archiveFailed = 'mail_sent_archive_failed';
     const remainingMs = Math.max(0, (Date.parse(initial.undoUntil ?? '') || 0) - Date.now());
     const controller = new AbortController();
-    const showDraftRecoveryError = () => toast.error('未能更新本地草稿，请刷新后再查看发送状态。');
+    const showDraftRecoveryError = () => notify.error({ title: '未能更新本地草稿，请刷新后再查看发送状态。' });
     const restoreReleasedDraft = async () => {
       const restoredAt = await persistDraft(editableDraft, payload.requestKey);
       if (restoredAt !== undefined) editableDraft.localDraftUpdatedAt = restoredAt;
@@ -2374,9 +2480,9 @@ function LocalInbox({
     const reportConfirmedSend = (errorCode?: string | null) => {
       const archived = payload.archiveAfterSend === true && !errorCode;
       if (errorCode === archiveFailed || errorCode === archivePending) {
-        toast.warning('邮箱服务已受理，归档尚未确认', { id, action: undefined });
+        notify.warning({ id, action: undefined, title: '邮箱服务已受理，归档尚未确认' });
       } else {
-        toast.success(archived ? '发送已受理，原邮件已归档' : '邮箱服务已受理', { id, action: undefined });
+        notify.success({ id, action: undefined, title: archived ? '发送已受理，原邮件已归档' : '邮箱服务已受理' });
       }
       void removeSentDraft(pendingComposer);
       finishSent({ accountId, thread: pendingComposer.thread, archived });
@@ -2408,14 +2514,20 @@ function LocalInbox({
     }
 
     function showCheckAgain(state: 'unconfirmed' | 'pending') {
-      toast.warning(state === 'pending' ? '发送状态待确认' : '暂未确认邮件已发送', {
+      notify.warning({
         id,
+        event: 'mailSendFailed',
+        source: 'mail',
         duration: Infinity,
+        title: state === 'pending' ? '发送状态待确认' : '暂未确认邮件已发送',
         description: '请先查看「已发送」。检查状态不会重新提交邮件。',
-        action: { label: '查看状态', onClick: () => {
-          toast.dismiss(id);
-          watchSend(pendingComposer, payload, accountId, { jobId });
-        } },
+        action: {
+          label: '查看状态',
+          onClick: () => {
+            notify.dismiss(id);
+            watchSend(pendingComposer, payload, accountId, { jobId });
+          },
+        },
       });
     }
 
@@ -2424,7 +2536,9 @@ function LocalInbox({
       delay: remainingMs,
       draft: editableDraft,
       send: pollStatus,
-      onStart: () => toast.loading('正在确认发送状态…', { id, action: undefined }),
+      onStart: () => {
+        notify.loading({ id, event: 'mailSending', source: 'mail', title: '正在确认发送状态…', action: undefined });
+      },
       onSuccess: (status) => {
         if (!sameSession()) return;
         invalidateOutboxHistory();
@@ -2433,14 +2547,19 @@ function LocalInbox({
         } else if (status?.state === 'cancelled' || status?.state === 'failed') {
           void restoreReleasedDraft().then((restored) => {
             if (status.state === 'failed') {
-              toast.error(status.errorCode === 'provider_limit' ? '邮箱服务限流，邮件未发送' : '邮件未发送', {
-              id,
-              duration: Infinity,
-              description: '草稿已保留，可检查后重新发送。',
-                action: restored ? { label: '打开草稿', onClick: () => setComposer((current) => current ?? editableDraft) } : undefined,
+              notify.error({
+                id,
+                event: 'mailSendFailed',
+                source: 'mail',
+                duration: Infinity,
+                title: status.errorCode === 'provider_limit' ? '邮箱服务限流，邮件未发送' : '邮件未发送',
+                description: '草稿已保留，可检查后重新发送。',
+                action: restored
+                  ? { label: '打开草稿', onClick: () => setComposer((current) => current ?? editableDraft) }
+                  : undefined,
               });
             } else {
-              toast.info('已撤销发送', { id, action: undefined });
+              notify.info({ id, source: 'mail', title: '已撤销发送', action: undefined });
             }
           }, showDraftRecoveryError);
         } else {
@@ -2453,14 +2572,17 @@ function LocalInbox({
       },
       onFinish: () => {
         controller.abort();
-        toast.dismiss(id);
+        notify.dismiss(id);
       },
     });
     if (!undo) return;
     if (remainingMs > 0) {
-      toast('等待发送', {
+      notify.info({
         id,
+        event: 'mailSending',
+        source: 'mail',
         duration: Infinity,
+        title: '等待发送',
         description: `约 ${Math.ceil(remainingMs / 1000)} 秒内可撤销`,
         action: {
           label: '撤销',
@@ -2477,17 +2599,17 @@ function LocalInbox({
                   });
                   if (restored) undo(true);
                   controller.abort();
-                  toast.info('已撤销发送', { id, action: undefined });
+                  notify.info({ id, source: 'mail', title: '已撤销发送', action: undefined });
                 } else {
-                  toast.info('发送已开始，无法撤销', { id, action: undefined });
+                  notify.info({ id, source: 'mail', title: '发送已开始，无法撤销', action: undefined });
                 }
               })
-              .catch(() => toast.error('撤销结果待确认，请查看发送状态。'));
+              .catch(() => notify.error({ source: 'mail', title: '撤销结果待确认，请查看发送状态。' }));
           },
         },
       });
     } else {
-      toast.loading('正在确认发送状态…', { id, action: undefined });
+      notify.loading({ id, event: 'mailSending', source: 'mail', title: '正在确认发送状态…', action: undefined });
     }
   }, [accountEmail, finishSent, persistDraft, removeSentDraft, sendQueue]);
 
@@ -2600,20 +2722,8 @@ function LocalInbox({
       <MailSidebar
         readOnly
         hasSendFailure={sendFailures.hasFailure}
-        outboxAction={
-          <MailOutboxHistory
-            key={JSON.stringify([accountEmail, account.id])}
-            owner={accountEmail}
-            mailbox={account.id}
-            address={account.email}
-            history={outboxHistory}
-            open={Boolean(selectedOutbox)}
-            focusedJobId={selectedOutbox?.jobId ?? null}
-            onOpen={openOutboxHistory}
-            onClose={() => setOutboxSelection(null)}
-            onSentJobs={reconcileSentDrafts}
-          />
-        }
+        sendFailureCount={sendFailures.failureCount}
+        onOpenOutbox={() => openOutboxHistory()}
         canCompose={Boolean(account)}
         onCompose={() => {
           setSentNotice(false);
@@ -2648,10 +2758,21 @@ function LocalInbox({
           selectView?.(defaultMailView);
         }}
         onConnect={goSettings}
-        showInboxClassification={classifyInbox}
-        totalCount={total.count}
-        totalCountDescription="已同步的会话数，不含废纸篓及已删除邮件。"
-        importantCount={total.importantCount}
+        inboxUnreadCount={inboxUnread.count}
+        junkUnreadCount={sidebarCounts.junkUnreadCount}
+        trashUnreadCount={sidebarCounts.trashUnreadCount}
+      />
+      <MailOutboxHistory
+        key={JSON.stringify([accountEmail, account.id])}
+        owner={accountEmail}
+        mailbox={account.id}
+        address={account.email}
+        history={outboxHistory}
+        open={Boolean(selectedOutbox)}
+        focusedJobId={selectedOutbox?.jobId ?? null}
+        onOpen={openOutboxHistory}
+        onClose={() => setOutboxSelection(null)}
+        onSentJobs={reconcileSentDrafts}
       />
       {routeId && !opened ? (
         <WorkspaceSplitMain className="mx-main" aria-label="邮件详情">
@@ -2744,7 +2865,9 @@ function LocalInbox({
           aliases={account.aliases ?? undefined}
           folder={folder}
           query={query}
-          refreshTotal={total.refresh}
+          refreshTotal={async () => {
+            await Promise.all([inboxUnread.refresh(), sidebarCounts.refresh()]);
+          }}
           opened={opened}
           patchOpened={setOpened}
           openThread={openThread}

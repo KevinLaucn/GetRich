@@ -24,6 +24,7 @@ import { MailAccountMenu, type MailAccountMenuOption } from './MailAccountMenu';
 import { isClassifiedMailFolder, isPlannedMailFolder, mailFolderRoutes } from './mail-location';
 
 const folderIcons: Record<string, LucideIcon> = {
+  inbox: Inbox,
   important: Flag,
   other: Inbox,
   starred: Star,
@@ -43,8 +44,9 @@ export interface MailSidebarProps {
   onSearch: (value: string) => void;
   searchLabel?: string;
   onCompose?: () => void;
-  outboxAction?: ReactNode;
   hasSendFailure?: boolean;
+  sendFailureCount?: number;
+  onOpenOutbox?: () => void;
   accounts: MailAccountMenuOption[];
   selected?: MailAccountMenuOption | null;
   onAccountChange: (id: string) => void;
@@ -53,6 +55,9 @@ export interface MailSidebarProps {
   note?: string;
   status?: ReactNode;
   showInboxClassification?: boolean;
+  inboxUnreadCount?: number | null;
+  junkUnreadCount?: number | null;
+  trashUnreadCount?: number | null;
   totalCount?: number | null;
   totalCountDescription?: string;
   importantCount?: number | null;
@@ -67,8 +72,9 @@ export function MailSidebar({
   onSearch,
   searchLabel = '搜索邮件',
   onCompose,
-  outboxAction,
   hasSendFailure = false,
+  sendFailureCount = 0,
+  onOpenOutbox,
   accounts,
   selected,
   onAccountChange,
@@ -77,6 +83,9 @@ export function MailSidebar({
   note,
   status,
   showInboxClassification = true,
+  inboxUnreadCount = null,
+  junkUnreadCount = null,
+  trashUnreadCount = null,
   totalCount = null,
   totalCountDescription,
   importantCount = null,
@@ -139,7 +148,6 @@ export function MailSidebar({
           连接其他账号
         </WorkspaceAction>
       </div>
-      {outboxAction}
       <WorkspaceNavigation
         label="邮箱导航"
         current={folder ?? ''}
@@ -148,20 +156,48 @@ export function MailSidebar({
           id: name,
           name,
           icon: folderIcons[slug] ?? Mail,
-          compact: slug !== 'all' && index < (showInboxClassification ? 7 : 5),
+          compact: slug !== 'all' && index < 6,
           className: 'mx-folder',
           disabled: isPlannedMailFolder(slug) || (readOnly && !liveView && slug !== 'drafts'),
           title: isPlannedMailFolder(slug)
             ? '暂未开放'
-            : slug === 'all' && totalCount !== null ? totalCountDescription : undefined,
+            : slug === 'inbox' && inboxUnreadCount !== null && inboxUnreadCount > 0 ? '收件箱未读邮件数'
+              : slug === 'junk' && junkUnreadCount !== null && junkUnreadCount > 0 ? '垃圾邮件未读会话数'
+              : slug === 'trash' && trashUnreadCount !== null && trashUnreadCount > 0 ? '废纸篓未读会话数'
+              : undefined,
           before: name === '所有邮件' ? <small className="mx-nav-section">资料库</small> : null,
           trailing:
-            slug === 'all' ? renderCount(totalCount, totalCountDescription)
-              : slug === 'important' ? renderCount(importantCount, '已同步的重要收件箱会话数，不是未读数。')
-              : slug === 'sent' && hasSendFailure ? (
-                <span className="flex shrink-0 text-destructive" data-mail-folder-send-failure>
+            slug === 'inbox' ? renderCount(inboxUnreadCount !== null && inboxUnreadCount > 0 ? inboxUnreadCount : null, '收件箱未读邮件数')
+              : slug === 'junk' ? renderCount(junkUnreadCount !== null && junkUnreadCount > 0 ? junkUnreadCount : null, '垃圾邮件未读会话数')
+              : slug === 'trash' ? renderCount(trashUnreadCount !== null && trashUnreadCount > 0 ? trashUnreadCount : null, '废纸篓未读会话数')
+              : slug === 'sent' && (sendFailureCount > 0 || hasSendFailure) ? (
+                <span
+                  role={onOpenOutbox ? 'button' : undefined}
+                  tabIndex={onOpenOutbox ? 0 : undefined}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-xs font-medium text-destructive tabular-nums hover:bg-destructive/10"
+                  data-mail-folder-send-failure
+                  title="查看发送记录"
+                  onClick={(event) => {
+                    if (!onOpenOutbox) return;
+                    event.stopPropagation();
+                    onOpenOutbox();
+                  }}
+                  onKeyDown={(event) => {
+                    if (!onOpenOutbox) return;
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onOpenOutbox();
+                    }
+                  }}
+                >
                   <CircleAlert className="size-3.5" aria-hidden="true" />
-                  <span className="sr-only">有发送失败或退信</span>
+                  {sendFailureCount > 0 && <span aria-hidden="true">{sendFailureCount}</span>}
+                  <span className="sr-only">
+                    {sendFailureCount > 0
+                      ? `${sendFailureCount} 封邮件发送失败或退信，点击查看发送记录`
+                      : '有发送失败或退信，点击查看发送记录'}
+                  </span>
                 </span>
               )
               : null,

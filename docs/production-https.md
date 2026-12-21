@@ -90,7 +90,7 @@ networks:
 这个例子要求外部网络 `getrich-proxy` 已创建，并已在 Caddy 自身的编排中配置；先用 `docker compose config --quiet` 检查合并后的配置。保留默认应用出口网络和内部数据库网络。复用 Caddy 只新增 GetRich 专属站点，不改已有应用的域名、证书和路由。
 
 - 关闭 OAuth 回调路径上的访问日志或移除查询参数，避免记录授权码。启用 Nylas 时，在控制台登记 **`GETRICH_PUBLIC_ORIGIN` + `/api/integrations/nylas/callback`**。只修改内部端口不需要重新登记。
-- [Nylas Webhook](nylas-webhook.md)、后台同步和[邮件像素](nylas-local.md#图片与邮件打开跟踪)默认关闭，只在确实需要且验收通过时通过 Nylas 集成设置开启。Webhook 和像素在同一个 Rust 应用内各用独立路由和数据库角色；像素使用专用 HTTPS 域名且只对外开放 `/mail-open/` 路径，不可把该域名转为应用的通用入口。
+- [Nylas Webhook](nylas-webhook.md)、后台同步和[邮件像素](nylas-local.md#图片与邮件打开跟踪)默认关闭，只在确实需要且验收通过时通过 Nylas 集成设置开启。Webhook 和像素在同一个 Rust 应用内各用独立路由和数据库角色；像素可通过专用 HTTPS 域名提供，也可将 `GETRICH_MAIL_PIXEL_ORIGIN` 显式配置为与 `GETRICH_PUBLIC_ORIGIN` 相同的 HTTPS 域名实现 `/mail-open/` 同域路径分流（只对该路径免登录放行并关闭访问日志）。
 
 至少从公网验证证书可信、登录页能访问、未登录的受保护 API 被拒绝。仅容器健康不等于公网证书、正式邮箱授权、Webhook 投递或像素已验收。启用邮件能力应另做测试邮箱端到端验收。同一应用内的收发和邮件状态写入仍要求有效会话、同源请求及实际邮箱授权；公开入口上线不等于各项集成都已验收。
 

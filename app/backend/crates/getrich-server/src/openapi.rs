@@ -152,6 +152,8 @@ use utoipa::OpenApi;
         MailConnectionDetailsResponse,
         MailConnectionTestResponse,
         MailWebhookStatusResponse,
+        MailAccountHealthSummary,
+        MailHealthSummaryResponse,
         MailAliasesResponse,
         MailUnreadRequest,
         MailUnreadResponse,
