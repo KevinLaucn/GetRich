@@ -6906,6 +6906,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "includeThreadRefs",
+            "in": "query",
+            "description": "Legacy desktop clients reject unknown response fields.",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -7083,6 +7095,33 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MailSenderNameResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations/nylas/mail/sidebar-counts": {
+      "get": {
+        "operationId": "mailSidebarCounts",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "mailSidebarCounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSidebarCountsResponse"
                 }
               }
             }
@@ -13312,6 +13351,13 @@
           "smtpCode": {
             "type": "integer",
             "format": "int32"
+          },
+          "threadIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local folder-list identities. Never exposes an upstream grant or thread ID."
           }
         },
         "additionalProperties": false
@@ -13770,6 +13816,28 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSidebarCountsResponse": {
+        "type": "object",
+        "properties": {
+          "allCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "importantCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         },
         "additionalProperties": false

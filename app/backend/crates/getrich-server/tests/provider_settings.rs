@@ -1110,13 +1110,13 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         )
         .await
         .unwrap();
-    let total_path = format!("/api/integrations/nylas/mail/total-count?account={account_id}");
+    let total_path = format!("/api/integrations/nylas/mail/sidebar-counts?account={account_id}");
     let (status, empty_total) =
         request(&app, "GET", &total_path, cookie, ORIGIN, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         empty_total,
-        json!({"totalCount":null}),
+        json!({"allCount":null,"importantCount":0}),
         "an empty archive without sync checkpoint has no mailbox total"
     );
     archive
@@ -1154,7 +1154,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         partial_total,
-        json!({"totalCount":1}),
+        json!({"allCount":1,"importantCount":0}),
         "committed visible inbox messages report totalCount even before initial checkpoint"
     );
     archive.write_message(
@@ -1186,9 +1186,26 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         complete_total,
-        json!({"totalCount":1}),
-        "the sidebar total counts only native inbox messages, not the Sent-only message"
+        json!({"allCount":2,"importantCount":0}),
+        "the sidebar total includes the Sent-only message without changing Important"
     );
+    let legacy_total = format!("/api/integrations/nylas/mail/total-count?account={account_id}");
+    assert_eq!(
+        request(&app, "GET", &legacy_total, cookie, ORIGIN, Value::Null).await,
+        (StatusCode::OK, json!({"totalCount":1}))
+    );
+    assert_eq!(
+        request(&app, "GET", &total_path, None, ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let all_mail_path = format!("/api/integrations/nylas/mail/inbox?account={account_id}&view=all");
+    let (status, all_mail) =
+        request(&app, "GET", &all_mail_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{all_mail}");
+    assert_eq!(all_mail["source"], "archive");
+    assert_eq!(all_mail["threads"].as_array().unwrap().len(), 2);
     let digest = {
         use sha2::{Digest, Sha256};
         hex::encode(Sha256::digest(token_bytes.as_bytes()))

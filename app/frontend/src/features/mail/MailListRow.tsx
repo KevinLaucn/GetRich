@@ -1,10 +1,10 @@
-import type { ReactElement } from 'react';
-import { Check, Link2, Mail, MailOpen, Paperclip, Star } from 'lucide-react';
+import { Check, CircleAlert, Link2, Mail, MailOpen, Paperclip, Star } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { MailDate, MailOpenTrackingIndicator } from './MailMessageMeta';
 import { MailRowMenu } from './MailRowMenu';
 import type { ResolvedBlockSender } from './mail-block-sender';
 import type { MailListDirection } from './mail-list-correspondent';
+import type { MailRowSendFailure } from './mail-send-failures';
 import type { ReadMailSourceFn } from './use-mail-source';
 
 export interface MailListRowMessage {
@@ -38,6 +38,8 @@ export interface MailListRowProps {
   canSetUnread?: boolean;
   canCopyThreadLink?: boolean;
   showTracking?: boolean;
+  sendFailure?: MailRowSendFailure;
+  showActions?: boolean;
   blockSender?: ResolvedBlockSender | null;
   loadBlockSender?: ((signal: AbortSignal) => Promise<ResolvedBlockSender | null>) | null;
   canMoveBlockedThread?: boolean;
@@ -68,6 +70,8 @@ export function MailListRow({
   canSetUnread,
   canCopyThreadLink,
   showTracking,
+  sendFailure,
+  showActions = true,
   blockSender,
   loadBlockSender,
   canMoveBlockedThread,
@@ -77,6 +81,64 @@ export function MailListRow({
   readSource,
 }: MailListRowProps) {
   const Icon = unread ? Mail : MailOpen;
+  const row = (
+    <WorkspaceAction
+      type="button"
+      data-mail-row-key={message.id}
+      data-mail-send-failure={sendFailure}
+      className={unread ? 'mx-row unread' : 'mx-row'}
+      onClick={selecting ? onToggle : onOpen}
+      aria-pressed={selecting ? picked : undefined}
+      aria-label={
+        (unread ? '未读 · ' : '') +
+        (sendFailure ? `${sendFailure} · ` : '') +
+        message.from +
+        ' · ' +
+        message.name +
+        (count > 1 ? ` · ${count} 封` : '')
+      }
+    >
+      <Icon className="mx-row-icon size-3.5" aria-hidden="true" />
+      <span className="mx-row-columns">
+        <span
+          className="mx-from"
+          data-mail-direction={direction?.kind}
+          title={fromTitle ?? message.from}
+        >
+          {direction ? (
+            <>
+              {direction.kind === 'outgoing' && <span className="mx-from-direction"><span className="mx-from-self">我</span> →</span>}{' '}
+              <span className="mx-from-name">{direction.counterpart}</span>{' '}
+              {direction.kind === 'incoming' && <span className="mx-from-direction">→ <span className="mx-from-self">我</span></span>}
+              {direction.extra && <span className="mx-from-direction">{direction.extra}</span>}
+            </>
+          ) : message.from}
+        </span>
+        <span className="mx-msg">
+          <strong>{message.name}</strong>
+          {count > 1 && (
+            <span className="mx-thread-count" aria-hidden="true">
+              {count}
+            </span>
+          )}
+          <span>{message.body}</span>
+        </span>
+        <span className="mx-end">
+          {sendFailure && <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />}
+          {mergedThreadCount && mergedThreadCount > 1 && (
+            <Link2
+              className="size-3.25 text-muted-foreground"
+              aria-label={`已归并 ${mergedThreadCount} 个原始线程`}
+            />
+          )}
+          {message.star && <Star className="size-3.25 mx-star" aria-label="已收藏" />}
+          {hasAttachments && <Paperclip className="size-3.25" aria-label="有附件" />}
+          {showTracking && <MailOpenTrackingIndicator tracking={message.tracking} />}
+          <MailDate message={message} list />
+        </span>
+      </span>
+    </WorkspaceAction>
+  );
   return (
     <div
       className="mx-row-entry"
@@ -99,75 +161,23 @@ export function MailListRow({
           {showUnreadDot && unread && <span className="mx-dot" aria-hidden="true" />}
         </label>
       )}
-      <MailRowMenu
-        message={message}
-        onAction={onAction}
-        readOnly={readOnly}
-        canSetUnread={canSetUnread}
-        canCopyThreadLink={canCopyThreadLink}
-        blockSender={blockSender}
-        loadBlockSender={loadBlockSender}
-        canMoveBlockedThread={canMoveBlockedThread}
-        blockedSenders={blockedSenders}
-        onBlockSender={onBlockSender}
-        onUnblockSender={onUnblockSender}
-        readSource={readSource}
-        row={
-          <WorkspaceAction
-            type="button"
-            data-mail-row-key={message.id}
-            className={unread ? 'mx-row unread' : 'mx-row'}
-            onClick={selecting ? onToggle : onOpen}
-            aria-pressed={selecting ? picked : undefined}
-            aria-label={
-              (unread ? '未读 · ' : '') +
-              message.from +
-              ' · ' +
-              message.name +
-              (count > 1 ? ` · ${count} 封` : '')
-            }
-          >
-            <Icon className="mx-row-icon size-3.5" aria-hidden="true" />
-            <span className="mx-row-columns">
-              <span
-                className="mx-from"
-                data-mail-direction={direction?.kind}
-                title={fromTitle ?? message.from}
-              >
-                {direction ? (
-                  <>
-                    {direction.kind === 'outgoing' && <span className="mx-from-direction"><span className="mx-from-self">我</span> →</span>}{' '}
-                    <span className="mx-from-name">{direction.counterpart}</span>{' '}
-                    {direction.kind === 'incoming' && <span className="mx-from-direction">→ <span className="mx-from-self">我</span></span>}
-                    {direction.extra && <span className="mx-from-direction">{direction.extra}</span>}
-                  </>
-                ) : message.from}
-              </span>
-              <span className="mx-msg">
-                <strong>{message.name}</strong>
-                {count > 1 && (
-                  <span className="mx-thread-count" aria-hidden="true">
-                    {count}
-                  </span>
-                )}
-                <span>{message.body}</span>
-              </span>
-              <span className="mx-end">
-                {mergedThreadCount && mergedThreadCount > 1 && (
-                  <Link2
-                    className="size-3.25 text-muted-foreground"
-                    aria-label={`已归并 ${mergedThreadCount} 个原始线程`}
-                  />
-                )}
-                {message.star && <Star className="size-3.25 mx-star" aria-label="已收藏" />}
-                {hasAttachments && <Paperclip className="size-3.25" aria-label="有附件" />}
-                {showTracking && <MailOpenTrackingIndicator tracking={message.tracking} />}
-                <MailDate message={message} list />
-              </span>
-            </span>
-          </WorkspaceAction> as ReactElement
-        }
-      />
+      {showActions ? (
+        <MailRowMenu
+          message={message}
+          onAction={onAction}
+          readOnly={readOnly}
+          canSetUnread={canSetUnread}
+          canCopyThreadLink={canCopyThreadLink}
+          blockSender={blockSender}
+          loadBlockSender={loadBlockSender}
+          canMoveBlockedThread={canMoveBlockedThread}
+          blockedSenders={blockedSenders}
+          onBlockSender={onBlockSender}
+          onUnblockSender={onUnblockSender}
+          readSource={readSource}
+          row={row}
+        />
+      ) : row}
     </div>
   );
 }

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -151,6 +151,194 @@ pub struct MailSyncStats {
     pub coverage_from: Option<String>,
     pub coverage_to: Option<String>,
     pub last_synced_at: Option<String>,
+}
+
+/// An All Mail row represents only non-Trash, non-tombstoned messages of a
+/// conversation. Spam is intentionally included in this product view.
+fn included_in_all_mail(message: &DesktopMailSyncItemPayload) -> bool {
+    message.deleted_at.is_none()
+        && !message
+            .folders
+            .iter()
+            .any(|folder| folder.trim() == "trash")
+}
+
+fn read_projected_mail_messages(
+    conn: &Connection,
+    account_id: &str,
+    logical_id: &str,
+    metadata_only: bool,
+) -> Result<Vec<DesktopMailSyncItemPayload>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT CASE WHEN ?3 AND json_valid(payload_json)
+                  THEN json_remove(payload_json, '$.body') ELSE payload_json END
+          FROM (
+            SELECT payload_json FROM mail_messages_cache
+              WHERE account_id = ?1 AND conversation_id = ?2
+            UNION ALL
+            SELECT payload_json FROM mail_messages_cache
+              WHERE account_id = ?1 AND thread_id = ?2 AND conversation_id IS NULL
+          )",
+    )?;
+    let rows = stmt.query_map(params![account_id, logical_id, metadata_only], |r| {
+        r.get::<_, String>(0)
+    })?;
+    let mut messages = Vec::new();
+    for row in rows {
+        let raw = row?;
+        if let Ok(message) = serde_json::from_str::<DesktopMailSyncItemPayload>(&raw) {
+            messages.push(message);
+        }
+    }
+    messages.sort_by(|lhs, rhs| {
+        lhs.timestamp
+            .cmp(&rhs.timestamp)
+            .then_with(|| lhs.cache_message_id.cmp(&rhs.cache_message_id))
+    });
+    Ok(messages)
+}
+
+struct MailThreadProjection<'a> {
+    subject: String,
+    snippet: &'a str,
+    sender_label: String,
+    unread: bool,
+    message_sort_ts: i64,
+    thread_sort_ts: i64,
+    json: String,
+}
+
+fn project_mail_thread<'a>(
+    thread_id: &str,
+    msgs: &[&'a DesktopMailSyncItemPayload],
+) -> Option<MailThreadProjection<'a>> {
+    let latest = msgs.last()?;
+    let thread_unread = msgs.iter().any(|m| m.unread);
+    let thread_starred = msgs.iter().any(|m| m.starred);
+    let has_attachments = msgs.iter().any(|m| !m.attachments.is_empty());
+    let raw_threads: HashSet<&str> = msgs.iter().map(|m| m.thread_id.as_str()).collect();
+    let provider_thread_count = raw_threads.len() as u32;
+    let conv_id = msgs.iter().find_map(|m| m.conversation_id.clone());
+    let custom_subject = msgs.iter().find_map(|m| m.custom_subject.clone());
+    let is_merged = conv_id.is_some() && provider_thread_count > 1;
+    let subject = if let Some(ref custom) = custom_subject
+        && !custom.is_empty()
+    {
+        custom.clone()
+    } else if !latest.subject.is_empty() {
+        latest.subject.clone()
+    } else {
+        latest.thread_subject.clone()
+    };
+
+    let mut participants: Vec<DesktopMailSyncContact> = Vec::new();
+    let mut seen_emails: HashSet<String> = HashSet::new();
+    for c in latest
+        .from
+        .iter()
+        .chain(latest.to.iter())
+        .chain(latest.cc.iter())
+    {
+        let key = c.email.trim().to_lowercase();
+        if key.is_empty() || !seen_emails.insert(key) {
+            continue;
+        }
+        participants.push(c.clone());
+        if participants.len() >= 8 {
+            break;
+        }
+    }
+
+    let sender_label = participants
+        .iter()
+        .map(|c| {
+            c.name
+                .as_deref()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(c.email.as_str())
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let row_contacts = |contacts: &[DesktopMailSyncContact]| {
+        contacts
+            .iter()
+            .take(8)
+            .map(|contact| {
+                json!({
+                    "name": contact.name.as_deref().unwrap_or_default(),
+                    "email": contact.email,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let json = json!({
+        "id": thread_id,
+        "subject": subject,
+        "unread": thread_unread,
+        "starred": thread_starred,
+        "snippet": latest.snippet,
+        "participants": row_contacts(&participants),
+        "representativeFrom": row_contacts(&latest.from),
+        "representativeTo": row_contacts(&latest.to),
+        "hasAttachments": has_attachments,
+        "timestamp": latest.timestamp,
+        "count": msgs.len() as u64,
+        "conversationId": conv_id,
+        "isMerged": is_merged,
+        "providerThreadCount": provider_thread_count,
+        "customSubject": custom_subject,
+    })
+    .to_string();
+    Some(MailThreadProjection {
+        subject,
+        snippet: &latest.snippet,
+        sender_label,
+        unread: thread_unread,
+        message_sort_ts: latest.timestamp.unwrap_or(0) as i64,
+        thread_sort_ts: latest
+            .thread_last_activity_at
+            .or(latest.timestamp)
+            .unwrap_or(0) as i64,
+        json,
+    })
+}
+
+fn write_mail_thread_view(
+    conn: &Connection,
+    account_id: &str,
+    folder: &str,
+    thread_id: &str,
+    projection: &MailThreadProjection<'_>,
+    now: &str,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO mail_threads_cache
+         (account_id, folder, thread_id, subject, snippet, sender_label, unread, sort_ts, payload_json, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(account_id, folder, thread_id) DO UPDATE SET
+           subject = excluded.subject,
+           snippet = excluded.snippet,
+           sender_label = excluded.sender_label,
+           unread = excluded.unread,
+           sort_ts = excluded.sort_ts,
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at",
+        params![
+            account_id,
+            folder,
+            thread_id,
+            projection.subject,
+            projection.snippet,
+            projection.sender_label,
+            projection.unread,
+            if folder == "all" { projection.message_sort_ts } else { projection.thread_sort_ts },
+            projection.json,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 pub struct LocalDatabase {
@@ -391,6 +579,53 @@ impl LocalDatabase {
             tx.commit()?;
         }
 
+        if current < 6 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let migrated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 6)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !migrated {
+                // Reproject only the affected list without clearing downloaded
+                // content, pending operations, or committed sync watermarks.
+                let threads = {
+                    let mut stmt = tx.prepare(
+                        "SELECT account_id, thread_id FROM mail_threads_cache WHERE folder = 'all'",
+                    )?;
+                    stmt.query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?
+                };
+                tx.execute("DELETE FROM mail_threads_cache WHERE folder = 'all'", [])?;
+                let now = Utc::now().to_rfc3339();
+                for (account, id) in threads {
+                    let msgs = read_projected_mail_messages(&tx, &account, &id, true)?;
+                    let all: Vec<_> = msgs.iter().filter(|m| included_in_all_mail(m)).collect();
+                    if let Some(projection) = project_mail_thread(&id, &all) {
+                        write_mail_thread_view(&tx, &account, "all", &id, &projection, &now)?;
+                    }
+                }
+                tx.execute(
+                    "DELETE FROM kv_cache WHERE namespace = 'mail-inbox'
+                     AND (cache_key GLOB 'mail:inbox:*:all:*' OR cache_key GLOB 'mail:inbox:*:all-v2:*')",
+                    [],
+                )?;
+                tx.execute(
+                    "UPDATE sync_cursors SET updated_at = ?1 WHERE scope_kind = 'mail_projection'",
+                    [&now],
+                )?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)",
+                    [&now],
+                )?;
+            }
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -585,6 +820,7 @@ impl LocalDatabase {
         let mut cleanup_row_ids: BTreeSet<String> = BTreeSet::new();
         let mut invalidated_threads: BTreeSet<String> = BTreeSet::new();
         let mut invalidate_list_snapshots = false;
+        let mut invalidate_all_snapshots = false;
 
         for item in items {
             let stable_id = item
@@ -594,19 +830,22 @@ impl LocalDatabase {
                 .ok_or(StorageError::MissingMailCacheIdentity)?
                 .to_string();
             let attachment_resource_id = format!("{mail_account_id}:{stable_id}");
-            let prev: Option<(String, Option<String>)> = tx
+            let prev: Option<(String, Option<String>, bool)> = tx
                 .query_row(
-                    "SELECT thread_id, conversation_id FROM mail_messages_cache
-                     WHERE account_id = ?1 AND cache_message_id = ?2",
+                    "SELECT thread_id, conversation_id, CASE WHEN json_valid(payload_json) THEN
+                         EXISTS (SELECT 1 FROM json_each(payload_json, '$.folders') WHERE trim(value) = 'trash')
+                       ELSE 0 END
+                     FROM mail_messages_cache WHERE account_id = ?1 AND cache_message_id = ?2",
                     params![mail_account_id, stable_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            if let Some((old_thread, old_conv)) = &prev {
+            if let Some((old_thread, old_conv, was_trash)) = &prev {
                 cleanup_row_ids.insert(old_thread.clone());
                 let old_logical = old_conv.as_ref().unwrap_or(old_thread).clone();
                 touched_logical_ids.insert(old_logical.clone());
                 cleanup_row_ids.insert(old_logical);
+                invalidate_all_snapshots |= *was_trash == included_in_all_mail(item);
             }
             cleanup_row_ids.insert(item.thread_id.clone());
             let logical_id = item
@@ -623,7 +862,7 @@ impl LocalDatabase {
             if item.deleted_at.is_some() {
                 // A local deletion update also invalidates older HTTP
                 // snapshots; otherwise offline fallback resurrects the row.
-                if let Some((old_thread, old_conversation)) = &prev {
+                if let Some((old_thread, old_conversation, _)) = &prev {
                     invalidated_threads.insert(old_thread.clone());
                     if let Some(conversation) = old_conversation {
                         invalidated_threads.insert(conversation.clone());
@@ -705,6 +944,18 @@ impl LocalDatabase {
                    AND substr(cache_key, 1, length(?1)) = ?1",
                 [format!("mail:inbox:{mail_account_id}:")],
             )?;
+        } else if invalidate_all_snapshots {
+            // A cached continuation page has no native cursor or timestamp to
+            // discover a Trash move. Drop only this mailbox's All Mail pages.
+            tx.execute(
+                "DELETE FROM kv_cache WHERE namespace = 'mail-inbox'
+                   AND (substr(cache_key, 1, length(?1)) = ?1
+                     OR substr(cache_key, 1, length(?2)) = ?2)",
+                params![
+                    format!("mail:inbox:{mail_account_id}:all:"),
+                    format!("mail:inbox:{mail_account_id}:all-v2:")
+                ],
+            )?;
         }
 
         for stale_id in &cleanup_row_ids {
@@ -719,158 +970,44 @@ impl LocalDatabase {
         }
 
         for thread_id in touched_logical_ids {
-            let mut stmt = tx.prepare(
-                "SELECT payload_json FROM mail_messages_cache
-                 WHERE account_id = ?1
-                   AND (conversation_id = ?2 OR (conversation_id IS NULL AND thread_id = ?2))",
-            )?;
-            let rows = stmt.query_map(params![mail_account_id, thread_id], |r| {
-                r.get::<_, String>(0)
-            })?;
-            let mut msgs: Vec<DesktopMailSyncItemPayload> = Vec::new();
-            for row in rows {
-                if let Ok(raw) = row
-                    && let Ok(parsed) = serde_json::from_str::<DesktopMailSyncItemPayload>(&raw)
-                {
-                    msgs.push(parsed);
-                }
-            }
-            drop(stmt);
-
-            if msgs.is_empty() {
+            let msgs = read_projected_mail_messages(&tx, mail_account_id, &thread_id, false)?;
+            let Some(latest) = msgs.last() else {
                 continue;
-            }
-
-            msgs.sort_by_key(|m| m.timestamp.unwrap_or(0));
-            let latest = msgs.last().unwrap();
-            let thread_unread = msgs.iter().any(|m| m.unread);
-            let thread_starred = msgs.iter().any(|m| m.starred);
-            let has_attachments = msgs.iter().any(|m| !m.attachments.is_empty());
-            let sort_ts = latest
-                .thread_last_activity_at
-                .or(latest.timestamp)
-                .unwrap_or(0) as i64;
-            let raw_threads: HashSet<&str> = msgs.iter().map(|m| m.thread_id.as_str()).collect();
-            let provider_thread_count = raw_threads.len() as u32;
-            let conv_id = msgs.iter().find_map(|m| m.conversation_id.clone());
-            let custom_subject = msgs.iter().find_map(|m| m.custom_subject.clone());
-            let is_merged = conv_id.is_some() && provider_thread_count > 1;
-            let subject = if let Some(ref custom) = custom_subject
-                && !custom.is_empty()
-            {
-                custom.clone()
-            } else if !latest.subject.is_empty() {
-                latest.subject.clone()
-            } else {
-                latest.thread_subject.clone()
             };
-
-            let mut participants: Vec<DesktopMailSyncContact> = Vec::new();
-            let mut seen_emails: HashSet<String> = HashSet::new();
-            for c in latest
-                .from
-                .iter()
-                .chain(latest.to.iter())
-                .chain(latest.cc.iter())
-            {
-                let key = c.email.trim().to_lowercase();
-                if key.is_empty() || !seen_emails.insert(key) {
-                    continue;
-                }
-                participants.push(c.clone());
-                if participants.len() >= 8 {
-                    break;
-                }
-            }
-
-            let sender_label = participants
-                .iter()
-                .map(|c| {
-                    c.name
-                        .as_deref()
-                        .filter(|n| !n.trim().is_empty())
-                        .unwrap_or(c.email.as_str())
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            let row_contacts = |contacts: &[DesktopMailSyncContact]| {
-                contacts
-                    .iter()
-                    .take(8)
-                    .map(|contact| {
-                        json!({
-                            "name": contact.name.as_deref().unwrap_or_default(),
-                            "email": contact.email,
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let thread_json = json!({
-                "id": thread_id,
-                "subject": subject,
-                "unread": thread_unread,
-                "starred": thread_starred,
-                "snippet": latest.snippet,
-                "participants": row_contacts(&participants),
-                "representativeFrom": row_contacts(&latest.from),
-                "representativeTo": row_contacts(&latest.to),
-                "hasAttachments": has_attachments,
-                "timestamp": latest.timestamp,
-                "count": msgs.len() as u64,
-                "conversationId": conv_id,
-                "isMerged": is_merged,
-                "providerThreadCount": provider_thread_count,
-                "customSubject": custom_subject,
-            })
-            .to_string();
-
-            let mut views: HashSet<String> = HashSet::new();
-            views.insert("all".to_string());
-            if thread_starred {
-                views.insert("starred".to_string());
+            let mut views: HashSet<&str> = HashSet::new();
+            if msgs.iter().any(|m| m.starred) {
+                views.insert("starred");
             }
             for m in &msgs {
-                for f in &m.folders {
-                    let trimmed = f.trim();
-                    if !trimmed.is_empty() {
-                        views.insert(trimmed.to_string());
+                for folder in &m.folders {
+                    let folder = folder.trim();
+                    if !folder.is_empty() && folder != "all" {
+                        views.insert(folder);
                     }
-                    if trimmed == "inbox" && m.unread {
-                        views.insert("unread".to_string());
+                    if folder == "inbox" && m.unread {
+                        views.insert("unread");
                     }
                 }
             }
-
+            let members: Vec<_> = msgs.iter().collect();
+            let Some(full) = project_mail_thread(&thread_id, &members) else {
+                continue;
+            };
+            let all: Vec<_> = members
+                .iter()
+                .copied()
+                .filter(|m| included_in_all_mail(m))
+                .collect();
+            if all.len() == members.len() {
+                write_mail_thread_view(&tx, mail_account_id, "all", &thread_id, &full, &now)?;
+            } else if let Some(projection) = project_mail_thread(&thread_id, &all) {
+                write_mail_thread_view(&tx, mail_account_id, "all", &thread_id, &projection, &now)?;
+            }
             for folder in views {
-                tx.execute(
-                    "INSERT INTO mail_threads_cache
-                     (account_id, folder, thread_id, subject, snippet, sender_label, unread, sort_ts, payload_json, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(account_id, folder, thread_id) DO UPDATE SET
-                       subject = excluded.subject,
-                       snippet = excluded.snippet,
-                       sender_label = excluded.sender_label,
-                       unread = excluded.unread,
-                       sort_ts = excluded.sort_ts,
-                       payload_json = excluded.payload_json,
-                       updated_at = excluded.updated_at",
-                    params![
-                        mail_account_id,
-                        folder,
-                        thread_id,
-                        subject,
-                        latest.snippet,
-                        sender_label,
-                        if thread_unread { 1i64 } else { 0i64 },
-                        sort_ts,
-                        thread_json,
-                        now
-                    ],
-                )?;
+                write_mail_thread_view(&tx, mail_account_id, folder, &thread_id, &full, &now)?;
             }
 
+            // FTS still indexes the full thread; All Mail filters its own list.
             let combined_body = msgs
                 .iter()
                 .filter_map(|m| m.body.as_deref())
@@ -887,9 +1024,9 @@ impl LocalDatabase {
                 params![
                     thread_id,
                     mail_account_id,
-                    subject,
+                    full.subject,
                     search_body,
-                    sender_label
+                    full.sender_label
                 ],
             )?;
         }
@@ -1539,45 +1676,237 @@ mod tests {
         );
     }
 
+    fn base_msg(
+        id: u128,
+        msg_id: &str,
+        thr_id: &str,
+        conv_id: Option<&str>,
+        ts: u64,
+        subj: &str,
+    ) -> DesktopMailSyncItemPayload {
+        DesktopMailSyncItemPayload {
+            cache_message_id: Some(uuid::Uuid::from_u128(id).to_string()),
+            message_id: msg_id.into(),
+            thread_id: thr_id.into(),
+            conversation_id: conv_id.map(ToString::to_string),
+            custom_subject: conv_id.map(|_| "Internal Topic".to_string()),
+            thread_subject: subj.into(),
+            thread_last_activity_at: Some(ts),
+            timestamp: Some(ts),
+            subject: subj.into(),
+            snippet: subj.into(),
+            from: vec![DesktopMailSyncContact {
+                name: Some("Alice".into()),
+                email: "alice@example.com".into(),
+            }],
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+            reply_to: vec![],
+            unread: false,
+            starred: false,
+            deleted_at: None,
+            body: Some("<p>Body</p>".into()),
+            body_missing: false,
+            truncated: false,
+            folders: vec!["inbox".into()],
+            inline_ids: vec![],
+            attachments: vec![],
+            files: vec![],
+        }
+    }
+
+    #[test]
+    fn all_mail_filters_trash_before_representative_and_pagination() {
+        let temp = tempdir().unwrap();
+        let mut db = LocalDatabase::open(&temp.path().join("all_mail.db")).unwrap();
+        let cp = MailSyncCheckpoint {
+            backfill_done: true,
+            ..Default::default()
+        };
+        let old = base_msg(1, "kept", "old-thread", Some("mixed"), 100, "Kept");
+        let mut trash = base_msg(
+            2,
+            "deleted",
+            "trash-thread",
+            Some("mixed"),
+            300,
+            "Newer in Trash",
+        );
+        trash.folders = vec!["inbox".into(), "trash".into()];
+        trash.unread = true;
+        trash.starred = true;
+        let mut spam = base_msg(3, "spam", "spam-only", None, 200, "Spam still visible");
+        spam.folders = vec!["junk".into()];
+        let mut trash_only = base_msg(4, "trashed", "trash-only", None, 400, "Trash only");
+        trash_only.folders = vec!["trash".into()];
+        let mut archived = base_msg(
+            5,
+            "archived",
+            "archive-only",
+            None,
+            50,
+            "Archive still visible",
+        );
+        archived.folders = vec![];
+        db.apply_mail_sync_batch(
+            "acc",
+            &[old.clone(), trash.clone(), spam, trash_only, archived],
+            "acc:days90",
+            Some(&cp),
+        )
+        .unwrap();
+        let first = db
+            .read_mail_inbox_local("acc", "all", "days90", None, None, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first["threads"][0]["id"], "spam-only");
+        assert_eq!(first["nextCursor"], "sqlite:200:spam-only");
+        let rest = db
+            .read_mail_inbox_local("acc", "all", "days90", Some(200), Some("spam-only"), 15)
+            .unwrap()
+            .unwrap();
+        let rows = rest["threads"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "mixed");
+        assert_eq!(rows[0]["snippet"], "Kept");
+        assert_eq!(rows[0]["count"], 1);
+        assert_eq!(rows[0]["providerThreadCount"], 1);
+        assert_eq!(rows[0]["timestamp"], 100);
+        assert_eq!(rows[0]["unread"], false);
+        assert_eq!(rows[0]["starred"], false);
+        assert_eq!(rows[1]["id"], "archive-only");
+        assert_eq!(
+            db.read_mail_inbox_local("acc", "trash", "days90", None, None, 15)
+                .unwrap()
+                .unwrap()["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        db.put_kv("mail-inbox", "mail:inbox:acc:all-v2:opaque-next", "{}")
+            .unwrap();
+        db.put_kv("mail-inbox", "mail:inbox:other:all-v2:opaque-next", "{}")
+            .unwrap();
+        db.put_kv("mail-inbox", "mail:inbox:acc:sent:first", "{}")
+            .unwrap();
+        trash.folders = vec!["archive".into()];
+        db.apply_mail_sync_batch("acc", &[trash.clone()], "acc:days90", None)
+            .unwrap();
+        let restored = db
+            .read_mail_inbox_local("acc", "all", "days90", None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["threads"][0]["id"], "mixed");
+        assert_eq!(restored["threads"][0]["count"], 2);
+        assert!(
+            db.get_kv("mail:inbox:acc:all-v2:opaque-next")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.get_kv("mail:inbox:other:all-v2:opaque-next")
+                .unwrap()
+                .is_some()
+        );
+        assert!(db.get_kv("mail:inbox:acc:sent:first").unwrap().is_some());
+
+        trash.deleted_at = Some("2026-12-21T00:00:00Z".into());
+        db.apply_mail_sync_batch("acc", &[trash], "acc:days90", None)
+            .unwrap();
+        let after_delete = db
+            .read_mail_inbox_local("acc", "all", "days90", None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_delete["threads"][0]["id"], "spam-only");
+        assert_eq!(after_delete["threads"][1]["count"], 1);
+    }
+
+    #[test]
+    fn v5_upgrade_reprojects_all_without_resync_or_draft_loss() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("v5_mail.db");
+        let mut db = LocalDatabase::open(&path).unwrap();
+        let normal = base_msg(
+            10,
+            "normal",
+            "thread-normal",
+            Some("keep"),
+            100,
+            "Not deleted",
+        );
+        let mut deleted = base_msg(
+            11,
+            "delete",
+            "thread-delete",
+            Some("keep"),
+            200,
+            "Trashed subject",
+        );
+        deleted.folders = vec!["trash".into()];
+        let mut pure_trash = base_msg(12, "trash", "gone", None, 300, "Only Trash");
+        pure_trash.folders = vec!["trash".into()];
+        let cp = MailSyncCheckpoint {
+            backfill_done: true,
+            incremental_watermark: Some("2026-12-20T00:00:00Z".into()),
+            ..Default::default()
+        };
+        db.apply_mail_sync_batch(
+            "acc",
+            &[normal, deleted, pure_trash],
+            "acc:days90",
+            Some(&cp),
+        )
+        .unwrap();
+        db.put_kv("mail-inbox", "mail:inbox:acc:all:opaque-v5", "{}")
+            .unwrap();
+        db.put_kv("mail-inbox", "mail:inbox:acc:trash:first", "{}")
+            .unwrap();
+        db.enqueue_pending_operation("draft-1", "mail_send", "req-1", "{}")
+            .unwrap();
+        db.conn.execute_batch(
+            "DELETE FROM schema_migrations WHERE version = 6;
+             INSERT OR REPLACE INTO mail_threads_cache
+               SELECT account_id, 'all', thread_id, subject, snippet, sender_label, unread,
+                      sort_ts, payload_json, updated_at FROM mail_threads_cache WHERE folder = 'trash';"
+        ).unwrap();
+        drop(db);
+
+        let db = LocalDatabase::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let all = db
+            .read_mail_inbox_local("acc", "all", "days90", None, None, 15)
+            .unwrap()
+            .unwrap();
+        let rows = all["threads"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "keep");
+        assert_eq!(rows[0]["snippet"], "Not deleted");
+        assert_eq!(rows[0]["count"], 1);
+        assert!(db.get_kv("mail:inbox:acc:all:opaque-v5").unwrap().is_none());
+        assert!(db.get_kv("mail:inbox:acc:trash:first").unwrap().is_some());
+        let checkpoint = db
+            .get_sync_cursor("mail_sync", "acc:days90")
+            .unwrap()
+            .unwrap();
+        let checkpoint: MailSyncCheckpoint = serde_json::from_str(&checkpoint.cursor).unwrap();
+        assert!(checkpoint.backfill_done);
+        assert_eq!(checkpoint.incremental_watermark, cp.incremental_watermark);
+        assert_eq!(db.list_pending_operations().unwrap().len(), 1);
+        let normal = db
+            .read_mail_message_local("acc", "thread-normal", "normal")
+            .unwrap()
+            .unwrap();
+        assert_eq!(normal["message"]["body"], "<p>Body</p>");
+    }
+
     #[test]
     fn mail_sync_merges_and_splits_logical_conversations_in_sqlite() {
         let temp = tempdir().unwrap();
         let db_path = temp.path().join("conv_mail.db");
         let mut db = LocalDatabase::open(&db_path).unwrap();
-
-        let base_msg =
-            |id: u128, msg_id: &str, thr_id: &str, conv_id: Option<&str>, ts: u64, subj: &str| {
-                DesktopMailSyncItemPayload {
-                    cache_message_id: Some(uuid::Uuid::from_u128(id).to_string()),
-                    message_id: msg_id.into(),
-                    thread_id: thr_id.into(),
-                    conversation_id: conv_id.map(ToString::to_string),
-                    custom_subject: conv_id.map(|_| "Internal Topic".to_string()),
-                    thread_subject: subj.into(),
-                    thread_last_activity_at: Some(ts),
-                    timestamp: Some(ts),
-                    subject: subj.into(),
-                    snippet: subj.into(),
-                    from: vec![DesktopMailSyncContact {
-                        name: Some("Alice".into()),
-                        email: "alice@example.com".into(),
-                    }],
-                    to: vec![],
-                    cc: vec![],
-                    bcc: vec![],
-                    reply_to: vec![],
-                    unread: false,
-                    starred: false,
-                    deleted_at: None,
-                    body: Some("<p>Body</p>".into()),
-                    body_missing: false,
-                    truncated: false,
-                    folders: vec!["inbox".into()],
-                    inline_ids: vec![],
-                    attachments: vec![],
-                    files: vec![],
-                }
-            };
 
         let m1 = base_msg(1, "m1", "thr-a", Some("conv-1"), 1_700_000_100, "Order #1");
         let m2 = base_msg(

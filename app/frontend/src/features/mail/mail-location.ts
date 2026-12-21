@@ -29,7 +29,7 @@ export const mailFolderRoutes: MailFolderRouteTuple[] = [
   ['已发送', 'sent', 'sent'],
   [scheduledFolder, undefined, 'scheduled'],
   ['提醒', undefined, 'reminders'],
-  ['所有邮件', 'inbox', 'all'],
+  ['所有邮件', 'all', 'all'],
   ['已归档', 'archive', 'archive'],
   ['垃圾邮件', 'junk', 'junk'],
   ['废纸篓', 'trash', 'trash'],

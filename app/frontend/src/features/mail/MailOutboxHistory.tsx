@@ -45,18 +45,8 @@ export function invalidateOutboxHistory() {
   void appQueryClient.invalidateQueries({ queryKey: [KEY, getMemoryCacheScope()] });
 }
 
-export function MailOutboxHistory({ owner, mailbox, address, onSentJobs }: {
-  owner: string; mailbox: string; address: string;
-  onSentJobs?: (mailbox: string, jobIds: ReadonlySet<string>, signal: AbortSignal) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [cancelling, setCancelling] = useState<string | null>(null);
-  const active = useRef(false);
-  useEffect(() => {
-    active.current = true;
-    return () => { active.current = false; };
-  }, []);
-  const history = useQuery({
+export function useMailOutboxHistory(owner: string, mailbox: string, open: boolean) {
+  return useQuery({
     queryKey: [KEY, getMemoryCacheScope(), owner, mailbox],
     queryFn: ({ signal }) => readNylasSendHistory(mailbox, signal),
     enabled: Boolean(owner && mailbox),
@@ -68,8 +58,26 @@ export function MailOutboxHistory({ owner, mailbox, address, onSentJobs }: {
     refetchInterval: open ? 2_500 : 30_000,
     meta: { persist: false },
   });
-  const rows = history.data?.items ?? [];
-  const needsReview = rows.some((entry) => (
+}
+
+export function MailOutboxHistory({ owner, mailbox, address, history, open, focusedJobId, onOpen, onClose, onSentJobs }: {
+  owner: string; mailbox: string; address: string;
+  history: ReturnType<typeof useMailOutboxHistory>;
+  open: boolean;
+  focusedJobId: string | null;
+  onOpen: () => void;
+  onClose: () => void;
+  onSentJobs?: (mailbox: string, jobIds: ReadonlySet<string>, signal: AbortSignal) => void;
+}) {
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const allRows = history.data?.items ?? [];
+  const rows = focusedJobId ? allRows.filter(({ jobId }) => jobId === focusedJobId) : allRows;
+  const needsReview = allRows.some((entry) => (
     entry.state === 'unconfirmed' || entry.state === 'failed' || Boolean(entry.deliveryFailure)
   ));
   useEffect(() => {
@@ -108,10 +116,10 @@ export function MailOutboxHistory({ owner, mailbox, address, onSentJobs }: {
       : `有 ${newFindings.length} 封邮件的发送需要查看`, {
       id: one ? `mail-outbox:${one.job}` : `mail-outbox-history:${mailbox}`,
       action: { label: '查看发送记录', onClick: () => {
-        if (active.current && session === getCacheSessionGeneration()) setOpen(true);
+        if (active.current && session === getCacheSessionGeneration()) onOpen();
       } },
     });
-  }, [history.data, history.isError, owner, mailbox]);
+  }, [history.data, history.isError, owner, mailbox, onOpen]);
 
   async function cancel(row: Entry) {
     if (cancelling || !row.undoUntil || Date.parse(row.undoUntil) <= Date.now()) {
@@ -144,7 +152,7 @@ export function MailOutboxHistory({ owner, mailbox, address, onSentJobs }: {
     <>
       <WorkspaceAction
         type="button"
-        onClick={() => { setOpen(true); void history.refetch(); }}
+        onClick={() => onOpen()}
         className="justify-start gap-2"
         aria-label={needsReview ? '发送记录，有待核对的邮件' : '发送记录'}
       >
@@ -153,7 +161,7 @@ export function MailOutboxHistory({ owner, mailbox, address, onSentJobs }: {
         {needsReview && <span className="text-xs text-muted-foreground">待核对</span>}
       </WorkspaceAction>
       {open && (
-        <Modal title="发送记录" close={() => setOpen(false)} width="wide">
+        <Modal title="发送记录" close={onClose} width="wide">
           <div className="space-y-3">
             <p className="break-all text-sm text-muted-foreground">{address} · 优先显示处理中及待核对的邮件，其他记录保留最近 7 天。</p>
             {history.isPending && (

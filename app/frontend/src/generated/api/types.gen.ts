@@ -1328,6 +1328,10 @@ export type MailSendCancelResponse = {
 export type MailSendDeliveryFailure = {
     reportedAt: string;
     smtpCode: number;
+    /**
+     * Local folder-list identities. Never exposes an upstream grant or thread ID.
+     */
+    threadIds?: Array<string>;
 };
 
 export type MailSendDraftSource = {
@@ -1432,6 +1436,11 @@ export type MailSentResponse = {
     sent: boolean;
     state?: null | MailSendState;
     undoUntil?: string | null;
+};
+
+export type MailSidebarCountsResponse = {
+    allCount?: number | null;
+    importantCount?: number | null;
 };
 
 export type MailSignatureRequest = {
@@ -6194,6 +6203,10 @@ export type MailSendHistoryData = {
     path?: never;
     query: {
         account: string;
+        /**
+         * Legacy desktop clients reject unknown response fields.
+         */
+        includeThreadRefs?: boolean | null;
     };
     url: '/api/integrations/nylas/mail/send-history';
 };
@@ -6305,6 +6318,24 @@ export type MailSenderNameResponses = {
 };
 
 export type MailSenderNameResponse2 = MailSenderNameResponses[keyof MailSenderNameResponses];
+
+export type MailSidebarCountsData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+    };
+    url: '/api/integrations/nylas/mail/sidebar-counts';
+};
+
+export type MailSidebarCountsResponses = {
+    /**
+     * mailSidebarCounts
+     */
+    200: MailSidebarCountsResponse;
+};
+
+export type MailSidebarCountsResponse2 = MailSidebarCountsResponses[keyof MailSidebarCountsResponses];
 
 export type MailSignatureData = {
     body: MailSignatureRequest;

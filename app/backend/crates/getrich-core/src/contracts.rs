@@ -2003,6 +2003,14 @@ pub struct MailTotalCountResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailSidebarCountsResponse {
+    pub all_count: Option<u64>,
+    #[serde(rename = "importantCount")]
+    pub important_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailPreviewItem {
     pub id: String,
@@ -2384,6 +2392,9 @@ pub struct MailSendHistoryEntry {
 pub struct MailSendDeliveryFailure {
     pub smtp_code: i16,
     pub reported_at: String,
+    /// Local folder-list identities. Never exposes an upstream grant or thread ID.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub thread_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2504,6 +2515,20 @@ pub struct AccountQuery {
 }
 
 impl AccountQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailSendHistoryQuery {
+    pub account: String,
+    /// Legacy desktop clients reject unknown response fields.
+    pub include_thread_refs: Option<bool>,
+}
+
+impl MailSendHistoryQuery {
     pub fn is_valid(&self) -> bool {
         is_opaque_id(&self.account)
     }

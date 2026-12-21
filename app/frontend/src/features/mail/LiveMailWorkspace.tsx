@@ -51,7 +51,8 @@ import {
 } from './MailSyncProvider';
 import { isSyncInProgress, lastSyncTimestamp } from './mail-sync-status';
 import { MailSyncStatus } from './MailSyncStatus';
-import { invalidateOutboxHistory, MailOutboxHistory } from './MailOutboxHistory';
+import { invalidateOutboxHistory, MailOutboxHistory, useMailOutboxHistory } from './MailOutboxHistory';
+import { projectMailSendFailures, type MailSendHistoryEntry } from './mail-send-failures';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import {
   WorkspaceListHeader,
@@ -1142,6 +1143,8 @@ interface LiveInboxProps {
   canWrite: boolean;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
   sentNotice: boolean;
+  sendFailures: ReturnType<typeof projectMailSendFailures>;
+  onOpenFailedAttempt: (jobId: string) => void;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   blockTrackers?: boolean;
   showTracking?: boolean;
@@ -1165,6 +1168,8 @@ function LiveInbox({
   canWrite,
   onCompose,
   sentNotice,
+  sendFailures,
+  onOpenFailedAttempt,
   remoteImages,
   blockTrackers,
   showTracking,
@@ -1188,7 +1193,7 @@ function LiveInbox({
   const readerScroll = useRef<HTMLDivElement>(null);
   useScrollTopFade(navigation.list, opened?.id);
   useScrollTopFade(readerScroll, opened?.id);
-  const view = liveViews.get(folder) ?? 'inbox';
+  const view = liveViews.get(folder) ?? 'all';
   const scrollScope = `mail:${account}:${view}:${query.trim()}`;
   const inboxQueryKey = useMemo(() => queryKeys.mail.inbox(account, view), [account, view]);
   const fetchPage = useCallback<FetchLiveMailPage<LiveThreadItem, 'threads'>>(
@@ -1252,10 +1257,10 @@ function LiveInbox({
     // Do not replay a long pagination chain on every progress tick.
     if (completed || (syncInProgress && page.pages <= 1)) {
       void page.refresh();
-      if (isInboxMailFolder(folder)) refreshTotal();
+      void refreshTotal();
     }
   }, [
-    account, view, syncMarker, syncStatus, syncInProgress, folder,
+    account, view, syncMarker, syncStatus, syncInProgress,
     page.pending, page.pages, page.refresh, refreshTotal,
   ]);
   async function moveThread(
@@ -1270,7 +1275,9 @@ function LiveInbox({
     const snapshotItem = snapshotIndex >= 0 ? page.entries[snapshotIndex] : null;
     const wasOpened = opened?.id === thread.id;
     setMutationError('');
-    if (kind !== 'archive') page.updateEntry(thread.id, () => null);
+    // Spam remains in All Mail; Trash can hide only the deleted members.
+    const requiresReadback = kind === 'archive' || folder === defaultMailFolder;
+    if (!requiresReadback) page.updateEntry(thread.id, () => null);
     if (wasOpened) closeThread();
     try {
       if (kind === 'trash' || kind === 'restore') {
@@ -1284,13 +1291,13 @@ function LiveInbox({
         refreshTotal();
         void appQueryClient.invalidateQueries({
           queryKey: queryKeys.mail.lists(account),
-          refetchType: kind === 'archive' ? 'active' : 'none',
+          refetchType: requiresReadback ? 'active' : 'none',
         });
       }
       return true;
     } catch (error: unknown) {
       if (threadOpSeq.current.get(thread.id) === seq) {
-        if (kind === 'archive') {
+        if (requiresReadback) {
           // A partial response can still move confirmed messages; keep the
           // logical row until the server tells us whether any Inbox mail remains.
           refreshTotal();
@@ -1413,12 +1420,27 @@ function LiveInbox({
     preload.cancel();
     openThread(item);
   };
+  type ListItem = LiveThreadItem | { id: string; timestamp: number; failedAttempt: MailSendHistoryEntry };
+  const listEntries = useMemo((): ListItem[] => {
+    if (view !== 'sent' || !sendFailures.failedAttempts.length) return sorted;
+    const attempts = sendFailures.failedAttempts
+      .filter(({ jobId }) => !term || ['发送失败', '邮件未发送', jobId.toLowerCase()].some((part) => part.includes(term)))
+      .map((failedAttempt) => {
+        const submitted = Date.parse(failedAttempt.submittedAt);
+        return {
+          id: `send-failed:${failedAttempt.jobId}`,
+          timestamp: Number.isFinite(submitted) ? Math.floor(submitted / 1000) : 0,
+          failedAttempt,
+        };
+      });
+    return [...sorted, ...attempts].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+  }, [view, sendFailures.failedAttempts, sorted, term]);
   const groups = useMemo(
-    () => Map.groupBy(sorted, (item) => group(dateFields(item.timestamp).date)),
-    [group, sorted],
+    () => Map.groupBy(listEntries, (item) => group(dateFields(item.timestamp).date)),
+    [group, listEntries],
   );
-  const virtualRows = useMemo<VirtualListRow<LiveThreadItem>[]>(() => {
-    const rows: VirtualListRow<LiveThreadItem>[] = [];
+  const virtualRows = useMemo<VirtualListRow<ListItem>[]>(() => {
+    const rows: VirtualListRow<ListItem>[] = [];
     let itemIndex = 0;
     let groupIndex = 0;
     for (const [label, items] of groups) {
@@ -1442,7 +1464,7 @@ function LiveInbox({
     }
     return rows;
   }, [groups]);
-  const isVirtualized = sorted.length >= LIST_DEFAULTS.virtualizeThreshold;
+  const isVirtualized = listEntries.length >= LIST_DEFAULTS.virtualizeThreshold;
   const { virtualizer, keyToIndex } = useListVirtualizer({
     rows: virtualRows,
     scrollElementRef: navigation.list,
@@ -1593,7 +1615,7 @@ function LiveInbox({
             <MailReadError error={page.error} retry={() => void page.load(page.cursor)} />
           )}
           {page.pending && !page.error && !page.entries.length && !waitingForRows && <MailLoading fillList grouped />}
-          {!page.pending && !page.error && !waitingForRows && !sorted.length && (term || !page.cursor) && (
+          {!page.pending && !page.error && !waitingForRows && !listEntries.length && (term || !page.cursor) && (
             term ? (
               <MailState isSearchResult title="当前已加载邮件没有匹配项" />
             ) : (
@@ -1616,6 +1638,22 @@ function LiveInbox({
             )}
             renderItem={(item) => {
               const date = dateFields(item.timestamp);
+              if ('failedAttempt' in item) {
+                return (
+                  <MailListRow
+                    key={item.id}
+                    readOnly
+                    showActions={false}
+                    message={{ ...date, id: item.id, name: '邮件未发送', folder, from: '发送失败',
+                      body: `编号 ${item.failedAttempt.jobId.slice(-8).toUpperCase()}` }}
+                    unread={false}
+                    count={1}
+                    sendFailure="未发送"
+                    onOpen={() => onOpenFailedAttempt(item.failedAttempt.jobId)}
+                    onAction={() => {}}
+                  />
+                );
+              }
               const correspondent = mailListCorrespondent(item, address, aliases);
               return (
                 <MailListRow
@@ -1624,6 +1662,7 @@ function LiveInbox({
                   canSetUnread={canWrite}
                   canCopyThreadLink={isMailThreadId(item.id)}
                   showTracking={showTracking}
+                  sendFailure={view === 'sent' && sendFailures.bouncedThreadIds.has(item.id) ? '退信' : undefined}
                   message={{
                     ...item,
                     ...date,
@@ -1848,14 +1887,25 @@ function LocalInbox({
     ? defaultMailFolder
     : requestedFolder;
   const mailboxId = account?.id;
+  const [outboxSelection, setOutboxSelection] = useState<{ mailbox: string; owner: string; jobId: string | null } | null>(null);
+  const selectedOutbox = outboxSelection?.mailbox === mailboxId && outboxSelection?.owner === accountEmail
+    ? outboxSelection : null;
+  const outboxHistory = useMailOutboxHistory(accountEmail, mailboxId ?? '', Boolean(selectedOutbox));
+  const refreshOutbox = outboxHistory.refetch;
+  const openOutboxHistory = useCallback((jobId: string | null = null) => {
+    if (!mailboxId) return;
+    setOutboxSelection({ mailbox: mailboxId, owner: accountEmail, jobId });
+    void refreshOutbox();
+  }, [accountEmail, mailboxId, refreshOutbox]);
+  const sendFailures = useMemo(() => projectMailSendFailures(outboxHistory.data?.items ?? []), [outboxHistory.data]);
   useEffect(() => {
     if (!mailboxId || !isDesktopRuntime()) return;
     void desktopPlatform.triggerMailSync(mailboxId).catch(() => {});
   }, [mailboxId]);
   useEffect(() => {
     if (!mailboxId) return;
-    const commonViews = ['inbox', 'sent'] as const;
-    const currentView = liveViews.get(folder) ?? 'inbox';
+    const commonViews = ['all', 'sent'] as const;
+    const currentView = liveViews.get(folder) ?? 'all';
     for (const candidate of commonViews) {
       if (candidate === currentView) continue;
       const key = queryKeys.mail.inbox(mailboxId, candidate);
@@ -2549,12 +2599,18 @@ function LocalInbox({
     <WorkspaceSplit className="mx" sheetEdges={opened ? 'start' : 'start end'}>
       <MailSidebar
         readOnly
+        hasSendFailure={sendFailures.hasFailure}
         outboxAction={
           <MailOutboxHistory
             key={JSON.stringify([accountEmail, account.id])}
             owner={accountEmail}
             mailbox={account.id}
             address={account.email}
+            history={outboxHistory}
+            open={Boolean(selectedOutbox)}
+            focusedJobId={selectedOutbox?.jobId ?? null}
+            onOpen={openOutboxHistory}
+            onClose={() => setOutboxSelection(null)}
             onSentJobs={reconcileSentDrafts}
           />
         }
@@ -2574,6 +2630,7 @@ function LocalInbox({
         selected={account}
         onAccountChange={(id) => {
           setSelectedId(id);
+          setOutboxSelection(null);
           setComposer(null);
           setReadOnlyDraft(null);
           setSentNotice(false);
@@ -2593,7 +2650,8 @@ function LocalInbox({
         onConnect={goSettings}
         showInboxClassification={classifyInbox}
         totalCount={total.count}
-        totalCountDescription="已同步的收件箱会话数，合并的线程计为一条。"
+        totalCountDescription="已同步的会话数，不含废纸篓及已删除邮件。"
+        importantCount={total.importantCount}
       />
       {routeId && !opened ? (
         <WorkspaceSplitMain className="mx-main" aria-label="邮件详情">
@@ -2698,6 +2756,8 @@ function LocalInbox({
             setComposer({ ...next, accountId: account.id });
           }}
           sentNotice={sentNotice}
+          sendFailures={sendFailures}
+          onOpenFailedAttempt={openOutboxHistory}
           remoteImages={remoteImages}
           blockTrackers={blockTrackers}
           showTracking={showTracking}

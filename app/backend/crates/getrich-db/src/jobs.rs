@@ -77,6 +77,8 @@ pub struct MailSendHistoryRow {
     pub sent_copy_confirmed_at: Option<String>,
     pub bounce_smtp_code: Option<i16>,
     pub bounce_reported_at: Option<DateTime<Utc>>,
+    pub bounce_conversation_id: Option<Uuid>,
+    pub bounce_thread_id: Option<Uuid>,
 }
 
 #[derive(Clone)]
@@ -631,6 +633,7 @@ impl BackgroundJobQueue {
         app_id: &str,
         region: &str,
         grant_id: &str,
+        include_thread_refs: bool,
     ) -> Result<(Vec<MailSendHistoryRow>, bool), DbError> {
         if self.queue != "mail_send" {
             return Err(DbError::InvalidInput("mail send queue".to_owned()));
@@ -642,6 +645,7 @@ impl BackgroundJobQueue {
              ), candidates AS (
                SELECT j.id, j.workspace_id, j.status, j.attempts, j.next_run_at, j.lease_until,
                       j.created_at, j.updated_at, j.payload->>'sent_copy_confirmed_at' AS sent_copy_confirmed_at,
+                      j.payload->>'provider_thread_id' AS provider_thread_id,
                       GREATEST(j.updated_at,b.reported_at) AS activity_at,
                       CASE WHEN j.status IN ('pending', 'running') THEN 0
                            WHEN j.status IN ('blocked', 'failed') OR b.job_id IS NOT NULL THEN 1
@@ -665,12 +669,17 @@ impl BackgroundJobQueue {
                              THEN 0 ELSE 1 END,priority,activity_at DESC,id DESC
                LIMIT $6
              )
-             SELECT v.*, r.error_code, failure.smtp_code, failure.reported_at
+             SELECT v.*, r.error_code, failure.smtp_code, failure.reported_at,
+                    target.conversation_id AS bounce_conversation_id, target.thread_id AS bounce_thread_id
              FROM visible v
              LEFT JOIN facai.background_job_runs r
                ON r.workspace_id = v.workspace_id AND r.job_id = v.id AND r.attempt = v.attempts
              LEFT JOIN LATERAL facai.get_nylas_mail_delivery_failure($3,$4,$5,v.id) failure
                ON v.status = 'succeeded'
+             LEFT JOIN LATERAL facai.resolve_local_mail_conversation_target($3,$4,$5,
+               CASE WHEN $7::boolean AND failure.smtp_code BETWEEN 500 AND 599
+                    THEN v.provider_thread_id END) target
+               ON target.provider_thread_id=v.provider_thread_id
              ORDER BY v.priority,v.activity_at DESC,v.id DESC",
         )
         .bind(self.workspace_id)
@@ -679,6 +688,7 @@ impl BackgroundJobQueue {
         .bind(region)
         .bind(grant_id)
         .bind((LIMIT + 1) as i64)
+        .bind(include_thread_refs)
         .fetch_all(&self.pool)
         .await?;
         let truncated = rows.len() > LIMIT;
@@ -697,6 +707,8 @@ impl BackgroundJobQueue {
                 sent_copy_confirmed_at: row.get("sent_copy_confirmed_at"),
                 bounce_smtp_code: row.get("smtp_code"),
                 bounce_reported_at: row.get("reported_at"),
+                bounce_conversation_id: row.get("bounce_conversation_id"),
+                bounce_thread_id: row.get("bounce_thread_id"),
             })
             .collect();
         Ok((items, truncated))

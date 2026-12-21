@@ -60,6 +60,6 @@ test('sidebar order and inbox mappings keep Gmail partition separate from drafts
   assert.deepEqual(mailFolderRoutes.filter(([label]) => ['重要', '其他', '所有邮件'].includes(label)), [
     ['重要', 'important', 'important'],
     ['其他', 'other', 'other'],
-    ['所有邮件', 'inbox', 'all'],
+    ['所有邮件', 'all', 'all'],
   ]);
 });

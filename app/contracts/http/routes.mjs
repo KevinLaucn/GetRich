@@ -226,7 +226,11 @@ const mailSendHistoryResult = z.strictObject({
     errorCode: s.optional(),
     undoUntil: s.optional(),
     sentCopyConfirmedAt: s.optional(),
-    deliveryFailure: z.strictObject({ smtpCode: z.number().int(), reportedAt: s }).optional(),
+    deliveryFailure: z.strictObject({
+      smtpCode: z.number().int(),
+      reportedAt: s,
+      threadIds: z.array(s).max(2).optional(),
+    }).optional(),
   })).max(40),
   truncated: b,
 });
@@ -426,6 +430,7 @@ export const routes = Object.freeze({
   }),
   mailUnreadCount: mailRead('unread-count', z.strictObject({ unreadCount: count })),
   mailTotalCount: mailRead('total-count', z.strictObject({ totalCount: count })),
+  mailSidebarCounts: mailRead('sidebar-counts', z.strictObject({ allCount: count, importantCount: count })),
   mailNotificationPreview: mailRead(
     'notification-preview',
     z.strictObject({ messages: z.array(preview) }),
@@ -469,7 +474,9 @@ export const routes = Object.freeze({
     z.union([ok('restored'), ok('trashed')]),
   ),
   mailSend: mailWrite('send', send, mailSendResult),
-  mailSendHistory: mailRead('send-history', mailSendHistoryResult),
+  mailSendHistory: mailRead('send-history', mailSendHistoryResult, account.extend({
+    includeThreadRefs: z.enum(['true', 'false']).optional(),
+  })),
   mailSendStatus: n('GET', '/mail/send/{jobId}', {
     params: z.strictObject({ jobId: s }),
     response: mailSendStatusResult,

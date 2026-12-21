@@ -13,8 +13,8 @@ use getrich_core::contracts::{
     MailInlineImageQuery, MailInlineImageResponse, MailMessageDetail, MailMessageQuery,
     MailMessageReadQuery, MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem,
     MailSendKind, MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch,
-    MailSenderNameRequest, MailSenderNameResponse, MailSentResponse, MailSignatureRequest,
-    MailSignatureResponse, MailSpammedResponse, MailSyncStatus, MailThread,
+    MailSenderNameRequest, MailSenderNameResponse, MailSentResponse, MailSidebarCountsResponse,
+    MailSignatureRequest, MailSignatureResponse, MailSpammedResponse, MailSyncStatus, MailThread,
     MailThreadActionRequest, MailThreadCacheMode, MailThreadQuery, MailThreadResponse,
     MailThreadRouteQuery, MailThreadRouteResponse, MailTotalCountResponse, MailTrackingState,
     MailTrashRequest, MailTrashResponse, MailUnreadCountResponse, MailUnreadRequest,
@@ -1335,6 +1335,21 @@ pub async fn get_inbox(
     if classified_inbox {
         return json_error(StatusCode::CONFLICT, "mail_inbox_classification_pending");
     }
+    // A provider thread can contain both Trash and live siblings. Only the
+    // message-level archive can implement GetRich's All Mail membership.
+    if matches!(view, MailView::All) {
+        if nylas.archive.is_none() {
+            return json_error(StatusCode::CONFLICT, "mail_inbox_unavailable");
+        }
+        return json_ok(
+            StatusCode::OK,
+            &MailInboxResponse {
+                threads: Vec::new(),
+                next_cursor: None,
+                source: Some("archive".to_string()),
+            },
+        );
+    }
 
     // Fallback to live Nylas API
     let (attr, filters): (Option<&str>, Vec<(&str, &str)>) = match view {
@@ -1343,7 +1358,7 @@ pub async fn get_inbox(
         MailView::Unread => (Some("inbox"), vec![("unread", "true")]),
         MailView::Starred => (None, vec![("starred", "true")]),
         MailView::Sent => (Some("sent"), vec![]),
-        MailView::All => (None, vec![]),
+        MailView::All => unreachable!("handled by archive"),
         MailView::Archive => (Some("archive"), vec![]),
         MailView::Junk => (Some("junk"), vec![]),
         MailView::Trash => (Some("trash"), vec![]),
@@ -2325,6 +2340,54 @@ pub async fn get_total_count(
         None
     };
     json_ok(StatusCode::OK, &MailTotalCountResponse { total_count })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/integrations/nylas/mail/sidebar-counts",
+    operation_id = "mailSidebarCounts",
+    params(AccountQuery),
+    responses((status = 200, description = "mailSidebarCounts", body = MailSidebarCountsResponse))
+)]
+pub async fn get_sidebar_counts(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (all_count, important_count) = if let Some(ref archive) = nylas.archive {
+        match archive
+            .sidebar_conversation_counts(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+            )
+            .await
+        {
+            Ok(total) => total,
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+        }
+    } else {
+        (None, None)
+    };
+    json_ok(
+        StatusCode::OK,
+        &MailSidebarCountsResponse {
+            all_count,
+            important_count,
+        },
+    )
 }
 
 #[utoipa::path(
@@ -3804,14 +3867,14 @@ fn effective_send_state(
     get,
     path = "/api/integrations/nylas/mail/send-history",
     operation_id = "mailSendHistory",
-    params(AccountQuery),
+    params(getrich_core::contracts::MailSendHistoryQuery),
     responses((status = 200, description = "Bounded metadata only, scoped to original submitter and mailbox", body = getrich_core::contracts::MailSendHistoryResponse))
 )]
 pub async fn get_send_history(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uri: Uri,
-    Query(q): Query<AccountQuery>,
+    Query(q): Query<getrich_core::contracts::MailSendHistoryQuery>,
 ) -> Response {
     use getrich_core::contracts::{
         MailSendDeliveryFailure, MailSendHistoryEntry, MailSendHistoryResponse,
@@ -3849,6 +3912,7 @@ pub async fn get_send_history(
             &cfg.settings.application_id,
             cfg.settings.region_str(),
             &account.id,
+            q.include_thread_refs == Some(true),
         )
         .await
     {
@@ -3891,6 +3955,11 @@ pub async fn get_send_history(
                 .map(|(smtp_code, time)| MailSendDeliveryFailure {
                     smtp_code,
                     reported_at: time.to_rfc3339(),
+                    thread_ids: [row.bounce_conversation_id, row.bounce_thread_id]
+                        .into_iter()
+                        .flatten()
+                        .map(|id| id.to_string())
+                        .collect(),
                 }),
         })
         .collect();

@@ -143,6 +143,7 @@ use utoipa::OpenApi;
         MailInlineImageResponse,
         MailUnreadCountResponse,
         MailTotalCountResponse,
+        MailSidebarCountsResponse,
         MailPreviewItem,
         MailNotificationPreviewResponse,
         MailSyncStatus,

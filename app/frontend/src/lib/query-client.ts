@@ -407,7 +407,7 @@ export const appQueryClient = new QueryClient({
 
 export async function invalidateMailAfterSend(accountId: string, threadId?: string): Promise<void> {
   const { mail } = queryKeys;
-  // Inactive folders stay cached and refetch on open. Total counts include a revision suffix.
+  // Inactive folders stay cached and refetch on open; the count prefix covers the sidebar snapshot.
   const keys = [mail.lists(accountId), mail.totalCount(accountId), mail.unreadCount(accountId)];
   const refreshes = keys.map((queryKey) => appQueryClient.invalidateQueries({ queryKey }));
   if (threadId) {

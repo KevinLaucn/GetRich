@@ -285,6 +285,27 @@ impl MailArchiveStore {
         Ok(count.and_then(|value| u64::try_from(value).ok()))
     }
 
+    pub async fn sidebar_conversation_counts(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+    ) -> Result<(Option<u64>, Option<u64>), DbError> {
+        let counts: (Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT all_count, important_count FROM facai.local_mail_sidebar_counts($1,$2,$3)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or_default();
+        Ok((
+            counts.0.and_then(|v| u64::try_from(v).ok()),
+            counts.1.and_then(|v| u64::try_from(v).ok()),
+        ))
+    }
+
     pub async fn status(
         &self,
         app_id: &str,

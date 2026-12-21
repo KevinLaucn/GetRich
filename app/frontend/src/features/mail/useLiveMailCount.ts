@@ -1,7 +1,7 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
-import { readNylasMailTotal, readNylasUnreadCount } from '@/services/integrations/nylas';
+import { readNylasMailboxCounts, readNylasUnreadCount } from '@/services/integrations/nylas';
 
 interface CountLoaderResult {
   count: number | null;
@@ -15,28 +15,13 @@ const loadUnread: CountLoader = async (account, signal) => {
   return { count: unreadCount ?? null, incomplete: unreadCount == null };
 };
 
-const loadTotal: CountLoader = async (account, signal) => {
-  const res = await readNylasMailTotal(account, signal);
-  const lowerBound =
-    'lowerBound' in res && typeof (res as { lowerBound?: boolean }).lowerBound === 'boolean'
-      ? (res as { lowerBound?: boolean }).lowerBound
-      : undefined;
-  // An explicit unknown total hides the badge; a network error retains the last known result.
-  return { count: lowerBound === true ? null : (res.totalCount ?? null) };
-};
-
 function useLiveMailCount(
   account: string | null | undefined,
-  kind: 'unread' | 'total',
   load: CountLoader,
   refreshInterval: number,
-  revision?: string | null,
 ): { count: number | null; refresh: () => Promise<void> } {
   const queryClient = useQueryClient();
-  const queryKey =
-    kind === 'unread'
-      ? queryKeys.mail.unreadCount(account ?? '')
-      : ([...queryKeys.mail.totalCount(account ?? ''), revision ?? ''] as const);
+  const queryKey = useMemo(() => queryKeys.mail.unreadCount(account ?? ''), [account]);
 
   const query = useQuery<number | null>({
     queryKey,
@@ -80,7 +65,39 @@ function useLiveMailCount(
 }
 
 export const useLiveUnreadCount = (account: string | null | undefined) =>
-  useLiveMailCount(account, 'unread', loadUnread, 60_000);
+  useLiveMailCount(account, loadUnread, 60_000);
 
-export const useLiveMailTotal = (account: string | null | undefined, archiveRevision?: string | null) =>
-  useLiveMailCount(account, 'total', loadTotal, 30 * 60_000, archiveRevision);
+const visibleCount = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+export function useLiveMailTotal(account: string | null | undefined, archiveRevision?: string | null) {
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(() => [...queryKeys.mail.totalCount(account ?? ''), 'sidebar-v2'] as const, [account]);
+  const previous = useRef({ account, archiveRevision });
+  const query = useQuery({
+    queryKey,
+    enabled: Boolean(account),
+    ...cachePolicies.unreadCount,
+    refetchOnWindowFocus: true,
+    queryFn: async ({ signal }) => {
+      if (!account) return null;
+      const res = await readNylasMailboxCounts(account, signal);
+      return { count: visibleCount(res.allCount), importantCount: visibleCount(res.importantCount) };
+    },
+  });
+  const refresh = useCallback(async () => {
+    if (account) await queryClient.invalidateQueries({ queryKey });
+  }, [account, queryClient, queryKey]);
+
+  useEffect(() => {
+    const last = previous.current;
+    previous.current = { account, archiveRevision };
+    if (account === last.account && archiveRevision !== last.archiveRevision) void refresh();
+  }, [account, archiveRevision, refresh]);
+
+  return {
+    count: account ? query.data?.count ?? null : null,
+    importantCount: account ? query.data?.importantCount ?? null : null,
+    refresh,
+  };
+}

@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
-const PORT = 4189;
+const PORT = Number(process.env.GETRICH_MAIL_BROWSER_PORT ?? 4189);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-p2-'));
 const ACC_1 = '1'.repeat(64);
@@ -117,6 +117,9 @@ regression: try {
   const cancelRequests = [];
   const replyOptionsAudit = process.argv.includes('--reply-send-options');
   const archiveSiblingAudit = process.argv.includes('--archive-sibling');
+  const sendFailureAudit = process.argv.includes('--sent-failure-indicators');
+  const failedJob = '00000000-0000-4000-8000-000000000321';
+  const sendHistoryAccounts = [];
   let siblingArrived = false;
   const preferencesAudit = process.argv.includes('--mail-preferences');
   let failDirectory = process.argv.includes('--directory-error');
@@ -236,9 +239,9 @@ regression: try {
     if (path === '/api/integrations/nylas/mail/unread-count') {
       return reply(200, { unreadCount: 3 });
     }
-    if (path === '/api/integrations/nylas/mail/total-count') {
+    if (path === '/api/integrations/nylas/mail/sidebar-counts') {
       mailTotalRequests++;
-      return reply(200, { totalCount: mailTotalCount });
+      return reply(200, { allCount: mailTotalCount, importantCount: 7 });
     }
     if (path === '/api/integrations/nylas/mail/sync-status') {
       return reply(200, url.searchParams.get('account') === ACC_2
@@ -247,6 +250,17 @@ regression: try {
     }
     if (path === '/api/integrations/nylas/mail/contact-picture') {
       return reply(200, { url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' });
+    }
+    if (path === '/api/integrations/nylas/mail/send-history') {
+      sendHistoryAccounts.push(url.searchParams.get('account'));
+      if (sendFailureAudit) assert.equal(url.searchParams.get('includeThreadRefs'), 'true');
+      const base = { submittedAt: '2026-12-20T10:00:00Z', updatedAt: '2026-12-20T10:01:00Z' };
+      return reply(200, { truncated: false, items: sendFailureAudit && url.searchParams.get('account') === ACC_1 ? [
+        { ...base, jobId: failedJob, state: 'failed', errorCode: 'provider_limit' },
+        { ...base, jobId: '00000000-0000-4000-8000-000000000322', state: 'unconfirmed' },
+        { ...base, jobId: '00000000-0000-4000-8000-000000000323', state: 'sent',
+          deliveryFailure: { smtpCode: 550, reportedAt: base.updatedAt, threadIds: [T_SENT] } },
+      ] : [] });
     }
     if (path === '/api/integrations/nylas/mail/inbox') {
       const account = url.searchParams.get('account') || ACC_1;
@@ -282,7 +296,7 @@ regression: try {
           nextCursor: null,
         });
       }
-      if (bulkSubject && view === 'inbox' && !cursor) {
+      if (bulkSubject && view === 'all' && !cursor) {
         const bulk = Array.from({ length: 1000 }, (_, i) => ({
           id: i.toString(16).padStart(64, '0'),
           subject: `${bulkSubject} ${i}`,
@@ -463,6 +477,36 @@ regression: try {
     };
     tick();
   })`);
+  if (sendFailureAudit) {
+    const until = async (expression) => {
+      for (let i = 0; i < 150; i++) {
+        if (await evaluate(expression)) return;
+        await wait(40);
+      }
+      throw new Error('Not observed: ' + expression + '; history=' + JSON.stringify(sendHistoryAccounts)
+        + '; visible=' + await evaluate('document.body.innerText.slice(0,550)'));
+    };
+    const sentNav = '.workspace-nav-row[data-workspace-row="已发送"]';
+    await until(`Boolean(document.querySelector('${sentNav} [data-mail-folder-send-failure]'))`);
+    await evaluate(`document.querySelector('${sentNav}').click()`);
+    const exactRow = `[data-mail-row-key="${T_SENT}"]`;
+    const failedRow = `[data-mail-row-key="send-failed:${failedJob}"]`;
+    await until(`document.querySelector('${exactRow}')?.dataset.mailSendFailure === '退信'`);
+    await until(`document.querySelector('${failedRow}')?.dataset.mailSendFailure === '未发送'`);
+    assert.equal(await evaluate("document.querySelectorAll('[data-mail-send-failure]').length"), 2);
+    assert.ok(!await evaluate("document.body.innerText.includes('发送待处理')"));
+    await evaluate(`document.querySelector('${failedRow}').click()`);
+    await until("document.querySelector('[role=dialog]')?.innerText.includes('邮箱服务限流，未发送')");
+    assert.equal(await evaluate("document.querySelector('[role=dialog] ul')?.children.length"), 1);
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+    await until("!document.querySelector('[role=dialog]')");
+    await evaluate("document.querySelector('button[aria-label^=发送记录]').click()");
+    await until("document.querySelector('[role=dialog] ul')?.children.length === 3");
+    assert.equal(sendRequests.length, 0);
+    console.log('Verified normal Sent rows, exact bounce marker, sidebar/failed-attempt indicators and no resend.');
+    break regression;
+  }
   if (archiveSiblingAudit) {
     const until = async (expression) => {
       for (let i = 0; i < 150; i++) {
@@ -588,7 +632,7 @@ regression: try {
     for (const [label, subject, view] of [
       ['重要', 'Important inbox fixture', 'important'],
       ['其他', 'Other inbox fixture', 'other'],
-      ['所有邮件', 'Cold Inbox Thread', 'inbox'],
+      ['所有邮件', 'Cold Inbox Thread', 'all'],
     ]) {
       await select(label);
       for (let n = 0; n < 120; n++) {
@@ -598,8 +642,9 @@ regression: try {
       }
       assert.ok(inboxRequests.some((request) => request.view === view));
     }
-    assert.ok(!inboxRequests.some(({view}) => view === 'all' || view === 'unread'));
-    console.log('Sidebar order, Gmail partition endpoints and native inbox view verified.');
+    assert.ok(!inboxRequests.some(({view}) => view === 'inbox' || view === 'unread'));
+    assert.equal(await evaluate(`[...document.querySelectorAll('.workspace-nav-row')].find(row => row.querySelector('.workspace-nav-label')?.textContent === '重要')?.querySelector('.mx-folder-count')?.textContent`), '7');
+    console.log('Sidebar order, Gmail partition endpoints, Important badge and custom All Mail view verified.');
     break regression;
   }
   if (process.argv.includes('--row-layout')) {
@@ -621,7 +666,9 @@ regression: try {
     await waitFor(`((${allMailRow})?.querySelector('.mx-folder-count')?.textContent ?? null) === ${JSON.stringify(expectedTotalLabel)}`);
     await waitFor(`document.querySelector(${JSON.stringify(fixtureRow + ' .mx-from')})?.textContent.trim() === 'Customer With A Very Long Name → 我'`);
     await waitFor(`Boolean(document.querySelector('.mx-account-trigger img')?.naturalWidth)`);
-    await waitFor(`document.body.innerText.includes('上次同步')`);
+    // The list toolbar shows live sync status while syncing and a refresh
+    // action when idle. The last-sync timestamp belongs to mailbox details.
+    await waitFor(`Boolean(document.querySelector('.mx-toolbar button[aria-label="刷新 alice@example.com"]'))`);
     await waitFor(`Boolean(document.querySelector('.mx-group[data-mail-following-group]'))`);
     const dateGroupSpacing = await evaluate(`[...document.querySelectorAll('.mx-group')].slice(0, 2).map((group) => getComputedStyle(group).paddingBlockStart)`);
     assert.deepEqual(dateGroupSpacing, ['0px', '12px']);
@@ -713,10 +760,10 @@ regression: try {
     assert.ok(inboxRequests.length > beforeRefresh, 'Refresh button must reload the list');
     await evaluate(`[...document.querySelectorAll('a,button')].find((el) => el.textContent.trim() === '已发送')?.click()`);
     await waitFor(`document.querySelector('.mx-from')?.textContent.trim() === '我 → Customer'`);
-    console.log(JSON.stringify({ wide, narrow, avatar: true, syncTimestamp: true, refreshControl: true, incoming: true, outgoing: true, allMailCount: true }));
+    console.log(JSON.stringify({ wide, narrow, avatar: true, refreshControl: true, incoming: true, outgoing: true, allMailCount: true }));
     break regression;
   }
-  const initialCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'inbox').length;
+  const initialCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'all').length;
   assert.ok(initialCount >= 1 && initialCount <= 2, 'Expected 1 initial inbox request (plus optional auto-fill page 2), got ' + initialCount);
 
   // 1. Pagination (wait for auto-fill or click Load More if still needed)
@@ -748,7 +795,7 @@ regression: try {
     tick();
   })`);
 
-  const beforeHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'inbox').length;
+  const beforeHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'all').length;
   const hotStart = performance.now();
   await evaluate(`(() => {
     const link = [...document.querySelectorAll('a,button')].find((el) => el.querySelector('.workspace-nav-label')?.textContent === '所有邮件');
@@ -765,7 +812,7 @@ regression: try {
     tick();
   })`);
   const hotSwitchMs = Math.round((performance.now() - hotStart) * 100) / 100;
-  const afterHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'inbox').length;
+  const afterHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'all').length;
   assert.equal(afterHotCount, beforeHotCount, 'Hot cache switch must fire 0 duplicate inbox requests');
 
   // 3. Slow network + out-of-order response check (Starred delayed, Sent fast)

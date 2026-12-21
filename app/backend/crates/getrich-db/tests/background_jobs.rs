@@ -350,18 +350,30 @@ async fn late_retained_bounce_surfaces_old_send_for_its_original_owner() {
     .execute(&db)
     .await
     .unwrap();
+    sqlx::query(
+        "SELECT facai.write_local_mail_archive($1,'us',$2,
+          jsonb_build_object('id','fixture-sent-id','thread_id','fixture-sent-thread',
+             'date',extract(epoch FROM now())::bigint,'subject','Fixture only',
+             'folders',jsonb_build_array('SENT')), clock_timestamp(), NULL)",
+    )
+    .bind(app)
+    .bind(grant)
+    .execute(&db)
+    .await
+    .unwrap();
     let id = Uuid::new_v4();
     let ws = getrich_db::jobs::SYSTEM_WORKSPACE_ID;
     sqlx::query("INSERT INTO facai.background_jobs
       (workspace_id,id,queue,job_type,status,subject_ref,dedupe_key,updated_at,payload)
       VALUES($1,$2,'mail_send','mail.send','succeeded','bounce fixture',$3,
         clock_timestamp()-interval '8 days',
-        jsonb_build_object('owner_scope','original-owner','app_id',$4::text,'region','us','account_id',$5::text,'provider_message_id','fixture-sent-id'))")
+        jsonb_build_object('owner_scope','original-owner','app_id',$4::text,'region','us','account_id',$5::text,
+           'provider_message_id','fixture-sent-id','provider_thread_id','fixture-sent-thread'))")
       .bind(ws).bind(id).bind(id.to_string()).bind(app).bind(grant).execute(&db).await.unwrap();
     let queue = BackgroundJobQueue::new(db.clone(), ws, "mail_send").unwrap();
     assert!(
         queue
-            .list_mail_send_history("original-owner", app, "us", grant)
+            .list_mail_send_history("original-owner", app, "us", grant, false)
             .await
             .unwrap()
             .0
@@ -370,13 +382,29 @@ async fn late_retained_bounce_surfaces_old_send_for_its_original_owner() {
     sqlx::query("SELECT facai.record_nylas_hard_bounce($1,'us',$2,repeat('e',64),'fixture-sent-id',550::smallint)")
       .bind(app).bind(grant).execute(&db).await.unwrap();
     let (rows, truncated) = queue
-        .list_mail_send_history("original-owner", app, "us", grant)
+        .list_mail_send_history("original-owner", app, "us", grant, true)
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert!(!truncated);
     assert_eq!(rows[0].id, id);
     assert_eq!(rows[0].bounce_smtp_code, Some(550));
+    let expected_thread: Uuid = sqlx::query_scalar(
+        "SELECT thread_id FROM facai.resolve_local_mail_conversation_target($1,'us',$2,'fixture-sent-thread')",
+    )
+    .bind(app)
+    .bind(grant)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(rows[0].bounce_thread_id, Some(expected_thread));
+    let legacy = queue
+        .list_mail_send_history("original-owner", app, "us", grant, false)
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(legacy[0].bounce_smtp_code, Some(550));
+    assert!(legacy[0].bounce_conversation_id.is_none() && legacy[0].bounce_thread_id.is_none());
     assert!(rows[0].bounce_reported_at.unwrap() > rows[0].updated_at);
     assert_eq!(rows[0].status, "succeeded");
     for (owner, region, mailbox) in [
@@ -386,7 +414,7 @@ async fn late_retained_bounce_surfaces_old_send_for_its_original_owner() {
     ] {
         assert!(
             queue
-                .list_mail_send_history(owner, app, region, mailbox)
+                .list_mail_send_history(owner, app, region, mailbox, true)
                 .await
                 .unwrap()
                 .0

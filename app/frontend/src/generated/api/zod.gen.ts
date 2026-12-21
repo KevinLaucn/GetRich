@@ -986,7 +986,8 @@ export const zMailNotificationPreviewResponse = z.object({
 
 export const zMailSendDeliveryFailure = z.object({
     reportedAt: z.string(),
-    smtpCode: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+    smtpCode: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    threadIds: z.array(z.string()).optional()
 });
 
 export const zMailSendDraftSource = z.object({
@@ -1126,6 +1127,11 @@ export const zMailSentResponse = z.object({
     sent: z.boolean(),
     state: zMailSendState.nullish(),
     undoUntil: z.string().nullish()
+});
+
+export const zMailSidebarCountsResponse = z.object({
+    allCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    importantCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
 export const zMailSignatureRequest = z.object({
@@ -3599,7 +3605,8 @@ export const zMailSendQuery = z.object({
 export const zMailSendResponse = zMailSentResponse;
 
 export const zMailSendHistoryQuery = z.object({
-    account: z.string()
+    account: z.string(),
+    includeThreadRefs: z.boolean().nullish()
 });
 
 /**
@@ -3657,6 +3664,15 @@ export const zMailSenderNameQuery = z.object({
  * mailSenderName
  */
 export const zMailSenderNameResponse2 = zMailSenderNameResponse;
+
+export const zMailSidebarCountsQuery = z.object({
+    account: z.string()
+});
+
+/**
+ * mailSidebarCounts
+ */
+export const zMailSidebarCountsResponse2 = zMailSidebarCountsResponse;
 
 export const zMailSignatureBody = zMailSignatureRequest;
 

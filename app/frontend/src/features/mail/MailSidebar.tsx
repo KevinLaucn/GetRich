@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import {
   Archive,
   Bell,
+  CircleAlert,
   Clock,
   FileText,
   Inbox,
@@ -43,6 +44,7 @@ export interface MailSidebarProps {
   searchLabel?: string;
   onCompose?: () => void;
   outboxAction?: ReactNode;
+  hasSendFailure?: boolean;
   accounts: MailAccountMenuOption[];
   selected?: MailAccountMenuOption | null;
   onAccountChange: (id: string) => void;
@@ -53,6 +55,7 @@ export interface MailSidebarProps {
   showInboxClassification?: boolean;
   totalCount?: number | null;
   totalCountDescription?: string;
+  importantCount?: number | null;
   readOnly?: boolean;
   canCompose?: boolean;
   composeDisabled?: boolean;
@@ -65,6 +68,7 @@ export function MailSidebar({
   searchLabel = '搜索邮件',
   onCompose,
   outboxAction,
+  hasSendFailure = false,
   accounts,
   selected,
   onAccountChange,
@@ -75,12 +79,20 @@ export function MailSidebar({
   showInboxClassification = true,
   totalCount = null,
   totalCountDescription,
+  importantCount = null,
   readOnly = false,
   canCompose = !readOnly,
   composeDisabled = false,
 }: MailSidebarProps) {
-  const totalLabel = totalCount === null ? '' : String(totalCount);
-  const countLength = totalLabel.length;
+  const renderCount = (count: number | null, description?: string) => {
+    if (count === null) return null;
+    const label = String(count);
+    return (
+      <span className="mx-folder-count" style={{ '--mail-count-length': label.length } as CSSProperties} title={description}>
+        <span className="text-muted-foreground">{label}</span>
+      </span>
+    );
+  };
   return (
     <WorkspaceSplitSidebar className="mx-nav workspace-split-scroll" aria-label="邮件文件夹">
       <Button
@@ -141,17 +153,18 @@ export function MailSidebar({
           disabled: isPlannedMailFolder(slug) || (readOnly && !liveView && slug !== 'drafts'),
           title: isPlannedMailFolder(slug)
             ? '暂未开放'
-            : slug === 'all' && totalLabel ? totalCountDescription : undefined,
+            : slug === 'all' && totalCount !== null ? totalCountDescription : undefined,
           before: name === '所有邮件' ? <small className="mx-nav-section">资料库</small> : null,
           trailing:
-            name === '所有邮件' && totalLabel ? (
-              <span
-                className="mx-folder-count"
-                style={{ '--mail-count-length': countLength } as CSSProperties}
-              >
-                <span className="text-muted-foreground">{totalLabel}</span>
-              </span>
-            ) : null,
+            slug === 'all' ? renderCount(totalCount, totalCountDescription)
+              : slug === 'important' ? renderCount(importantCount, '已同步的重要收件箱会话数，不是未读数。')
+              : slug === 'sent' && hasSendFailure ? (
+                <span className="flex shrink-0 text-destructive" data-mail-folder-send-failure>
+                  <CircleAlert className="size-3.5" aria-hidden="true" />
+                  <span className="sr-only">有发送失败或退信</span>
+                </span>
+              )
+              : null,
         }))}
       />
       {status && <small className="mx-demo">{status}</small>}
