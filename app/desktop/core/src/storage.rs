@@ -160,7 +160,25 @@ fn included_in_all_mail(message: &DesktopMailSyncItemPayload) -> bool {
         && !message
             .folders
             .iter()
-            .any(|folder| matches!(folder.trim(), "trash" | "junk"))
+            .map(|folder| canonical_mail_folder(folder))
+            .any(|folder| matches!(folder.as_str(), "trash" | "junk"))
+}
+
+fn canonical_mail_folder(folder: &str) -> String {
+    match folder.trim().to_ascii_lowercase().as_str() {
+        "spam" => "junk".to_owned(),
+        "trash" => "trash".to_owned(),
+        "junk" => "junk".to_owned(),
+        "inbox" => "inbox".to_owned(),
+        "sent" => "sent".to_owned(),
+        "draft" | "drafts" => "draft".to_owned(),
+        "archive" => "archive".to_owned(),
+        "important" => "important".to_owned(),
+        "starred" => "starred".to_owned(),
+        "unread" => "unread".to_owned(),
+        "all" => "all".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 fn read_projected_mail_messages(
@@ -1021,18 +1039,18 @@ impl LocalDatabase {
             let Some(latest) = msgs.last() else {
                 continue;
             };
-            let mut views: HashSet<&str> = HashSet::new();
+            let mut views: HashSet<String> = HashSet::new();
             if msgs.iter().any(|m| m.starred) {
-                views.insert("starred");
+                views.insert("starred".to_owned());
             }
             for m in &msgs {
                 for folder in &m.folders {
-                    let folder = folder.trim();
+                    let folder = canonical_mail_folder(folder);
                     if !folder.is_empty() && folder != "all" {
-                        views.insert(folder);
+                        views.insert(folder.clone());
                     }
                     if folder == "inbox" && m.unread {
-                        views.insert("unread");
+                        views.insert("unread".to_owned());
                     }
                 }
             }
@@ -1051,7 +1069,7 @@ impl LocalDatabase {
                 write_mail_thread_view(&tx, mail_account_id, "all", &thread_id, &projection, &now)?;
             }
             for folder in views {
-                write_mail_thread_view(&tx, mail_account_id, folder, &thread_id, &full, &now)?;
+                write_mail_thread_view(&tx, mail_account_id, &folder, &thread_id, &full, &now)?;
             }
 
             // FTS still indexes the full thread; All Mail filters its own list.
@@ -1304,7 +1322,7 @@ impl LocalDatabase {
                     "body": m.body.unwrap_or_default(),
                     "bodyMissing": m.body_missing,
                     "unread": m.unread,
-                    "sent": m.folders.iter().any(|folder| folder == "sent"),
+                    "sent": m.folders.iter().any(|folder| canonical_mail_folder(folder) == "sent"),
                     "truncated": m.truncated,
                     "inlineIds": m.inline_ids,
                     "attachments": m.attachments,
@@ -1360,7 +1378,7 @@ impl LocalDatabase {
                 "body": m.body.unwrap_or_default(),
                 "bodyMissing": m.body_missing,
                 "unread": m.unread,
-                "sent": m.folders.iter().any(|folder| folder == "sent"),
+                "sent": m.folders.iter().any(|folder| canonical_mail_folder(folder) == "sent"),
                 "truncated": m.truncated,
                 "inlineIds": m.inline_ids,
                 "attachments": m.attachments,
@@ -1761,6 +1779,46 @@ mod tests {
             attachments: vec![],
             files: vec![],
         }
+    }
+
+    #[test]
+    fn all_mail_normalizes_provider_folder_names() {
+        let temp = tempdir().unwrap();
+        let mut db = LocalDatabase::open(&temp.path().join("folder_names.db")).unwrap();
+        let cp = MailSyncCheckpoint {
+            backfill_done: true,
+            ..Default::default()
+        };
+        let mut inbox = base_msg(1, "inbox", "inbox-thread", None, 300, "Inbox");
+        inbox.folders = vec!["INBOX".into()];
+        let mut spam = base_msg(2, "spam", "spam-thread", None, 200, "Spam");
+        spam.folders = vec!["SPAM".into()];
+        let mut trash = base_msg(3, "trash", "trash-thread", None, 100, "Trash");
+        trash.folders = vec!["TRASH".into()];
+
+        db.apply_mail_sync_batch("acc", &[inbox, spam, trash], "acc:days90", Some(&cp))
+            .unwrap();
+
+        let all = db
+            .read_mail_inbox_local("acc", "all", "days90", None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(all["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(all["threads"][0]["id"], "inbox-thread");
+
+        let junk = db
+            .read_mail_inbox_local("acc", "junk", "days90", None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(junk["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(junk["threads"][0]["id"], "spam-thread");
+
+        let trash = db
+            .read_mail_inbox_local("acc", "trash", "days90", None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(trash["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(trash["threads"][0]["id"], "trash-thread");
     }
 
     #[test]
