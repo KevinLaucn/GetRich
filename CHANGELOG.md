@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.36] - 2026-12-22
+
+### 修复
+
+- 保留客户端并发与请求节流控制，移除重复的内存 429 拦截以配合数据库退避重试。
+
 ## [0.1.35] - 2026-12-22
 
 ### 修复
