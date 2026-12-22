@@ -145,6 +145,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.verify.outputs.version }}
+          body_path: target/release/bundle/nsis/RELEASE_NOTES.md
           files: |
             target/release/bundle/nsis/SHA256SUMS
             target/release/bundle/nsis/RELEASE_NOTES.md

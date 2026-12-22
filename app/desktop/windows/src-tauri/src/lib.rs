@@ -115,19 +115,18 @@ impl DesktopRuntime {
         })
     }
 
-    fn ensure_account_db(&self, server_origin: &str, email: &str) -> Result<String, String> {
-        let scope = account_scope_hash(server_origin, email);
+    fn ensure_scope_db(&self, scope: &str) -> Result<(), String> {
         let _sync_commit = self.sync_commit.lock().unwrap();
         let mut guard = self.db.lock().unwrap();
         if let Some((current_scope, _)) = guard.as_ref()
-            && current_scope == &scope
+            && current_scope == scope
         {
-            return Ok(scope);
+            return Ok(());
         }
         self.paths
-            .ensure_account_initialized(&scope)
+            .ensure_account_initialized(scope)
             .map_err(|e| e.to_string())?;
-        let db_path = self.paths.account_db_path(&scope);
+        let db_path = self.paths.account_db_path(scope);
         let (db, _rebuilt) = rebuild_database_if_corrupt(&db_path).map_err(|e| e.to_string())?;
         if let Ok(stats) = db.read_mail_sync_stats(None) {
             let mut sync = self.sync.lock().unwrap();
@@ -141,7 +140,13 @@ impl DesktopRuntime {
         }
         // Retire an old writer before switching its destination database.
         self.cancel_mail_sync_locked();
-        *guard = Some((scope.clone(), db));
+        *guard = Some((scope.to_owned(), db));
+        Ok(())
+    }
+
+    fn ensure_account_db(&self, server_origin: &str, email: &str) -> Result<String, String> {
+        let scope = account_scope_hash(server_origin, email);
+        self.ensure_scope_db(&scope)?;
         Ok(scope)
     }
 
@@ -1315,10 +1320,10 @@ async fn desktop_download_and_install_update(
             }
             Err(err) => {
                 // 安装失败时恢复原来的本地数据库与后台同步，避免客户端陷入无缓存状态
-                if let Some(scope) = prev_scope.take() {
-                    if state.open_scoped_db(&scope).is_ok() {
-                        spawn_background_mail_sync(Arc::clone(&*state), None, false);
-                    }
+                if let Some(scope) = prev_scope
+                    && state.ensure_scope_db(&scope).is_ok()
+                {
+                    spawn_background_mail_sync(Arc::clone(&*state), None, false);
                 }
                 let mut updates = state.updates.lock().unwrap();
                 updates.mark_failed(err.to_string());
