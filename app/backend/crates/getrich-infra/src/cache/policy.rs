@@ -6,6 +6,8 @@ pub enum CachePolicyId {
     MailUnreadCount,
     MailTotalCount,
     MailSidebarCounts,
+    MailInboxFirstPage,
+    MailThreadFirstPage,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +37,18 @@ impl CachePolicy {
                 id,
                 domain: "mail_counts",
                 ttl: Duration::from_secs(20),
+                jitter_pct: 15,
+            },
+            CachePolicyId::MailInboxFirstPage => Self {
+                id,
+                domain: "mail_inbox",
+                ttl: Duration::from_secs(45),
+                jitter_pct: 15,
+            },
+            CachePolicyId::MailThreadFirstPage => Self {
+                id,
+                domain: "mail_thread",
+                ttl: Duration::from_secs(120),
                 jitter_pct: 15,
             },
         }

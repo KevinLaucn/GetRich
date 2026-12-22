@@ -7,6 +7,7 @@ pub struct InfraMetrics {
     pub cache_misses: AtomicU64,
     pub cache_fallbacks: AtomicU64,
     pub cache_invalidations: AtomicU64,
+    pub cache_invalidation_failures: AtomicU64,
     pub cache_sets: AtomicU64,
     pub queue_dispatches: AtomicU64,
     pub queue_dispatch_failures: AtomicU64,
@@ -22,7 +23,9 @@ pub struct InfraMetricsSnapshot {
     pub cache_hits: u64,
     pub cache_misses: u64,
     pub cache_fallbacks: u64,
+    pub cache_hit_rate_bps: u64,
     pub cache_invalidations: u64,
+    pub cache_invalidation_failures: u64,
     pub cache_sets: u64,
     pub queue_dispatches: u64,
     pub queue_dispatch_failures: u64,
@@ -46,11 +49,20 @@ impl InfraMetrics {
     pub fn snapshot(&self) -> InfraMetricsSnapshot {
         let cmds = self.redis_commands.load(Ordering::Relaxed);
         let total_us = self.redis_latency_total_us.load(Ordering::Relaxed);
+        let hits = self.cache_hits.load(Ordering::Relaxed);
+        let misses = self.cache_misses.load(Ordering::Relaxed);
+        let total_lookups = hits.saturating_add(misses);
+        let cache_hit_rate_bps = hits
+            .saturating_mul(10_000)
+            .checked_div(total_lookups)
+            .unwrap_or(0);
         InfraMetricsSnapshot {
-            cache_hits: self.cache_hits.load(Ordering::Relaxed),
-            cache_misses: self.cache_misses.load(Ordering::Relaxed),
+            cache_hits: hits,
+            cache_misses: misses,
             cache_fallbacks: self.cache_fallbacks.load(Ordering::Relaxed),
+            cache_hit_rate_bps,
             cache_invalidations: self.cache_invalidations.load(Ordering::Relaxed),
+            cache_invalidation_failures: self.cache_invalidation_failures.load(Ordering::Relaxed),
             cache_sets: self.cache_sets.load(Ordering::Relaxed),
             queue_dispatches: self.queue_dispatches.load(Ordering::Relaxed),
             queue_dispatch_failures: self.queue_dispatch_failures.load(Ordering::Relaxed),

@@ -1,6 +1,7 @@
 use crate::state::AppState;
 use futures::StreamExt;
-use getrich_infra::InfraSignal;
+use getrich_db::jobs::BackgroundJobQueue;
+use getrich_infra::{InfraSignal, JobRef, QueuePriority};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -23,19 +24,49 @@ pub fn start(state: &Arc<AppState>, stop: watch::Receiver<bool>) -> Option<Infra
     }
     let mut tasks = Vec::new();
 
-    // 1. Periodic health ping & automatic reconnect recovery
+    // 1. Periodic health ping, automatic reconnect recovery, and delayed ZSET backfill
     {
         let infra = Arc::clone(&state.infra);
+        let pg_pool = state
+            .nylas
+            .as_ref()
+            .and_then(|n| n.persisted.as_ref().map(|p| p.pool.clone()))
+            .or_else(|| state.tasks.as_ref().map(|t| t.pool().clone()));
         let mut stop_rx = stop.clone();
         tasks.push(tokio::spawn(async move {
             let mut interval = tokio::time::interval(HEALTH_TICK);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut was_available = false;
             loop {
                 tokio::select! {
                     biased;
                     _ = wait_stop(&mut stop_rx) => break,
                     _ = interval.tick() => {
-                        let _ = infra.client.ping().await;
+                        let available = infra.client.ping().await;
+                        if available {
+                            infra.cache.flush_pending_invalidations().await;
+                            if !was_available
+                                && infra.dispatcher.is_enabled()
+                                && let Some(ref pool) = pg_pool
+                                && let Ok(pending) = BackgroundJobQueue::list_upcoming_pending(pool, 900, 256).await
+                            {
+                                for job in pending {
+                                    let prio = QueuePriority::from_queue_name(&job.queue);
+                                    let job_ref = JobRef {
+                                        job_id: job.id,
+                                        workspace_id: job.workspace_id,
+                                        queue: job.queue,
+                                        job_type: job.kind,
+                                        run_at_ms: job.run_at.timestamp_millis(),
+                                        version: 1,
+                                    };
+                                    let _ = infra.dispatcher.dispatch(&job_ref, prio).await;
+                                }
+                            }
+                        } else {
+                            infra.cache.prune_expired_fences().await;
+                        }
+                        was_available = available;
                     }
                 }
             }

@@ -853,6 +853,45 @@ impl BackgroundJobQueue {
             .await?;
         Ok(())
     }
+
+    /// Return the earliest pending job timestamp for this workspace & queue so workers
+    /// can schedule adaptive wakeups without constant 1s polling.
+    pub async fn next_pending_run_at(&self) -> Result<Option<DateTime<Utc>>, DbError> {
+        let row: (Option<DateTime<Utc>>,) = sqlx::query_as(
+            "SELECT MIN(run_at)
+             FROM facai.background_jobs
+             WHERE workspace_id = $1 AND queue = $2 AND status = 'pending'",
+        )
+        .bind(self.workspace_id)
+        .bind(&self.queue)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.0)
+    }
+
+    /// Recover pending jobs due soon (within `window_secs`) from PostgreSQL so a
+    /// restarted or wiped Redis ZSET can re-index active schedules without reviving
+    /// cancelled, succeeded, failed, or blocked jobs.
+    pub async fn list_upcoming_pending(
+        pool: &PgPool,
+        window_secs: i64,
+        limit: i64,
+    ) -> Result<Vec<BackgroundJob>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, workspace_id, queue, kind, subject_ref, status,
+                    attempts, max_attempts, run_at, lease_token, lease_until, payload
+             FROM facai.background_jobs
+             WHERE status = 'pending'
+               AND run_at <= now() + make_interval(secs => $1)
+             ORDER BY run_at ASC
+             LIMIT $2",
+        )
+        .bind(window_secs.clamp(1, 86_400) as i32)
+        .bind(limit.clamp(1, 512))
+        .fetch_all(pool)
+        .await?;
+        Ok(rows.iter().map(row_to_job).collect())
+    }
 }
 
 impl From<BackgroundJob> for JobDescriptor {

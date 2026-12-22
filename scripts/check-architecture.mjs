@@ -134,6 +134,7 @@ const toolingScripts = new Set([
   'scripts/admin-password-verifier.mjs',
   'scripts/check-admin-image.mjs',
   'scripts/check-https-image.mjs',
+  'scripts/check-mail-container-recovery.mjs',
   'scripts/check-api-contracts.mjs',
   'scripts/check-architecture.mjs',
   'scripts/check-release-compose.mjs',

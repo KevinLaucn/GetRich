@@ -8,41 +8,81 @@ use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, RwLock, watch};
 
 /// Guardrail against caching oversized payloads in a shared 256MB Redis instance.
 pub const MAX_CACHE_VALUE_BYTES: usize = 256 * 1024;
+const MAX_BATCH_CACHE_BYTES: usize = 1024 * 1024;
+const MAX_FENCE_ENTRIES: usize = 4096;
 const EPOCH_TTL_SECS: i64 = 7 * 24 * 3600;
 const CACHE_READ_BUDGET: Duration = Duration::from_millis(150);
 const CACHE_WRITE_BUDGET: Duration = Duration::from_millis(150);
 const INVALIDATION_FENCE_DURATION: Duration = Duration::from_secs(960);
 
+const MAX_BACKFILL_CONCURRENCY: usize = 32;
+
+const GET_OR_INIT_EPOCH_LUA: &str = r#"
+local v = redis.call('GET', KEYS[1])
+if v then
+  redis.call('EXPIRE', KEYS[1], ARGV[2])
+  return tonumber(v)
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return tonumber(ARGV[1])
+"#;
+
+const GET_WITH_EPOCH_LUA: &str = r#"
+local v = redis.call('GET', KEYS[1])
+local epoch
+if v then
+  redis.call('EXPIRE', KEYS[1], ARGV[4])
+  epoch = tonumber(v)
+else
+  redis.call('SET', KEYS[1], ARGV[3], 'EX', ARGV[4])
+  epoch = tonumber(ARGV[3])
+end
+local data_key = ARGV[1] .. tostring(epoch) .. ARGV[2]
+local payload = redis.call('GET', data_key)
+return { tostring(epoch), payload }
+"#;
+
+const BUMP_EPOCH_LUA: &str = r#"
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+local floor = tonumber(ARGV[1])
+local next_val = cur + 1
+if next_val <= floor then
+  next_val = floor + 1
+end
+redis.call('SET', KEYS[1], tostring(next_val), 'EX', ARGV[2])
+return next_val
+"#;
+
+type InflightMap = Arc<Mutex<HashMap<String, watch::Sender<bool>>>>;
+type FallbackGateMap = Arc<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>>;
+type FenceMap = Arc<RwLock<HashMap<String, (String, String, Instant)>>>;
+
 struct InflightGuard {
     key: String,
-    inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
-    notify: Arc<Notify>,
+    inflight: InflightMap,
+    done_tx: watch::Sender<bool>,
 }
 
 impl Drop for InflightGuard {
     fn drop(&mut self) {
+        let _ = self.done_tx.send(true);
         if let Ok(mut map) = self.inflight.try_lock() {
             map.remove(&self.key);
-            self.notify.notify_waiters();
             return;
         }
         let inflight = Arc::clone(&self.inflight);
         let key = std::mem::take(&mut self.key);
-        let notify = Arc::clone(&self.notify);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let mut map = inflight.lock().await;
                 map.remove(&key);
-                notify.notify_waiters();
             });
-        } else {
-            self.notify.notify_waiters();
         }
     }
 }
@@ -51,8 +91,12 @@ impl Drop for InflightGuard {
 pub struct CacheStore {
     client: RedisClient,
     keys: CacheKeyBuilder,
-    inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
-    failed_invalidations: Arc<RwLock<HashMap<String, Instant>>>,
+    runtime_namespace: Arc<str>,
+    inflight: InflightMap,
+    fallback_gates: FallbackGateMap,
+    failed_invalidations: FenceMap,
+    last_epoch_floor: Arc<AtomicU64>,
+    backfill_gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl CacheStore {
@@ -61,23 +105,59 @@ impl CacheStore {
         Self {
             client,
             keys,
+            runtime_namespace: uuid::Uuid::new_v4().simple().to_string().into(),
             inflight: Arc::new(Mutex::new(HashMap::new())),
+            fallback_gates: Arc::new(Mutex::new(HashMap::new())),
             failed_invalidations: Arc::new(RwLock::new(HashMap::new())),
+            last_epoch_floor: Arc::new(AtomicU64::new(0)),
+            backfill_gate: Arc::new(tokio::sync::Semaphore::new(MAX_BACKFILL_CONCURRENCY)),
         }
+    }
+
+    fn next_monotonic_floor(&self) -> u64 {
+        let wall = Utc::now().timestamp_millis().max(1) as u64;
+        loop {
+            let prev = self.last_epoch_floor.load(Ordering::Relaxed);
+            let next = wall.max(prev.saturating_add(1));
+            if self
+                .last_epoch_floor
+                .compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                return next;
+            }
+        }
+    }
+
+    async fn acquire_fallback_permit(
+        &self,
+        logical_key: &str,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let sem = {
+            let mut map = self.fallback_gates.lock().await;
+            if map.len() > MAX_FENCE_ENTRIES {
+                map.retain(|_, s| Arc::strong_count(s) > 1);
+            }
+            Arc::clone(
+                map.entry(logical_key.to_string())
+                    .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(2))),
+            )
+        };
+        sem.acquire_owned().await.ok()
     }
 
     async fn has_invalidation_fence(&self, epoch_key: &str) -> bool {
         let now = Instant::now();
         {
             let map = self.failed_invalidations.read().await;
-            if let Some(&until) = map.get(epoch_key)
+            if let Some(&(_, _, until)) = map.get(epoch_key)
                 && until > now
             {
                 return true;
             }
         }
         let mut map = self.failed_invalidations.write().await;
-        if let Some(&until) = map.get(epoch_key) {
+        if let Some(&(_, _, until)) = map.get(epoch_key) {
             if until > now {
                 return true;
             }
@@ -86,17 +166,57 @@ impl CacheStore {
         false
     }
 
-    async fn record_invalidation_fence(&self, epoch_key: &str) {
+    async fn record_invalidation_fence(&self, epoch_key: &str, domain: &str, scope: &str) {
+        let now = Instant::now();
         let mut map = self.failed_invalidations.write().await;
+        if map.len() >= MAX_FENCE_ENTRIES {
+            map.retain(|_, (_, _, until)| *until > now);
+            if map.len() >= MAX_FENCE_ENTRIES
+                && let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, (_, _, until))| *until)
+                    .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
         map.insert(
             epoch_key.to_string(),
-            Instant::now() + INVALIDATION_FENCE_DURATION,
+            (
+                domain.to_string(),
+                scope.to_string(),
+                now + INVALIDATION_FENCE_DURATION,
+            ),
         );
     }
 
     async fn clear_invalidation_fence(&self, epoch_key: &str) {
         let mut map = self.failed_invalidations.write().await;
         map.remove(epoch_key);
+    }
+
+    pub async fn prune_expired_fences(&self) {
+        let now = Instant::now();
+        let mut map = self.failed_invalidations.write().await;
+        map.retain(|_, (_, _, until)| *until > now);
+    }
+
+    pub async fn flush_pending_invalidations(&self) {
+        if !self.is_enabled() {
+            return;
+        }
+        let pending: Vec<(String, String)> = {
+            let now = Instant::now();
+            let map = self.failed_invalidations.read().await;
+            map.values()
+                .filter(|(_, _, until)| *until > now)
+                .map(|(d, s, _)| (d.clone(), s.clone()))
+                .collect()
+        };
+        for (domain, scope) in pending {
+            let _ = self.bump_epoch(&domain, &scope).await;
+        }
+        self.prune_expired_fences().await;
     }
 
     pub fn keys(&self) -> &CacheKeyBuilder {
@@ -210,9 +330,24 @@ impl CacheStore {
             return Ok(());
         }
         let mut serialized = Vec::with_capacity(entries.len());
+        let mut total_bytes = 0usize;
         for (k, v) in entries {
-            serialized.push((k.clone(), serde_json::to_string(v)?));
+            let encoded = serde_json::to_string(v)?;
+            if encoded.len() > MAX_CACHE_VALUE_BYTES {
+                tracing::debug!(key = %k, bytes = encoded.len(), "Skipping oversized Redis batch entry");
+                continue;
+            }
+            if total_bytes.saturating_add(encoded.len()) > MAX_BATCH_CACHE_BYTES {
+                tracing::debug!(total_bytes, "Capping Redis set_many batch size");
+                break;
+            }
+            total_bytes += encoded.len();
+            serialized.push((k.clone(), encoded));
         }
+        if serialized.is_empty() {
+            return Ok(());
+        }
+        let written = serialized.len() as u64;
         let ttl_secs = ttl.as_secs().max(1);
         self.client
             .exec(|mut conn| async move {
@@ -226,34 +361,31 @@ impl CacheStore {
         self.client
             .metrics()
             .cache_sets
-            .fetch_add(entries.len() as u64, Ordering::Relaxed);
+            .fetch_add(written, Ordering::Relaxed);
         Ok(())
     }
 
-    /// Initialize epoch with a monotonic millisecond timestamp on first sight
-    /// so an expired or restarted Redis never collides with older cached epochs.
-    pub async fn get_epoch(&self, domain: &str, scope: &str) -> u64 {
+    /// Atomically read or initialize epoch with a monotonic floor so expired/restarted
+    /// Redis never collides with older cached epochs and errors are never masked.
+    pub async fn get_epoch(&self, domain: &str, scope: &str) -> Result<u64, RedisInfraError> {
         if !self.is_enabled() {
-            return 0;
+            return Err(RedisInfraError::Disabled);
         }
         let key = self.keys.epoch_key(domain, scope);
-        let init = Utc::now().timestamp_millis().max(1) as u64;
+        let floor = self.next_monotonic_floor();
         self.client
             .exec(|mut conn| {
                 let k = key.clone();
                 async move {
-                    let existing: Option<u64> = conn.get(&k).await?;
-                    if let Some(val) = existing {
-                        return Ok(val);
-                    }
-                    let _: bool = conn.set_nx(&k, init).await?;
-                    let _: bool = conn.expire(&k, EPOCH_TTL_SECS).await?;
-                    let current: Option<u64> = conn.get(&k).await?;
-                    Ok(current.unwrap_or(init))
+                    redis::Script::new(GET_OR_INIT_EPOCH_LUA)
+                        .key(k)
+                        .arg(floor)
+                        .arg(EPOCH_TTL_SECS)
+                        .invoke_async::<u64>(&mut conn)
+                        .await
                 }
             })
             .await
-            .unwrap_or(init)
     }
 
     pub async fn bump_epoch(&self, domain: &str, scope: &str) -> Option<u64> {
@@ -262,20 +394,26 @@ impl CacheStore {
         }
         let key = self.keys.epoch_key(domain, scope);
         if !self.is_enabled() {
-            self.record_invalidation_fence(&key).await;
+            self.record_invalidation_fence(&key, domain, scope).await;
+            self.client
+                .metrics()
+                .cache_invalidation_failures
+                .fetch_add(1, Ordering::Relaxed);
             tracing::warn!(epoch_key = %key, "Redis unavailable during cache invalidation; bypassing stale cache");
             return None;
         }
-        let floor = Utc::now().timestamp_millis().max(1) as u64;
+        let floor = self.next_monotonic_floor();
         let res = tokio::time::timeout(
             CACHE_WRITE_BUDGET,
             self.client.exec(|mut conn| {
                 let k = key.clone();
                 async move {
-                    let _: bool = conn.set_nx(&k, floor).await?;
-                    let val: u64 = conn.incr(&k, 1u64).await?;
-                    let _: bool = conn.expire(&k, EPOCH_TTL_SECS).await?;
-                    Ok(val)
+                    redis::Script::new(BUMP_EPOCH_LUA)
+                        .key(k)
+                        .arg(floor)
+                        .arg(EPOCH_TTL_SECS)
+                        .invoke_async::<u64>(&mut conn)
+                        .await
                 }
             }),
         )
@@ -290,20 +428,28 @@ impl CacheStore {
                 Some(val)
             }
             Ok(Err(err)) => {
-                self.record_invalidation_fence(&key).await;
+                self.record_invalidation_fence(&key, domain, scope).await;
+                self.client
+                    .metrics()
+                    .cache_invalidation_failures
+                    .fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(epoch_key = %key, error = %err, "Redis rejected epoch bump; fencing scope to bypass stale cache");
                 None
             }
             Err(_) => {
-                self.record_invalidation_fence(&key).await;
+                self.record_invalidation_fence(&key, domain, scope).await;
+                self.client
+                    .metrics()
+                    .cache_invalidation_failures
+                    .fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(epoch_key = %key, "Redis timed out during epoch bump; fencing scope to bypass stale cache");
                 None
             }
         }
     }
 
-    /// Cache-Aside with singleflight protection against cache stampede and
-    /// automatic fallback to the authoritative loader when Redis is unavailable.
+    /// Cache-Aside with race-free singleflight protection against cache stampede and
+    /// bounded fallback concurrency when Redis is unavailable.
     pub async fn get_or_load<T, E, F, Fut>(
         &self,
         policy_id: CachePolicyId,
@@ -317,6 +463,9 @@ impl CacheStore {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
+        let policy = CachePolicy::resolve(policy_id);
+        let logical_key = format!("{}:{}:{}:{}", policy.domain, scope, resource, variant);
+
         if !self.is_enabled() {
             if self.client.config().mode.cache_enabled() {
                 self.client
@@ -324,66 +473,98 @@ impl CacheStore {
                     .cache_fallbacks
                     .fetch_add(1, Ordering::Relaxed);
             }
+            let _permit = self.acquire_fallback_permit(&logical_key).await;
             return loader().await;
         }
 
-        let policy = CachePolicy::resolve(policy_id);
         let epoch_key = self.keys.epoch_key(policy.domain, scope);
         if self.has_invalidation_fence(&epoch_key).await {
             self.client
                 .metrics()
                 .cache_fallbacks
                 .fetch_add(1, Ordering::Relaxed);
+            let _permit = self.acquire_fallback_permit(&logical_key).await;
             let result = loader().await;
             if result.is_ok() {
-                // Attempt recovery of the fenced epoch only after reading authoritative data.
                 let _ = self.bump_epoch(policy.domain, scope).await;
             }
             return result;
         }
 
+        let (prefix, suffix) = self
+            .keys
+            .data_key_parts(policy.domain, scope, resource, variant);
+        // Keep the account epoch shared, but do not trust data left by a previous
+        // process: it may have committed a DB mutation while Redis was unable to
+        // record invalidation. Old runtime keys expire normally.
+        let suffix = format!("{suffix}:runtime:{}", self.runtime_namespace);
+        let floor = self.next_monotonic_floor();
         let read_probe = tokio::time::timeout(CACHE_READ_BUDGET, async {
-            let epoch = self.get_epoch(policy.domain, scope).await;
-            let key = self
-                .keys
-                .data_key(policy.domain, scope, epoch, resource, variant);
-            let hit = self.get::<T>(&key).await;
-            (epoch, key, hit)
+            let ek = epoch_key.clone();
+            let pfx = prefix.clone();
+            let sfx = suffix.clone();
+            let (epoch_str, raw_opt): (String, Option<String>) = self
+                .client
+                .exec(|mut conn| {
+                    let ek = ek.clone();
+                    let pfx = pfx.clone();
+                    let sfx = sfx.clone();
+                    async move {
+                        redis::Script::new(GET_WITH_EPOCH_LUA)
+                            .key(ek)
+                            .arg(pfx)
+                            .arg(sfx)
+                            .arg(floor)
+                            .arg(EPOCH_TTL_SECS)
+                            .invoke_async(&mut conn)
+                            .await
+                    }
+                })
+                .await?;
+            let epoch: u64 = serde_json::from_str(&epoch_str)?;
+            let key = format!("{prefix}{epoch}{suffix}");
+            let hit = raw_opt
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<T>(raw).ok());
+            Ok::<_, RedisInfraError>((epoch, key, hit))
         })
         .await;
 
         let (epoch, key) = match read_probe {
-            Ok((_, _, Ok(Some(hit)))) => {
+            Ok(Ok((_, _, Some(hit)))) => {
                 self.client
                     .metrics()
                     .cache_hits
                     .fetch_add(1, Ordering::Relaxed);
                 return Ok(hit);
             }
-            Ok((epoch, key, _)) => (epoch, key),
-            Err(_) => {
+            Ok(Ok((epoch, key, None))) => (epoch, key),
+            Ok(Err(_)) | Err(_) => {
                 self.client
                     .metrics()
                     .cache_fallbacks
                     .fetch_add(1, Ordering::Relaxed);
+                let _permit = self.acquire_fallback_permit(&logical_key).await;
                 return loader().await;
             }
         };
 
-        // Singleflight: coalesce concurrent cache misses for the same hot key.
-        let (is_leader, notify) = {
+        // Race-free singleflight using watch::channel(false) so completed leaders
+        // never drop wakeups for late-joining followers.
+        let (is_leader, done_tx, mut done_rx) = {
             let mut map = self.inflight.lock().await;
             if let Some(existing) = map.get(&key) {
-                (false, Arc::clone(existing))
+                (false, existing.clone(), existing.subscribe())
             } else {
-                let n = Arc::new(Notify::new());
-                map.insert(key.clone(), Arc::clone(&n));
-                (true, n)
+                let (tx, rx) = watch::channel(false);
+                map.insert(key.clone(), tx.clone());
+                (true, tx, rx)
             }
         };
 
         if !is_leader {
-            let _ = tokio::time::timeout(Duration::from_secs(2), notify.notified()).await;
+            let _ =
+                tokio::time::timeout(Duration::from_millis(1500), done_rx.wait_for(|d| *d)).await;
             if !self.has_invalidation_fence(&epoch_key).await
                 && let Ok(Ok(Some(hit))) =
                     tokio::time::timeout(CACHE_READ_BUDGET, self.get::<T>(&key)).await
@@ -398,13 +579,14 @@ impl CacheStore {
                 .metrics()
                 .cache_misses
                 .fetch_add(1, Ordering::Relaxed);
+            let _permit = self.acquire_fallback_permit(&logical_key).await;
             return loader().await;
         }
 
         let _guard = InflightGuard {
             key: key.clone(),
             inflight: Arc::clone(&self.inflight),
-            notify: Arc::clone(&notify),
+            done_tx,
         };
 
         self.client
@@ -415,14 +597,48 @@ impl CacheStore {
 
         if let Ok(ref value) = result
             && !self.has_invalidation_fence(&epoch_key).await
+            && let Ok(encoded) = serde_json::to_string(value)
+            && encoded.len() <= MAX_CACHE_VALUE_BYTES
+            && let Ok(permit) = Arc::clone(&self.backfill_gate).try_acquire_owned()
         {
-            let _ = tokio::time::timeout(CACHE_WRITE_BUDGET, async {
-                let latest_epoch = self.get_epoch(policy.domain, scope).await;
-                if latest_epoch == epoch {
-                    let _ = self.set(&key, value, policy.ttl_with_jitter()).await;
-                }
-            })
-            .await;
+            let store = self.clone();
+            let scope_owned = scope.to_string();
+            let key_owned = key.clone();
+            let epoch_key_owned = epoch_key.clone();
+            let ttl = policy.ttl_with_jitter();
+            let domain = policy.domain;
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _permit = permit;
+                    let _ = tokio::time::timeout(CACHE_WRITE_BUDGET, async {
+                        if store.has_invalidation_fence(&epoch_key_owned).await {
+                            return;
+                        }
+                        if let Ok(latest_epoch) = store.get_epoch(domain, &scope_owned).await
+                            && latest_epoch == epoch
+                        {
+                            let ttl_secs = ttl.as_secs().max(1);
+                            if store
+                                .client
+                                .exec(|mut conn| {
+                                    let k = key_owned.clone();
+                                    let v = encoded.clone();
+                                    async move { conn.set_ex::<_, _, ()>(k, v, ttl_secs).await }
+                                })
+                                .await
+                                .is_ok()
+                            {
+                                store
+                                    .client
+                                    .metrics()
+                                    .cache_sets
+                                    .fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    })
+                    .await;
+                });
+            }
         }
 
         result

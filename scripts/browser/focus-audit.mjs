@@ -102,7 +102,7 @@ audit: try {
   const rawCalls = [];
   let rawFailure = false;
   await call('Network.setBlockedURLs', { urls: localRefreshAudit ? ['https://*/*'] : [new URL('/api/*', origin).href, 'https://*/*'] });
-  let inboxReads = 0, detailReads = 0, revision = 0;
+  let detailReads = 0, revision = 0;
   let senderUnavailable = false;
   const fixtureRecipient = { email: 'to-only@example.test', name: '只是收件人' };
   const mailWrites = [];
@@ -153,16 +153,18 @@ audit: try {
       })();`,
     });
   } else if (localRefreshAudit) {
-    await call('Fetch.enable', { patterns: [{ urlPattern: '*://localhost:*/api/*' }] });
+    await call('Fetch.enable', { patterns: [{ urlPattern: new URL('/api/*', origin).href }] });
     const mailbox = 'a'.repeat(64);
     const thread = '709e1111-0000-4000-8000-000000000001';
     const base = '/api/integrations/nylas/mail/';
     let fixtureUnread = true;
     let refuseUnread = false;
+    let deferNextReadThread = true;
     const unreadRequests = [];
     readAuditState = {
       unreadRequests, reject: () => { refuseUnread = true; },
       accept: () => { refuseUnread = false; },
+      defer: () => { deferNextReadThread = true; },
     };
     const sender = [{ name: '测试联系人', email: 'friend@example.test' }];
     const original = { id: 'b'.repeat(64), from: sender, to: [], cc: [], replyTo: [],
@@ -192,6 +194,7 @@ audit: try {
             sentCopyConfirmedAt: stamp,
             ...(historyBounce ? { deliveryFailure: { smtpCode: 550, reportedAt: stamp } } : {}) },
           { ...common, jobId: '709e7777-0000-4000-8000-000000000004', state: 'sent' },
+          { ...common, jobId: '709e7777-0000-4000-8000-000000000005', state: 'failed' },
         ] : [];
         return void await send({ items: rows, truncated: false });
       }
@@ -259,14 +262,23 @@ audit: try {
       if (path === base + 'sync-status') return void await send({ enabled: true, state: 'complete', syncedCount: 3, totalCount: 3,
         lastCompletedAt: '2026-12-13T00:00:00.000Z', lastSyncedAt: new Date(Date.UTC(2026,11,13,1,revision)).toISOString() });
       if (path === base + 'inbox') {
-        if (++inboxReads > 1 && !rawMimeAudit && !blockSenderAudit && !sendAudit && !readStateAudit) await new Promise((resolve) => { releaseInbox = resolve; });
+        const view = new URL(request.url).searchParams.get('view') ?? 'inbox';
+        // The workspace also prefetches other folders. Only the post-sync
+        // request for the foreground folder should be blocked by this fixture.
+        const updated = revision > 0 && view === 'inbox';
+        if (updated && !releaseInbox) await new Promise((resolve) => { releaseInbox = resolve; });
         return void await send({ source: 'archive', nextCursor: null, threads: [{ id: thread,
-          subject: inboxReads > 1 && !blockSenderAudit ? '后台更新后的线程' : original.subject,
+          subject: updated ? '后台更新后的线程' : original.subject,
           participants: blockSenderAudit ? [fixtureRecipient] : sender, snippet: '已保存', unread: readStateAudit && fixtureUnread, starred: false, hasAttachments: false, timestamp: 1781999999, count: 1 }] });
       }
       if (readStateAudit && path === base + 'thread') {
-        await new Promise((resolve) => { releaseDetail = resolve; });
-        return void await send({source:'archive',messages:[original],nextCursor:null});
+        if (deferNextReadThread) {
+          deferNextReadThread = false;
+          await new Promise((resolve) => { releaseDetail = resolve; });
+        }
+        return void await send({
+          source: 'archive', messages: [{ ...original, unread: fixtureUnread }], nextCursor: null,
+        });
       }
       if (path === base + 'thread') {
         if (blockSenderAudit) {
@@ -280,7 +292,7 @@ audit: try {
             messages: senderUnavailable ? [fromAlias, ambiguous, original] : [fromAlias, original] });
         }
         if (++detailReads > 1 && !rawMimeAudit) await new Promise((resolve) => { releaseDetail = resolve; });
-        return void await send({ source: 'archive', refreshing: detailReads === 1, nextCursor: null,
+        return void await send({ source: 'archive', nextCursor: null,
           messages: detailReads === 1 && !rawMimeAudit ? [original] : [original, { ...original, id: 'c'.repeat(64),
             timestamp: 1782000000, snippet: '增量新增的邮件', body: '<p>增量新增的邮件</p>' }] });
       }
@@ -516,6 +528,8 @@ audit: try {
     await check('!!document.querySelector(' + JSON.stringify(selector) + ')');
     await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   };
+  const renderedMailBody = (text) =>
+    `Array.from(document.querySelectorAll('.mx-thread-letter .mx-provider-message')).some(el => el.getClientRects().length > 0 && (el.shadowRoot?.querySelector('p')?.textContent ?? (el.matches('[data-plain]') ? el.textContent : '')).includes(${JSON.stringify(text)}))`;
 
   if (readStateAudit) {
     const row = 'button[data-mail-row-key]';
@@ -526,7 +540,7 @@ audit: try {
     assert.equal(typeof releaseDetail,'function','Fixture received thread request');
     assert.deepEqual(readAuditState.unreadRequests, [], 'Opening must not mark a thread whose view has not loaded');
     releaseDetail();
-    await check("document.body.innerText.includes('本地旧邮件正文')");
+    await check(renderedMailBody('本地旧邮件正文'));
     await check(`document.querySelector('${unreadAction}')?.getAttribute('aria-label')?.includes('未读')`);
     assert.deepEqual(readAuditState.unreadRequests, [false], 'Viewing a loaded thread marks it read exactly once');
     await click(unreadAction);
@@ -537,12 +551,12 @@ audit: try {
     await check(`!!document.querySelector('${row}.unread')`);
     readAuditState.reject();
     await click(row);
-    if (releaseDetail) releaseDetail();
-    await check("document.querySelector('.mx-notice[role=alert]')?.textContent.includes('稍后重试')");
+    await check("Array.from(document.querySelectorAll('[data-sonner-toast]')).some(el => el.textContent.includes('未能标记为已读'))");
     await key('Escape', 'Escape', 27);
     await check(`!!document.querySelector('${row}.unread')`);
     assert.deepEqual(readAuditState.unreadRequests, [false,true,false], 'Rejected auto-read rolls back and does not loop');
     readAuditState.accept();
+    readAuditState.defer();
     releaseDetail = undefined;
     await openPath('/app/mail?thread=709e1111-0000-4000-8000-000000000001');
     for (let i=0; i<75 && !releaseDetail; i++) await wait(100);
@@ -637,7 +651,7 @@ audit: try {
     console.log(JSON.stringify(item));
   };
   if (sendHistoryAudit) {
-    const historyButton = "document.querySelector('button[aria-label^=发送记录]')";
+    const historyButton = "document.querySelector('[data-mail-folder-send-failure][title=查看发送记录]')";
     await check(`!!${historyButton}`);
     await evaluate(`${historyButton}.click()`);
     const historyDialog = "document.querySelector('[role=dialog]')";
@@ -649,7 +663,7 @@ audit: try {
     await check(`${historyDialog}?.textContent.includes('已撤销') && !${historyDialog}?.textContent.includes('等待发送')`);
     historyBounce = true;
     await check(`${historyDialog}?.textContent.includes('至少一位收件人退信（SMTP 550）')`);
-    await check("!!document.querySelector('button[aria-label=\"发送记录，有待核对的邮件\"]')");
+    await check(`${historyButton}?.textContent.includes('2')`);
     assert.equal(historyEvents.filter(([method]) => method === 'POST').length, 1);
     assert.equal(await evaluate("document.querySelectorAll('[data-sonner-toast]').length > 0"), true);
     console.log('Mail history: fresh-profile recovery with no local send data, scoped mailbox, separate Sent/acceptance/bounce, server undo, and no resend or persistent history.');
@@ -797,14 +811,18 @@ audit: try {
     await key('Escape', 'Escape', 27);
     await check("!document.querySelector('pre')");
     await evaluate("[...document.querySelectorAll('.mx-message-list button')].find(el => el.textContent.includes('本地已保存线程'))?.click()");
-    const olderHeader = '[data-glide-row="' + 'b'.repeat(64) + '"]';
+    const olderHeader = '[data-workspace-row="' + 'b'.repeat(64) + '"]';
     const olderTrigger = olderHeader + ' .mx-thread-trigger';
-    const olderRawButton = olderHeader + ' button[aria-label^="查看此封邮件原文"]';
+    const olderMenuTrigger = olderHeader + ' button[aria-label^="更多操作："]';
+    const openOlderSource = async () => {
+      await pointer(olderMenuTrigger);
+      await check("[...document.querySelectorAll('[role=menuitem]')].some(el => el.textContent.trim() === '查看此封邮件原文')");
+      await button('查看此封邮件原文');
+    };
     await check(`!!document.querySelector(${JSON.stringify(olderTrigger)})`);
     if (await evaluate(`document.querySelector(${JSON.stringify(olderTrigger)}).getAttribute('aria-expanded') !== 'true'`))
       await click(olderTrigger);
-    await check(`!!document.querySelector(${JSON.stringify(olderRawButton)})?.getClientRects().length`);
-    await click(olderRawButton);
+    await openOlderSource();
     await check("document.querySelector('pre')?.textContent.includes('older raw source')");
     assert.equal(rawCalls.at(-1), 'b'.repeat(64));
     await button('下载 MIME');
@@ -812,7 +830,7 @@ audit: try {
     assert.equal(await evaluate('window.downloaded.bytes'), rawFixture('b'.repeat(64)));
     await key('Escape', 'Escape', 27);
     rawFailure = true;
-    await click(olderRawButton);
+    await openOlderSource();
     await check("document.querySelector('[role=dialog] [role=alert]')?.textContent.includes('无法读取')");
     assert.equal(await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(el=>el.textContent.trim()==='下载 .eml')?.disabled"), true);
     console.log('Raw MIME: latest row, selected older message, exact download, MIME-only format and unavailable error verified.');
@@ -831,12 +849,14 @@ audit: try {
     await check(`document.querySelector('${list}')?.textContent.includes('后台更新后的线程')`);
     await evaluate(`[...document.querySelectorAll('${list} button')].find(el=>el.textContent.includes('后台更新后的线程'))?.click()`);
     await check("new URLSearchParams(location.search).get('thread')?.startsWith('709e1111-')");
-    await check("document.querySelector('.mx-thread-letter')?.textContent.includes('本地旧邮件正文')");
+    await check(renderedMailBody('本地旧邮件正文'));
+    revision = 2;
+    await evaluate("document.dispatchEvent(new Event('visibilitychange'))");
     for (let n=0;n<70 && !releaseDetail;n++) await wait(100);
     assert.ok(releaseDetail, 'A pending targeted delta should refresh the thread');
-    assert.equal(await evaluate("document.querySelector('.mx-thread-letter')?.textContent.includes('本地旧邮件正文')"), true);
+    assert.equal(await evaluate(renderedMailBody('本地旧邮件正文')), true);
     releaseDetail();
-    await check("document.querySelector('.mx-thread-letter')?.textContent.includes('增量新增的邮件')");
+    await check(renderedMailBody('增量新增的邮件'));
     console.log('Mail archive: sync refresh retained list rows and detail content while the delta was pending.');
     break audit;
   }

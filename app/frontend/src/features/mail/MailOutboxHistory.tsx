@@ -53,7 +53,10 @@ export function useMailOutboxHistory(owner: string, mailbox: string, open: boole
     retry: false,
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
-    refetchInterval: open ? 2_500 : 30_000,
+    refetchInterval: () =>
+      open && typeof document !== 'undefined' && document.visibilityState === 'visible'
+        ? 2_500
+        : false,
     meta: { persist: false },
   });
 }

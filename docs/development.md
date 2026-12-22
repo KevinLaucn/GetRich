@@ -50,6 +50,17 @@ bash scripts/check-db-migrations.sh
 bash app/backend/tests/run-rust-postgres.sh
 ```
 
+### 发件容器故障回归
+
+在本地 Docker 引擎上构建候选镜像后运行：
+
+```sh
+docker pull node:22-bookworm
+node scripts/check-mail-container-recovery.mjs getrich:local
+```
+
+脚本使用随机 Compose 项目、回环端口、临时 PostgreSQL、Redis、测试管理员和模拟 Nylas，只允许发送到 `recipient@example.test`。分别验证 3 秒和 5 秒撤销窗口暂停并恢复 App、同一请求编号重试、到期前撤销，以及停 Redis 后强杀和重建 App。每项同时核对 PostgreSQL 状态、尝试次数和模拟发送次数。不要用此检查代替真实邮箱验收；它也不覆盖服务商已经受理后强杀、在途历史同步或跨版本升级。
+
 生产部署使用 [HTTPS 与数据库初始化](production-https.md) 的编排与按服务拆分的环境文件。提交不包含私有 `.env` 或实际的 `config/*.env`。服务器用不可变 `GETRICH_IMAGE` 拉取、启动应用和一次性迁移任务，不在服务器构建、克隆源码或人工执行 SQL。宿主机反代独立管理 HTTPS，应用和长期数据库以外不运行其他生产容器；可选邮件任务由 Rust 应用执行，不新增 Compose profile。
 
 工作台统一以 `/app` 为入口（例如 `/app/mail`、`/app/settings/account`）。登录页保留 `/sign-in`，API 保留 `/api/`。打开 `/` 或 `/app` 时，登录后按个人落地页进入，默认是 `/app/home`。旧的无前缀页面链接会跳到新路径并保留查询参数；旧 Hash 路由不再解析。预览服务不对未知资源或 API 返回入口 HTML。

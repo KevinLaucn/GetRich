@@ -61,7 +61,7 @@ try {
     .filter(([key]) => key.endsWith('_DB_PASSWORD')).map(([key, value]) => key + '=' + value));
   assert.deepEqual(readdirSync(directory).sort(), ['.env', 'config', 'docker-compose.yml']);
   configured = true;
-  compose('up', '-d', '--wait', '--wait-timeout', '90', 'app');
+  compose('up', '-d', '--wait', '--wait-timeout', '90', 'app', 'redis');
 
   const running = compose('ps', '--status', 'running', '--services').split('\n').sort();
   assert.deepEqual(running, ['app', 'postgres', 'redis']);
@@ -96,13 +96,26 @@ try {
   };
   assert.equal(await page('/sign-in'), 200);
   assert.equal(await page('/webhooks/nylas?challenge=disabled'), 404);
+
+  // Redis is an accelerator, not a requirement for a new App process.
+  compose('stop', 'redis');
+  compose('up', '-d', '--no-deps', '--force-recreate', '--wait', '--wait-timeout', '60', 'app');
+  assert.deepEqual(compose('ps', '--status', 'running', '--services').split('\n').sort(), ['app', 'postgres']);
+  assert.equal(await page('/sign-in'), 200, 'App must cold-start without Redis');
+  assert.equal(compose('ps', '-q', 'postgres'), pgId, 'Redis degradation must not replace PostgreSQL');
+  assert.equal(ledger(), before, 'Redis degradation must not replace the migration ledger');
+  const degradedAppId = compose('ps', '-q', 'app');
+  assert.notEqual(degradedAppId, appId);
+  compose('up', '-d', '--wait', '--wait-timeout', '60', 'redis');
+  assert.deepEqual(compose('ps', '--status', 'running', '--services').split('\n').sort(), ['app', 'postgres', 'redis']);
+  assert.equal(compose('ps', '-q', 'app'), degradedAppId, 'Redis recovery must not recreate App');
   assert.equal(await page('/mail-open/' + 'A'.repeat(43) + '.png'), 404);
 
   query("CREATE TABLE public.fixture_retained (value text NOT NULL); INSERT INTO public.fixture_retained VALUES ('retained')");
   assert.match(compose('run', '--rm', '--no-deps', 'migrate'), new RegExp(`0 migrations applied, ${migrationCount} already recorded`));
   compose('up', '-d', '--no-deps', '--force-recreate', '--wait', '--wait-timeout', '60', 'app');
   assert.equal(compose('ps', '-q', 'postgres'), pgId, 'application upgrade must not replace PostgreSQL');
-  assert.notEqual(compose('ps', '-q', 'app'), appId);
+  assert.notEqual(compose('ps', '-q', 'app'), degradedAppId);
   assert.equal(ledger(), before);
   assert.equal(query('SELECT value FROM public.fixture_retained'), 'retained');
   assert.equal(await page('/sign-in'), 200);
@@ -113,10 +126,10 @@ try {
   execFileSync('docker', ['exec', '-i', pgId, 'pg_restore', '--exit-on-error', '-U', 'facai_owner', '-d', 'restore_fixture'], { input: dump });
   assert.equal(query('SELECT value FROM public.fixture_retained', 'restore_fixture'), 'retained');
   assert.equal(query('SELECT count(*) FROM facai.schema_migrations', 'restore_fixture'), String(migrationCount));
-  console.log('Production image: fresh Compose install with scoped env files, two live containers, app upgrade, migration replay and backup/restore passed.');
+  console.log('Production image: fresh Compose install with scoped env files, Redis-enabled startup, Redis-off cold startup, app upgrade, migration replay and backup/restore passed.');
 } finally {
   try {
-    if (configured) compose('down', '--remove-orphans');
+    if (configured) compose('down', '--volumes', '--remove-orphans');
     const data = join(directory, 'data');
     if (existsSync(data)) {
       const postgresImage = readFileSyncTemplateImage();

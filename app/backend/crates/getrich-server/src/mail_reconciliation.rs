@@ -23,6 +23,7 @@ pub struct MailReconciliation {
     pub webhook_destination: Option<String>,
     pub webhook_health: Option<(DateTime<Utc>, bool)>,
     pub infra: Option<Arc<getrich_infra::InfraRuntime>>,
+    pub archive_dirty: bool,
 }
 
 #[derive(Debug)]
@@ -179,6 +180,35 @@ fn clear(cp: &mut Value, keys: &[&str]) {
             fields.remove(*key);
         }
     }
+}
+
+const HISTORY_HEAD_POLL_SECONDS: i64 = 30;
+
+fn history_mode(cp: &Value) -> bool {
+    matches!(cp["mode"].as_str(), Some("full" | "repair"))
+}
+
+fn history_head_due(cp: &Value, now: DateTime<Utc>) -> bool {
+    history_mode(cp)
+        && cp["historyHeadYield"] != true
+        && time(cp, "historyHeadNextAt").is_some_and(|next| now >= next)
+}
+
+fn new_history_head(cp: &Value, now: DateTime<Utc>) -> Value {
+    // Poll just the moving head; URL pagination for the historical run remains
+    // independent. Overlap to cover coarse provider time and delayed indexing.
+    let lower = time(cp, "historyHeadWatermark")
+        .or_else(|| time(cp, "runStartedAt"))
+        .unwrap_or(now)
+        - Duration::minutes(5);
+    json!({
+        "mode": "incremental",
+        "phase": "listing",
+        "folderIndex": 0,
+        "runStartedAt": now,
+        "receivedAfter": lower.timestamp().max(1),
+        "state": "running",
+    })
 }
 
 fn begin(cp: &mut Value, now: DateTime<Utc>) {
@@ -438,14 +468,13 @@ impl MailReconciliation {
     }
 
     async fn write(
-        &self,
+        &mut self,
         account: &StoredNylasAccount,
         row: &Value,
         at: DateTime<Utc>,
         sweep: Option<&str>,
     ) -> Result<(), ReconcileError> {
-        Ok(self
-            .archive
+        self.archive
             .write_message(
                 &self.settings.application_id,
                 self.settings.region_str(),
@@ -455,7 +484,28 @@ impl MailReconciliation {
                 at,
                 sweep,
             )
-            .await?)
+            .await?;
+        self.archive_dirty = true;
+        Ok(())
+    }
+
+    async fn mark_missing_dirty(
+        &mut self,
+        grant: &str,
+        id: &str,
+        observed: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        self.archive
+            .mark_missing(
+                &self.settings.application_id,
+                self.settings.region_str(),
+                grant,
+                id,
+                observed,
+            )
+            .await?;
+        self.archive_dirty = true;
+        Ok(())
     }
 
     async fn page(
@@ -577,9 +627,7 @@ impl MailReconciliation {
                             }
                             Ok(None) => {
                                 clear_bad_body(cp, &id);
-                                self.archive
-                                    .mark_missing(app, region, grant, &id, observed)
-                                    .await?;
+                                self.mark_missing_dirty(grant, &id, observed).await?;
                             }
                             Err(error) if is_invalid_record(&error) => {
                                 // Persist trustworthy metadata/unread without inventing a body,
@@ -635,19 +683,21 @@ impl MailReconciliation {
                                 && let Some(thread_id) = valid_ref(&row["thread_id"])
                                 && let Some(body) = row["body"].as_str()
                             {
-                                let _ = self
+                                if self
                                     .archive
                                     .write_message_body_only(&account.id, thread_id, id, body)
-                                    .await;
+                                    .await
+                                    .is_ok()
+                                {
+                                    self.archive_dirty = true;
+                                }
                             } else {
                                 self.write(account, &row, observed, None).await?;
                             }
                         }
                         Ok(None) => {
                             clear_bad_body(cp, id);
-                            self.archive
-                                .mark_missing(app, region, grant, id, observed)
-                                .await?
+                            self.mark_missing_dirty(grant, id, observed).await?;
                         }
                         Err(error) if is_invalid_record(&error) => {
                             quarantine_bad_body(cp, id, at);
@@ -682,9 +732,7 @@ impl MailReconciliation {
                                 self.write(account, &row, observed, Some(sweep)).await?
                             }
                             Ok(None) => {
-                                self.archive
-                                    .mark_missing(app, region, grant, id, observed)
-                                    .await?
+                                self.mark_missing_dirty(grant, id, observed).await?;
                             }
                             Err(error) if is_invalid_record(&error) => defer_bad_row(cp),
                             Err(error) => return Err(error),
@@ -698,7 +746,8 @@ impl MailReconciliation {
         Ok(())
     }
 
-    async fn run_account(&mut self, account: &StoredNylasAccount) -> Result<(), DbError> {
+    async fn run_account(&mut self, account: &StoredNylasAccount) -> Result<bool, DbError> {
+        self.archive_dirty = false;
         let app = self.settings.application_id.clone();
         let region = self.settings.region_str();
         let lease = Uuid::new_v4().to_string();
@@ -707,33 +756,57 @@ impl MailReconciliation {
             .claim(&app, region, &account.id, &lease)
             .await?
         else {
-            return Ok(());
+            return Ok(false);
         };
         clear(&mut checkpoint, &["lease", "leaseUntil", "nextAt"]);
+        let now = Utc::now();
         // Leave enough time to persist work or a retry before the five-minute DB lease expires.
         let mut pending = checkpoint.clone();
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(240),
-            self.page(account, &mut pending),
-        )
-        .await;
-        match result {
-            Ok(Ok(())) => {
-                checkpoint = pending;
-                checkpoint["attempts"] = json!(0);
-                if checkpoint["state"] != "retrying" {
-                    clear(&mut checkpoint, &["error"]);
+        let poll_head = history_head_due(&pending, now);
+        if poll_head {
+            self.poll_history_head(account, &mut pending, now).await;
+        } else {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(240),
+                self.page(account, &mut pending),
+            )
+            .await;
+            match result {
+                Ok(Ok(())) => {
+                    checkpoint = pending;
+                    checkpoint["attempts"] = json!(0);
+                    if checkpoint["state"] != "retrying" {
+                        clear(&mut checkpoint, &["error"]);
+                    }
                 }
+                Ok(Err(error)) => postpone(&mut checkpoint, error, Utc::now()),
+                Err(_) => postpone(
+                    &mut checkpoint,
+                    NylasError::new("provider_unavailable", None).into(),
+                    Utc::now(),
+                ),
             }
-            Ok(Err(error)) => postpone(&mut checkpoint, error, Utc::now()),
-            Err(_) => postpone(
-                &mut checkpoint,
-                NylasError::new("provider_unavailable", None).into(),
-                Utc::now(),
-            ),
+            pending = checkpoint;
+            if history_mode(&pending) {
+                pending["historyHeadYield"] = json!(false);
+                if time(&pending, "historyHeadNextAt").is_none() {
+                    pending["historyHeadNextAt"] =
+                        json!(now + Duration::seconds(HISTORY_HEAD_POLL_SECONDS));
+                }
+            } else {
+                clear(
+                    &mut pending,
+                    &[
+                        "historyHead",
+                        "historyHeadYield",
+                        "historyHeadNextAt",
+                        "historyHeadWatermark",
+                    ],
+                );
+            }
         }
         self.archive
-            .commit(&app, region, &account.id, &lease, &checkpoint)
+            .commit(&app, region, &account.id, &lease, &pending)
             .await?;
         // Piggyback on actual sync work; no new provider polling. Do not
         // let an observation failure roll back the checkpoint or trigger sends.
@@ -745,7 +818,64 @@ impl MailReconciliation {
         {
             tracing::warn!("Could not persist Sent folder observation");
         }
-        Ok(())
+        Ok(self.archive_dirty)
+    }
+
+    async fn poll_history_head(
+        &mut self,
+        account: &StoredNylasAccount,
+        cp: &mut Value,
+        now: DateTime<Utc>,
+    ) {
+        let mut head = cp["historyHead"]
+            .as_object()
+            .map(|value| Value::Object(value.clone()))
+            .unwrap_or_else(|| new_history_head(cp, now));
+        let started = time(&head, "runStartedAt");
+        // A tail failure must not replace the history status/cursor or stop the
+        // history scanner. Replaying a failed page's successful writes is safe.
+        let mut next = head.clone();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            self.page(account, &mut next),
+        )
+        .await;
+        cp["historyHeadYield"] = json!(true);
+        match result {
+            Ok(Ok(())) if next["mode"].is_string() => {
+                next["attempts"] = json!(0);
+                cp["historyHead"] = next;
+                cp["historyHeadNextAt"] = json!(now);
+            }
+            Ok(Ok(())) => {
+                if next["state"] == "complete"
+                    && let Some(started) = started
+                {
+                    cp["historyHeadWatermark"] = json!(started);
+                }
+                clear(cp, &["historyHead"]);
+                cp["historyHeadNextAt"] = json!(
+                    time(&next, "nextAt")
+                        .unwrap_or(now + Duration::seconds(HISTORY_HEAD_POLL_SECONDS))
+                );
+            }
+            error => {
+                postpone(
+                    &mut head,
+                    match error {
+                        Ok(Err(error)) => error,
+                        _ => NylasError::new("provider_unavailable", None).into(),
+                    },
+                    Utc::now(),
+                );
+                cp["historyHeadNextAt"] = head["nextAt"].clone();
+                if head["state"] == "failed" {
+                    clear(cp, &["historyHead"]);
+                } else {
+                    cp["historyHead"] = head;
+                }
+            }
+        }
     }
 
     /// Run at most one checkpoint page per linked mailbox; no in-memory paging state.
@@ -766,16 +896,22 @@ impl MailReconciliation {
             if stopping() {
                 break;
             }
-            if self.run_account(&account).await.is_err() {
-                eprintln!("Mail archive database operation failed.");
-            } else if let Some(ref infra) = self.infra {
-                crate::state::invalidate_mail_scope_with_infra(
-                    infra,
-                    &self.settings.application_id,
-                    self.settings.region_str(),
-                    &account.id,
-                )
-                .await;
+            match self.run_account(&account).await {
+                Ok(true) => {
+                    if let Some(ref infra) = self.infra {
+                        crate::state::invalidate_mail_scope_with_infra(
+                            infra,
+                            &self.settings.application_id,
+                            self.settings.region_str(),
+                            &account.id,
+                        )
+                        .await;
+                    }
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    eprintln!("Mail archive database operation failed.");
+                }
             }
         }
         Ok(())

@@ -5,24 +5,48 @@ All notable changes to GetRich (搞钱办) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+<!--
+编写规范：
+1. 每条变更保持 1 句话、简明扼要，面向用户与运维说明实际功能变化与问题修复。
+2. 不罗列内部 crate、模块路径、函数名、变量名或具体配置字段，按「新增 / 改善 / 修复」分类记录。
+-->
+
 ## [Unreleased]
+
+
+## [0.1.38] - 2026-12-22
+
+### 新增
+
+- 新增邮件容器故障回归，验证 3 秒和 5 秒撤销窗口、意外重启及 Redis 停机时的发件恢复。
+
+### 改善
+
+- 历史邮件同步期间也会查询近期收件和发件，避免新邮件等待全部历史落库。
+- 减少邮件归档的重复写入、邮件详情的冗余预取和桌面缓存读写开销。
+
+### 修复
+
+- 修复 Redis 失效请求失败后，应用重启仍可能读到旧邮件数据的问题。
+- 修复应用在 Redis 不可用时的启动验收，以及任务唤醒和本地降级路径。
+- 恢复浏览器对发送记录、已读回显、增量刷新与原文下载的回归检查。
 
 ## [0.1.37] - 2026-12-22
 
 ### 新增
 
-- 引入 `getrich-infra` 全局 Redis 基础设施层，提供异步连接管理、熔断降级、Cache-Aside 缓存、延迟调度 ZSET 与 Pub/Sub 事件唤醒，以及分布式锁与限流能力。
-- 邮件线程底部新增「回复…」快捷入口与统一邮件草稿生命周期管理（支持线程内草稿卡片、自动防抖保存与新建邮件关闭确认弹窗）。
+- 引入 Redis 公共缓存与延迟任务唤醒底座，提升邮件读取与定时调度响应速度。
+- 邮件线程底部新增「回复…」快捷入口，并统一草稿保存、线程展示与发送生命周期。
 
 ### 改善
 
-- 规范化邮件工作区与公共 UI 布局体系：统一阅读区域对齐基线、单封邮件标题栏浅灰背景与折叠/展开平滑动画、容器级响应式及弹窗焦点/遮罩性能。
-- 收口 Redis 缓存一致性与故障降级：采用毫秒单调 Epoch、失效失败本地绕过屏障（`failed_invalidations`）、无碰撞百分号编码缓存 Key、256KB 单对象上限与 150ms 读写总预算超时。
+- 规范化邮件工作区阅读对齐、单封邮件标题栏浅灰背景与折叠展开动画。
+- 完善 Redis 异常或内存上限时的缓存失效绕过与超时降级保护，保障回源一致性。
 
 ### 修复
 
-- 移除 `docker-compose.example.yml` 中 `app` 对 `redis` 的阻塞健康依赖，更新真实的 `redis:7-alpine` 多架构 digest 并补充 `320m` 容器内存上限。
-- 修复发件受理路径阻塞等待与重复 `QueueDue` 发布问题，并将 `InfraSignal::QueueDue` 唤醒接入 `run_mail_send` Worker。
+- 修复 Redis 容器依赖阻塞应用冷启动与非特权用户启动失败问题。
+- 修复发件受理路径阻塞等待与重复唤醒问题。
 
 ## [0.1.36] - 2026-12-22
 
@@ -223,33 +247,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.18] - 2026-12-19
 
 ### 修复
+
 - 待办、客户关联记录与招财 AI 使用各自声明的查询参数，不再被共用鉴权误拒；登录和同源限制不变。
 - 客户记录和客户关联待办按已登录账号归属，并与待办中心使用同一份持久化数据。
 - 桌面端真实数据模式从服务端读取和保存待办；服务不可用时明确显示失败，不替换成演示任务。
 
 ### 构建
+
 - 镜像验收前回收 CI 宿主机临时 Cargo 产物并记录磁盘用量，保留全部 PostgreSQL、登录和 HTTPS 验收。
 
 ## [0.1.17] - 2026-12-19
 
 ### 新增
+
 - 客户中心支持多渠道身份、联系人及公司详情；CRM 待办与任务中心共用服务端数据。
 - 待办支持提醒和关联记录；例行任务保留界面预览，暂不执行自动化。
 - Web 招财 AI 接入 Codex，支持流式回复、取消及会话历史分页；桌面端暂不支持在线流式回复。
 
 ### 修复
+
 - 桌面端支持设备会话续期，离线不再直接退出；主动退出会撤销设备会话。
 - 修复桌面附件二进制传输、明确失权后的缓存清理，以及邮件与 CRM 附件上传的请求体限制。
 
 ### 部署
+
 - 新增迁移 0043–0046，并为容器中的 Codex 状态使用专用持久卷。
 
 ## [0.1.16] - 2026-12-18
 
 ### 修复
+
 - 版本同步同时更新 Cargo 和 npm 锁文件；CI 在构建前检查版本一致性，并禁止 OpenAPI 生成悄悄更新 Cargo 锁文件。
 
 ### 部署
+
 - 生产镜像仅发布 `linux/amd64`，保留发布前验收、版本标签和镜像摘要；Windows 构建及本机 ARM64 开发流程不变。
 
 ## [0.1.15] - 2026-12-18
@@ -268,16 +299,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.14] - 2026-12-18
 
 ### 修复
+
 - 打开未读线程并显示详情后自动标为已读，列表同步移除圆点和加粗；手动标为未读不被当前阅读覆盖，更新失败时恢复状态并提示。
 
 ## [0.1.13] - 2026-12-18
 
 ### Fixed
+
 - Windows 自动更新切换到 Cloudflare R2，不再需要 GitHub 登录。版本化签名安装包通过匿名下载校验后再发布更新清单。
 
 ## [0.1.12] - 2026-12-18
 
 ### 修复
+
 - 邮件详情沿用 Macro 的 240ms 展开／收起节奏。慢网正文或内嵌图片随后加载时不重复播放，系统减少动态效果时即时切换。
 - 按单封邮件的已发送记录判断图片策略：已发邮件正常显示图片，不触发自己的跟踪像素；收到的邮件仅在询问模式且确有外链图片被阻止时显示操作。图片加载失败在原位置提示。
 - 部署时随镜像执行迁移 `0042_mail_reader_sent.sql`。没有数据重置或重新同步要求。
@@ -303,56 +337,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.9] - 2026-12-17
 
 ### Fixed
+
 - 修复 `app/desktop/core/src/paths.rs` 中 `rejects_overlapping_or_protected_paths` 单元测试在 Windows 平台下对根路径 `C:\` 与 `/` 判定差异导致的断言失败。
 
 ## [0.1.8] - 2026-12-17
 
 ### Added
+
 - Windows 桌面客户端全面接入品牌 LOGO 图标资源（安装包、窗口、任务栏及快捷方式）。
 - 改造 Windows 安装程序为极简品牌化单窗口界面（`installer.nsi` + `hooks.nsh`），支持独立选择 `InstallRoot`（程序目录）与 `DataRoot`（数据存储目录），通过 `HKCU\Software\GetRich`（`InstallLocation` / `DataLocation`）持久化定位，并实现真实读写/重命名/删除权限、目录重叠与磁盘空间校验。
 - 新增桌面客户端左下角条件更新按钮，仅在存在可用更新或更新进行中时显示，联动统一的极简品牌化更新弹窗。
 - 新增数据库迁移 `0041_inbox_visible_total_threads.sql`，将左侧「所有邮件」统计口径对齐为按 `thread_id` 去重后的原生收件箱会话数。
 
 ### Changed
+
 - 重构 `DesktopPaths` 为程序与数据分离的双目录存储架构，支持从旧版安装目录跟随式数据一次性安全迁移（先复制校验再标记备份），默认卸载完整保留数据存储目录。
 - 修复桌面端在线更新 `found.download` 与 `found.install` 交接时序，支持实时下载进度事件推送、后台下载、签名校验后安全停同步与释放 SQLite 句柄，以及无安装向导自动覆盖重启。
 
 ## [0.1.7] - 2026-12-17
 
 ### Added
+
 - 回复邮件可以选择「发送」或「发送并归档」，默认动作可在邮件设置中更改。
 
 ### Changed
+
 - Gmail「重要」和「其他」仅覆盖原生收件箱，「所有邮件」显示原生收件箱的已读及未读邮件。
 
 ### Fixed
+
 - 修复邮件偏好无法读取和保存的问题。
 - Gmail 归档只移除收件箱标签并保留其他标签；回复发出但归档失败时单独提示，不会重复发送。
 
 ## [0.1.6] - 2026-12-17
 
 ### Fixed
+
 - 同步更新 `Cargo.lock` 中的桌面端 crate 版本记录至 `0.1.6`，修复 CI 执行 `cargo test --locked` 时因锁文件版本未同步导致的失败。
 
 ## [0.1.5] - 2026-12-17
 
 ### Fixed
+
 - 修复桌面端 `app/desktop/windows/src-tauri/src/lib.rs` 在 Windows 目标下触发 `clippy::default-constructed-unit-structs` 报错的问题，同时保持 macOS 开发预览编译兼容。
 
 ## [0.1.4] - 2026-12-17
 
 ### Fixed
+
 - 修复 `scripts/check-api-contracts.mjs` 在 Windows 环境下因反斜杠路径分隔符导致误报生成 SDK `fetch` 校验失败的问题。
 
 ### Changed
+
 - 规范 GitHub Actions 工作流名称为 `Server / Docker Image` 与 `Desktop / Windows Client`。
 
 ## [0.1.3] - 2026-12-17
 
 ### Added
+
 - 新增数据库迁移 `0038_mail_list_page_size_50.sql`，将本地归档邮件列表分页条数由 15 提升至 50。
 
 ### Changed
+
 - 统一邮件与 Chat 列表空状态展示（`ListEmpty`、`LiveMailWorkspace`、`ChatWorkspace`），接入居中托盘插画与语义化空态文案。
 - 同步将邮件后端分页路由与 Nylas 线程列表请求的默认单页条数调整为 50，减少首屏二次加载。
 - 调整 GitHub Actions 工作流（`docker-image.yml`、`desktop-windows.yml`）仅监听 `main` 分支，开启新推送自动取消旧构建，并在构建通过后按 `VERSION` 自动打标签与发布。
@@ -360,14 +406,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.2] - 2026-12-17
 
 ### Added
+
 - 仓库 `AGENTS.md` 新增「每次推送强制迭代版本号与发布说明」工程约束。
 
 ### Changed
+
 - 重写根目录 `README.md`，全面梳理 GetRich（搞钱办）核心业务功能（邮件、社媒收件箱、CRM、经营看板、右侧上下文面板与招财 AI、Windows 桌面端）及最新技术架构与命令索引。
 
 ## [0.1.1] - 2026-12-17
 
 ### Added
+
 - Windows desktop client infrastructure built on Tauri 2 (`app/desktop/core`, `app/desktop/updates`, `app/desktop/windows`).
 - Install-directory-anchored SQLite persistence (`data/accounts/{scope}/cache.db`) with WAL mode, FTS5 search, integrity checks, and consistent backup.
 - Unified frontend platform adapter (`app/frontend/src/lib/platform`), desktop server connection/login flow, desktop settings tabs, and ReUI auto-updater dialog.
@@ -377,4 +426,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2026-12-16
 
 ### Added
+
 - Initial GetRich full-stack commerce & workspace baseline (React + TypeScript + ReUI + Rust/Axum + PostgreSQL).

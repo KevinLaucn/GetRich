@@ -372,6 +372,9 @@ impl LocalDatabase {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "cache_size", -16384i64)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "wal_autocheckpoint", 1000i64)?;
         conn.busy_timeout(Duration::from_millis(5000))?;
 
         let mut db = Self { conn };
@@ -729,26 +732,33 @@ impl LocalDatabase {
         cache_key: &str,
         payload_json: &str,
     ) -> Result<(), StorageError> {
-        self.conn.execute(
+        const MAX_KV_PAYLOAD_BYTES: usize = 512 * 1024;
+        if payload_json.len() > MAX_KV_PAYLOAD_BYTES {
+            return Ok(());
+        }
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO kv_cache (cache_key, namespace, payload_json, updated_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(cache_key) DO UPDATE SET
                namespace = excluded.namespace,
                payload_json = excluded.payload_json,
                updated_at = excluded.updated_at",
-            params![cache_key, namespace, payload_json, Utc::now().to_rfc3339()],
         )?;
+        stmt.execute(params![
+            cache_key,
+            namespace,
+            payload_json,
+            Utc::now().to_rfc3339()
+        ])?;
         Ok(())
     }
 
     pub fn get_kv(&self, cache_key: &str) -> Result<Option<String>, StorageError> {
-        let row = self
+        let mut stmt = self
             .conn
-            .query_row(
-                "SELECT payload_json FROM kv_cache WHERE cache_key = ?1",
-                params![cache_key],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT payload_json FROM kv_cache WHERE cache_key = ?1")?;
+        let row = stmt
+            .query_row(params![cache_key], |row| row.get(0))
             .optional()?;
         Ok(row)
     }

@@ -104,8 +104,18 @@ services:
       - ''
       - --appendonly
       - 'no'
+      - --rename-command
+      - FLUSHALL
+      - ''
+      - --rename-command
+      - FLUSHDB
+      - ''
+      - --rename-command
+      - KEYS
+      - ''
     networks:
       - database
+    user: redis
     cap_drop:
       - ALL
     security_opt:

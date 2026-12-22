@@ -48,16 +48,26 @@ impl CacheKeyBuilder {
         resource: &str,
         variant: &str,
     ) -> String {
-        format!(
-            "getrich:{}:{}:{}:{}:e{}:{}:{}",
+        let (prefix, suffix) = self.data_key_parts(domain, scope, resource, variant);
+        format!("{prefix}{epoch}{suffix}")
+    }
+
+    pub fn data_key_parts(
+        &self,
+        domain: &str,
+        scope: &str,
+        resource: &str,
+        variant: &str,
+    ) -> (String, String) {
+        let prefix = format!(
+            "getrich:{}:{}:{}:{}:e",
             self.schema_version,
             self.environment,
             encode_segment(domain),
             encode_segment(scope),
-            epoch,
-            encode_segment(resource),
-            encode_segment(variant),
-        )
+        );
+        let suffix = format!(":{}:{}", encode_segment(resource), encode_segment(variant));
+        (prefix, suffix)
     }
 
     pub fn mail_scope(app_id: &str, region: &str, account_id: &str) -> String {

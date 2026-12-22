@@ -659,17 +659,11 @@ pub async fn invalidate_mail_scope_with_infra(
     region: &str,
     account_id: &str,
 ) {
-    if !infra.cache.is_enabled() {
+    if !infra.client.mode().cache_enabled() {
         return;
     }
     let scope = CacheKeyBuilder::mail_scope(app_id, region, account_id);
-    for domain in [
-        "mail_counts",
-        "mail_inbox",
-        "mail_thread",
-        "mail_folders",
-        "mail_auth",
-    ] {
+    for domain in ["mail_counts", "mail_inbox", "mail_thread"] {
         infra.cache.bump_epoch(domain, &scope).await;
     }
     if infra.client.mode().queue_enabled() {

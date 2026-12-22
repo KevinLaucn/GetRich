@@ -1326,18 +1326,59 @@ pub async fn get_inbox(
         let conv_store =
             getrich_db::mail_conversations::MailConversationStore::new(archive.pool().clone());
         let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
-        match conv_store
-            .list_conversations(
-                &cfg.settings.application_id,
-                cfg.settings.region_str(),
-                &acc.id,
-                view_str,
-                q.search.as_deref(),
-                b_sort,
-                b_id.as_deref(),
-            )
-            .await
-        {
+        let cache_scope = getrich_infra::CacheKeyBuilder::mail_scope(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        );
+        let list_res = if q.cursor.is_none() && q.search.as_deref().is_none_or(str::is_empty) {
+            match state
+                .infra
+                .cache
+                .get_or_load::<Value, Option<getrich_db::pool::DbError>, _, _>(
+                    getrich_infra::CachePolicyId::MailInboxFirstPage,
+                    &cache_scope,
+                    "inbox_first",
+                    view_str,
+                    || async {
+                        match conv_store
+                            .list_conversations(
+                                &cfg.settings.application_id,
+                                cfg.settings.region_str(),
+                                &acc.id,
+                                view_str,
+                                None,
+                                None,
+                                None,
+                            )
+                            .await
+                        {
+                            Ok(Some(v)) => Ok(v),
+                            Ok(None) => Err(None),
+                            Err(e) => Err(Some(e)),
+                        }
+                    },
+                )
+                .await
+            {
+                Ok(v) => Ok(Some(v)),
+                Err(None) => Ok(None),
+                Err(Some(e)) => Err(e),
+            }
+        } else {
+            conv_store
+                .list_conversations(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                    view_str,
+                    q.search.as_deref(),
+                    b_sort,
+                    b_id.as_deref(),
+                )
+                .await
+        };
+        match list_res {
             Ok(Some(local_val)) => {
                 let items = local_val
                     .as_array()
@@ -1714,18 +1755,59 @@ pub async fn get_thread(
         let target_str =
             super::mail_conversations::resolve_target_string(&nylas, &scope, &q.thread);
         let (b_sort, b_id) = prev_before.clone().unwrap_or((None, None));
-        match conv_store
-            .read_conversation_page(
-                &cfg.settings.application_id,
-                cfg.settings.region_str(),
-                &acc.id,
-                &target_str,
-                b_sort,
-                b_id.as_deref(),
-                scope_mode,
-            )
-            .await
-        {
+        let cache_scope = getrich_infra::CacheKeyBuilder::mail_scope(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        );
+        let thread_res = if q.cursor.is_none() {
+            match state
+                .infra
+                .cache
+                .get_or_load::<Value, Option<getrich_db::pool::DbError>, _, _>(
+                    getrich_infra::CachePolicyId::MailThreadFirstPage,
+                    &cache_scope,
+                    &target_str,
+                    scope_mode,
+                    || async {
+                        match conv_store
+                            .read_conversation_page(
+                                &cfg.settings.application_id,
+                                cfg.settings.region_str(),
+                                &acc.id,
+                                &target_str,
+                                None,
+                                None,
+                                scope_mode,
+                            )
+                            .await
+                        {
+                            Ok(Some(v)) => Ok(v),
+                            Ok(None) => Err(None),
+                            Err(e) => Err(Some(e)),
+                        }
+                    },
+                )
+                .await
+            {
+                Ok(v) => Ok(Some(v)),
+                Err(None) => Ok(None),
+                Err(Some(e)) => Err(e),
+            }
+        } else {
+            conv_store
+                .read_conversation_page(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                    &target_str,
+                    b_sort,
+                    b_id.as_deref(),
+                    scope_mode,
+                )
+                .await
+        };
+        match thread_res {
             Ok(Some(local)) => {
                 let items = local
                     .get("messages")

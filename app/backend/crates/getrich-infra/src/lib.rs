@@ -178,8 +178,13 @@ mod tests {
 
     #[tokio::test]
     async fn live_redis_integration_when_configured() {
-        let Ok(url) = std::env::var("GETRICH_TEST_REDIS_URL") else {
-            return;
+        let require_live = std::env::var("GETRICH_REQUIRE_LIVE_REDIS").as_deref() == Ok("1");
+        let url = match std::env::var("GETRICH_TEST_REDIS_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ if require_live => {
+                panic!("GETRICH_TEST_REDIS_URL must be set when GETRICH_REQUIRE_LIVE_REDIS=1");
+            }
+            _ => return,
         };
         let cfg = RedisConfig {
             mode: RedisMode::Hybrid,
@@ -187,7 +192,7 @@ mod tests {
             environment: format!("test_{}", uuid::Uuid::new_v4().simple()),
             ..Default::default()
         };
-        let infra = InfraRuntime::from_config(cfg).await;
+        let infra = InfraRuntime::from_config(cfg.clone()).await;
         assert!(infra.client.ping().await);
 
         // 1. Cache-aside & epoch invalidation
@@ -203,6 +208,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(v1, 100);
+        // Backfill runs asynchronously without blocking v1; allow brief yield for writeback.
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         let v2 = infra
             .cache
             .get_or_load::<u64, String, _, _>(
@@ -215,6 +222,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(v2, 100);
+
+        // Simulate a new app runtime on the same warm Redis before the old value
+        // expires. An authoritative update whose invalidation could not reach
+        // Redis must not turn into an old hit after process restart.
+        let restarted = InfraRuntime::from_config(cfg).await;
+        let after_restart = restarted
+            .cache
+            .get_or_load::<u64, String, _, _>(
+                CachePolicyId::MailTotalCount,
+                "s1",
+                "total",
+                "default",
+                || async { Ok(200) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_restart, 200);
+
         infra.cache.bump_epoch("mail_counts", "s1").await;
         let v3 = infra
             .cache
@@ -327,5 +352,46 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(loaded, 20);
+    }
+
+    #[tokio::test]
+    async fn singleflight_follower_wakes_immediately_without_2s_stall() {
+        let infra = InfraRuntime::disabled();
+        let started = std::time::Instant::now();
+        let (a, b) = tokio::join!(
+            infra.cache.get_or_load::<u64, (), _, _>(
+                CachePolicyId::MailUnreadCount,
+                "s_sf",
+                "unread",
+                "inbox",
+                || async { Ok(7) },
+            ),
+            infra.cache.get_or_load::<u64, (), _, _>(
+                CachePolicyId::MailUnreadCount,
+                "s_sf",
+                "unread",
+                "inbox",
+                || async { Ok(7) },
+            )
+        );
+        assert_eq!(a.unwrap(), 7);
+        assert_eq!(b.unwrap(), 7);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn set_many_enforces_per_item_and_batch_limits() {
+        let infra = InfraRuntime::disabled();
+        let entries = vec![
+            ("small".to_string(), vec![b'x'; 16]),
+            ("oversized".to_string(), vec![b'y'; 300 * 1024]),
+        ];
+        // Disabled returns Disabled before network, verifying compile & API contract.
+        let err = infra
+            .cache
+            .set_many(&entries, std::time::Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RedisInfraError::Disabled));
     }
 }

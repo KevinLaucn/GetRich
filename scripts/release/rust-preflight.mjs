@@ -46,7 +46,7 @@ if (target === 'install') {
   if (process.env.GITHUB_PATH) appendFileSync(process.env.GITHUB_PATH, bin + '\n');
 } else {
   const crates = target === 'server'
-    ? ['getrich-core', 'getrich-db', 'getrich-agent', 'getrich-integrations', 'getrich-server']
+    ? ['getrich-core', 'getrich-db', 'getrich-agent', 'getrich-infra', 'getrich-integrations', 'getrich-server']
     : ['getrich-desktop-core', 'getrich-desktop-updates', 'getrich-desktop-windows'];
   execFileSync(cargo, ['clippy', '--locked', '--keep-going',
     ...crates.flatMap((crate) => ['-p', crate]), '--all-targets', '--', '-D', 'warnings'],

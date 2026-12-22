@@ -153,6 +153,7 @@ pub async fn run(
         webhook_destination,
         webhook_health: None,
         infra: infra.clone(),
+        archive_dirty: false,
     };
     let clean_accounts = reconciliation.accounts.clone();
     let queue = NylasWebhookQueue::new(pool, &settings.application_id, settings.region_str());
@@ -342,59 +343,118 @@ async fn consume(
 ) {
     let mut last_prune: Option<Instant> = None;
     let mut last_error: Option<Instant> = None;
-    while poll_after(&mut stopping, Duration::from_secs(1)).await {
-        let token = Uuid::new_v4();
-        match queue.claim(token).await {
-            Ok(Some(job)) => {
-                let observed = Utc::now();
-                let Some(ref msg_ref) = job.message_ref else {
-                    let _ = queue
-                        .finish(job.id, token, None, Some("invalid_response"))
-                        .await;
-                    continue;
-                };
+    let mut infra_rx = infra.as_ref().map(|i| i.subscribe_signals());
+    loop {
+        if *stopping.borrow() {
+            return;
+        }
+        let mut drained_any = false;
+        for _ in 0..64 {
+            if *stopping.borrow() {
+                return;
+            }
+            let token = Uuid::new_v4();
+            match queue.claim(token).await {
+                Ok(Some(job)) => {
+                    drained_any = true;
+                    let observed = Utc::now();
+                    let Some(ref msg_ref) = job.message_ref else {
+                        let _ = queue
+                            .finish(job.id, token, None, Some("invalid_response"))
+                            .await;
+                        continue;
+                    };
 
-                match client.message(&settings, &job.grant_ref, msg_ref).await {
-                    Ok(res) => {
-                        let data = res.get("data");
-                        let valid = data.is_some_and(|d| {
-                            d.get("id").and_then(|v| v.as_str()) == Some(msg_ref.as_str())
-                                && d.get("thread_id")
-                                    .and_then(|v| v.as_str())
-                                    .is_some_and(|s| !s.is_empty())
-                                && d.get("body").and_then(|v| v.as_str()).is_some()
-                        });
-                        if valid {
-                            let d = data.unwrap();
-                            if archive
-                                .write_message(
-                                    &settings.application_id,
-                                    settings.region_str(),
-                                    &job.grant_ref,
-                                    job.email.as_deref(),
-                                    d,
-                                    observed,
-                                    None,
-                                )
-                                .await
-                                .is_ok()
-                            {
+                    match client.message(&settings, &job.grant_ref, msg_ref).await {
+                        Ok(res) => {
+                            let data = res.get("data");
+                            let valid = data.is_some_and(|d| {
+                                d.get("id").and_then(|v| v.as_str()) == Some(msg_ref.as_str())
+                                    && d.get("thread_id")
+                                        .and_then(|v| v.as_str())
+                                        .is_some_and(|s| !s.is_empty())
+                                    && d.get("body").and_then(|v| v.as_str()).is_some()
+                            });
+                            if valid {
+                                let d = data.unwrap();
                                 if archive
-                                    .confirm_synced_sent_copies(
+                                    .write_message(
                                         &settings.application_id,
                                         settings.region_str(),
                                         &job.grant_ref,
-                                        Some(msg_ref),
+                                        job.email.as_deref(),
+                                        d,
+                                        observed,
+                                        None,
                                     )
                                     .await
-                                    .is_err()
+                                    .is_ok()
                                 {
-                                    tracing::warn!(
-                                        "Could not persist Sent folder observation after webhook"
-                                    );
+                                    if archive
+                                        .confirm_synced_sent_copies(
+                                            &settings.application_id,
+                                            settings.region_str(),
+                                            &job.grant_ref,
+                                            Some(msg_ref),
+                                        )
+                                        .await
+                                        .is_err()
+                                    {
+                                        tracing::warn!(
+                                            "Could not persist Sent folder observation after webhook"
+                                        );
+                                    }
+                                    let _ = queue.finish(job.id, token, None, None).await;
+                                    if let Some(ref infra) = infra {
+                                        crate::state::invalidate_mail_scope_with_infra(
+                                            infra,
+                                            &settings.application_id,
+                                            settings.region_str(),
+                                            &job.grant_ref,
+                                        )
+                                        .await;
+                                    }
+                                } else {
+                                    let retry = if job.attempts < MAX_ATTEMPTS {
+                                        Some(retry_delay(None, job.attempts))
+                                    } else {
+                                        None
+                                    };
+                                    let _ = queue
+                                        .finish(job.id, token, retry, Some("storage_error"))
+                                        .await;
                                 }
-                                let _ = queue.finish(job.id, token, None, None).await;
-                                if let Some(ref infra) = infra {
+                            } else {
+                                let retry = if job.attempts < MAX_ATTEMPTS {
+                                    Some(retry_delay(None, job.attempts))
+                                } else {
+                                    None
+                                };
+                                let _ = queue
+                                    .finish(job.id, token, retry, Some("invalid_response"))
+                                    .await;
+                            }
+                        }
+                        Err(e) => {
+                            if job.event_kind == "message.deleted"
+                                && e.code == CORROBORATE_MESSAGE_ABSENCE
+                            {
+                                let stored = archive
+                                    .mark_missing(
+                                        &settings.application_id,
+                                        settings.region_str(),
+                                        &job.grant_ref,
+                                        msg_ref,
+                                        observed,
+                                    )
+                                    .await;
+                                let retry = (stored.is_err() && job.attempts < MAX_ATTEMPTS)
+                                    .then(|| retry_delay(None, job.attempts));
+                                let error = stored.is_err().then_some("storage_error");
+                                let _ = queue.finish(job.id, token, retry, error).await;
+                                if stored.is_ok()
+                                    && let Some(ref infra) = infra
+                                {
                                     crate::state::invalidate_mail_scope_with_infra(
                                         infra,
                                         &settings.application_id,
@@ -404,84 +464,38 @@ async fn consume(
                                     .await;
                                 }
                             } else {
-                                let retry = if job.attempts < MAX_ATTEMPTS {
-                                    Some(retry_delay(None, job.attempts))
+                                let retryable = matches!(
+                                    e.code,
+                                    "provider_limit"
+                                        | "provider_unavailable"
+                                        | "provider_rejected"
+                                        | "provider_not_found"
+                                        | CORROBORATE_MESSAGE_ABSENCE
+                                        | "invalid_response"
+                                );
+                                let code = if retryable || e.code == "provider_auth" {
+                                    e.code
                                 } else {
-                                    None
+                                    "storage_error"
                                 };
-                                let _ = queue
-                                    .finish(job.id, token, retry, Some("storage_error"))
-                                    .await;
+                                let retry =
+                                    if job.attempts < MAX_ATTEMPTS && code != "provider_auth" {
+                                        Some(retry_delay(e.retry_after.as_deref(), job.attempts))
+                                    } else {
+                                        None
+                                    };
+                                let _ = queue.finish(job.id, token, retry, Some(code)).await;
                             }
-                        } else {
-                            let retry = if job.attempts < MAX_ATTEMPTS {
-                                Some(retry_delay(None, job.attempts))
-                            } else {
-                                None
-                            };
-                            let _ = queue
-                                .finish(job.id, token, retry, Some("invalid_response"))
-                                .await;
-                        }
-                    }
-                    Err(e) => {
-                        if job.event_kind == "message.deleted"
-                            && e.code == CORROBORATE_MESSAGE_ABSENCE
-                        {
-                            let stored = archive
-                                .mark_missing(
-                                    &settings.application_id,
-                                    settings.region_str(),
-                                    &job.grant_ref,
-                                    msg_ref,
-                                    observed,
-                                )
-                                .await;
-                            let retry = (stored.is_err() && job.attempts < MAX_ATTEMPTS)
-                                .then(|| retry_delay(None, job.attempts));
-                            let error = stored.is_err().then_some("storage_error");
-                            let _ = queue.finish(job.id, token, retry, error).await;
-                            if stored.is_ok()
-                                && let Some(ref infra) = infra
-                            {
-                                crate::state::invalidate_mail_scope_with_infra(
-                                    infra,
-                                    &settings.application_id,
-                                    settings.region_str(),
-                                    &job.grant_ref,
-                                )
-                                .await;
-                            }
-                        } else {
-                            let retryable = matches!(
-                                e.code,
-                                "provider_limit"
-                                    | "provider_unavailable"
-                                    | "provider_rejected"
-                                    | "provider_not_found"
-                                    | CORROBORATE_MESSAGE_ABSENCE
-                                    | "invalid_response"
-                            );
-                            let code = if retryable || e.code == "provider_auth" {
-                                e.code
-                            } else {
-                                "storage_error"
-                            };
-                            let retry = if job.attempts < MAX_ATTEMPTS && code != "provider_auth" {
-                                Some(retry_delay(e.retry_after.as_deref(), job.attempts))
-                            } else {
-                                None
-                            };
-                            let _ = queue.finish(job.id, token, retry, Some(code)).await;
                         }
                     }
                 }
-            }
-            Ok(None) => {}
-            Err(_) => {
-                if last_error.is_none_or(|last| last.elapsed() > Duration::from_secs(60)) {
-                    last_error = Some(Instant::now());
-                    eprintln!("Nylas webhook queue is temporarily unavailable.");
+                Ok(None) => break,
+                Err(_) => {
+                    if last_error.is_none_or(|last| last.elapsed() > Duration::from_secs(60)) {
+                        last_error = Some(Instant::now());
+                        eprintln!("Nylas webhook queue is temporarily unavailable.");
+                    }
+                    break;
                 }
             }
         }
@@ -489,6 +503,46 @@ async fn consume(
         if last_prune.is_none_or(|last| last.elapsed() >= Duration::from_secs(3600)) {
             last_prune = Some(Instant::now());
             let _ = queue.prune().await;
+        }
+
+        if drained_any {
+            tokio::task::yield_now().await;
+            continue;
+        }
+
+        let idle_wait = if infra
+            .as_ref()
+            .is_some_and(|i| i.client.mode().queue_enabled() && i.client.is_available())
+        {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(1)
+        };
+        let sleep = tokio::time::sleep(idle_wait);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop_requested(&mut stopping) => return,
+                sig = async {
+                    match infra_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match sig {
+                        Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
+                            if q == "mail_webhook" => break,
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            infra_rx = None;
+                            continue;
+                        }
+                    }
+                }
+                _ = &mut sleep => break,
+            }
         }
     }
 }
@@ -905,6 +959,7 @@ async fn run_mail_send(
                     &client,
                     &settings,
                     &live_settings,
+                    infra.as_ref(),
                     job,
                 )
                 .await
@@ -921,6 +976,7 @@ async fn run_mail_send(
                 let f_client = client.clone();
                 let f_settings = settings.clone();
                 let f_live = live_settings.clone();
+                let f_infra = infra.clone();
                 tokio::spawn(async move {
                     if let Err(err) = execute_mail_followup_job(
                         &f_queue,
@@ -928,6 +984,7 @@ async fn run_mail_send(
                         &f_client,
                         &f_settings,
                         &f_live,
+                        f_infra.as_ref(),
                         followup,
                     )
                     .await
@@ -941,41 +998,64 @@ async fn run_mail_send(
             }
         }
 
-        let fallback = tokio::time::sleep(Duration::from_secs(1));
+        let redis_active = infra
+            .as_ref()
+            .is_some_and(|i| i.client.mode().queue_enabled() && i.client.is_available());
+        let mut wait_dur = if redis_active && listener.is_some() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(1)
+        };
+        if let Ok(Some(next_at)) = queue.next_pending_run_at().await {
+            let until = (next_at - Utc::now())
+                .to_std()
+                .unwrap_or(Duration::from_millis(50))
+                .max(Duration::from_millis(50));
+            wait_dur = wait_dur.min(until);
+        }
+
+        let fallback = tokio::time::sleep(wait_dur);
         tokio::pin!(fallback);
-        tokio::select! {
-            biased;
-            _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
-            res = async {
-                match listener.as_mut() {
-                    Some(pg_listener) => pg_listener.recv().await,
-                    None => std::future::pending().await,
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+                res = async {
+                    match listener.as_mut() {
+                        Some(pg_listener) => pg_listener.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Err(err) = res {
+                        tracing::warn!("Mail send worker LISTEN disconnected, falling back to scan: {err}");
+                        listener = None;
+                    }
+                    break;
                 }
-            } => {
-                if let Err(err) = res {
-                    tracing::warn!("Mail send worker LISTEN disconnected, falling back to scan: {err}");
-                    listener = None;
+                sig = async {
+                    match infra_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match sig {
+                        Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
+                            if q == MAIL_SEND_QUEUE || q == "delayed" => break,
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            infra_rx = None;
+                            continue;
+                        }
+                    }
                 }
+                _ = &mut fallback => break,
             }
-            sig = async {
-                match infra_rx.as_mut() {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                match sig {
-                    Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
-                        if q == MAIL_SEND_QUEUE || q == "delayed" => {}
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => infra_rx = None,
-                }
-            }
-            _ = &mut fallback => {}
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_mail_send_job(
     queue: &BackgroundJobQueue,
     archive: &MailArchiveStore,
@@ -983,6 +1063,7 @@ async fn execute_mail_send_job(
     client: &NylasClient,
     settings: &NylasSettings,
     live_settings: &watch::Receiver<Option<SavedNylasSettings>>,
+    infra: Option<&Arc<getrich_infra::InfraRuntime>>,
     job: BackgroundJob,
 ) -> Result<(), DbError> {
     let Some(lease_token) = job.lease_token else {
@@ -1170,6 +1251,15 @@ async fn execute_mail_send_job(
                     );
                 }
             }
+            if let Some(infra) = infra {
+                crate::state::invalidate_mail_scope_with_infra(
+                    infra,
+                    &send_job.app_id,
+                    &send_job.region,
+                    &send_job.account_id,
+                )
+                .await;
+            }
             // 归档与恢复收件箱已由 record_mail_accept_with_followup 原子入队，
             // 交由独立 mail.send_followup 任务异步执行，不阻塞后续发信队列。
         }
@@ -1209,6 +1299,7 @@ async fn execute_mail_followup_job(
     client: &NylasClient,
     settings: &NylasSettings,
     live_settings: &watch::Receiver<Option<SavedNylasSettings>>,
+    infra: Option<&Arc<getrich_infra::InfraRuntime>>,
     job: BackgroundJob,
 ) -> Result<(), DbError> {
     let Some(lease_token) = job.lease_token else {
@@ -1261,6 +1352,19 @@ async fn execute_mail_followup_job(
         .map(|_| ());
     }
 
+    if (followup.archive_target.is_some() || followup.restore_inbox_target.is_some())
+        && let Some(infra) = infra
+    {
+        // Even on partial Err, some messages in the thread may have committed
+        // archive/inbox folder updates, so always invalidate this account scope.
+        crate::state::invalidate_mail_scope_with_infra(
+            infra,
+            &settings.application_id,
+            settings.region_str(),
+            &followup.account_id,
+        )
+        .await;
+    }
     match outcome {
         Ok(()) => {
             if followup.archive_target.is_some() {

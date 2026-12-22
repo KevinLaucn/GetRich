@@ -22,18 +22,13 @@ pub fn start(state: &Arc<AppState>, stop: watch::Receiver<bool>) -> tokio::task:
         };
         let pool = Some(store.pool().clone());
         let queue = store.reminder_job_queue();
-        let signals = if state.infra.client.mode().queue_enabled() {
-            Some(state.infra.subscribe_signals())
+        let infra = Arc::clone(&state.infra);
+        let signals = if infra.client.mode().queue_enabled() {
+            Some(infra.subscribe_signals())
         } else {
             None
         };
-        let poll_interval =
-            if state.infra.client.mode().queue_enabled() && state.infra.client.is_available() {
-                Duration::from_secs(60)
-            } else {
-                POLL_INTERVAL
-            };
-        run_loop(store, queue, pool, poll_interval, signals, stop).await;
+        run_loop(store, queue, pool, infra, signals, stop).await;
     })
 }
 
@@ -41,7 +36,7 @@ async fn run_loop(
     store: TaskStore,
     queue: BackgroundJobQueue,
     pool: Option<sqlx::PgPool>,
-    poll_interval: Duration,
+    infra: Arc<getrich_infra::InfraRuntime>,
     mut signals: Option<tokio::sync::broadcast::Receiver<getrich_infra::InfraSignal>>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -58,40 +53,65 @@ async fn run_loop(
         None
     };
 
-    let mut poll = tokio::time::interval(poll_interval);
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
     loop {
         if *stop.borrow() {
             break;
         }
         drain_due(&store, &queue).await;
 
-        tokio::select! {
-            _ = stop.changed() => {
-                if *stop.borrow() {
+        let mut wait_dur = if infra.client.mode().queue_enabled()
+            && infra.client.is_available()
+            && listener.is_some()
+        {
+            Duration::from_secs(60)
+        } else {
+            POLL_INTERVAL
+        };
+        if let Ok(Some(next_at)) = queue.next_pending_run_at().await {
+            let until = (next_at - Utc::now())
+                .to_std()
+                .unwrap_or(Duration::from_millis(50))
+                .max(Duration::from_millis(50));
+            wait_dur = wait_dur.min(until);
+        }
+
+        let sleep = tokio::time::sleep(wait_dur);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                _ = stop.changed() => {
+                    if *stop.borrow() {
+                        return;
+                    }
+                }
+                _ = &mut sleep => break,
+                sig = async {
+                    match signals.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match sig {
+                        Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
+                            if q == "task_reminders" => break,
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            signals = None;
+                            continue;
+                        }
+                    }
+                }
+                res = async {
+                    match listener.as_mut() {
+                        Some(l) => l.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if res.is_err() {
+                        listener = None;
+                    }
                     break;
-                }
-            }
-            _ = poll.tick() => {}
-            sig = async {
-                match signals.as_mut() {
-                    Some(rx) => rx.recv().await.ok(),
-                    None => std::future::pending::<Option<getrich_infra::InfraSignal>>().await,
-                }
-            } => {
-                if let Some(getrich_infra::InfraSignal::QueueDue { .. }) = sig {
-                    // Woken immediately by Redis signal
-                }
-            }
-            res = async {
-                match listener.as_mut() {
-                    Some(l) => l.recv().await.ok(),
-                    None => std::future::pending::<Option<sqlx::postgres::PgNotification>>().await,
-                }
-            } => {
-                if res.is_none() {
-                    listener = None;
                 }
             }
         }

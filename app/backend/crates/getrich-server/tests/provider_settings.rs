@@ -1941,6 +1941,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         current.clone(),
         Some(mock.clone()),
         worker_rx,
+        None,
     ));
     let forward_status_path = format!(
         "/api/integrations/nylas/mail/send/{}",

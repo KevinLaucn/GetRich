@@ -527,17 +527,12 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
     let crypto = state.crypto.clone();
     let push = state.push.clone();
 
-    let mut signals = if state.infra.client.mode().queue_enabled() {
-        Some(state.infra.subscribe_signals())
+    let infra = Arc::clone(&state.infra);
+    let mut signals = if infra.client.mode().queue_enabled() {
+        Some(infra.subscribe_signals())
     } else {
         None
     };
-    let poll_interval =
-        if state.infra.client.mode().queue_enabled() && state.infra.client.is_available() {
-            Duration::from_secs(60)
-        } else {
-            POLL_INTERVAL
-        };
 
     Some(tokio::spawn(async move {
         let queue = runtime.store.job_queue();
@@ -553,8 +548,6 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
         } else {
             None
         };
-        let mut poll = tokio::time::interval(poll_interval);
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut pruned_at = Instant::now();
         let mut health_checked_at = Instant::now() - HEALTH_CHECK_INTERVAL;
 
@@ -643,30 +636,52 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
                 health_checked_at = Instant::now();
             }
 
-            tokio::select! {
-                _ = stop_rx.changed() => {
-                    if *stop_rx.borrow() {
+            let adaptive_wait = if infra.client.mode().queue_enabled()
+                && infra.client.is_available()
+                && listener.is_some()
+            {
+                Duration::from_secs(60)
+            } else {
+                POLL_INTERVAL
+            };
+            let sleep = tokio::time::sleep(adaptive_wait);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            return;
+                        }
+                    }
+                    _ = &mut sleep => break,
+                    sig = async {
+                        match signals.as_mut() {
+                            Some(rx) => rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        match sig {
+                            Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
+                                if q == "notifications" => break,
+                            Ok(_) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                signals = None;
+                                continue;
+                            }
+                        }
+                    }
+                    msg = async {
+                        match listener.as_mut() {
+                            Some(l) => l.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if msg.is_err() {
+                            listener = None;
+                        }
                         break;
                     }
-                }
-                _ = poll.tick() => {}
-                sig = async {
-                    match signals.as_mut() {
-                        Some(rx) => rx.recv().await.ok(),
-                        None => std::future::pending::<Option<getrich_infra::InfraSignal>>().await,
-                    }
-                } => {
-                    if let Some(getrich_infra::InfraSignal::QueueDue { .. }) = sig {
-                        // Woken immediately by Redis signal
-                    }
-                }
-                msg = async {
-                    match listener.as_mut() {
-                        Some(l) => l.recv().await.ok(),
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    let _ = msg;
                 }
             }
         }

@@ -30,11 +30,28 @@ function suitablyOnline(): boolean {
 // reset the limit. Only identifiers already present in query keys are kept.
 let budgetScope = '';
 const attempts = new Map<string, { time: number; priority: Priority }>();
+const prefetchedIds = new Set<string>();
+let prefetchAttempts = 0;
+let prefetchHits = 0;
+
+export function recordMailPrefetchHit(threadId: string): void {
+  if (prefetchedIds.delete(threadId)) {
+    prefetchHits += 1;
+  }
+}
+
+export function getMailPrefetchStats(): { attempts: number; hits: number; wasteRate: number } {
+  const wasteRate = prefetchAttempts > 0 ? (prefetchAttempts - prefetchHits) / prefetchAttempts : 0;
+  return { attempts: prefetchAttempts, hits: prefetchHits, wasteRate };
+}
 
 function consume(scope: string, key: PreloadKey, priority: Priority): boolean {
   if (scope !== budgetScope) {
     budgetScope = scope;
     attempts.clear();
+    prefetchedIds.clear();
+    prefetchAttempts = 0;
+    prefetchHits = 0;
   }
   const now = Date.now();
   for (const [id, attempt] of attempts) {
@@ -42,11 +59,21 @@ function consume(scope: string, key: PreloadKey, priority: Priority): boolean {
   }
   const id = JSON.stringify(key);
   if (attempts.has(id) || attempts.size >= MAX_ATTEMPTS_PER_MINUTE) return false;
+  if (
+    priority === 'idle' &&
+    prefetchAttempts >= 8 &&
+    (prefetchAttempts - prefetchHits) / prefetchAttempts > 0.75
+  ) {
+    return false;
+  }
   if (priority === 'idle' &&
       [...attempts.values()].filter((attempt) => attempt.priority === 'idle').length >= MAX_IDLE_PER_MINUTE) {
     return false;
   }
   attempts.set(id, { time: now, priority });
+  prefetchAttempts += 1;
+  const threadKey = key[3];
+  if (typeof threadKey === 'string') prefetchedIds.add(threadKey);
   return true;
 }
 

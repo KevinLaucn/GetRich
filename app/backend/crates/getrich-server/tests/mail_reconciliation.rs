@@ -116,6 +116,7 @@ fn worker(pool: &PgPool, base: &str) -> MailReconciliation {
         webhook_destination: None,
         webhook_health: None,
         infra: None,
+        archive_dirty: false,
     }
 }
 
@@ -442,6 +443,7 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
         settings.clone(),
         None,
         stopping,
+        None,
     ));
     // The provider probe has begun but is still in flight. Shutdown must finish
     // and commit that item, not abandon it or claim a later queued item.
@@ -477,7 +479,7 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     .unwrap();
 
     let (cancel, stopping) = tokio::sync::watch::channel(false);
-    let reopened = tokio::spawn(mail_worker::run(sync, settings, None, stopping));
+    let reopened = tokio::spawn(mail_worker::run(sync, settings, None, stopping, None));
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while calls.restart_body.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -501,6 +503,7 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     assert_eq!(status().await.unwrap()["syncedCount"], 5);
     server.abort();
     malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep(&owner).await;
+    history_head_reopens_between_durable_backfill_pages(&owner).await;
 }
 
 async fn malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep(owner: &PgPool) {
@@ -619,4 +622,113 @@ async fn malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep
     assert!(state["lastCompletedAt"].is_string());
     assert_eq!(poison_requests.load(Ordering::SeqCst), 2);
     service.abort();
+}
+
+async fn history_head_reopens_between_durable_backfill_pages(owner: &PgPool) {
+    use std::sync::atomic::AtomicBool;
+
+    const APP_ID: &str = "fixture-history-head-app";
+    const GRANT_ID: &str = "fixture-history-head-mailbox";
+    sqlx::query(
+        "SELECT facai.upsert_local_nylas_binding($1,'us',$2,'history@example.test','google')",
+    )
+    .bind(APP_ID)
+    .bind(GRANT_ID)
+    .execute(owner)
+    .await
+    .unwrap();
+    let arrived = Arc::new(AtomicBool::new(false));
+    let head_calls = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route("/v3/grants/{grant}/messages", get({
+            let arrived = arrived.clone();
+            let head_calls = head_calls.clone();
+            move |Query(q): Query<HashMap<String, String>>| {
+                let arrived = arrived.clone();
+                let head_calls = head_calls.clone();
+                async move {
+                    let row = |id, role| json!({"id":id,"thread_id":"thread","folders":[role],"unread":true});
+                    let token = q.get("page_token").map(String::as_str);
+                    if let Some(since) = q.get("received_after") {
+                        assert!(arrived.load(Ordering::SeqCst));
+                        let seconds = since.parse::<i64>().unwrap();
+                        assert!((280..=320).contains(&(chrono::Utc::now().timestamp() - seconds)));
+                        head_calls.fetch_add(1, Ordering::SeqCst);
+                        return Json(if token.is_none() {
+                            json!({"data":[row("incoming","INBOX")],"next_cursor":"fresh-2"})
+                        } else {
+                            assert_eq!(token, Some("fresh-2"));
+                            // Provider overlap must remain one durable message.
+                            json!({"data":[row("incoming","INBOX"),row("outgoing","SENT")]})
+                        });
+                    }
+                    let (id, cursor) = if token.is_none() {
+                        ("old-one", "history-1")
+                    } else {
+                        assert_eq!(token, Some("history-1"));
+                        ("old-two", "history-2")
+                    };
+                    Json(json!({"data":[row(id,"INBOX")],"next_cursor":cursor}))
+                }
+            }
+        }))
+        .route(
+            "/v3/grants/{grant}/messages/{id}",
+            get(|Path((_grant, id)): Path<(String, String)>| async move {
+                Json(json!({"data":{"id":id,"thread_id":"thread","date":chrono::Utc::now().timestamp(),"body":"synthetic body"}}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let new_worker = || {
+        let mut sync = worker(owner, &base);
+        sync.accounts = PostgresNylasStore::new(owner.clone(), APP_ID, REGION, "fake", false);
+        sync.settings.application_id = APP_ID.to_owned();
+        sync
+    };
+    let status = || async {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT facai.status_local_mail_archive($1,'us',$2)",
+        )
+        .bind(APP_ID)
+        .bind(GRANT_ID)
+        .fetch_one(owner)
+        .await
+        .unwrap()
+    };
+    let mut sync = new_worker();
+    sync.tick().await.unwrap();
+    assert_eq!(status().await["cursor"], "history-1");
+    arrived.store(true, Ordering::SeqCst);
+    sqlx::query("UPDATE facai.mail_sync_state s
+        SET checkpoint=checkpoint||jsonb_build_object('historyHeadNextAt',now()-interval '1 second')
+        FROM facai.local_tracking_account($1,'us',$2) a WHERE (s.workspace_id,s.account_id)=(a.workspace_id,a.account_id)")
+        .bind(APP_ID).bind(GRANT_ID).execute(owner).await.unwrap();
+    sync.tick().await.unwrap();
+    let first = status().await;
+    assert_eq!(first["cursor"], "history-1");
+    assert_eq!(first["historyHead"]["cursor"], "fresh-2");
+    assert!(first["lastCompletedAt"].is_null());
+    drop(sync);
+    let mut resumed = new_worker();
+    resumed.tick().await.unwrap();
+    assert_eq!(status().await["cursor"], "history-2");
+    resumed.tick().await.unwrap();
+    let final_state = status().await;
+    assert_eq!(final_state["cursor"], "history-2");
+    assert!(final_state["lastCompletedAt"].is_null());
+    assert_eq!(head_calls.load(Ordering::SeqCst), 2);
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT m.external_id FROM facai.local_tracking_account($1,'us',$2) a
+         JOIN facai.mail_messages m USING(workspace_id,account_id)
+         WHERE m.deleted_at IS NULL ORDER BY m.external_id",
+    )
+    .bind(APP_ID)
+    .bind(GRANT_ID)
+    .fetch_all(owner)
+    .await
+    .unwrap();
+    assert_eq!(ids, ["incoming", "old-one", "old-two", "outgoing"]);
+    server.abort();
 }
