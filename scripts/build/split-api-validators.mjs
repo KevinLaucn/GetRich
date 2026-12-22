@@ -7,7 +7,8 @@ import { parse } from '@babel/parser';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dir = join(root, 'app/frontend/src/generated/api');
 const openapi = JSON.parse(readFileSync(join(root, 'app/contracts/openapi.json'), 'utf8'));
-const source = readFileSync(join(dir, 'zod.gen.ts'), 'utf8');
+const normalize = (value) => value.replaceAll('\r\n', '\n');
+const source = normalize(readFileSync(join(dir, 'zod.gen.ts'), 'utf8'));
 const generated = '// Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.\n';
 const prefix = 'validation-';
 const check = process.argv.includes('--check');
@@ -136,7 +137,7 @@ outputs.set(prefix + 'loader.gen.ts', generated +
   `  } };\n}\n`);
 
 for (const [name, text] of outputs) {
-  if (check) assert.equal(readFileSync(join(dir, name), 'utf8'), text, 'Stale generated file: ' + name);
+  if (check) assert.equal(normalize(readFileSync(join(dir, name), 'utf8')), normalize(text), 'Stale generated file: ' + name);
   else writeFileSync(join(dir, name), text);
 }
 for (const name of readdirSync(dir)) {

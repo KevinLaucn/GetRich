@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.41] - 2026-12-23
+
+### 修复
+
+- 修正客户搜索接口的参数位置声明，确保接口文档与客户端校验生成结果保持一致。
+- 修复 Windows 环境下因换行符差异导致的客户端校验文件误报过期问题。
+
 ## [0.1.40] - 2026-12-23
 
 ### 改善

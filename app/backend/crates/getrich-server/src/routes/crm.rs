@@ -94,6 +94,7 @@ fn parse_json<T: serde::de::DeserializeOwned>(
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct CrmSearchQuery {
     pub q: String,
