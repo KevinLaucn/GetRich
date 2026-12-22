@@ -747,6 +747,14 @@ impl MailReconciliation {
     }
 
     /// Run at most one checkpoint page per linked mailbox; no in-memory paging state.
+    pub fn clear_rate_limit_cooldown(&self, grant: &str) {
+        self.client.clear_rate_limit_cooldown(
+            &self.settings.application_id,
+            self.settings.region_str(),
+            grant,
+        );
+    }
+
     pub async fn tick(&mut self) -> Result<(), DbError> {
         self.tick_until(|| false).await
     }

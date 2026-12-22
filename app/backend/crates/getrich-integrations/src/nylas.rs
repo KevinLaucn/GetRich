@@ -654,6 +654,19 @@ impl NylasClient {
         self.folder_cache.invalidate(&key);
     }
 
+    pub fn clear_rate_limit_cooldown(&self, app_id: &str, region: &str, grant: &str) {
+        let app_slot = self.rate_limiter.app_slot(app_id, region);
+        *app_slot
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        let mailbox_slot = self.rate_limiter.mailbox_slot(app_id, region, grant);
+        *mailbox_slot
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub async fn cached_folder_roles(
         &self,
         settings: &NylasSettings,

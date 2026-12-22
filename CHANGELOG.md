@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.34] - 2026-12-22
+
+### 修复
+
+- 修复邮件对账集成测试模拟 `Retry-After` 恢复时未清理内存冷却状态的问题。
+
 ## [0.1.33] - 2026-12-22
 
 ### 改善

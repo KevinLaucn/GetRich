@@ -232,6 +232,7 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     // Simulate passage of the Retry-After interval without sleeping.
     sqlx::query("UPDATE facai.mail_sync_state SET checkpoint=checkpoint-'nextAt' WHERE sync_scope='nylas-archive-v1'")
         .execute(&owner).await.unwrap();
+    b.clear_rate_limit_cooldown(GRANT);
     for _ in 0..3 {
         b.tick().await.unwrap();
     }
