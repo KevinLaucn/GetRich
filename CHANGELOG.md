@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.42] - 2026-12-23
+
+### 改善
+
+- 将邮件「已打开」追踪图标与文字统一为主题单色。
+
+### 修复
+
+- 修复已打开邮件因接口契约缺少打开时间字段而无法读取正文的问题。
+
 ## [0.1.41] - 2026-12-23
 
 ### 修复

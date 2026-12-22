@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import {
   CheckCheck,
@@ -748,7 +748,6 @@ export function MailOpenTrackingIndicator({
   openedAt?: string | null;
   showLabel?: boolean;
 }) {
-  const gradientId = useId();
   if (tracking !== 'pending' && tracking !== 'opened') return null;
   const opened = tracking === 'opened';
   const tooltipLabel = opened
@@ -765,37 +764,12 @@ export function MailOpenTrackingIndicator({
           aria-label={tooltipLabel}
           className={
             opened
-              ? 'inline-flex items-center gap-1'
+              ? 'inline-flex items-center gap-1 text-(--color-accent)'
               : 'inline-flex items-center gap-1 text-muted-foreground'
           }
         >
-          {opened && (
-            <svg width="0" height="0" className="absolute" aria-hidden="true">
-              <defs>
-                <linearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="rgb(var(--wash-red))" />
-                  <stop offset="22%" stopColor="rgb(var(--wash-yellow))" />
-                  <stop offset="45%" stopColor="rgb(var(--wash-green))" />
-                  <stop offset="72%" stopColor="rgb(var(--wash-cyan))" />
-                  <stop offset="100%" stopColor="rgb(var(--wash-violet))" />
-                </linearGradient>
-              </defs>
-            </svg>
-          )}
-          <CheckCheck
-            className="size-3.5 shrink-0"
-            style={opened ? { stroke: `url(#${gradientId})` } : undefined}
-            aria-hidden="true"
-          />
-          {showLabel && (
-            <span
-              className={
-                opened ? 'text-xs leading-none text-primary' : 'text-xs leading-none'
-              }
-            >
-              {statusText}
-            </span>
-          )}
+          <CheckCheck className="size-3.5 shrink-0" aria-hidden="true" />
+          {showLabel && <span className="text-xs leading-none">{statusText}</span>}
         </span>
       }
     />

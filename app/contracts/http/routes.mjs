@@ -102,6 +102,7 @@ const thread = baseThread.extend({
   timestamp: count,
   count,
   tracking: tracking.optional(),
+  trackingOpenedAt: nullableText.optional(),
 });
 const message = z.strictObject({
   id: opaqueId,
@@ -116,6 +117,7 @@ const message = z.strictObject({
   bodyMissing: b,
   truncated: b,
   tracking: tracking.optional(),
+  trackingOpenedAt: nullableText.optional(),
   sent: optBool,
   unread: optBool,
   inlineIds: z.array(s),
