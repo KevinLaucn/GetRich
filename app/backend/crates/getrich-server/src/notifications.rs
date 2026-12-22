@@ -453,9 +453,7 @@ async fn check_mail_health_alerts(
         .cloned()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let webhook_errors_7d = raw["webhookErrors7d"].as_i64().unwrap_or(0);
     let send_unconfirmed = raw["sendUnconfirmed"].as_i64().unwrap_or(0);
-    let send_failed_7d = raw["sendFailed7d"].as_i64().unwrap_or(0);
 
     let bucket = chrono::Utc::now().timestamp() / 21_600;
     let workspace_scope = push_encryption_workspace(config).to_owned();
@@ -487,20 +485,12 @@ async fn check_mail_health_alerts(
             ));
         }
     }
-    if webhook_errors_7d > 0 {
-        alerts.push((
-            format!("mail_health:webhook_errors:{bucket}"),
-            "system".to_owned(),
-            format!("邮件 Webhook 存在 {webhook_errors_7d} 条失败任务"),
-            "请前往「系统设置 → 邮箱」查看邮件服务健康摘要。".to_owned(),
-        ));
-    }
-    if send_failed_7d > 0 || send_unconfirmed > 0 {
+    if send_unconfirmed > 0 {
         alerts.push((
             format!("mail_health:send_issue:{bucket}"),
             "system".to_owned(),
-            "存在异常或待确认的发件任务".to_owned(),
-            format!("最近 7 天失败 {send_failed_7d} 封，待确认 {send_unconfirmed} 封。"),
+            "存在待确认的发件任务".to_owned(),
+            format!("当前有 {send_unconfirmed} 封已发邮件待确认状态。"),
         ));
     }
 

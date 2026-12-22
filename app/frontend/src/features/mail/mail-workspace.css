@@ -745,6 +745,22 @@
   --mx-mail-quote-gap: 0.5rem;
   margin-block-start: var(--mx-mail-quote-gap);
 }
+.mx-mail-quote-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 3);
+}
+.mx-mail-quote-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(var(--spacing) * 5.5);
+  padding-inline: calc(var(--spacing) * 2.5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--color-fill-soft);
+  box-shadow: var(--shadow-panel);
+}
 .compose .mx-mail-quote-toggle {
   justify-self: start;
 }

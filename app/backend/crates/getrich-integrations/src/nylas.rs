@@ -322,6 +322,101 @@ pub struct NylasProfileHint {
 
 const FOLDER_CACHE_TTL: Duration = Duration::from_secs(300);
 const FOLDER_MISS_REFRESH_COOLDOWN: Duration = Duration::from_secs(15);
+const NYLAS_MAX_CONCURRENT_PER_MAILBOX: usize = 3;
+const NYLAS_MAX_CONCURRENT_PER_APP: usize = 8;
+const NYLAS_MIN_INTERVAL_PER_MAILBOX: Duration = Duration::from_millis(40);
+const NYLAS_MIN_INTERVAL_PER_APP: Duration = Duration::from_millis(25);
+const NYLAS_429_DEFAULT_COOLDOWN: Duration = Duration::from_secs(2);
+const NYLAS_429_MAX_COOLDOWN: Duration = Duration::from_secs(60);
+
+struct RateLimitSlot {
+    semaphore: Arc<tokio::sync::Semaphore>,
+    pacing: tokio::sync::Mutex<Option<Instant>>,
+    cooldown_until: std::sync::Mutex<Option<Instant>>,
+}
+
+impl RateLimitSlot {
+    fn new(permits: usize) -> Self {
+        Self {
+            semaphore: Arc::new(tokio::sync::Semaphore::new(permits)),
+            pacing: tokio::sync::Mutex::new(None),
+            cooldown_until: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn remaining_cooldown(&self) -> Option<Duration> {
+        let mut guard = self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match *guard {
+            Some(until) => {
+                let now = Instant::now();
+                if until > now {
+                    Some(until.duration_since(now))
+                } else {
+                    *guard = None;
+                    None
+                }
+            }
+            None => None,
+        }
+    }
+
+    fn record_cooldown(&self, duration: Duration) {
+        let until = Instant::now() + duration;
+        let mut guard = self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none_or(|prev| until > prev) {
+            *guard = Some(until);
+        }
+    }
+
+    async fn pace(&self, min_interval: Duration) {
+        let mut last = self.pacing.lock().await;
+        if let Some(prev) = *last {
+            let elapsed = prev.elapsed();
+            if elapsed < min_interval {
+                tokio::time::sleep(min_interval - elapsed).await;
+            }
+        }
+        *last = Some(Instant::now());
+    }
+}
+
+#[derive(Default)]
+struct NylasRateLimiter {
+    app_slots: std::sync::Mutex<HashMap<(String, String), Arc<RateLimitSlot>>>,
+    mailbox_slots: std::sync::Mutex<HashMap<(String, String, String), Arc<RateLimitSlot>>>,
+}
+
+impl NylasRateLimiter {
+    fn app_slot(&self, app_id: &str, region: &str) -> Arc<RateLimitSlot> {
+        let mut map = self.app_slots.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry((app_id.to_owned(), region.to_owned()))
+            .or_insert_with(|| Arc::new(RateLimitSlot::new(NYLAS_MAX_CONCURRENT_PER_APP)))
+            .clone()
+    }
+
+    fn mailbox_slot(&self, app_id: &str, region: &str, grant: &str) -> Arc<RateLimitSlot> {
+        let mut map = self.mailbox_slots.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry((app_id.to_owned(), region.to_owned(), grant.to_owned()))
+            .or_insert_with(|| Arc::new(RateLimitSlot::new(NYLAS_MAX_CONCURRENT_PER_MAILBOX)))
+            .clone()
+    }
+}
+
+fn parse_retry_after_cooldown(retry_after: Option<&str>) -> Duration {
+    let parsed = retry_after
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .map(Duration::from_secs);
+    match parsed {
+        Some(d) => d.clamp(Duration::from_secs(1), NYLAS_429_MAX_COOLDOWN),
+        None => NYLAS_429_DEFAULT_COOLDOWN,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderRoleEntry {
@@ -399,6 +494,7 @@ impl FolderRoleCache {
 pub struct NylasClient {
     http: reqwest::Client,
     folder_cache: Arc<FolderRoleCache>,
+    rate_limiter: Arc<NylasRateLimiter>,
 }
 
 /// A validated immediate-send acknowledgement; this is not recipient delivery.
@@ -482,6 +578,7 @@ impl NylasClient {
         Self {
             http,
             folder_cache: Arc::new(FolderRoleCache::default()),
+            rate_limiter: Arc::new(NylasRateLimiter::default()),
         }
     }
 
@@ -640,6 +737,52 @@ impl NylasClient {
             req = req.json(body);
         }
 
+        let grant_ref = path
+            .strip_prefix("/v3/grants/")
+            .and_then(|rest| rest.split('/').next())
+            .filter(|s| !s.is_empty());
+        let app_slot = self
+            .rate_limiter
+            .app_slot(&settings.application_id, settings.region_str());
+        let mailbox_slot = grant_ref.map(|grant| {
+            self.rate_limiter
+                .mailbox_slot(&settings.application_id, settings.region_str(), grant)
+        });
+
+        if let Some(slot) = mailbox_slot.as_ref()
+            && let Some(rem) = slot.remaining_cooldown()
+        {
+            return Err(NylasError::new(
+                "provider_limit",
+                Some(rem.as_secs().max(1).to_string()),
+            ));
+        }
+        if let Some(rem) = app_slot.remaining_cooldown() {
+            return Err(NylasError::new(
+                "provider_limit",
+                Some(rem.as_secs().max(1).to_string()),
+            ));
+        }
+
+        let _app_permit = app_slot
+            .semaphore
+            .acquire()
+            .await
+            .map_err(|_| NylasError::new("provider_unavailable", None))?;
+        let _mailbox_permit = match mailbox_slot.as_ref() {
+            Some(slot) => Some(
+                slot.semaphore
+                    .acquire()
+                    .await
+                    .map_err(|_| NylasError::new("provider_unavailable", None))?,
+            ),
+            None => None,
+        };
+        app_slot.pace(NYLAS_MIN_INTERVAL_PER_APP).await;
+        if let Some(slot) = mailbox_slot.as_ref() {
+            slot.pace(NYLAS_MIN_INTERVAL_PER_MAILBOX).await;
+        }
+
         let res = req
             .send()
             .await
@@ -647,10 +790,18 @@ impl NylasClient {
 
         let status = res.status().as_u16();
         let retry_after = if status == 429 {
-            res.headers()
+            let header_val = res
+                .headers()
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
-                .map(ToString::to_string)
+                .map(ToString::to_string);
+            let cooldown = parse_retry_after_cooldown(header_val.as_deref());
+            if let Some(slot) = mailbox_slot.as_ref() {
+                slot.record_cooldown(cooldown);
+            } else {
+                app_slot.record_cooldown(cooldown);
+            }
+            header_val
         } else {
             None
         };
@@ -2502,5 +2653,100 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "provider_limit");
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_caps_per_mailbox_concurrency_and_honors_429_cooldown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let force_429 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let active_srv = active.clone();
+        let peak_srv = peak.clone();
+        let calls_srv = calls.clone();
+        let flag_429 = force_429.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let active_srv = active_srv.clone();
+                let peak_srv = peak_srv.clone();
+                let calls_srv = calls_srv.clone();
+                let flag_429 = flag_429.clone();
+                tokio::spawn(async move {
+                    let cur = active_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak_srv.fetch_max(cur, Ordering::SeqCst);
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    calls_srv.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    let reply = if flag_429.load(Ordering::SeqCst) {
+                        let body = serde_json::json!({"error":{"type":"rate_limit"}}).to_string();
+                        format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nretry-after: 3\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        let body = serde_json::json!({"data":[]}).to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    active_srv.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        let client = NylasClient::new();
+        let settings = NylasSettings {
+            application_id: "app-rate-test".into(),
+            region: NylasRegion::Us,
+            api_key: "secret-key".into(),
+            base_url_override: Some(format!("http://{addr}")),
+        };
+
+        // 1. 12 concurrent requests on one mailbox must stay <= NYLAS_MAX_CONCURRENT_PER_MAILBOX (3).
+        let futs = (0..12).map(|_| client.folders(&settings, "grant-burst", None));
+        let results = futures::future::join_all(futs).await;
+        for res in results {
+            res.unwrap();
+        }
+        assert!(
+            peak.load(Ordering::SeqCst) <= NYLAS_MAX_CONCURRENT_PER_MAILBOX,
+            "peak concurrency {} exceeded limit {}",
+            peak.load(Ordering::SeqCst),
+            NYLAS_MAX_CONCURRENT_PER_MAILBOX
+        );
+
+        // 2. A 429 with Retry-After records cooldown and prevents immediate follow-up hits.
+        calls.store(0, Ordering::SeqCst);
+        force_429.store(true, Ordering::SeqCst);
+        let err1 = client
+            .folders(&settings, "grant-cooldown", None)
+            .await
+            .unwrap_err();
+        assert_eq!(err1.code, "provider_limit");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let err2 = client
+            .folders(&settings, "grant-cooldown", None)
+            .await
+            .unwrap_err();
+        assert_eq!(err2.code, "provider_limit");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "cooldown should block immediate follow-up HTTP hit"
+        );
     }
 }

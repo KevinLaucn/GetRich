@@ -1060,8 +1060,12 @@ regression: try {
   assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]')===null`), true);
   assert.equal(await evaluate(`${first}.querySelector('time')?.dateTime`), '2026-01-01T12:00:00Z');
   assert.equal(await evaluate(`${first}.textContent.includes('10 / 10 封')`), false);
-  await check(
-    `[...document.querySelectorAll('[data-sonner-toast]')].some(x=>x.textContent.includes('邮件同步完成'))`,
+  assert.equal(
+    await evaluate(
+      `[...document.querySelectorAll('[data-sonner-toast]')].some(x=>x.textContent.includes('邮件同步完成'))`,
+    ),
+    false,
+    '同步完成后不再弹出完成提示',
   );
   assert.equal(await evaluate(`document.activeElement===${first}.querySelector('button')`), true);
   await chooseMailboxAction('重新同步');

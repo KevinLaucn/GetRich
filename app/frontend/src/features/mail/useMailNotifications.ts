@@ -263,6 +263,15 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         )
         .catch(() => {});
     };
+    const invalidateAccountMail = (accountId: string) => {
+      refreshDesktopMailbox(accountId);
+      void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(accountId) });
+      void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.threads(accountId) });
+      void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(accountId) });
+      void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.totalCount(accountId) });
+      broadcastQueryInvalidation(queryKeys.mail.unreadCount(accountId));
+    };
+
     const onMail = async ({
       id,
       account,
@@ -283,10 +292,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       }
       if (signal.aborted || !isMailForeground()) return;
       if (typeof account === 'string' && account) {
-        refreshDesktopMailbox(account);
-        void appQueryClient.invalidateQueries({ queryKey: ['mail', account, 'inbox'] });
-        void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(account) });
-        broadcastQueryInvalidation(queryKeys.mail.unreadCount(account));
+        invalidateAccountMail(account);
       }
       if (!canNotify(latest.current, account)) {
         void acknowledgeForegroundMail(receipt);
@@ -313,10 +319,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
     const onNotification = async (event: WorkspaceNotificationPayload) => {
       if (signal.aborted || !isMailForeground()) return;
       if (event.kind === 'mail_new') {
-        refreshDesktopMailbox(event.sourceAccountId);
-        void appQueryClient.invalidateQueries({ queryKey: ['mail', event.sourceAccountId, 'inbox'] });
-        void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(event.sourceAccountId) });
-        broadcastQueryInvalidation(queryKeys.mail.unreadCount(event.sourceAccountId));
+        invalidateAccountMail(event.sourceAccountId);
       } else if (event.kind === 'chat_message') {
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
         broadcastQueryInvalidation(queryKeys.social.all);

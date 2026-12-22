@@ -21,10 +21,12 @@ export function MailQuote({
   quotedText,
   children,
   onOpenChange,
+  triggerSuffix,
 }: {
   quotedText?: string | null;
   children?: ReactNode;
   onOpenChange?: (open: boolean) => void;
+  triggerSuffix?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const quote = quotedText?.trim();
@@ -35,18 +37,21 @@ export function MailQuote({
       setOpen(next);
       onOpenChange?.(next);
     }}>
-      <ActionTooltip
-        label={label}
-        side="bottom"
-        trigger={
-          <CollapsibleTrigger
-            className="mx-detail-action mx-thread-action mx-mail-quote-toggle"
-            aria-label={label}
-          >
-            <Ellipsis className="size-3.5" aria-hidden="true" />
-          </CollapsibleTrigger>
-        }
-      />
+      <div className="mx-mail-quote-bar">
+        <ActionTooltip
+          label={label}
+          side="bottom"
+          trigger={
+            <CollapsibleTrigger
+              className="mx-detail-action mx-thread-action mx-mail-quote-toggle"
+              aria-label={label}
+            >
+              <Ellipsis className="size-3.5" aria-hidden="true" />
+            </CollapsibleTrigger>
+          }
+        />
+        {triggerSuffix}
+      </div>
       <AnimatedCollapsibleContent>
         {children || <blockquote className="mx-mail-quoted-text">{quote}</blockquote>}
       </AnimatedCollapsibleContent>

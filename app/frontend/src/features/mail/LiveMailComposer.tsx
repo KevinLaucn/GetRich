@@ -514,15 +514,51 @@ export function LiveMailComposer({
             {!originalQuote && <p role="status">无法读取完整原文，暂不能转发。</p>}
           </>
         ) : kind === 'reply' && original ? (
-          <>
-            {includeOriginal && (originalQuote ? (
-              <MailQuote><ProviderMailBody body={originalQuote.body.innerHTML} /></MailQuote>
-            ) : <p role="status">无法读取完整原文。可取消附加引用后回复。</p>)}
-            <Button type="button" variant="ghost" size="sm" disabled={pending || uncertain}
-              onClick={() => change({ includeOriginalQuote: !includeOriginal })}>
-              {includeOriginal ? '不附加原文' : '附加原文'}
+          includeOriginal ? (
+            originalQuote ? (
+              <MailQuote
+                triggerSuffix={(
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={pending || uncertain}
+                    className="h-auto px-0 py-0 text-[length:var(--font-size-aux)] font-normal text-[var(--color-text-subtle)] hover:bg-transparent hover:text-[var(--color-text-muted)]"
+                    onClick={() => change({ includeOriginalQuote: false })}
+                  >
+                    不附加原文
+                  </Button>
+                )}
+              >
+                <ProviderMailBody body={originalQuote.body.innerHTML} />
+              </MailQuote>
+            ) : (
+              <>
+                <p role="status">无法读取完整原文。可取消附加引用后回复。</p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={pending || uncertain}
+                  className="h-auto px-0 py-0 text-[length:var(--font-size-aux)] font-normal text-[var(--color-text-subtle)] hover:bg-transparent hover:text-[var(--color-text-muted)]"
+                  onClick={() => change({ includeOriginalQuote: false })}
+                >
+                  不附加原文
+                </Button>
+              </>
+            )
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={pending || uncertain}
+              className="h-auto justify-self-start px-0 py-0 text-[length:var(--font-size-aux)] font-normal text-[var(--color-text-subtle)] hover:bg-transparent hover:text-[var(--color-text-muted)]"
+              onClick={() => change({ includeOriginalQuote: true })}
+            >
+              附加原文
             </Button>
-          </>
+          )
         ) : null}
       />
     </Modal>

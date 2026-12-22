@@ -68,12 +68,17 @@ export function MailComposeFooter({
   const [custom, setCustom] = useState(false);
   const sendLabel = checkSendStatus ? '查看发送状态' : defaultSendArchive ? '发送并归档' : '发送';
   const alternateLabel = defaultSendArchive ? '发送' : '发送并归档';
+  const showSplitSend = Boolean(onAlternateSend && defaultSendArchive && !checkSendStatus);
   const sendButton = (
     <ActionTooltip
       label={checkSendStatus ? sendLabel : live ? (defaultSendArchive ? sendLabel : '发送邮件') : '模拟发送，不会实际发信'}
       disabled={!canSend || busy}
       trigger={
-        <Button type="submit" className={onAlternateSend ? undefined : 'rounded-full'} disabled={!canSend || busy}>
+        <Button
+          type="submit"
+          className={showSplitSend ? 'rounded-none rounded-l-full pr-2.5' : 'rounded-full'}
+          disabled={!canSend || busy}
+        >
           <Send aria-hidden="true" /> {sendLabel}
         </Button>
       }
@@ -140,13 +145,20 @@ export function MailComposeFooter({
         </Dialog>
       )}
       <div className="mx-compose-footer">
-        {onAlternateSend ? (
-          <ButtonGroup aria-label="发送选项">
+        {showSplitSend ? (
+          <ButtonGroup aria-label="发送选项" className="gap-0 overflow-hidden rounded-full">
             {sendButton}
-            <ButtonGroupSeparator orientation="vertical" />
+            <ButtonGroupSeparator orientation="vertical" className="bg-primary-foreground/25" />
             <DropdownMenu>
               <DropdownMenuTrigger
-                render={<Button type="button" size="icon" aria-label="更多发送选项" />}
+                render={
+                  <Button
+                    type="button"
+                    size="icon"
+                    className="w-8 rounded-none rounded-r-full pl-1.5 pr-2.5"
+                    aria-label="更多发送选项"
+                  />
+                }
                 disabled={!canSend || busy}
               >
                 <ChevronDown aria-hidden="true" />
@@ -215,7 +227,6 @@ export function MailComposeFooter({
           formatId={formatId}
           onFormatting={onFormatting}
         />
-        {draftStatus && <span role="status" className="text-muted-foreground">{draftStatus}</span>}
         {onDiscardDraft && (
           <ActionTooltip
             label="删除草稿"
@@ -225,7 +236,7 @@ export function MailComposeFooter({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="ml-auto text-muted-foreground hover:text-destructive"
+                className="text-muted-foreground hover:text-destructive"
                 aria-label="删除草稿"
                 disabled={busy || discardDisabled}
                 onClick={onDiscardDraft}
@@ -235,6 +246,7 @@ export function MailComposeFooter({
             }
           />
         )}
+        {draftStatus && <span role="status" className="text-muted-foreground">{draftStatus}</span>}
       </div>
     </>
   );

@@ -123,18 +123,34 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
   const retryRequests = useRef(new Map<string, AbortController>());
   const version = useRef(new Map<string, number>());
   const notifiedAlerts = useRef(new Map<string, number>());
+  const activeToastIds = useRef(new Map<string, Set<string>>());
   const quietHoursRef = useRef(false);
 
   const setQuietHours = useCallback((quiet: boolean) => {
     quietHoursRef.current = quiet;
   }, []);
 
-  const emitErrorToast = useCallback((key: string, title: string, description: string) => {
+  const dismissAlerts = useCallback((scopeKey: string) => {
+    const ids = activeToastIds.current.get(scopeKey);
+    if (!ids?.size) return;
+    for (const toastId of ids) {
+      notify.dismiss(toastId);
+    }
+    activeToastIds.current.delete(scopeKey);
+  }, []);
+
+  const emitErrorToast = useCallback((scopeKey: string, key: string, title: string, description: string) => {
     if (quietHoursRef.current) return;
     const now = Date.now();
     const lastSent = notifiedAlerts.current.get(key);
     if (lastSent !== undefined && now - lastSent < alertCooldownMs) return;
     notifiedAlerts.current.set(key, now);
+    let ids = activeToastIds.current.get(scopeKey);
+    if (!ids) {
+      ids = new Set();
+      activeToastIds.current.set(scopeKey, ids);
+    }
+    ids.add(key);
     notify.error({
       id: key,
       event: key.includes('disconnected') ? 'connectionLost' : 'syncFailed',
@@ -161,7 +177,6 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     const next = normalizeMailSyncStatus(payload);
     if (!next) return;
     const last = latest.current.get(id) ?? previousStatus(id);
-    const event = syncNotification(last, next);
     latest.current.set(id, next);
     const changed = statusChanged(last, next);
     if (changed) rememberStatus(id, next);
@@ -176,28 +191,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         ? current
         : { ...current, [id]: { status: next } },
     );
-    if (event === 'complete' && next.enabled) {
-      notify.success({
-        id: `mail-sync:${id}:complete:${next.lastManualCompletedAt ?? next.lastCompletedAt}`,
-        event: 'syncCompleted',
-        source: 'sync',
-        title: '邮件同步完成',
-        description: [email, syncCountLabel(next)].filter(Boolean).join(' · '),
-      });
-    } else if (next.enabled && next.state === 'failed') {
-      emitErrorToast(
-        `mail-sync:${id}:failed:${next.finishedAt ?? ''}`,
-        '邮件同步暂停',
-        [email, syncFailureHint(next)].filter(Boolean).join(' · '),
-      );
-    } else if (next.enabled && next.state === 'retrying' && next.error) {
-      emitErrorToast(
-        `mail-sync:${id}:retrying:${next.error}`,
-        '邮件同步重试中',
-        [email, next.error].filter(Boolean).join(' · '),
-      );
-    }
-  }, [emitErrorToast]);
+  }, []);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -230,11 +224,6 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
                 ...current,
                 [id]: { ...current[id], unavailable: requestStatus },
               }));
-              emitErrorToast(
-                `mail-sync:${id}:unavailable`,
-                '邮件同步状态异常',
-                [account.email, requestStatus].filter(Boolean).join(' · '),
-              );
             }
           }
         }),
@@ -259,7 +248,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [accounts, apply, emitErrorToast, pollRevision, nylasSyncEnabled]);
+  }, [accounts, apply, pollRevision, nylasSyncEnabled]);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -278,25 +267,24 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         for (const item of summary.accounts ?? []) {
           if (!item.connected) {
             emitErrorToast(
+              `health:disconnected:${item.accountId}`,
               `mail-health:disconnected:${item.accountId}`,
               '邮箱授权已断开',
               `${item.address || item.accountId} · 请前往系统设置重新授权`,
             );
+          } else {
+            dismissAlerts(`health:disconnected:${item.accountId}`);
           }
         }
-        if (summary.sendFailed7d > 0 || summary.sendUnconfirmed > 0) {
+        if (summary.sendUnconfirmed > 0) {
           emitErrorToast(
-            `mail-health:send:${summary.sendFailed7d}:${summary.sendUnconfirmed}`,
-            '邮件发件存在异常',
-            `最近 7 天失败 ${summary.sendFailed7d} 封，待确认 ${summary.sendUnconfirmed} 封`,
+            'health:send-unconfirmed',
+            `mail-health:send:unconfirmed:${summary.sendUnconfirmed}`,
+            '邮件发件存在待确认任务',
+            `当前有 ${summary.sendUnconfirmed} 封已发邮件待确认状态`,
           );
-        }
-        if (summary.webhookErrors7d > 0) {
-          emitErrorToast(
-            `mail-health:webhook:${summary.webhookErrors7d}`,
-            '邮件 Webhook 处理异常',
-            `最近 7 天存在 ${summary.webhookErrors7d} 条失败任务`,
-          );
+        } else {
+          dismissAlerts('health:send-unconfirmed');
         }
       } catch {
         // Ignore transient network errors here; sync poll already reports connectivity issues.
@@ -318,7 +306,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [accounts, emitErrorToast]);
+  }, [accounts, dismissAlerts, emitErrorToast]);
 
   useEffect(
     () => () => {
