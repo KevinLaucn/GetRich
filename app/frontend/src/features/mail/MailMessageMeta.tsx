@@ -764,12 +764,12 @@ export function MailOpenTrackingIndicator({
           aria-label={tooltipLabel}
           className={
             opened
-              ? 'inline-flex items-center gap-1 text-(--color-accent)'
-              : 'inline-flex items-center gap-1 text-muted-foreground'
+              ? 'inline-flex h-6 items-center gap-1 leading-none text-(--unread-dot-base)'
+              : 'inline-flex h-6 items-center gap-1 leading-none text-(--color-text-subtle)'
           }
         >
           <CheckCheck className="size-3.5 shrink-0" aria-hidden="true" />
-          {showLabel && <span className="text-xs leading-none">{statusText}</span>}
+          {showLabel && <span className="leading-none">{statusText}</span>}
         </span>
       }
     />

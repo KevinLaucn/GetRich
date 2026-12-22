@@ -400,9 +400,6 @@ function MailThreadCard({
                 </DropdownMenu>
               </div>
             )}
-            <span className="mx-thread-collapse-indicator" aria-hidden="true">
-              <ChevronRight className="size-3.5" />
-            </span>
           </div>
         </div>
         <AnimatedCollapsibleContent keepMounted={everOpened}>

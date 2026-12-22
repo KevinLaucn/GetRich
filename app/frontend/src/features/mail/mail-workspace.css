@@ -676,6 +676,9 @@
 .mx-thread-meta {
   font-size: var(--font-size-ui);
 }
+.mx-thread-header-meta {
+  font-size: var(--font-size-ui);
+}
 .mx-thread-date {
   grid-column: -2;
   justify-content: flex-end;
@@ -687,7 +690,6 @@
   display: inline-flex;
   align-items: center;
   line-height: inherit;
-  transform: translateY(1px);
 }
 .mx-thread-header-meta,
 .mx-thread-heading .mx-thread-meta-toggle,
@@ -726,22 +728,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding-inline-end: calc(var(--spacing) * 3);
-}
-.mx-thread-collapse-indicator {
-  display: inline-grid;
-  place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  flex: none;
-  margin-inline-start: calc(var(--spacing) * 1.5);
-  color: var(--color-text-muted);
-}
-.mx-thread-collapse-indicator svg {
-  transition: rotate var(--motion-disclosure-duration) var(--motion-glide-ease);
-}
-.mx-thread-card[data-open] .mx-thread-collapse-indicator svg {
-  rotate: 90deg;
+  padding-inline-end: var(--mx-thread-header-padding);
 }
 .mx-thread-more {
   display: inline-flex;
@@ -787,8 +774,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .mx-thread-card,
-  .mx-thread-header,
-  .mx-thread-collapse-indicator svg {
+  .mx-thread-header {
     transition: none;
   }
   .mx-thread-middle > [data-slot='collapsible-content'][data-open],
@@ -1280,9 +1266,6 @@
   .mx-thread-card[data-open] .mx-thread-header-actions {
     justify-content: flex-start;
     padding: 0 calc(var(--spacing) * 3) calc(var(--spacing) * 1.5);
-  }
-  .mx-thread-card[data-open] .mx-thread-collapse-indicator {
-    margin-inline-start: auto;
   }
   .mx-detail-actions {
     gap: calc(var(--spacing) * 0.75) calc(var(--spacing) * 3);
