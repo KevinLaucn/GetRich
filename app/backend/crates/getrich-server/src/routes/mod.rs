@@ -181,6 +181,7 @@ pub fn build_openapi_router(
                 account::patch_frankfurter
             ))
             .routes(routes!(account::post_frankfurter_test))
+            .routes(routes!(crm::crm_search_records))
             .routes(routes!(crm::crm_get_snapshot))
             .routes(routes!(crm::crm_import_snapshot))
             .routes(routes!(crm::crm_create_record))

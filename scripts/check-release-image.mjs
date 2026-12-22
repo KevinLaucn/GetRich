@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { get } from 'node:http';
+import { request as httpRequest } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 const image = process.argv[2];
 if (!image || image.startsWith('-')) throw new Error('Usage: node scripts/check-release-image.mjs IMAGE');
@@ -58,16 +59,16 @@ try {
     '-e', 'FACAI_PUBLIC_PORT=4180', '-e', `FACAI_MASTER_KEY=${randomBytes(32).toString('base64url')}`, image);
   const mapping = docker('port', name, '4180/tcp');
   assert.match(mapping, /^127\.0\.0\.1:\d+$/);
-  const request = (path) => new Promise((resolve, reject) => {
-    get(`http://${mapping}${path}`, { headers: { Host: 'localhost:4180' }, signal: AbortSignal.timeout(4000) },
+  const request = (path, headers = {}, method = 'GET') => new Promise((resolve, reject) => {
+    httpRequest(`http://${mapping}${path}`, { method, headers: { Host: 'localhost:4180', ...headers }, signal: AbortSignal.timeout(4000) },
       (response) => {
         const data = [];
         response.on('data', (chunk) => data.push(chunk));
         response.on('error', reject);
         response.on('end', () => resolve({ status: response.statusCode,
-          contentType: response.headers['content-type'] ?? '', body: Buffer.concat(data) }));
+          headers: response.headers, contentType: response.headers['content-type'] ?? '', body: Buffer.concat(data) }));
       },
-    ).on('error', reject);
+    ).on('error', reject).end();
   });
   let index;
   for (let attempt = 0; attempt < 25; attempt++) {
@@ -93,6 +94,48 @@ try {
     assert.equal(response.status, 200, asset);
     assert.match(response.contentType, /javascript|text\/css/i, asset);
   }
+  const script = assets.find((asset) => asset.endsWith('.js'));
+  const identity = await request(script, { 'Accept-Encoding': 'identity' });
+  assert.equal(identity.headers['content-encoding'], undefined);
+  assert.match(identity.headers.vary ?? '', /(?:^|,\s*)accept-encoding(?:$|,)/i);
+  assert.match(identity.headers['cache-control'] ?? '', /immutable/);
+  for (const [encoding, decompress, extension] of [
+    ['br', brotliDecompressSync, 'br'], ['gzip', gunzipSync, 'gz'],
+  ]) {
+    const encoded = await request(script, { 'Accept-Encoding': encoding });
+    assert.equal(encoded.status, 200);
+    assert.equal(encoded.headers['content-encoding'], encoding);
+    assert.equal(encoded.contentType, identity.contentType);
+    assert.equal(encoded.headers['cache-control'], identity.headers['cache-control']);
+    assert.notEqual(encoded.headers.etag, identity.headers.etag);
+    assert.equal(encoded.headers.vary, identity.headers.vary);
+    assert.ok(encoded.body.length < identity.body.length);
+    assert.deepEqual(decompress(encoded.body), identity.body);
+    const head = await request(script, { 'Accept-Encoding': encoding }, 'HEAD');
+    assert.equal(head.status, 200);
+    assert.equal(head.headers['content-encoding'], encoding);
+    assert.equal(Number(head.headers['content-length']), encoded.body.length);
+    assert.equal(head.headers.etag, encoded.headers.etag);
+    assert.equal(head.body.length, 0);
+    const revalidated = await request(script, {
+      'Accept-Encoding': encoding, 'If-None-Match': encoded.headers.etag,
+    });
+    assert.equal(revalidated.status, 304);
+    assert.equal(revalidated.headers.vary, identity.headers.vary);
+    assert.equal(revalidated.body.length, 0);
+    assert.equal((await request(script, {
+      'Accept-Encoding': encoding, 'If-None-Match': identity.headers.etag,
+    })).status, 200);
+    assert.equal((await request(`${script}.${extension}`)).status, 404);
+    console.log(`Release JS over HTTP: ${encoding} ${encoded.body.length} vs identity ${identity.body.length} bytes`);
+  }
+  const excluded = await request(script, { 'Accept-Encoding': 'br;q=0, gzip;q=0' });
+  assert.equal(excluded.headers['content-encoding'], undefined);
+  assert.deepEqual(excluded.body, identity.body);
+  assert.equal((await request(script, { 'Accept-Encoding': '*;q=0' })).status, 406);
+  const htmlWithEncoding = await request('/sign-in', { 'Accept-Encoding': 'br, gzip' });
+  assert.equal(htmlWithEncoding.headers['content-encoding'], undefined);
+  assert.match(htmlWithEncoding.headers['cache-control'] ?? '', /no-cache/);
   // These routes are intentionally not production capabilities yet; do not pass by serving SPA HTML.
   for (const pathname of ['/api/account/session', '/api/account/integrations/frankfurter',
     '/api/account/integrations/zernio/status', '/api/integrations/nylas/mail/accounts', '/assets/not-built.js']) {

@@ -620,6 +620,16 @@ export type CrmRecordPatchRequest = {
     status?: string | null;
 };
 
+export type CrmSearchHit = {
+    id: string;
+    name: string;
+    type: string;
+};
+
+export type CrmSearchResponse = {
+    items: Array<CrmSearchHit>;
+};
+
 export type CrmSnapshotResponse = {
     companies: Array<CrmRecordDto>;
     contacts: Array<CrmRecordDto>;
@@ -3223,6 +3233,29 @@ export type CrmListContactMailResponses = {
 };
 
 export type CrmListContactMailResponse = CrmListContactMailResponses[keyof CrmListContactMailResponses];
+
+export type CrmSearchRecordsData = {
+    body?: never;
+    path?: never;
+    query: {
+        q: string;
+    };
+    url: '/api/account/crm/search';
+};
+
+export type CrmSearchRecordsErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type CrmSearchRecordsError = CrmSearchRecordsErrors[keyof CrmSearchRecordsErrors];
+
+export type CrmSearchRecordsResponses = {
+    200: CrmSearchResponse;
+};
+
+export type CrmSearchRecordsResponse = CrmSearchRecordsResponses[keyof CrmSearchRecordsResponses];
 
 export type CrmGetSnapshotData = {
     body?: never;

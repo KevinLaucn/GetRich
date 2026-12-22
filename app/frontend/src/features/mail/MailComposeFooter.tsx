@@ -68,7 +68,7 @@ export function MailComposeFooter({
   const [custom, setCustom] = useState(false);
   const sendLabel = checkSendStatus ? '查看发送状态' : defaultSendArchive ? '发送并归档' : '发送';
   const alternateLabel = defaultSendArchive ? '发送' : '发送并归档';
-  const showSplitSend = Boolean(onAlternateSend && defaultSendArchive && !checkSendStatus);
+  const showSplitSend = Boolean(onAlternateSend && !checkSendStatus);
   const sendButton = (
     <ActionTooltip
       label={checkSendStatus ? sendLabel : live ? (defaultSendArchive ? sendLabel : '发送邮件') : '模拟发送，不会实际发信'}

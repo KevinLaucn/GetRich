@@ -500,8 +500,10 @@ mod tests {
                         if header.is_empty() {
                             break;
                         }
-                        if let Some(value) = header.strip_prefix("cookie: ") {
-                            cookie = value.to_string();
+                        if let Some((name, value)) = header.split_once(':')
+                            && name.eq_ignore_ascii_case("cookie")
+                        {
+                            cookie = value.trim().to_string();
                         }
                     }
                     let (status, header, body) =

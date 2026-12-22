@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore, type ChangeEvent, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
+import { lazy, Suspense, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent } from 'react';
 import type { AccountMailPreferencesState, LocalProfile } from '@/app/App';
 import { ArrowLeft, Sparkles, Webhook } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
@@ -12,20 +12,14 @@ import {
 } from '@/components/common/WorkspaceSplit';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
+import { Skeleton } from '@/components/ui/skeleton';
 import { workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource } from '@/config/data-source';
 import { navigateTo, readPath, subscribeToPath } from '@/lib/browser-navigation';
 import { SettingsGroup, SettingsRow } from './components/SettingsGroup';
 import { AccountSettings } from './sections/AccountSettings';
-import { ChannelSettings } from './sections/ChannelSettings';
-import { ConnectionsSettings } from './sections/ConnectionsSettings';
 import { SecuritySettings } from './sections/SecuritySettings';
-import { NotificationSettings } from './sections/NotificationSettings';
-import { CRMSettings } from './sections/CRMSettings';
 import { DataSourceSettings } from './sections/DataSourceSettings';
-import { DesktopSettings } from './sections/DesktopSettings';
-import { LabelSettings } from './sections/LabelSettings';
-import { MailboxSettings } from './sections/MailboxSettings';
 import {
   defaultSettingsSection,
   filterSettingsGroups,
@@ -34,6 +28,16 @@ import {
   settingsSectionPath,
   settingsSections,
 } from './settings-sections';
+
+// Keep the lightweight local landing page with the directory. Other sections
+// own their dependency graph and are requested only when their route renders.
+const ChannelSettings = lazy(() => import('./sections/ChannelSettings').then(({ ChannelSettings }) => ({ default: ChannelSettings })));
+const ConnectionsSettings = lazy(() => import('./sections/ConnectionsSettings').then(({ ConnectionsSettings }) => ({ default: ConnectionsSettings })));
+const NotificationSettings = lazy(() => import('./sections/NotificationSettings').then(({ NotificationSettings }) => ({ default: NotificationSettings })));
+const CRMSettings = lazy(() => import('./sections/CRMSettings').then(({ CRMSettings }) => ({ default: CRMSettings })));
+const DesktopSettings = lazy(() => import('./sections/DesktopSettings').then(({ DesktopSettings }) => ({ default: DesktopSettings })));
+const LabelSettings = lazy(() => import('./sections/LabelSettings').then(({ LabelSettings }) => ({ default: LabelSettings })));
+const MailboxSettings = lazy(() => import('./sections/MailboxSettings').then(({ MailboxSettings }) => ({ default: MailboxSettings })));
 
 const descriptions: Record<string, string | undefined> = {
   chat: '聊天渠道、小部件与回复偏好。',
@@ -108,6 +112,7 @@ export function SettingsPage({
   const routedSection = settingsSectionFromPath(path);
   const section = routedSection ?? defaultSettingsSection;
   const activePane = routedSection ? 'main' : 'sidebar';
+  const [compact, setCompact] = useState<boolean | null>(null);
   const [query, setQuery] = useState<string>('');
   const active = settingsSections.find(({ id }) => id === section) ?? settingsSections[0];
   const showIntegrations = integrationSections.has(section);
@@ -124,7 +129,7 @@ export function SettingsPage({
   };
   const select = (id: string): void => navigate(settingsSectionPath(id));
   return (
-    <WorkspaceSplit sheetEdges="start end" narrow="switch" activePane={activePane}>
+    <WorkspaceSplit sheetEdges="start end" narrow="switch" activePane={activePane} onCompactChange={setCompact}>
       <WorkspaceSplitSidebar className="workspace-split-scroll" aria-label="设置侧栏">
         <WorkspaceSearch
           appearance="surface"
@@ -166,58 +171,68 @@ export function SettingsPage({
                 {descriptions[section] && <p>{descriptions[section]}</p>}
               </div>
             </header>
-            {section === 'account' ? (
-              <AccountSettings
-                key={accountEmail}
-                email={accountEmail}
-                profile={profile}
-                updateProfile={updateProfile}
-              />
-            ) : section === 'security' ? (
-              <SecuritySettings email={accountEmail} onSignOut={onSignOut} />
-            ) : section === 'notifications' ? (
-              <NotificationSettings
-                {...{ profile, updateNotificationPreferences, accountMailPreferences }}
-              />
-            ) : section === 'data-source' ? (
-              <DataSourceSettings {...{ profile, updateProfile }} />
-            ) : section === 'labels' ? (
-              <LabelSettings profile={profile} />
-            ) : section === 'crm' ? (
-              <CRMSettings profile={profile} accountEmail={accountEmail} />
-            ) : section === 'mail' ? (
-              <MailboxSettings
-                key={normalizeDataSource(profile?.dataSource)}
-                dataSource={normalizeDataSource(profile?.dataSource)}
-                mailPreferences={accountMailPreferences}
-                isSuperAdmin={isSuperAdmin}
-              />
-            ) : section === 'chat' ? (
-              <ChannelSettings
-                live={normalizeDataSource(profile?.dataSource) === 'live'}
-                isSuperAdmin={isSuperAdmin}
-              />
-            ) : section === 'ai' ? (
-              <AISettings />
-            ) : section === 'webhook' ? (
-              <WebhookSettings
-                live={normalizeDataSource(profile?.dataSource) === 'live'}
-                isSuperAdmin={isSuperAdmin}
-              />
-            ) : section.startsWith('desktop-') ? (
-              <DesktopSettings section={section} />
-            ) : showIntegrations ? (
-              <ConnectionsSettings
-                section={section}
-                isSuperAdmin={isSuperAdmin}
-                dataSource={normalizeDataSource(profile?.dataSource)}
-              />
-            ) : (
-              <Empty>
-                <EmptyHeader>
-                  <EmptyTitle>暂无可配置项目</EmptyTitle>
-                </EmptyHeader>
-              </Empty>
+            {(routedSection || compact === false) && (
+              <Suspense fallback={
+                <div className="space-y-4" aria-label="正在加载此项设置" aria-busy="true">
+                  <Skeleton className="h-10 w-full motion-reduce:animate-none" aria-hidden="true" />
+                  <Skeleton className="h-10 w-full motion-reduce:animate-none" aria-hidden="true" />
+                  <Skeleton className="h-10 w-full motion-reduce:animate-none" aria-hidden="true" />
+                </div>
+              }>
+                {section === 'account' ? (
+                  <AccountSettings
+                    key={accountEmail}
+                    email={accountEmail}
+                    profile={profile}
+                    updateProfile={updateProfile}
+                  />
+                ) : section === 'security' ? (
+                  <SecuritySettings email={accountEmail} onSignOut={onSignOut} />
+                ) : section === 'notifications' ? (
+                  <NotificationSettings
+                    {...{ profile, updateNotificationPreferences, accountMailPreferences }}
+                  />
+                ) : section === 'data-source' ? (
+                  <DataSourceSettings {...{ profile, updateProfile }} />
+                ) : section === 'labels' ? (
+                  <LabelSettings profile={profile} />
+                ) : section === 'crm' ? (
+                  <CRMSettings profile={profile} accountEmail={accountEmail} />
+                ) : section === 'mail' ? (
+                  <MailboxSettings
+                    key={normalizeDataSource(profile?.dataSource)}
+                    dataSource={normalizeDataSource(profile?.dataSource)}
+                    mailPreferences={accountMailPreferences}
+                    isSuperAdmin={isSuperAdmin}
+                  />
+                ) : section === 'chat' ? (
+                  <ChannelSettings
+                    live={normalizeDataSource(profile?.dataSource) === 'live'}
+                    isSuperAdmin={isSuperAdmin}
+                  />
+                ) : section === 'ai' ? (
+                  <AISettings />
+                ) : section === 'webhook' ? (
+                  <WebhookSettings
+                    live={normalizeDataSource(profile?.dataSource) === 'live'}
+                    isSuperAdmin={isSuperAdmin}
+                  />
+                ) : section.startsWith('desktop-') ? (
+                  <DesktopSettings section={section} accountEmail={accountEmail} />
+                ) : showIntegrations ? (
+                  <ConnectionsSettings
+                    section={section}
+                    isSuperAdmin={isSuperAdmin}
+                    dataSource={normalizeDataSource(profile?.dataSource)}
+                  />
+                ) : (
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyTitle>暂无可配置项目</EmptyTitle>
+                    </EmptyHeader>
+                  </Empty>
+                )}
+              </Suspense>
             )}
           </div>
         </div>

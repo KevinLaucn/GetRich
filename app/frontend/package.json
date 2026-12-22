@@ -1,11 +1,11 @@
 {
   "name": "@getrich/frontend",
-  "version": "0.1.39",
+  "version": "0.1.40",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4178 --strictPort",
-    "api:generate": "openapi-ts",
+    "api:generate": "openapi-ts && node ../../scripts/build/split-api-validators.mjs",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4178 --strictPort"
   },

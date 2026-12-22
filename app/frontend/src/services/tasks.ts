@@ -90,13 +90,21 @@ export function currentTzOffsetMinutes(): number {
   return -new Date().getTimezoneOffset();
 }
 
-export async function listTasks(params: TasksListParams = {}): Promise<TaskListResponse> {
-  return requestAccountOperation('tasksList', {
+export async function listTasks(
+  params: TasksListParams = {},
+  signal?: AbortSignal,
+): Promise<TaskListResponse> {
+  signal?.throwIfAborted();
+  const result = await requestAccountOperation('tasksList', {
+    signal,
     query: {
       ...params,
       tzOffsetMinutes: params.tzOffsetMinutes ?? currentTzOffsetMinutes(),
     },
   });
+  // Native IPC may complete after the browser observer has dropped the query.
+  signal?.throwIfAborted();
+  return result;
 }
 
 export async function getTasksSummary(

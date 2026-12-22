@@ -23,7 +23,7 @@ interface InternalJob<TDraft> {
 export interface MailSendQueue<TDraft = unknown> {
   subscribe: (notify: () => void) => () => void;
   snapshot: () => TDraft[];
-  hasPending: () => boolean;
+  hasPending: (requestKey?: string) => boolean;
   takeDraft: () => TDraft | undefined;
   activate: () => void;
   deactivate: () => void;
@@ -57,7 +57,7 @@ export function createMailSendQueue<TDraft = unknown>({
       };
     },
     snapshot: () => drafts,
-    hasPending: () => jobs.size > 0,
+    hasPending: (requestKey) => requestKey === undefined ? jobs.size > 0 : jobs.has(requestKey),
     takeDraft() {
       const [draft, ...remaining] = drafts;
       if (draft !== undefined) publish(remaining);

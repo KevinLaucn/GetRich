@@ -7,6 +7,7 @@ import {
   getMemoryCacheScope,
   queryKeys,
   readPersistentIdbEntry,
+  showPagedMailSnapshot,
   removePersistentIdbEntry,
   writePersistentIdbEntry,
 } from '@/lib/query-client';
@@ -39,14 +40,7 @@ export async function hydrateThreadFromIdb(
     generation,
   );
   if (!cached || getMemoryCacheScope() !== expectedScope) return false;
-  if (appQueryClient.getQueryData(queryKey) !== undefined) return false;
-  appQueryClient.setQueryData(
-    queryKey,
-    { pages: [{ ...cached.data, isDiskSnapshot: true }], pageParams: [null] },
-    { updatedAt: cached.updatedAt },
-  );
-  void appQueryClient.invalidateQueries({ queryKey, refetchType: 'active' });
-  return true;
+  return showPagedMailSnapshot(queryKey, cached.data, cached.updatedAt);
 }
 
 export type MailThreadRevision = { timestamp?: number | null; count?: number | null };
@@ -57,14 +51,12 @@ export function mailThreadRevision(thread: MailThreadRevision): string | null {
     : JSON.stringify([thread.timestamp ?? null, thread.count ?? null]);
 }
 
-/** Same query key, data and fetch mapping for speculative and foreground reads.
- * Only the foreground reader may fall back to the provider on a cold archive. */
+/** Foreground detail reads are only started after the user opens a thread. */
 export function mailThreadQuery(
   scope: string,
   account: string,
   thread: string,
   revision: string | null,
-  archiveOnly = false,
   scopeMode: MailThreadScopeMode = 'conversation',
 ) {
   return {
@@ -83,12 +75,12 @@ export function mailThreadQuery(
           thread,
           pageParam,
           signal,
-          archiveOnly,
+          false,
           scopeMode,
         );
         signal.throwIfAborted();
         if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
-        if (pageParam === null && !archiveOnly && Array.isArray(result.messages) && result.messages.length > 0) {
+        if (pageParam === null && Array.isArray(result.messages) && result.messages.length > 0) {
           void writePersistentIdbEntry('mailThreads', idbKey, result, generation, Date.now(), expectedScopeKey, account);
         }
         return result;

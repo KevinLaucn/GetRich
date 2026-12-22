@@ -12,6 +12,8 @@ COPY app/contracts/mail ./app/contracts/mail
 COPY app/contracts/navigation ./app/contracts/navigation
 COPY app/contracts/openapi.json ./app/contracts/openapi.json
 RUN FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1 npm run build --workspace @getrich/frontend
+COPY scripts/build/compress-web-assets.mjs ./scripts/build/
+RUN node scripts/build/compress-web-assets.mjs dist
 
 # Rust workspace release build (zero Node runtime in production)
 FROM rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd AS rust-builder

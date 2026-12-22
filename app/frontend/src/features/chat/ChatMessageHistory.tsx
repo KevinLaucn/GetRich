@@ -1,4 +1,7 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { VirtualList } from '@/components/list/VirtualList';
+import { useListVirtualizer } from '@/hooks/list/useListVirtualizer';
+import { LIST_DEFAULTS, type VirtualListRow } from '@/lib/list';
 import { CheckCheck, Languages } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import {
@@ -180,6 +183,8 @@ function ChatMessageMeta({ message, channel }: { message: ChatDisplayMessage; ch
 
 export interface ChatMessageHistoryProps {
   messages: ChatDisplayMessage[];
+  scrollElementRef: RefObject<HTMLDivElement | null>;
+  refreshing: boolean;
   contact: string;
   identity: string;
   channel: string;
@@ -189,70 +194,229 @@ export interface ChatMessageHistoryProps {
 
 // 访客小部件：不要复用后台的本地文件/便签数据。只渲染访客 API 返回的公开消息附件，
 // 先显示有尺寸的缩略图，点开再用会话授权的原图 URL；完整约定见 docs/contracts/chat-conversations.md。
-export function ChatMessageHistory({
+type HistoryItem = {
+  message: ChatDisplayMessage;
+  first: boolean;
+  last: boolean;
+  heading: string | null;
+};
+
+export const ChatMessageHistory = React.memo(function ChatMessageHistory({
   messages,
+  scrollElementRef,
+  refreshing,
   contact,
   identity,
   channel,
   avatarUrl,
   example = true,
 }: ChatMessageHistoryProps) {
-  const groups = groupChatMessages(messages);
-  const headings = chatDayHeadings(groups);
-  return groups.map((group, groupIndex) => {
-    const first = group[0];
-    const own = first.author === 'operator';
-    const note = first.kind === 'private-note';
+  const groups = useMemo(() => groupChatMessages(messages), [messages]);
+  const headings = useMemo(() => chatDayHeadings(groups), [groups]);
+  const isVirtualized = messages.length >= LIST_DEFAULTS.virtualizeThreshold;
+  const rows = useMemo<VirtualListRow<HistoryItem>[]>(() => {
+    if (!isVirtualized) return [];
+    const next: VirtualListRow<HistoryItem>[] = [];
+    groups.forEach((group, groupIndex) => group.forEach((message, index) => {
+      next.push({
+        key: message.id,
+        kind: 'item',
+        itemIndex: next.length,
+        groupIndex,
+        item: {
+          message,
+          first: index === 0,
+          last: index === group.length - 1,
+          heading: index === 0 ? headings[groupIndex] : null,
+        },
+      });
+    }));
+    return next;
+  }, [groups, headings, isVirtualized]);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  const lastScrollMargin = useRef<number | null>(null);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const { virtualizer, keyToIndex } = useListVirtualizer({
+    rows,
+    scrollElementRef,
+    enabled: isVirtualized,
+    estimateRowHeight: 80,
+    overscanPx: 320,
+    scrollMargin,
+    focusedKey,
+    anchorTo: 'end',
+  });
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    const viewport = scrollElementRef.current;
+    if (!isVirtualized || !anchor || !viewport) return;
+    let correctionFrame = 0;
+    const readOffset = () => {
+      const next = anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+        + viewport.scrollTop - viewport.clientTop;
+      const last = lastScrollMargin.current;
+      lastScrollMargin.current = next;
+      // A disappearing "Load older" control changes the origin outside the
+      // virtualizer's rows. Keep the on-screen anchor in the same place.
+      setScrollMargin(next);
+      if (last !== null && Math.abs(next - last) >= 0.5) {
+        cancelAnimationFrame(correctionFrame);
+        correctionFrame = requestAnimationFrame(() => {
+          if (viewport.scrollTop > 0) viewport.scrollTop += next - last;
+        });
+      }
+    };
+    readOffset();
+    const observer = new ResizeObserver(readOffset);
+    observer.observe(viewport);
+    if (anchor.previousElementSibling) observer.observe(anchor.previousElementSibling);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(correctionFrame);
+      lastScrollMargin.current = null;
+    };
+  }, [isVirtualized, scrollElementRef]);
+
+  const firstUnvirtualized = useRef<string | undefined>(undefined);
+  const enteredVirtualHistory = useRef(false);
+  const initialHeadRefresh = useRef(false);
+  const userMoved = useRef(false);
+  const firstId = messages[0]?.id;
+  const lastId = messages.at(-1)?.id;
+  useEffect(() => {
+    const viewport = scrollElementRef.current;
+    if (!isVirtualized || !viewport) return;
+    const stopInitialJump = () => { userMoved.current = true; };
+    const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    for (const event of events) viewport.addEventListener(event, stopInitialJump);
+    return () => {
+      for (const event of events) viewport.removeEventListener(event, stopInitialJump);
+    };
+  }, [isVirtualized, scrollElementRef]);
+
+  useEffect(() => {
+    if (!isVirtualized) {
+      firstUnvirtualized.current = firstId;
+      enteredVirtualHistory.current = false;
+      initialHeadRefresh.current = false;
+      return;
+    }
+    const entering = !enteredVirtualHistory.current;
+    if (!lastId || (!entering && (!initialHeadRefresh.current || refreshing))) return;
+    const previousFirst = firstUnvirtualized.current;
+    const index = keyToIndex.get(previousFirst ?? lastId);
+    if (index === undefined) return;
+    // A cached conversation can finish its first authoritative head read
+    // during viewport mount. Complete the initial jump against that final
+    // snapshot as well, but never move a reader who's started interacting.
+    const frame = requestAnimationFrame(() => {
+      enteredVirtualHistory.current = true;
+      initialHeadRefresh.current = entering && !previousFirst && refreshing;
+      if (!userMoved.current) {
+        const viewport = scrollElementRef.current;
+        if (viewport && !previousFirst) viewport.scrollTop = viewport.scrollHeight;
+        virtualizer.scrollToIndex(index, { align: previousFirst ? 'start' : 'end' });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [firstId, isVirtualized, keyToIndex, lastId, refreshing, scrollElementRef, virtualizer]);
+
+  function renderMessage({ message, first, last }: HistoryItem) {
+    const own = message.author === 'operator';
+    const note = message.kind === 'private-note';
     const align = own ? 'end' : 'start';
-    const heading = headings[groupIndex];
+    const hasText = !!(message.text || message.richHtml);
+    const hasFiles = !!message.attachments?.length;
     return (
-      <React.Fragment key={first.id}>
-        {heading && <div className="cx-day"><span>{heading}</span></div>}
-        <MessageGroup className="cx-turn" data-author={first.author} data-kind={first.kind} data-group-size={group.length}>
-          {group.map((message, index) => {
-            const last = index === group.length - 1;
-            const hasText = !!(message.text || message.richHtml);
-            const hasFiles = !!message.attachments?.length;
-            return (
-              <Message align={align} key={message.id} className="cx-turn-row">
-                <MessageAvatar className={own ? 'justify-end bg-transparent' : 'justify-start bg-transparent'}>
-                  {last && <ChatAvatar
-                    identity={own ? operatorIdentity : identity}
-                    providerAvatarUrl={!own ? avatarUrl : undefined}
-                    displayName={!own ? contact : undefined}
-                    avatarSrc={own && example ? demoOperatorAvatar : undefined}
-                    size="sm"
-                  />}
-                </MessageAvatar>
-                <MessageContent className="cx-turn-body">
-                  {!index && (
-                    <MessageHeader className={own && !note ? 'sr-only cx-turn-sender' : 'cx-turn-sender px-0'}>
-                      {note ? '私人便签' : own ? '我' : contact}
-                    </MessageHeader>
-                  )}
-                  {hasText && (
-                    <Bubble className="max-w-full" variant={own ? 'tinted' : 'muted'} align={align}>
-                      <BubbleContent className={own ? 'rounded-br-(--radius-tip)' : 'rounded-bl-(--radius-tip)'} render={undefined}>
-                        <ChatText message={message} />
-                        {!example && message.text ? (
-                          <div className="mt-1 flex items-center justify-end gap-1">
-                            <ChatMessageTranslateAction text={message.text} />
-                          </div>
-                        ) : null}
-                        {last && !hasFiles && <ChatMessageMeta message={message} channel={channel} />}
-                      </BubbleContent>
-                    </Bubble>
-                  )}
-                  {message.attachments?.map((entry) => <ChatAttachment key={entry.id} entry={entry} align={align} />)}
-                  {last && hasFiles && (
-                    <div data-slot="chat-file-meta"><ChatMessageMeta message={message} channel={channel} /></div>
-                  )}
-                </MessageContent>
-              </Message>
-            );
-          })}
+      <Message align={align} key={message.id} className="cx-turn-row">
+        <MessageAvatar className={own ? 'justify-end bg-transparent' : 'justify-start bg-transparent'}>
+          {last && <ChatAvatar
+            identity={own ? operatorIdentity : identity}
+            providerAvatarUrl={!own ? avatarUrl : undefined}
+            displayName={!own ? contact : undefined}
+            avatarSrc={own && example ? demoOperatorAvatar : undefined}
+            size="sm"
+          />}
+        </MessageAvatar>
+        <MessageContent className="cx-turn-body">
+          {first && (
+            <MessageHeader className={own && !note ? 'sr-only cx-turn-sender' : 'cx-turn-sender px-0'}>
+              {note ? '私人便签' : own ? '我' : contact}
+            </MessageHeader>
+          )}
+          {hasText && (
+            <Bubble className="max-w-full" variant={own ? 'tinted' : 'muted'} align={align}>
+              <BubbleContent className={own ? 'rounded-br-(--radius-tip)' : 'rounded-bl-(--radius-tip)'} render={undefined}>
+                <ChatText message={message} />
+                {!example && message.text ? (
+                  <div className="mt-1 flex items-center justify-end gap-1">
+                    <ChatMessageTranslateAction text={message.text} />
+                  </div>
+                ) : null}
+                {last && !hasFiles && <ChatMessageMeta message={message} channel={channel} />}
+              </BubbleContent>
+            </Bubble>
+          )}
+          {message.attachments?.map((entry) => <ChatAttachment key={entry.id} entry={entry} align={align} />)}
+          {last && hasFiles && (
+            <div data-slot="chat-file-meta"><ChatMessageMeta message={message} channel={channel} /></div>
+          )}
+        </MessageContent>
+      </Message>
+    );
+  }
+
+  function renderDay(heading: string | null) {
+    return heading && <div className="cx-day"><span>{heading}</span></div>;
+  }
+
+  if (!isVirtualized) {
+    return groups.map((group, groupIndex) => (
+      <React.Fragment key={group[0].id}>
+        {renderDay(headings[groupIndex])}
+        <MessageGroup
+          className="cx-turn"
+          data-author={group[0].author}
+          data-kind={group[0].kind}
+          data-group-size={group.length}
+        >
+          {group.map((message, index) => renderMessage({
+            message, first: index === 0, last: index === group.length - 1, heading: null,
+          }))}
         </MessageGroup>
       </React.Fragment>
-    );
-  });
-}
+    ));
+  }
+
+  return (
+    <div
+      className="cx-virtual-history"
+      ref={anchorRef}
+      onFocusCapture={(event) => {
+        const key = (event.target as HTMLElement).closest<HTMLElement>('[data-chat-history-key]')
+          ?.dataset.chatHistoryKey;
+        if (key) setFocusedKey(key);
+      }}
+    >
+      <VirtualList
+        rows={rows}
+        isVirtualized
+        virtualizer={virtualizer}
+        renderItem={(item) => (
+          <div
+            className="cx-virtual-history-row"
+            data-chat-history-key={item.message.id}
+            data-first={item.first}
+          >
+            {renderDay(item.heading)}
+            <MessageGroup className="cx-turn" data-author={item.message.author} data-kind={item.message.kind}>
+              {renderMessage(item)}
+            </MessageGroup>
+          </div>
+        )}
+      />
+    </div>
+  );
+});

@@ -404,6 +404,16 @@ export const zCrmRecordPatchRequest = z.object({
     status: z.string().nullish()
 });
 
+export const zCrmSearchHit = z.object({
+    id: z.string(),
+    name: z.string(),
+    type: z.string()
+});
+
+export const zCrmSearchResponse = z.object({
+    items: z.array(zCrmSearchHit)
+});
+
 export const zCrmSnapshotResponse = z.object({
     companies: z.array(zCrmRecordDto),
     contacts: z.array(zCrmRecordDto),
@@ -2791,6 +2801,12 @@ export const zCrmListContactMailQuery = z.object({
 });
 
 export const zCrmListContactMailResponse = zCrmMailListResponse;
+
+export const zCrmSearchRecordsQuery = z.object({
+    q: z.string()
+});
+
+export const zCrmSearchRecordsResponse = zCrmSearchResponse;
 
 export const zCrmGetSnapshotResponse = zCrmSnapshotResponse;
 

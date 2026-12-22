@@ -79,7 +79,8 @@ regression: try {
   )
     ? '<blockquote id="editorial-quote">Current editorial quote</blockquote><div class="gmail_quote"><blockquote type="cite">Historical quote fixture<script>throw Error("Unsafe fixture")</script><a href="javascript:alert(1)">Unsafe link</a></blockquote></div>'
     : '';
-  const readerImagePolicy = process.argv.includes('--reader-image-policy');
+  const bodyBeforeMedia = process.argv.includes('--body-before-media');
+  const readerImagePolicy = process.argv.includes('--reader-image-policy') || bodyBeforeMedia;
   const extraCidIds = readerImagePolicy ? Array.from({ length: 7 }, (_, i) => `extra+${i}@fixture.test`) : [];
   const progressiveImageFixture = extraCidIds.map((cid, i) =>
     `<img src="CID:${encodeURIComponent(cid)}" alt="inline-extra-${i}">`,
@@ -118,6 +119,8 @@ regression: try {
  if(!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({dataSource:'live'}));
  window.attachmentRequests=0;
  window.cidRequests=[];
+ window.releaseFixtureImage=Object.create(null);
+ window.textReadyForCid=[];
  window.translationRequests=[];
  window.mailBodyReads=0;
  window.signatureSends=[];
@@ -138,6 +141,25 @@ regression: try {
 
    const readPayload=async () => init?.body ? JSON.parse(init.body) : uri.clone().json();
    const u=new URL(uri instanceof Request ? uri.url : uri,location.origin);
+   if (${process.argv.includes('--crm-link-on-demand')} && u.pathname.startsWith('/api/account/crm/')) {
+     const targetId = '00000000-0000-4000-8000-000000000099';
+     if (u.pathname.endsWith('/identities/lookup')) {
+       if (u.searchParams.get('channel') !== 'email' || u.searchParams.get('value') !== 'sender@example.test') throw Error('wrong identity scope');
+       window.crmIdentityReads = (window.crmIdentityReads || 0) + 1;
+       return Response.json({hasConflict:false,matches:[]});
+     }
+     if (u.pathname.endsWith('/snapshot')) {
+       window.crmSnapshotReads = (window.crmSnapshotReads || 0) + 1;
+       if (window.crmSnapshotReads === 1) await new Promise(resolve=>{window.releaseCrmDirectory=resolve;});
+       return Response.json({sources:[],levels:[],companies:[],contacts:[
+         {id:targetId,type:'contact',name:'测试关联客户',status:'客户',starred:false,createdAt:'2026-01-01',updatedAt:'2026-01-01'},
+       ]});
+     }
+     if (u.pathname === '/api/account/crm/contacts/'+targetId+'/identities' && method === 'POST') {
+       window.crmLinked = await readPayload();
+       return Response.json({conflicts:[],identity:{}},{status:201});
+     }
+   }
    if(u.pathname==='/api/account/session') return Promise.resolve(Response.json({email,isSuperAdmin:${process.argv.includes('--translation-only')}}));
    if(u.pathname==='/api/account/mail-translation/preferences') {
      if(method==='PUT') {
@@ -200,7 +222,11 @@ regression: try {
    if(u.pathname.endsWith('/mail/send')) {
      if(method!=='POST'||u.searchParams.get('account')!==account) throw Error('Unscoped test send');
      window.signatureSends.push(await readPayload());
-     return Promise.resolve(Response.json({sent:true}));
+     const jobId='90000000-0000-4000-8000-'+String(window.signatureSends.length).padStart(12,'0');
+     return Promise.resolve(Response.json({sent:false,jobId,state:'pending'},{status:202}));
+   }
+   if (new RegExp('/mail/send/90000000-0000-4000-8000-[0-9]{12}$').test(u.pathname)) {
+     return Promise.resolve(Response.json({jobId:u.pathname.split('/').at(-1),state:'sent'}));
    }
    if(u.pathname.endsWith('/mail/inbox')) {
      if (${process.argv.includes('--list-skeleton-only')} && !window.releaseMailList) {
@@ -224,6 +250,11 @@ regression: try {
        ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
        : null}));
    const original={id:message,sent:sessionStorage.getItem('reader-sent')==='yes',bodyMissing:false,truncated:false,from:[{email:sessionStorage.getItem('reader-from-self')?'first@example.test':'sender@example.test',name:'Sender'}],replyTo:[{email:'reply@example.test',name:'Reply Desk'}],to:[{email:'first@example.test',name:''}],cc:${process.argv.includes('--signature-only')} ? [{email:'cc@example.test',name:'CC Fixture'}] : [],subject:'Fixture',timestamp:1800000000,snippet:'Preview',inlineIds:${JSON.stringify(['logo@example.test', ...extraCidIds, ...(readerImagePolicy ? ['quoted@fixture.test'] : [])])},body:${JSON.stringify(markup)},files:['proof.pdf'],attachments:[{id:attachment,filename:'proof.pdf',contentType:'application/pdf',byteSize:4}]};
+   if (${process.argv.includes('--async-compose-source')}) {
+     original.files.push('second.pdf');
+     original.attachments.push({id:'f'.repeat(64),filename:'second.pdf',contentType:'application/pdf',byteSize:4});
+   }
+
    if (attachmentAudit) original.attachments.push(
      {id:picture,filename:'design.png',contentType:'image/png',byteSize:68},
      {id:vector,filename:'brand.svg',contentType:'image/svg+xml',byteSize:svgFixture.length},
@@ -233,7 +264,8 @@ regression: try {
      if (${process.argv.includes('--visible-read-only')}) {
        const tick=window.mailReadTick ?? 0;
        window.mailReadPolled=tick;
-       return Response.json({enabled:true,state:'complete',syncedCount:1+tick,totalCount:null,lastCompletedAt:new Date(1800000000000+tick*1000).toISOString()});
+       const lastSyncedAt=new Date(1800000000000+tick*1000).toISOString();
+       return Response.json({enabled:true,state:'complete',syncedCount:1+tick,totalCount:null,lastCompletedAt:lastSyncedAt,lastSyncedAt});
      }
      return Response.json({enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null});
    }
@@ -249,13 +281,34 @@ regression: try {
      return Response.json({error:'provider_unavailable'},{status:502});
    }
    if(u.pathname.endsWith('/mail/inline-image')) {
-     window.cidRequests.push(u.searchParams.get('cid'));
+     const cid=u.searchParams.get('cid');
+     window.cidRequests.push(cid);
+     if (${bodyBeforeMedia}) {
+       const visible=[...document.querySelectorAll('.mx-provider-message')].find(el=>el.shadowRoot)?.shadowRoot;
+       window.textReadyForCid.push(visible?.textContent.includes('Full content')===true);
+       if (cid==='logo@example.test' || cid==='extra+0@fixture.test') {
+         const status=await new Promise(resolve=>{window.releaseFixtureImage[cid]=resolve;});
+         if (status!==200) return Response.json({error:'provider_unavailable'},{status});
+       }
+     }
      return Promise.resolve(Response.json({url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='}));
    }
    if(u.pathname.endsWith('/mail/attachment')){
      const file=u.searchParams.get('attachment');
      if (u.searchParams.get('account')!==account || u.searchParams.get('thread')!==thread || u.searchParams.get('message')!==message || ![attachment,picture,vector].includes(file)) throw Error('Attachment scope mismatch');
      window.attachmentRequests++;
+     if (${process.argv.includes('--async-compose-source')} && window.holdForwardAttachment) {
+       const signal = init?.signal ?? (uri instanceof Request ? uri.signal : undefined);
+       await new Promise((resolve, reject) => {
+         window.releaseForwardFixture=resolve;
+         window.forwardGated=(window.forwardGated||0)+1;
+         signal?.addEventListener('abort', () => {
+           window.forwardAborted=(window.forwardAborted||0)+1;
+           reject(signal.reason);
+         }, { once:true });
+       });
+     }
+
      window.attachmentLimits.push([file,u.searchParams.get('maxBytes')]);
      if (window.failForwardAttachment) return Response.json({error:'provider_unavailable'},{status:502});
      if(file===vector) return new Response(svgFixture,{headers:{'content-type':'application/octet-stream'}});
@@ -268,6 +321,15 @@ regression: try {
    }
    if(u.pathname.endsWith('/mail/message')){
      window.mailBodyReads++;
+     if (${process.argv.includes('--async-compose-source')} && u.searchParams.get('purpose') === 'compose') {
+       const signal = init?.signal ?? (uri instanceof Request ? uri.signal : undefined);
+       if (!window.composeGateReleased) await new Promise((resolve, reject) => {
+         window.releaseComposeFixture=()=>{window.composeGateReleased=true;resolve();};
+         signal?.addEventListener('abort', () => reject(signal.reason), { once:true });
+       });
+       if (window.composeFixtureFails) return Response.json({error:'provider_unavailable'},{status:503});
+     }
+
      if (${process.argv.includes('--thread-motion-only') || process.argv.includes('--thread-cancel-only')} && !window.releaseMessageBody) {
        const signal = init?.signal ?? (uri instanceof Request ? uri.signal : undefined);
        window.mailBodyWasAborted = false;
@@ -304,10 +366,224 @@ regression: try {
   const openLetter = async () => {
     await openPath('/app/mail');
     await click('.mx-row');
-    await click('.mx-thread-trigger');
+    await check("document.querySelector('.mx-thread-trigger')?.getAttribute('aria-expanded')==='true'");
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
 
+  if (process.argv.includes('--async-compose-source')) {
+    const modal = '.mx-mail-compose-dialog[data-open]';
+    const editor = modal + ' [contenteditable=true]';
+    const openCompose = async (action) => {
+      await openLetter();
+      await click('[data-mail-action=' + action + ']:not(:disabled)');
+      await check(`Boolean(document.querySelector('${editor}')) && typeof window.releaseComposeFixture === 'function'`);
+      assert.equal(await evaluate(`document.querySelector('${modal} button[type=submit]').disabled`), true);
+    };
+    await openCompose('reply');
+    await evaluate(`document.querySelector('${editor}').focus()`);
+    await call('Input.insertText', {text:'Typed before original verified'});
+    await wait(650);
+    assert.equal(await evaluate(`new Promise(resolve => {
+      const req = indexedDB.open('getrich-mail-drafts');
+      req.onsuccess = () => {
+        const db=req.result;
+        if(!db.objectStoreNames.contains('drafts')){db.close();resolve(0);return;}
+        const count=db.transaction('drafts').objectStore('drafts').count();
+        count.onsuccess=()=>{db.close();resolve(count.result);};
+      };
+    })`),0);
+    await evaluate('window.composeFixtureFails=true; window.releaseComposeFixture()');
+    await check(`[...document.querySelectorAll('${modal} button')].some(b=>b.textContent.trim()==='重试')`);
+    await evaluate(`window.composeFixtureFails=false; window.composeGateReleased=false; delete window.releaseComposeFixture;
+      [...document.querySelectorAll('${modal} button')].find(b=>b.textContent.trim()==='重试').click()`);
+    await check('typeof window.releaseComposeFixture === "function"');
+    await click(modal + ' button[aria-label="关闭"]');
+    const confirmation = '[role=alertdialog][data-open]';
+    await check(`document.querySelector('${confirmation}')?.textContent.includes('放弃本次编辑？')`);
+    await evaluate('window.releaseComposeFixture()');
+    await check(`document.querySelector('${modal}')?.textContent.includes('不附加原文')`);
+    const dialogText = await evaluate(`document.querySelector('${confirmation}').textContent`);
+    assert.match(dialogText, /放弃本次编辑？/);
+    assert.doesNotMatch(dialogText, /保存草稿/);
+    await evaluate(`[...document.querySelectorAll('${confirmation} button')].find(b=>b.textContent.trim()==='继续编辑').click()`);
+    await check(`!document.querySelector('${modal} button[type=submit]').disabled`);
+    assert.match(await evaluate(`document.querySelector('${editor}').innerText`), /Typed before original verified/);
+    assert.equal(await evaluate('window.signatureSends.length'),0);
+    console.log('Reply opened and accepted typing before source response; no premature draft/send; retry preserved body and enabled send only with verified original.');
+
+    await openCompose('forward');
+    await evaluate('window.releaseComposeFixture(); window.holdForwardAttachment=true');
+    await check(`Boolean(document.querySelector('${modal} input[aria-label=收件人]'))`);
+    await evaluate(`document.querySelector('${modal} input[aria-label=收件人]').focus()`);
+    await call('Input.insertText', {text:'recipient@example.test'});
+    await call('Input.dispatchKeyEvent', {type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await evaluate(`document.querySelector('${editor}').focus()`);
+    await call('Input.insertText',{text:'Forward while attachment is held'});
+    await click(modal + ' button[type=submit]:not(:disabled)');
+    await check('window.forwardGated === 2');
+    const cancel=`[...document.querySelectorAll('${modal} button')].find(b=>b.textContent.trim()==='取消准备')`;
+    await check(`Boolean(${cancel}) && !${cancel}.closest('[inert], fieldset[disabled]')`);
+    await evaluate(cancel+'.click()');
+    await check('window.forwardAborted === 2');
+    await check(`document.querySelector('${modal}')?.innerText.includes('已取消准备附件，邮件未发送')`);
+    assert.equal(await evaluate('window.signatureSends.length'),0);
+    assert.match(await evaluate(`document.querySelector('${editor}').innerText`), /Forward while attachment is held/);
+    console.log('Forward preparation progress was actionable; cancel aborted the held attachment without sending or losing edits.');
+    break regression;
+  }
+  if (process.argv.includes('--crm-link-on-demand')) {
+    await openPath('/app/mail');
+    await click('.mx-row');
+    await click('button[aria-label="联系人信息"]');
+    await check('window.crmIdentityReads > 0');
+    assert.equal(await evaluate('window.crmSnapshotReads || 0'), 0, 'reading the contact must use exact lookup, not the CRM snapshot');
+    const button = (title) => `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(title)})`;
+    await check(`Boolean(${button('关联已有客户')})`);
+    await evaluate(button('关联已有客户') + '.click()');
+    await check('typeof window.releaseCrmDirectory === "function"');
+    await check("document.body.innerText.includes('正在读取客户列表…')");
+    await evaluate('window.releaseCrmDirectory()');
+    await check(`Boolean(${button('测试关联客户')})`);
+    await evaluate(button('测试关联客户') + '.click()');
+    await check('window.crmLinked?.externalValue === "sender@example.test" && window.crmLinked?.channel === "email"');
+    console.log('Mail contact: exact lookup only; explicit linking loads the directory and links the chosen record.');
+    break regression;
+  }
+
+  if (bodyBeforeMedia) {
+    await openPath('/app/mail');
+    await click('.mx-row');
+    await check("document.querySelector('.mx-thread-trigger')?.getAttribute('aria-expanded')==='true'");
+    await check(reader + "?.textContent.includes('Full content')");
+    await check("typeof window.releaseFixtureImage['logo@example.test'] === 'function'");
+    await check("typeof window.releaseFixtureImage['extra+0@fixture.test'] === 'function'");
+    assert.equal(await evaluate("window.cidRequests.includes('quoted@fixture.test')"), false);
+    assert.deepEqual(await evaluate('window.textReadyForCid'), [true, true]);
+    await evaluate(`(() => {
+      const root = ${reader};
+      const text = [...root.querySelectorAll('p')].find(p=>p.textContent==='Full content').firstChild;
+      window.fixtureVisibleText = text;
+      window.fixtureBodyTablesBuilt = 0;
+      const create = Document.prototype.createElement;
+      Document.prototype.createElement = function(tag, ...args) {
+        if (String(tag).toLowerCase() === 'table') window.fixtureBodyTablesBuilt++;
+        return create.call(this, tag, ...args);
+      };
+      const shadowSelection = root.getSelection();
+      const range = document.createRange(); range.selectNodeContents(text);
+      shadowSelection.removeAllRanges(); shadowSelection.addRange(range);
+      window.releaseFixtureImage['extra+0@fixture.test'](404);
+    })()`);
+    await check(reader + "?.textContent.includes('图片加载失败（inline-extra-0）')");
+    await check("window.cidRequests.includes('extra+1@fixture.test')");
+    assert.equal(await evaluate("window.fixtureVisibleText.isConnected"), true, 'bad image must not replace the text DOM');
+    assert.equal(await evaluate(reader + "?.getSelection().toString()"), 'Full content', 'text selection survives media updates');
+    assert.equal(await evaluate("window.cidRequests.includes('quoted@fixture.test')"), false);
+    await evaluate("window.releaseFixtureImage['logo@example.test'](200)");
+    await check(select('img[alt=Logo]') + '?.naturalWidth===1');
+    assert.equal(await evaluate("window.fixtureVisibleText.isConnected"), true, 'a successful image only patches its slot');
+    assert.equal(await evaluate('window.fixtureBodyTablesBuilt'), 0, 'CID results must not sanitize or copy the mail layout again');
+    await click('button[aria-label="显示引用文本"]');
+    await check("window.cidRequests.includes('quoted@fixture.test')");
+    assert.equal(await evaluate("window.fixtureVisibleText.isConnected"), true, 'quote disclosure does not replace visible text');
+    assert.ok((await evaluate('window.textReadyForCid')).every(Boolean));
+    console.log('Reader body first: text present before requests, delayed/broken images stay independent, text selection and quote consent preserved.');
+    break regression;
+  }
+
+  if (process.argv.includes('--staged-quotes-only')) {
+    await openPath('/');
+    const mediaRequests = [];
+    ws.addEventListener('message', ({ data }) => {
+      const event = JSON.parse(data);
+      if (event.method === 'Network.requestWillBeSent' &&
+        event.params.request.url.startsWith('https://cdn.getrich-check.com/')) {
+        mediaRequests.push(event.params.request.url);
+      }
+    });
+    const results = await evaluate(`(async () => {
+      const { parseMailReaderSource, prepareMailReaderPart, mailReaderPartInlineRefs } =
+        await import('/src/features/mail/mail-reader-document.ts');
+      const pixel='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
+      const body='<html><head><style>.current {color:red}</style></head><body>'+
+        '<div class="current"><blockquote>Editorial quote</blockquote><p>Visible reply</p>'+
+        '<img src="CID:primary%40example.test" alt="Primary" width="40" height="20">'+
+        '<img src="'+pixel+'" alt="Embedded" width="40" height="20">'+
+        '<img src="https://cdn.getrich-check.com/current.png" alt="Remote"></div>'+
+        '<div class="gmail_quote"><blockquote type="cite"><p>Historical context</p>'+
+        '<style>.old {font-weight:bold}</style>'+
+        '<div>'+Array.from({length: 1000}, () => '<code class="old">History-Only</code>').join('')+'</div>'+
+        '<img src="CID:past%40example.test" alt="Historical">'+
+        '<img src="https://cdn.getrich-check.com/history.png" alt="Remote history">'+
+        '<script>globalThis.__historyRan=true</script><a href="javascript:alert(1)">Unsafe link</a>'+
+        '</blockquote></div><p>Trailing current text</p></body></html>';
+      const pendingInlineIds=['primary@example.test','past@example.test'];
+      const nativeCreate=Document.prototype.createElement;
+      const nativeParse=DOMParser.prototype.parseFromString;
+      let parsed=0, madeCode=0;
+      DOMParser.prototype.parseFromString=function(...args){ parsed++; return nativeParse.apply(this,args); };
+      Document.prototype.createElement=function(...args){ if(args[0].toLowerCase()==='code') madeCode++; return nativeCreate.apply(this,args); };
+      try {
+        const source=parseMailReaderSource(body);
+        const before=prepareMailReaderPart(source,'visible',{allowInlineData:false,pendingInlineIds});
+        const countBefore={parsed,madeCode};
+        const history=prepareMailReaderPart(source,'history',{pendingInlineIds});
+        const countAfter={parsed,madeCode};
+        const enabled=prepareMailReaderPart(source,'visible',{
+          remoteImages:true, inlineImages:{'primary@example.test':pixel}, pendingInlineIds,
+        });
+        const keys=(value)=>[...value.content.querySelectorAll('[data-mail-media-key]')].map(el=>el.dataset.mailMediaKey);
+        const split=(html)=>{
+          const parsed=parseMailReaderSource(html);
+          return [
+            parsed.hasHistory,
+            prepareMailReaderPart(parsed,'visible').content.textContent,
+            prepareMailReaderPart(parsed,'history')?.content.textContent ?? null,
+          ];
+        };
+        return {
+          countBefore,countAfter,hasHistory:source.hasHistory,
+          beforeText:before.content.textContent,
+          beforeImages:before.content.querySelectorAll('img').length,
+          inline:mailReaderPartInlineRefs(before.inlineIds,pendingInlineIds),
+          historyInline:mailReaderPartInlineRefs(history.inlineIds,pendingInlineIds),
+          historyMedia:history.content.querySelectorAll('img').length,
+          noUnsafe:!history.content.querySelector('script,[href^=javascript]')&&!globalThis.__historyRan,
+          lazyCss:!before.css.includes('.old')&&history.css.includes('.old'),
+          stableMedia:JSON.stringify(keys(before))===JSON.stringify(keys(enabled)),
+          cidSlots:[...before.content.querySelectorAll('[data-mail-inline-ref]')].map(el=>el.dataset.mailInlineRef),
+          hydratedImages:[...enabled.content.querySelectorAll('img')].map(el=>el.alt),
+          cases:[
+            split('<blockquote type="cite">Only real content</blockquote>'),
+            split('<img src="https://cdn.getrich-check.com/open.gif"><blockquote type="cite">Only after blocked tracker</blockquote>'),
+            split('<p>New</p><blockquote>Editorial</blockquote>'),
+            split('<p>New</p><blockquote type="cite"><script>hidden only</script></blockquote>'),
+            split('<p>New</p><div id="divRplyFwdMsg">From:</div><p>Prior body</p>'),
+          ],
+        };
+      } finally {
+        Document.prototype.createElement=nativeCreate;
+        DOMParser.prototype.parseFromString=nativeParse;
+      }
+    })()`);
+    assert.deepEqual(results, {
+      countBefore: { parsed: 1, madeCode: 0 }, countAfter: { parsed: 1, madeCode: 1000 },
+      hasHistory: true, beforeText: 'Editorial quoteVisible replyTrailing current text', beforeImages: 0,
+      inline: ['primary@example.test'], historyInline: ['past@example.test'], historyMedia: 0,
+      noUnsafe: true, lazyCss: true, stableMedia: true, cidSlots: ['primary@example.test'],
+      hydratedImages: ['Primary', 'Embedded', 'Remote'],
+      cases: [
+        [false, 'Only real content', null],
+        [false, 'Only after blocked tracker', null],
+        [false, 'NewEditorial', null],
+        [false, 'New', null],
+        [true, 'New', 'From:Prior body'],
+      ],
+    });
+    assert.deepEqual(mediaRequests, [], 'Detached parsing/preparation must not request external images');
+    console.log('Verified one inert parse, no historical formatting until requested, separate CID discovery, preserved quote-only and editorial content, and stable deferred media slots.');
+    break regression;
+  }
   if (process.argv.includes('--quote-only-inline')) {
     await openPath('/');
     await check("location.origin===" + JSON.stringify(origin.origin));
@@ -506,6 +782,26 @@ regression: try {
     await check(`!!${header(beyond)} && ${header(beyond)}.getBoundingClientRect().top>innerHeight`);
     await check('window.mailReadChecks.length===1');
     assert.deepEqual(await evaluate('window.mailReadChecks'), [{thread:threadId,unread:false,message:recent}]);
+    await wait(200); // Let the unread acknowledgment and observer membership settle.
+    const offscreenGeometryReads = await evaluate(`(async () => {
+      const offscreen = ${header(beyond)};
+      const viewport = offscreen.closest('.workspace-split-scroll');
+      const getRect = offscreen.getBoundingClientRect.bind(offscreen);
+      let reads = 0;
+      offscreen.getBoundingClientRect = () => {
+        if (new Error().stack?.includes('isMailHeaderVisible')) reads++;
+        return getRect();
+      };
+      for (let frame = 0; frame < 4; frame++) {
+        viewport.dispatchEvent(new Event('scroll'));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
+      delete offscreen.getBoundingClientRect;
+      return reads;
+    })()`);
+    // A coincident layout refresh may recheck once; scrolling must not
+    // repeatedly scan an offscreen unread card on successive frames.
+    assert.ok(offscreenGeometryReads <= 1, `offscreen geometry checked ${offscreenGeometryReads} times during four scroll frames`);
     await evaluate(`Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'}); ${header(beyond)}.scrollIntoView({block:'center'}); document.dispatchEvent(new Event('visibilitychange'))`);
     await wait(400);
     assert.equal(await evaluate('window.mailReadChecks.length'),1,'background must not clear unread');
@@ -569,52 +865,42 @@ regression: try {
     await openPath('/app/mail');
     await click('.mx-row');
     await check("!!document.querySelector('.mx-thread-trigger')");
-    await evaluate(`(() => {
-      window.cardAnimations = [];
-      const animate = Element.prototype.animate;
-      Element.prototype.animate = function(frames, timing) {
-        const motion = animate.call(this, frames, timing);
-        if (this.matches('.mx-thread-card')) {
-          const sample = { duration: timing.duration, from: parseFloat(frames[0].height),
-            to: parseFloat(frames.at(-1).height), frameDeltas: [] };
-          window.cardAnimations.push(sample);
-          let previous;
-          function record(now) {
-            if (previous != null) sample.frameDeltas.push(now - previous);
-            previous = now;
-            if (motion.playState === 'running' || motion.pending) requestAnimationFrame(record);
-          }
-          requestAnimationFrame(record);
-        }
-        return motion;
-      };
-    })()`);
-    const cardHeight = "document.querySelector('.mx-thread-card').getBoundingClientRect().height";
     const trigger = "document.querySelector('.mx-thread-trigger')";
+    const panel = "document.querySelector('.mx-thread-card [data-slot=collapsible-content]')";
+    const cardHeight = "document.querySelector('.mx-thread-card').getBoundingClientRect().height";
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    await evaluate(`(() => {
+      window.panelTransitions = [];
+      for (const event of ['transitionrun', 'transitionend', 'transitioncancel']) {
+        document.addEventListener(event, ({ target, propertyName, elapsedTime, type }) => {
+          if (propertyName === 'height' && target === ${panel}) {
+            window.panelTransitions.push({ type, elapsedTime });
+          }
+        });
+      }
+    })()`);
     const closedHeight = await evaluate(cardHeight);
-    await click('.mx-thread-trigger');
     await check('typeof window.releaseMessageBody === "function"');
     await check(`${trigger}.getAttribute('aria-busy') === 'true'`);
     await wait(320);
     assert.equal(await evaluate(`${trigger}.getAttribute('aria-expanded')`), 'false');
-    assert.equal(await evaluate('window.cardAnimations.length'), 0, 'Cold loading does not start a short expansion');
-    const loadingHeight = await evaluate(cardHeight);
-    assert.ok(Math.abs(loadingHeight - closedHeight) <= 1, 'Collapsed shell holds its height while waiting');
+    assert.equal(await evaluate('window.panelTransitions.length'), 0, 'Cold loading does not start a short expansion');
+    assert.ok(Math.abs(await evaluate(cardHeight) - closedHeight) <= 1, 'Collapsed shell holds its height while waiting');
+
     await evaluate('window.releaseMessageBody()');
     await check(`${trigger}.getAttribute('aria-expanded') === 'true'`);
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
-    await wait(300);
+    await check("window.panelTransitions.some(event => event.type === 'transitionend')");
     const stableHeight = await evaluate(cardHeight);
-    const animations = await evaluate('window.cardAnimations');
-    assert.equal(animations.length, 1, 'Cold completion runs only one disclosure');
-    assert.equal(animations[0].duration, 240);
-    assert.ok(animations[0].to - animations[0].from > 900, 'First motion targets the full long body');
-    assert.ok(Math.abs(animations[0].to - stableHeight) <= 1, 'Full body settles without a secondary height jump');
-    console.log(JSON.stringify({ closedHeight, loadingHeight, firstTarget: animations[0].to, stableHeight,
-      secondJump: stableHeight - animations[0].to, durationMs: animations[0].duration,
-      maxSampledFrameGapMs: Math.max(0, ...animations[0].frameDeltas) }));
+    assert.ok(stableHeight - closedHeight > 900, 'Opening makes the full long body available');
+    const motion = await evaluate('window.panelTransitions');
+    assert.deepEqual(motion.map(event => event.type), ['transitionrun', 'transitionend'], 'Only one opening motion');
+    assert.ok(Math.abs(motion[1].elapsedTime - 0.24) < 0.001, 'Open uses the height transition token');
+    await wait(250);
+    assert.ok(Math.abs(await evaluate(cardHeight) - stableHeight) <= 1, 'No secondary height jump');
+
     await click('.mx-thread-trigger');
-    await check('window.cardAnimations.length === 2');
+    await check("window.panelTransitions.filter(event => event.type === 'transitionend').length === 2");
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await call('Emulation.setDeviceMetricsOverride', { width: 420, height: 800, deviceScaleFactor: 1, mobile: false });
     await check(`innerWidth === 420 && ${trigger}.getAttribute('aria-expanded') === 'false'`);
@@ -629,51 +915,21 @@ regression: try {
     await check(`${trigger}.getAttribute('aria-expanded') === 'true'`);
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
     await wait(280);
-    assert.equal(await evaluate('window.cardAnimations.length'), 2, 'Reduced motion must not animate');
+    assert.equal(await evaluate('window.panelTransitions.length'), 4, 'Reduced motion does not animate');
     assert.equal(await evaluate('window.mailBodyReads'), 1, 'Reopening uses the same cached body');
-    await click('.mx-thread-trigger');
-    await check(`${trigger}.getAttribute('aria-expanded') === 'false'`);
-    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
-    await evaluate(`(() => {
-      window.retargetedHeight = null;
-      const set = KeyframeEffect.prototype.setKeyframes;
-      KeyframeEffect.prototype.setKeyframes = function(frames) {
-        if (this.target?.matches('.mx-thread-card')) window.retargetedHeight = parseFloat(frames.at(-1).height);
-        return set.call(this, frames);
-      };
-      const record = Element.prototype.animate;
-      Element.prototype.animate = function(frames, timing) {
-        const motion = record.call(this, frames, timing);
-        if (this.matches('.mx-thread-card')) {
-          requestAnimationFrame(() => requestAnimationFrame(() => {
-            const added = document.createElement('div');
-            added.style.height = '90px';
-            this.querySelector('.mx-thread-content')?.append(added);
-          }));
-        }
-        return motion;
-      };
-    })()`);
-    await click('.mx-thread-trigger');
-    await check('window.retargetedHeight > 0');
-    await wait(285);
-    assert.equal(await evaluate('window.cardAnimations.length'), 3, 'Resize retargets the live animation rather than starting another');
-    assert.ok(Math.abs(await evaluate(cardHeight) - await evaluate('window.retargetedHeight')) <= 1);
-    console.log('Thread disclosure: stable cold load, one full 240ms motion, cache reuse, resize retarget, and keyboard/reduced motion at 420px.');
+    console.log('Thread disclosure: stable cold load, one full 240ms height transition, cache reuse, and keyboard/reduced motion at 420px.');
     break regression;
   }
 
   if (process.argv.includes('--thread-cancel-only')) {
     await openPath('/app/mail');
     await click('.mx-row');
-    await click('.mx-thread-trigger');
     await check('typeof window.releaseMessageBody === "function"');
     await click('button[aria-label="返回列表"]');
     await check("!!document.querySelector('.mx-row') && window.mailBodyWasAborted");
     await evaluate('window.releaseMessageBody()');
     assert.equal(await evaluate("document.querySelectorAll('.mx-thread-reader').length"), 0);
     await click('.mx-row');
-    await click('.mx-thread-trigger');
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
     assert.equal(await evaluate('window.mailBodyReads'), 2, 'Canceled results must not populate the active reader');
     for (let index = 0; index < 4; index++) {
@@ -759,7 +1015,7 @@ regression: try {
     await set({'reader-images':'on','reader-cid-fail':'1'});
     await openPath('/app/mail');
     await click('.mx-row');
-    await click('.mx-thread-trigger');
+    await check("document.querySelector('.mx-thread-trigger')?.getAttribute('aria-expanded')==='true'");
     await check(select('img[alt=hero]') + '?.referrerPolicy==="no-referrer"');
     await check(`${select('body')}?.textContent.includes('图片加载失败（Logo）')`);
     assert.equal(await evaluate("!!document.querySelector('.mx-mail-quote .mx-provider-message')"), false, 'Quote is not inserted before disclosure');
@@ -774,29 +1030,23 @@ regression: try {
     await openPath('/app/mail');
     await click('.mx-row');
     const header = "document.querySelector('.mx-thread-header')";
-    await check(`${header} && getComputedStyle(${header}).backgroundImage === 'none'`);
-    await click('.mx-thread-trigger');
     await check("!!document.querySelector('.mx-thread-card[data-open] .mx-thread-header')");
     for (const dark of [false, true]) {
-      const sameSurface = `(() => {
-        document.documentElement.classList.toggle('dark', ${dark});
-        const frame = document.createElement('div');
-        frame.dataset.slot = 'frame';
-        document.body.append(frame);
-        const card = getComputedStyle(frame);
+      await evaluate(`document.documentElement.classList.toggle('dark', ${dark})`);
+      await check(`(() => {
+        const sample = document.createElement('div');
+        sample.style.backgroundColor = 'var(--color-fill-soft)';
+        document.body.append(sample);
         const title = getComputedStyle(${header});
-        const same = card.backgroundImage !== 'none' &&
-          card.backgroundImage === title.backgroundImage &&
-          card.backgroundColor === title.backgroundColor &&
-          card.backgroundClip === title.backgroundClip;
-        frame.remove();
-        return same;
-      })()`;
-      await check(sameSurface);
+        const matches = title.backgroundImage === 'none' &&
+          title.backgroundColor === getComputedStyle(sample).backgroundColor;
+        sample.remove();
+        return matches;
+      })()`);
     }
     await click('.mx-thread-trigger');
-    await check(`getComputedStyle(${header}).backgroundImage === 'none'`);
-    console.log('Expanded mail header shares Frame gradient and base color in both themes; collapsed remains clear.');
+    await check(`getComputedStyle(${header}).backgroundColor === 'rgba(0, 0, 0, 0)'`);
+    console.log('Expanded mail header uses the shared soft fill in both themes; collapsed remains clear.');
     break regression;
   }
 
@@ -1108,7 +1358,7 @@ regression: try {
     await check(`document.querySelector('${modal} .mx-provider-message')?.innerText.includes("Full content")`);
     await setBody();
     const standardReply = await send(1, 'reply', 0);
-    assert.match(standardReply.body, /<blockquote>[\s\S]*Sender &lt;sender@example.test&gt; wrote:[\s\S]*Full content/);
+    assert.match(standardReply.body, /<div class="gmail_attr"[^>]*>[\s\S]*Sender &lt;sender@example.test&gt; wrote:[\s\S]*<blockquote class="gmail_quote"[^>]*>[\s\S]*Full content/);
     assert.doesNotMatch(standardReply.body, /mail-open|beacon\.png|cid:logo|javascript:|Unsafe fixture/);
     assert.deepEqual(standardReply.files, []);
     assert.equal(standardReply.thread, threadId);

@@ -7,9 +7,9 @@ use getrich_core::contracts::{
     CrmFileListResponse, CrmFileUploadRequest, CrmIdentityAddResponse,
     CrmIdentityConflictCandidate, CrmIdentityInput, CrmIdentityLookupResponse,
     CrmImportSnapshotRequest, CrmImportSnapshotResponse, CrmMailListResponse, CrmMailThreadItem,
-    CrmRecordCreateRequest, CrmRecordDto, CrmRecordPatchRequest, CrmSnapshotResponse,
-    CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse, CrmTaskPatchRequest, MailContact,
-    MailThread,
+    CrmRecordCreateRequest, CrmRecordDto, CrmRecordPatchRequest, CrmSearchHit, CrmSearchResponse,
+    CrmSnapshotResponse, CrmTaskCreateRequest, CrmTaskDto, CrmTaskListResponse,
+    CrmTaskPatchRequest, MailContact, MailThread,
 };
 use getrich_core::task_contracts::{
     CreateTaskLinkInput, CreateTaskRequest, TaskActionType, TaskLinkEntityType, TaskOriginType,
@@ -70,6 +70,57 @@ impl CrmStore {
         .fetch_one(&self.pool)
         .await?;
         Ok(inserted.get("id"))
+    }
+
+    /// Return only compact navigation targets; classifieds, notes and linked identities
+    /// are part of the CRM detail/snapshot contract, not the workbench search.
+    pub async fn search_records(
+        &self,
+        subject: &str,
+        term: &str,
+    ) -> Result<CrmSearchResponse, CrmError> {
+        let term = term.trim();
+        if term.is_empty() {
+            return Ok(CrmSearchResponse { items: Vec::new() });
+        }
+        if term.chars().count() > 128 {
+            return Err(CrmError::InvalidInput("invalid_search".into()));
+        }
+        let workspace_id = self.resolve_workspace_id().await?;
+        let rows = sqlx::query(
+            "SELECT id, record_type, name FROM (
+               SELECT c.id, 'contact' AS record_type, c.name, c.created_at
+               FROM facai.contacts c
+               LEFT JOIN facai.customers co ON co.workspace_id = c.workspace_id
+                 AND co.id = c.customer_id AND co.account_subject = c.account_subject
+                 AND co.kind = 'company'
+               WHERE c.workspace_id = $1 AND c.account_subject = $2
+                 AND (c.id = $4 OR strpos(lower(concat_ws(' ', c.name, c.id::text, c.primary_contact, co.name)), lower($3)) > 0)
+               UNION ALL
+               SELECT co.id, 'company' AS record_type, co.name, co.created_at
+               FROM facai.customers co
+               WHERE co.workspace_id = $1 AND co.account_subject = $2 AND co.kind = 'company'
+                 AND (co.id = $4 OR strpos(lower(concat_ws(' ', co.name, co.id::text, co.primary_contact)), lower($3)) > 0)
+             ) AS matches
+             ORDER BY (id = $4) DESC NULLS LAST, record_type DESC, created_at, id
+             LIMIT 11",
+        )
+        .bind(workspace_id)
+        .bind(subject)
+        .bind(term)
+        .bind(Uuid::parse_str(term).ok())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(CrmSearchResponse {
+            items: rows
+                .into_iter()
+                .map(|row| CrmSearchHit {
+                    id: row.get::<Uuid, _>("id").to_string(),
+                    record_type: row.get("record_type"),
+                    name: row.get("name"),
+                })
+                .collect(),
+        })
     }
 
     pub async fn read_snapshot(&self, subject: &str) -> Result<CrmSnapshotResponse, CrmError> {

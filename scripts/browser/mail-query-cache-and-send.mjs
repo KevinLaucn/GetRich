@@ -114,6 +114,7 @@ regression: try {
 
   const inboxRequests = [];
   const sendRequests = [];
+  let composeOriginalReads = 0;
   const cancelRequests = [];
   const replyOptionsAudit = process.argv.includes('--reply-send-options');
   const archiveSiblingAudit = process.argv.includes('--archive-sibling');
@@ -328,6 +329,10 @@ regression: try {
       });
     }
     if ((replyOptionsAudit || archiveSiblingAudit) && (path.endsWith('/mail/thread') || path.endsWith('/mail/message'))) {
+      if (replyOptionsAudit && path.endsWith('/mail/message') && url.searchParams.get('purpose') === 'compose') {
+        composeOriginalReads += 1;
+        await wait(140); // Typing during source verification may not restart this GET.
+      }
       const message = { id: '3'.repeat(64), subject: 'Cold Inbox Thread', body: '<p>Original fixture</p>',
         snippet: 'Original fixture', from: [{ name: 'Sender', email: 'sender@example.test' }],
         to: [{ name: 'Alice', email: 'alice@example.com' }], cc: [], replyTo: [], timestamp: 1700000090,
@@ -349,10 +354,8 @@ regression: try {
       const body = request.postData ? JSON.parse(request.postData) : {};
       sendRequests.push(body);
       if (replyOptionsAudit) {
-        return reply(200, { sent: true, ...(
-          body.archiveAfterSend && process.argv.includes('--archive-failure')
-            ? { errorCode: 'mail_sent_archive_failed' } : {}
-        ) });
+        const jobId = '90000000-0000-4000-8000-' + String(sendRequests.length).padStart(12, '0');
+        return reply(202, { sent: false, jobId, state: 'pending' });
       }
 
       if (sendRequests.length === 3) {
@@ -360,6 +363,14 @@ regression: try {
         return reply(200, { sent: true });
       }
       return reply(200, { sent: false, jobId: '00000000-0000-0000-0000-000000000099', state: 'pending' });
+    }
+    if (replyOptionsAudit && /\/mail\/send\/90000000-0000-4000-8000-[0-9]{12}$/.test(path)) {
+      const jobId = path.split('/').at(-1);
+      const sent = sendRequests[Number(jobId.slice(-12)) - 1];
+      return reply(200, { jobId, state: 'sent', ...(
+        sent?.archiveAfterSend && process.argv.includes('--archive-failure')
+          ? { errorCode: 'mail_sent_archive_failed' } : {}
+      ) });
     }
     if (path === '/api/integrations/nylas/mail/send/00000000-0000-0000-0000-000000000099/cancel') {
       cancelRequests.push(path);
@@ -615,10 +626,11 @@ regression: try {
       assert.equal(sent.kind, 'reply');
       assert.equal(sent.archiveAfterSend === true, alternate ? !defaultArchive : defaultArchive);
       if (sent.archiveAfterSend && process.argv.includes('--archive-failure')) {
-        await until("document.body.innerText.includes('邮件已发送，但未能确认归档')");
+        await until("document.body.innerText.includes('邮箱服务已受理，归档尚未确认')");
       }
     }
     assert.equal(sendRequests.length, 2);
+    assert.equal(composeOriginalReads, 2, 'one compose-source read per reply even while typing');
     console.log('Verified both reply actions, their per-send archive flags, and warning handling.');
     break regression;
   }

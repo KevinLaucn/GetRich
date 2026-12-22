@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -16,7 +16,7 @@ import { WorkspaceDirectory } from '@/components/common/WorkspaceDirectory';
 import { normalizeDataSource } from '@/config/data-source';
 import { taskDetailPath, taskIdFromLocation, workspacePaths } from '@/config/page-paths';
 import { navigateTo, readLocationKey, subscribeToPath } from '@/lib/browser-navigation';
-import { getUiViewState, setUiViewState } from '@/lib/query-client';
+import { getMemoryCacheScope, getUiViewState, setUiViewState, subscribeCacheScope } from '@/lib/query-client';
 import type {
   CreateTaskRequest,
   TaskActivityRecord,
@@ -62,6 +62,9 @@ type TodoFilterKey =
   | 'completed'
   | 'cancelled';
 type TodoViewMode = 'list' | 'board';
+
+// One input pause settles a search for either the list or all board columns.
+const SEARCH_SETTLE_MS = 250;
 
 interface SavedTasksUiState {
   category: TaskCenterCategory;
@@ -131,12 +134,19 @@ function buildFilterParams(filter: TodoFilterKey, search: string) {
   }
 }
 
-export function TasksPage({
+export function TasksPage(props: WorkspacePageProps) {
+  const memoryScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope, getMemoryCacheScope);
+  const key = JSON.stringify([memoryScope, props.accountEmail, normalizeDataSource(props.profile?.dataSource)]);
+  return <TasksWorkspace key={key} {...props} searchScope={key} />;
+}
+
+function TasksWorkspace({
   accountEmail,
   profile,
   tab,
   selectTab,
-}: WorkspacePageProps) {
+  searchScope,
+}: WorkspacePageProps & { searchScope: string }) {
   const dataSourceMode = normalizeDataSource(profile?.dataSource);
   const isEmptyMode = dataSourceMode === 'empty';
   // Data-source selection is independent of transport and availability. The
@@ -175,6 +185,10 @@ export function TasksPage({
   );
   const [viewMode, setViewMode] = useState<TodoViewMode>(initialUi.viewMode);
   const [search, setSearch] = useState<string>(initialUi.search);
+  const [serverSearch, setServerSearch] = useState(() => initialUi.search.trim());
+  const lastFinalizedSearch = useRef(initialUi.search);
+  const composing = useRef(false);
+  const searchTimer = useRef<number | undefined>(undefined);
 
   const persistUi = (patch: Partial<SavedTasksUiState>) => {
     const next: SavedTasksUiState = {
@@ -182,11 +196,27 @@ export function TasksPage({
       todoFilter,
       routineFilter,
       viewMode,
-      search,
+      search: lastFinalizedSearch.current,
       ...patch,
     };
     setUiViewState(uiStateKey, next);
   };
+
+  useEffect(() => () => window.clearTimeout(searchTimer.current), []);
+
+  function changeSearch(value: string) {
+    setSearch(value);
+    window.clearTimeout(searchTimer.current);
+    if (composing.current) return;
+    lastFinalizedSearch.current = value;
+    persistUi({ search: value });
+    const normalized = value.trim();
+    if (!normalized || !liveMode) {
+      setServerSearch(normalized);
+    } else if (normalized !== serverSearch) {
+      searchTimer.current = window.setTimeout(() => setServerSearch(normalized), SEARCH_SETTLE_MS);
+    }
+  }
 
   // Demo/empty mode isolated in-memory tasks (never seed sample tasks in empty mode)
   const [demoTasks, setDemoTasks] = useState<TaskRecord[]>(() =>
@@ -211,11 +241,11 @@ export function TasksPage({
   // Live queries
   const summaryQuery = useTaskSummary(scope, liveMode);
   const listParams = useMemo(
-    () => buildFilterParams(todoFilter, search),
-    [todoFilter, search],
+    () => buildFilterParams(todoFilter, serverSearch),
+    [todoFilter, serverSearch],
   );
   const listQuery = useTaskList(
-    scope,
+    searchScope,
     listParams,
     liveMode && category === 'todos' && viewMode === 'list' && !activeTaskId,
   );
@@ -599,9 +629,16 @@ export function TasksPage({
         searchLabel="搜索任务"
         searchPlaceholder="搜索标题、客户、负责人或订单号…"
         query={search}
-        onQueryChange={(val) => {
-          setSearch(val);
-          persistUi({ search: val });
+        onQueryChange={changeSearch}
+        searchComposition={{
+          onCompositionStart: () => {
+            composing.current = true;
+            window.clearTimeout(searchTimer.current);
+          },
+          onCompositionEnd: (event) => {
+            composing.current = false;
+            changeSearch(event.currentTarget.value);
+          },
         }}
         categoryLabel="任务分类"
         categories={[
@@ -637,7 +674,8 @@ export function TasksPage({
             (category === 'todos' ? todoFilter !== 'all' : routineFilter !== 'all'),
         )}
         onClear={() => {
-          setSearch('');
+          composing.current = false;
+          changeSearch('');
           if (category === 'todos') {
             setTodoFilter('all');
             persistUi({ search: '', todoFilter: 'all' });
@@ -727,8 +765,9 @@ export function TasksPage({
                   ? ((listQuery.error as Error)?.message ?? '加载失败')
                   : null
               }
-              hasMore={Boolean(liveMode && listQuery.hasNextPage)}
+              hasMore={Boolean(liveMode && listQuery.hasNextPage && !listQuery.isPlaceholderData)}
               loadingMore={Boolean(listQuery.isFetchingNextPage)}
+              refreshing={liveMode && listQuery.isFetching && !listQuery.isLoading && !listQuery.isFetchingNextPage}
               filtered={Boolean(search.trim() || todoFilter !== 'all')}
               onRetry={() => void listQuery.refetch()}
               onLoadMore={() => void listQuery.fetchNextPage()}
@@ -748,8 +787,8 @@ export function TasksPage({
             />
           ) : (
             <TaskBoard
-              scope={scope}
-              search={search.trim()}
+              scope={searchScope}
+              search={liveMode ? serverSearch : search.trim()}
               dueToday={todoFilter === 'due_today'}
               summary={summaryQuery.data}
               enabled={liveMode}

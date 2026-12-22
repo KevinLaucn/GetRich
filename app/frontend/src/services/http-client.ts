@@ -5,12 +5,19 @@ import {
   routes,
 } from '../../../contracts/http/routes.mjs';
 import * as sdk from '../generated/api/sdk.gen.ts';
-import * as zodSchemas from '../generated/api/zod.gen.ts';
+import {
+  zMailAccountsResponse,
+  zNylasStatusResponse,
+  zSocialInboxConfiguration,
+  zWorkspaceNotificationEvent,
+} from '../generated/api/validation-schema-core.gen.ts';
+import { operationSchemaLoader } from '../generated/api/validation-loader.gen.ts';
 import {
   desktopPlatform,
   getActiveDesktopServer,
   isDesktopRuntime,
 } from '../lib/platform/index.ts';
+import { getCacheSessionGeneration } from '../lib/query-client.ts';
 import type {
   ForegroundMailEvent,
   WorkspaceNotificationEvent,
@@ -222,27 +229,6 @@ type AccountOperationResponse<K extends keyof typeof sdk> = NonNullable<
 type AccountOperationOptions<K extends keyof typeof sdk> =
   NonNullable<Parameters<(typeof sdk)[K]>[0]>;
 
-function findGeneratedSchema(candidates: string[]): { safeParse: (value: unknown) => { success: boolean } } | null {
-  const schemas = zodSchemas as Record<string, unknown>;
-  for (const candidate of candidates) {
-    const schema = schemas[candidate];
-    if (schema && typeof schema === 'object' && 'safeParse' in schema && typeof schema.safeParse === 'function') {
-      return schema as { safeParse: (value: unknown) => { success: boolean } };
-    }
-  }
-  return null;
-}
-
-function generatedResponseSchema(id: string): { safeParse: (value: unknown) => { success: boolean } } | null {
-  const pascal = id.charAt(0).toUpperCase() + id.slice(1);
-  return findGeneratedSchema([`z${pascal}Response2`, `z${pascal}Response`]);
-}
-
-function generatedBodySchema(id: string): { safeParse: (value: unknown) => { success: boolean } } | null {
-  const pascal = id.charAt(0).toUpperCase() + id.slice(1);
-  return findGeneratedSchema([`z${pascal}Body`]);
-}
-
 // Rust-native operations have no legacy Node/Zod contract. The generated SDK
 // owns their request/response types and OpenAPI-generated Zod schemas validate at the boundary.
 export async function requestAccountOperation<K extends keyof typeof sdk>(
@@ -254,16 +240,35 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
     query?: AccountOperationOptions<K> extends { query?: infer Q } ? Q : never;
   } = {},
 ): Promise<AccountOperationResponse<K>> {
-  const responseSchema = generatedResponseSchema(String(id));
-  if (!responseSchema) {
-    throw invalid(502, 'missing_response_schema');
-  }
-  if (options.body !== undefined) {
-    const bodySchema = generatedBodySchema(String(id));
-    if (bodySchema && !bodySchema.safeParse(options.body).success) {
-      throw invalid(400, 'invalid_request');
+  const schemaLoader = operationSchemaLoader(String(id));
+  if (!schemaLoader) throw invalid(502, 'missing_response_schema');
+  const baseUrl = resolveBaseUrl();
+  const generation = getCacheSessionGeneration();
+  const ensureCurrent = () => {
+    options.signal?.throwIfAborted();
+    if (baseUrl !== resolveBaseUrl() || generation !== getCacheSessionGeneration()) {
+      throw new DOMException('Account context changed', 'AbortError');
     }
+  };
+  ensureCurrent();
+  // GET can start while its validators download. Mutations retain their
+  // validation before dispatch and never run when their chunk fails to load.
+  const validated = !schemaLoader.parallelRead || options.body !== undefined
+    ? await schemaLoader.load()
+    : null;
+  ensureCurrent();
+  if (options.body !== undefined && validated?.body && !validated.body.safeParse(options.body).success) {
+    throw invalid(400, 'invalid_request');
   }
+  // A read's transport error must win even if its lazy chunk is slow or has
+  // disappeared after an app update. Observe rejection immediately without
+  // letting it mask session expiry, rate limits, or other HTTP errors.
+  const pendingSchemas = validated === null
+    ? schemaLoader.load().then(
+        (schemas) => ({ ok: true as const, schemas }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    : null;
   const request = sdk[id] as unknown as (options: {
     signal?: AbortSignal;
     body?: unknown;
@@ -280,15 +285,21 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
   }) => Promise<{ response?: Response; data?: unknown; error?: unknown }>;
   const { response, data, error } = await request({
     ...options,
-    baseUrl: resolveBaseUrl(),
+    baseUrl,
     headers: operationHeaders(String(id)),
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',
     responseStyle: 'fields',
     throwOnError: false,
-    fetch: desktopAwareFetch,
+    fetch: (input, init) => {
+      // The SDK awaits request preparation before invoking fetch. Recheck
+      // here as well, before an old operation can use the next account.
+      ensureCurrent();
+      return desktopAwareFetch(input, init);
+    },
   });
+  ensureCurrent();
   if (response?.status === 401 && !options.signal?.aborted &&
       (!isDesktopRuntime() || isAccountLoginRequired(error))) {
     accountSessionRejected.dispatchEvent(new Event('rejected'));
@@ -308,7 +319,12 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
     }
     throw err;
   }
-  if (!responseSchema.safeParse(data).success) {
+  const result = pendingSchemas ? await pendingSchemas : null;
+  ensureCurrent();
+  if (result && !result.ok) throw result.error;
+  const schemas = validated ?? result?.schemas;
+  if (!schemas) throw invalid(502, 'missing_response_schema');
+  if (!schemas.response.safeParse(data).success) {
     throw invalid(502, 'invalid_response');
   }
   return data as AccountOperationResponse<K>;
@@ -377,7 +393,7 @@ export function watchNotificationStream(
   source.addEventListener('notification', (event: MessageEvent<string>) => {
     if (!onNotification) return;
     try {
-      const parsed = zodSchemas.zWorkspaceNotificationEvent.safeParse(JSON.parse(event.data));
+      const parsed = zWorkspaceNotificationEvent.safeParse(JSON.parse(event.data));
       if (parsed.success) void onNotification(parsed.data as WorkspaceNotificationPayload);
     } catch {
       /* Ignore malformed events. */
@@ -393,13 +409,13 @@ export function watchMailStream(
 }
 
 export function isValidSocialInboxConfiguration(payload: unknown): boolean {
-  return zodSchemas.zSocialInboxConfiguration.safeParse(payload).success;
+  return zSocialInboxConfiguration.safeParse(payload).success;
 }
 
 export function isValidNylasMailAccounts(accounts: unknown): boolean {
-  return zodSchemas.zMailAccountsResponse.safeParse({ accounts }).success;
+  return zMailAccountsResponse.safeParse({ accounts }).success;
 }
 
 export function isValidNylasStatusResponse(payload: unknown): boolean {
-  return zodSchemas.zNylasStatusResponse.safeParse(payload).success;
+  return zNylasStatusResponse.safeParse(payload).success;
 }

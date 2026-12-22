@@ -81,6 +81,8 @@ import {
   type SocialInboxState,
 } from './useSocialInbox';
 import { chatTime } from '@/lib/chat-time';
+import { useDateTimeState } from '@/lib/datetime/index';
+import { dayKey } from '@/lib/local-date';
 import { chatChannelNames, type ChatChannelKey } from '@/config/chat-channels';
 import { workspacePaths } from '@/config/page-paths';
 import { requestAccountOperation } from '@/services/http-client';
@@ -146,6 +148,8 @@ export function ChatWorkspace({
   const [items, setItems] = useState<ChatConversationRecord[]>(() =>
     example ? loadExampleConversations() : [],
   );
+  const { prefs, nowMs } = useDateTimeState();
+  const today = dayKey(new Date(nowMs));
   const liveItems = useMemo(
     () =>
       (inbox?.data?.conversations ?? []).map((row) => ({
@@ -165,10 +169,11 @@ export function ChatWorkspace({
         unread: row.unread,
         status: (row.archived ? 'resolved' : 'open') as ChatStateKey,
       })),
-    [inbox?.data],
+    [inbox?.data, prefs, today],
   );
 
   const openedId = useSyncExternalStore(subscribeToPath, readChatConversationRoute);
+  const [linkFailure, setLinkFailure] = useState<{ id: string; message: string } | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(() =>
     getUiViewState<string | null>('chat:focusedKey', null),
   );
@@ -256,9 +261,12 @@ export function ChatWorkspace({
   );
 
   // Only fetch conversation message history when a conversation is explicitly opened!
-  const history = useSocialInboxMessages(liveRow?.accountId, liveRow?.id, inbox?.revision ?? 0);
+  const history = useSocialInboxMessages(liveRow?.accountId, liveRow?.id);
   const loadingConversations = !example && Boolean(inbox?.loading && !inbox.data);
   const loadingHistory = Boolean(liveRow && history.initialLoading);
+  const linkError = !example && openedId && !current
+    ? (linkFailure?.id === openedId ? linkFailure.message : inbox?.nextPageError)
+    : undefined;
 
   const openConversation = useCallback((id: string) => {
     setFocusedKey(id);
@@ -273,16 +281,28 @@ export function ChatWorkspace({
 
   // Safely return to list if URL references an unavailable/mismatched conversation after all pages load.
   useEffect(() => {
-    if (!openedId || loadingConversations || current) return;
-    if (!example && inbox?.hasNextPage) {
-      if (!inbox.isFetchingNextPage) {
-        void inbox.fetchNextPage();
-      }
-      return;
+    if (!openedId || current || example) {
+      if (linkFailure) setLinkFailure(null);
     }
-    if (!example && inbox?.isFetchingNextPage) return;
+    if (!openedId || loadingConversations || current) return;
+    if (!example && inbox) {
+      if (inbox.isFetching) return;
+      if (inbox.nextPageError) {
+        // A failed cursor is not an exhausted inbox. Even a successful
+        // background head refresh must not silently restart this lookup.
+        if (linkFailure?.id !== openedId) {
+          setLinkFailure({ id: openedId, message: inbox.nextPageError });
+        }
+        return;
+      }
+      if (linkFailure?.id === openedId || (!inbox.data && inbox.error)) return;
+      if (inbox.hasNextPage) {
+        void inbox.fetchNextPage();
+        return;
+      }
+    }
     navigateTo(chatLocation(null), { replace: true });
-  }, [current, example, inbox, loadingConversations, openedId]);
+  }, [current, example, inbox, linkFailure, loadingConversations, openedId]);
 
   // Esc returns from conversation detail to list.
   useEffect(() => {
@@ -305,8 +325,9 @@ export function ChatWorkspace({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [closeConversation, openedId]);
 
-  const messages = example
-    ? chatMessages(current, exampleChatHistory(current))
+  const exampleConversation = example ? current : null;
+  const messages = useMemo(() => example
+    ? chatMessages(exampleConversation, exampleChatHistory(exampleConversation))
     : history.messages.map((message) => ({
         id: message.id,
         text: message.text,
@@ -314,7 +335,7 @@ export function ChatWorkspace({
         author: message.outgoing ? ('operator' as const) : ('visitor' as const),
         status: message.deliveryStatus ?? undefined,
         ...chatTime({ sentAt: message.sentAt }),
-      }));
+      })), [exampleConversation, example, history.messages, prefs, today]);
 
   const displayNumber = formatChatConversationNumber(current?.displayNumber);
   const presence = example ? exampleChatVisitorSession(current)?.presence : undefined;
@@ -540,7 +561,9 @@ export function ChatWorkspace({
     ? current.internalNotes.length
     : 0;
   useEffect(() => {
-    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    if (scroll.current && !scroll.current.querySelector('.cx-virtual-history')) {
+      scroll.current.scrollTop = scroll.current.scrollHeight;
+    }
   }, [current?.id, repliesLength, internalNotesLength]);
 
   const firstLiveMessage = history.messages[0]?.id;
@@ -549,7 +572,7 @@ export function ChatWorkspace({
     if (
       liveRow &&
       firstLiveMessage &&
-      scroll.current &&
+      scroll.current && !scroll.current.querySelector('.cx-virtual-history') &&
       (previousLive.current.conversation !== current?.id || !previousLive.current.first)
     ) {
       scroll.current.scrollTop = scroll.current.scrollHeight;
@@ -767,38 +790,42 @@ export function ChatWorkspace({
                     >
                       <MessageScrollerContent className={undefined}>
                         <div className="cx-thread workspace-content-width" data-content-width="reading">
-                          {history.more && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={history.loading}
-                              onClick={history.loadMore}
-                            >
-                              加载更早消息
-                            </Button>
-                          )}
-                          {loadingHistory && (
-                            <>
-                              <span className="sr-only" role="status">
-                                正在读取消息
-                              </span>
-                              {messagePlaceholder}
-                            </>
-                          )}
-                          {liveRow && !loadingHistory && history.error && (
-                            <div role="alert">
-                              <span>{history.error}</span>
-                              <Button size="sm" variant="ghost" onClick={history.retry}>
-                                重试
+                          <div data-chat-history-controls="">
+                            {history.more && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={history.loading}
+                                onClick={history.loadMore}
+                              >
+                                加载更早消息
                               </Button>
-                            </div>
-                          )}
-                          {liveRow && !loadingHistory && !history.error && !messages.length && (
-                            <p>暂无可读取的消息</p>
-                          )}
+                            )}
+                            {loadingHistory && (
+                              <>
+                                <span className="sr-only" role="status">
+                                  正在读取消息
+                                </span>
+                                {messagePlaceholder}
+                              </>
+                            )}
+                            {liveRow && !loadingHistory && history.error && (
+                              <div role="alert">
+                                <span>{history.error}</span>
+                                <Button size="sm" variant="ghost" onClick={history.retry}>
+                                  重试
+                                </Button>
+                              </div>
+                            )}
+                            {liveRow && !loadingHistory && !history.error && !messages.length && (
+                              <p>暂无可读取的消息</p>
+                            )}
+                          </div>
                           <ChatMessageHistory
                             messages={messages}
+                            scrollElementRef={scroll}
+                            refreshing={history.refreshing}
                             contact={current.from}
                             identity={chatIdentity(current)}
                             channel={current.channel}
@@ -904,7 +931,7 @@ export function ChatWorkspace({
                     thresholdPx: LIST_DEFAULTS.prefetchDistancePx,
                     hasNextPage: Boolean(inbox.hasNextPage),
                     isFetchingNextPage: Boolean(inbox.isFetchingNextPage),
-                    hasError: Boolean(inbox.error),
+                    hasError: Boolean(inbox.error || linkError),
                   })
                 ) {
                   void inbox.fetchNextPage();
@@ -912,11 +939,27 @@ export function ChatWorkspace({
               }}
             >
 
+              {linkError && !inbox?.isFetchingNextPage && (
+                <ListError
+                  title="会话链接暂时无法打开"
+                  message={linkError}
+                  onRetry={() => {
+                    if (!inbox) return;
+                    if (inbox.hasNextPage) {
+                      void inbox.fetchNextPage().then(() => setLinkFailure((failure) =>
+                        failure?.id === openedId ? null : failure));
+                    } else {
+                      setLinkFailure(null);
+                      inbox.refresh();
+                    }
+                  }}
+                />
+              )}
               {loadingConversations && !visible.length ? (
                 <ListSkeleton rows={8} />
-              ) : !loadingConversations && inbox?.error && !visible.length ? (
+              ) : !linkError && !loadingConversations && inbox?.error && !visible.length ? (
                 <ListError message={inbox.error} onRetry={inbox.refresh} />
-              ) : !visible.length ? (
+              ) : !visible.length && !linkError ? (
                 <ListEmpty
                   centered={!q.trim()}
                   isSearchResult={Boolean(q.trim())}
@@ -1007,7 +1050,7 @@ export function ChatWorkspace({
                       );
                     }}
                   />
-                  {inbox ? (
+                  {inbox && !linkError ? (
                     <ListLoadingMore
                       hasNextPage={Boolean(inbox.hasNextPage)}
                       isFetchingNextPage={Boolean(inbox.isFetchingNextPage)}

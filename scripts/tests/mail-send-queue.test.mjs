@@ -43,7 +43,13 @@ test('undo A leaves B scheduled and restores only A without replacing an open dr
   const draftA = { key: 'A', accountId: 'box-A', draft: { body: 'proof', localAttachments: [attachment] } };
   const undo = enqueue('A', { draft: draftA });
   enqueue('B');
+  assert.equal(queue.hasPending('A'), true);
+  assert.equal(queue.hasPending('B'), true);
+  assert.equal(queue.hasPending('unrelated'), false);
   assert.equal(undo(), true);
+  assert.equal(queue.hasPending('A'), false);
+  assert.equal(queue.hasPending('B'), true);
+  assert.equal(queue.hasPending(), true);
   assert.equal(undo(), false);
   assert.deepEqual(queue.snapshot(), [draftA]); // No composer setter is captured by the queue.
   await fire(1);

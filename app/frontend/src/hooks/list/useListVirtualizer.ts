@@ -10,6 +10,8 @@ export interface UseListVirtualizerOptions<TItem> {
   overscanPx?: number;
   focusedKey?: string | null;
   enabled?: boolean;
+  scrollMargin?: number;
+  anchorTo?: 'start' | 'end';
 }
 
 export function useListVirtualizer<TItem>({
@@ -20,6 +22,8 @@ export function useListVirtualizer<TItem>({
   overscanPx = LIST_DEFAULTS.overscanPx,
   focusedKey = null,
   enabled = true,
+  scrollMargin = 0,
+  anchorTo = 'start',
 }: UseListVirtualizerOptions<TItem>) {
   const safeRowHeight = Math.max(16, estimateRowHeight);
   const overscan = Math.max(1, Math.ceil(overscanPx / safeRowHeight));
@@ -54,6 +58,8 @@ export function useListVirtualizer<TItem>({
     getItemKey: (index) => rows[index]?.key ?? String(index),
     overscan,
     rangeExtractor,
+    scrollMargin,
+    anchorTo,
   });
 
   const scrollToKey = useCallback(

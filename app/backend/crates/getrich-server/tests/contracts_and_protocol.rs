@@ -890,6 +890,100 @@ async fn scoped_routes_raise_body_limit_above_2mib_without_changing_global_defau
 }
 
 #[tokio::test]
+async fn crm_search_keeps_authenticated_query_boundary() {
+    let app = build_router(test_state(std::env::temp_dir()));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/account/crm/search?q=fixture")
+                .header(header::HOST, "127.0.0.1:4180")
+                .header(header::ORIGIN, "http://127.0.0.1:4180")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn crm_search_returns_json_for_invalid_query_over_http() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let mut shared = test_state(std::env::temp_dir());
+    let state = Arc::get_mut(&mut shared).unwrap();
+    state.config.port = address.port();
+    state.config.public_port = address.port();
+    state.config.public_origin = origin.clone();
+    state.config.allowed_hosts = vec![address.to_string()];
+    let email = "admin@example.test";
+    const VERIFIER: &str = "0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036";
+    let sessions = Arc::new(AccountSessionStore::new(
+        Some(VERIFIER.into()),
+        Some(email.into()),
+        false,
+        address.port(),
+    ));
+    let (token, _) = sessions
+        .authenticate(email, "correct-horse-battery-staple", None)
+        .await
+        .unwrap();
+    state.sessions = Some(sessions);
+    let cookie = format!("getrich_session_{}={token}", address.port());
+    let server = tokio::spawn(axum::serve(listener, build_router(shared)).into_future());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (query, origin_header, expected, error) in [
+        (
+            "",
+            origin.as_str(),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        ),
+        (
+            "?q=fixture&extra=1",
+            origin.as_str(),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        ),
+        (
+            "?q=fixture&q=again",
+            origin.as_str(),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        ),
+        (
+            "?q=typed",
+            "https://unrelated.example",
+            StatusCode::FORBIDDEN,
+            "request_not_allowed",
+        ),
+        (
+            "?q=typed",
+            origin.as_str(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "crm_database_unavailable",
+        ),
+    ] {
+        let response = client
+            .get(format!("{origin}/api/account/crm/search{query}"))
+            .header(header::ORIGIN, origin_header)
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{query}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({ "error": error })
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn desktop_refresh_requires_same_origin_and_a_device_cookie() {
     let app = build_router(test_state(
         std::env::temp_dir().join("getrich-desktop-protocol"),

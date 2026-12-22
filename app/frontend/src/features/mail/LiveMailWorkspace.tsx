@@ -1,6 +1,7 @@
 import { useScrollTopFade } from '@/hooks/useScrollTopFade';
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -41,6 +42,7 @@ import {
   invalidateMailAfterSend,
   queryKeys,
   readPersistentIdbEntry,
+  showPagedMailSnapshot,
   removePersistentIdbEntries,
   removePersistentIdbEntry,
   setUiViewState,
@@ -77,6 +79,7 @@ import {
   WorkspaceSplitSidebar,
 } from '@/components/common/WorkspaceSplit';
 import { DateGroupHeader } from '@/components/common/datetime';
+import { resolveEffectiveTimeZone, useDateTimeState } from '@/lib/datetime';
 import { Button } from '@/components/ui/button';
 import {
   Empty,
@@ -94,7 +97,6 @@ import {
   readNylasInbox,
   readNylasThread,
   readNylasThreadRoute,
-  readNylasComposeOriginal,
   readNylasInlineImage,
   readNylasAttachment,
   nylasPdfPreviewHref,
@@ -138,14 +140,12 @@ import { MailDetailActions, MailThreadHeader } from './MailDetailActions';
 import { MailConversationPopover } from './MailConversationPopover';
 import { MailConversationMergeDialog } from './MailConversationMergeDialog';
 import { MailReaderDocument } from './MailReaderDocument';
-import { mailReaderInlineRefs } from './mail-reader-document';
-import { queueMailPreview } from './mail-preview-queue';
+import { queueMailInlineImage } from './mail-preview-queue';
 import { MailFiles } from './MailMessageMeta';
 import {
   isMailSendRejectedBeforeEnqueue,
   LiveMailComposer,
   type LiveMailComposerSpec,
-  type LiveMailOriginalMessage,
   type MailDraftSendSource,
 } from './LiveMailComposer';
 import { MailListRow } from './MailListRow';
@@ -172,15 +172,16 @@ import {
   isTransientReadAckFailure,
   readAckRetryCooldownMs,
 } from './mail-read-state';
-import { useMailThreadPreload } from './useMailThreadPreload';
 import { useLiveContactPictures } from './useLiveContactPictures';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
 import type { BaseThread, BlockedSender, MailAttachmentMeta, MailMessageDetail, MailSendRequest, MailThread, Mailbox } from '@/services/http-client';
 import {
+  draftIndexMatches,
   filterFormalMailDrafts,
   localMailDraftStore,
   projectThreadDrafts,
-  projectThreadDraftSummary,
+  projectThreadDraftSummaries,
+  type MailDraftIndexRow,
   type StoredMailDraft,
 } from './local-mail-drafts';
 import {
@@ -381,6 +382,7 @@ function LiveProviderBody({
   remoteImages,
   blockTrackers,
   translation,
+  active,
 }: {
   scope: string;
   account: string;
@@ -389,60 +391,62 @@ function LiveProviderBody({
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   blockTrackers?: boolean;
   translation?: ReactNode;
+  active: boolean;
 }) {
   const isOptimistic = message.id.startsWith('optimistic:');
   const bodyQuery = useQuery({
     ...mailBodyQuery(scope, account, thread, message.id, message.bodyRevision ?? null),
-    enabled: !isOptimistic && message.bodyMissing === true,
+    enabled: active && !isOptimistic && message.bodyMissing === true,
   });
   const loaded = !isOptimistic && message.bodyMissing ? bodyQuery.data : undefined;
   const [inline, setInline] = useState<Record<string, string | null>>({});
   const resolvedInline = useRef<Record<string, string | null>>({});
-  const [includeHistory, setIncludeHistory] = useState(false);
+  const inlineBytes = useRef(0);
+  const inlineJobs = useRef(new Map<string, AbortController>());
+  const [inlineDemand, setInlineDemand] = useState<readonly string[]>([]);
+  const updateInlineDemand = useCallback((ids: readonly string[]) => {
+    setInlineDemand((previous) => previous.length === ids.length && previous.every((id, i) => id === ids[i])
+      ? previous : ids);
+  }, []);
   const html = loaded?.body ?? message.html ?? '';
-  const cidContents = useMemo(() => JSON.stringify(
-    mailReaderInlineRefs(html, loaded?.inlineIds ?? message.inlineIds ?? [], includeHistory),
-  ), [html, loaded?.inlineIds, message.inlineIds, includeHistory]);
-  const pendingInlineIds = useMemo(() => JSON.parse(cidContents) as string[], [cidContents]);
+  const mediaEnabled = active && !translation;
+  useEffect(() => () => {
+    for (const job of inlineJobs.current.values()) job.abort();
+    inlineJobs.current.clear();
+  }, []);
   useEffect(() => {
-    if (!pendingInlineIds.length) return;
-    const controller = new AbortController();
-    void (async () => {
-      // Data URIs are larger than the decoded bytes and kept by the reader;
-      // limit their aggregate size, not just the number of inline items.
-      let remaining = 12 * 1024 * 1024 - Object.values(resolvedInline.current)
-        .reduce((sum, value) => sum + (value?.length ?? 0), 0);
-      for (const cid of pendingInlineIds) {
-        if (controller.signal.aborted) return;
-        if (Object.hasOwn(resolvedInline.current, cid)) continue;
-        let value: string | null = null;
-        if (remaining > 0) {
-          try {
-            const { url } = await queueMailPreview(controller.signal, async () =>
-              await readNylasInlineImage(account, thread, message.id, cid, controller.signal),
-            ) as { url: string };
-            if (url.length <= remaining) {
-              remaining -= url.length;
-              value = url;
-            } else {
-              remaining = 0;
-            }
-          } catch {
-            // One bad inline attachment must not prevent the rest from displaying.
-          }
-        }
-        if (!controller.signal.aborted) {
-          resolvedInline.current = { ...resolvedInline.current, [cid]: value };
-          setInline(resolvedInline.current);
-        }
-      }
-    })();
-    return () => controller.abort();
-  }, [account, thread, message.id, pendingInlineIds]);
+    const desired = new Set(mediaEnabled ? inlineDemand : []);
+    for (const [cid, job] of inlineJobs.current) {
+      if (desired.has(cid)) continue;
+      job.abort();
+      inlineJobs.current.delete(cid);
+    }
+    for (const cid of desired) {
+      if (inlineJobs.current.has(cid) || Object.hasOwn(resolvedInline.current, cid)) continue;
+      const job = new AbortController();
+      inlineJobs.current.set(cid, job);
+      const save = (url: string | null) => {
+        if (job.signal.aborted || inlineJobs.current.get(cid) !== job) return;
+        // The aggregate data-URI budget applies when matching results arrive.
+        const bounded = url && inlineBytes.current + url.length <= 12 * 1024 * 1024 ? url : null;
+        inlineBytes.current += bounded?.length ?? 0;
+        resolvedInline.current = { ...resolvedInline.current, [cid]: bounded };
+        setInline(resolvedInline.current);
+      };
+      void queueMailInlineImage(job.signal, async () => {
+        if (inlineBytes.current >= 12 * 1024 * 1024) return null;
+        const result = await readNylasInlineImage(account, thread, message.id, cid, job.signal) as { url?: unknown };
+        return typeof result.url === 'string' ? result.url : null;
+      }).then(save, () => save(null)).finally(() => {
+        if (inlineJobs.current.get(cid) === job) inlineJobs.current.delete(cid);
+      });
+    }
+  }, [account, thread, message.id, inlineDemand, mediaEnabled]);
 
   const attachments = (
     <MailFiles
       readOnly
+      automaticPreviews={mediaEnabled && (!message.bodyMissing || Boolean(loaded && !loaded.bodyMissing))}
       files={loaded?.files ?? message.files}
       providerAttachments={loaded?.attachments ?? message.attachments}
       loadAttachment={(id, signal, maxBytes) => readNylasAttachment(account, thread, message.id, id, signal, maxBytes)}
@@ -475,8 +479,9 @@ function LiveProviderBody({
             truncated={loaded?.truncated ?? message.truncated}
             remoteImages={remoteImages}
             sent={(loaded?.sent ?? message.sent) === true}
-            pendingInlineIds={pendingInlineIds}
-            onOpenHistory={() => setIncludeHistory(true)}
+            inlineIds={loaded?.inlineIds ?? message.inlineIds}
+            mediaEnabled={mediaEnabled}
+            onInlineDemand={updateInlineDemand}
             blockTrackers={blockTrackers}
           />
         </div>
@@ -525,10 +530,10 @@ interface LiveThreadProps {
   onUnblockSender?: (sender: ResolvedBlockSender) => Promise<void>;
   optimisticReplies?: OptimisticMailReply[];
   onClearOptimisticReply?: (requestKey: string) => void;
-  threadDrafts?: readonly StoredMailDraft[];
+  threadDrafts?: readonly MailDraftIndexRow[];
   isReplying?: boolean;
-  onResumeDraft?: (draft: StoredMailDraft) => void;
-  onDeleteDraft?: (draft: StoredMailDraft) => void;
+  onResumeDraft?: (draft: MailDraftIndexRow) => void;
+  onDeleteDraft?: (draft: MailDraftIndexRow) => void;
 }
 
 function LiveThread({
@@ -579,7 +584,6 @@ function LiveThread({
         account,
         effectiveThreadTarget,
         revision,
-        false,
         effectiveScopeMode,
       ),
     [scope, account, effectiveThreadTarget, revision, effectiveScopeMode],
@@ -758,6 +762,16 @@ function LiveThread({
   const readRetryAfter = useRef(new Map<string, number>());
   const readQueue = useRef<Promise<unknown>>(Promise.resolve());
   const preserveManualUnread = useRef(false);
+  const readUpdateEntry = useRef(page.updateEntry);
+  readUpdateEntry.current = page.updateEntry;
+  const readBlocked = Boolean(page.error);
+  const ownAddresses = new Set([address, ...(aliases ?? [])].map((item) => item.trim().toLowerCase()).filter(Boolean));
+  const candidates = new Map(messages
+    .filter((message) => message.unread === true && message.sent !== true &&
+      message.from.some(({ email }) => Boolean(email.trim())) &&
+      !message.from.some(({ email }) => ownAddresses.has(email.trim().toLowerCase())))
+    .map((message) => [message.id, message.originalThreadId ?? thread.id]));
+  const candidateRevision = JSON.stringify([...candidates]);
   const completeReadState = page.pages > 0 && !page.cursor && !page.error &&
     activeOriginalThreadId === null && !isDiskSnapshot && page.source !== 'sqlite';
   const currentReadState = useRef({ account, canWrite, scope, messages, completeReadState });
@@ -791,34 +805,40 @@ function LiveThread({
   useEffect(() => {
     const root = readRoot.current;
     const viewport = root?.closest('.workspace-split-scroll');
-    if (!root || !viewport || !canWrite || page.error || preserveManualUnread.current || isDiskSnapshot) return;
-    const ownAddresses = new Set([address, ...(aliases ?? [])].map((item) => item.trim().toLowerCase()).filter(Boolean));
-    const candidates = new Map(messages
-      .filter((message) => message.unread === true && message.sent !== true &&
-        message.from.some(({ email }) => Boolean(email.trim())) &&
-        !message.from.some(({ email }) => ownAddresses.has(email.trim().toLowerCase())))
-      .map((message) => [message.id, message]));
+    if (!root || !viewport || !canWrite || readBlocked || preserveManualUnread.current || isDiskSnapshot) return;
+    // Scroll-driven rerenders can recreate arrays and callbacks. Observe the
+    // same headers until the actual unread candidates (identity + source) change.
+    const candidates = new Map<string, string>(JSON.parse(candidateRevision));
     if (!candidates.size) return;
 
     const selector = '.mx-thread-header[data-workspace-row]';
     let headers: HTMLElement[] = [];
+    const intersecting = new Set<HTMLElement>();
     let frame = 0;
     let retryTrigger: string | undefined;
-    const handleVisibility = (event?: Event) => {
+    let refreshGeometry = false;
+    const handleVisibility = (event?: Event, forceRefresh = false) => {
       if (event?.type === 'online' || (event && retryTrigger !== 'online')) retryTrigger = event.type;
+      // Intersections can be temporarily stale on tab restore or a reader
+      // reflow. Non-scroll events may recheck once, not every scroll frame.
+      refreshGeometry ||= forceRefresh || Boolean(event && event.type !== 'scroll');
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const trigger = retryTrigger;
         retryTrigger = undefined;
+        const recheck = refreshGeometry;
+        refreshGeometry = false;
         if (navigator.onLine === false) return;
-        for (const header of headers) {
+        const visibleCandidates = observer && !recheck ? intersecting : headers;
+        if (observer && !recheck && !intersecting.size) return;
+        const viewportRect = viewport.getBoundingClientRect();
+        for (const header of visibleCandidates) {
           const id = header.dataset.workspaceRow;
-          const message = id ? candidates.get(id) : undefined;
-          if (!message || preserveManualUnread.current || readRequests.current.has(message.id) ||
-              !canRearmReadAck(readRetryAfter.current.get(message.id), trigger) ||
-              !isMailHeaderVisible(header, viewport)) continue;
-          const target = message.originalThreadId ?? thread.id;
-          readRequests.current.add(message.id);
+          const target = id ? candidates.get(id) : undefined;
+          if (!id || !target || preserveManualUnread.current || readRequests.current.has(id) ||
+              !canRearmReadAck(readRetryAfter.current.get(id), trigger) ||
+              !isMailHeaderVisible(header, viewport, viewportRect)) continue;
+          readRequests.current.add(id);
           readQueue.current = readQueue.current.then(async () => {
             const isCurrent = () => {
               const current = currentReadState.current;
@@ -828,38 +848,38 @@ function LiveThread({
             };
             try {
               const acknowledged = await acknowledgeVisibleMessage(
-                () => updateNylasUnread(account, target, false, message.id),
+                () => updateNylasUnread(account, target, false, id),
                 isCurrent,
               );
               if (!acknowledged) {
-                readRequests.current.delete(message.id);
+                readRequests.current.delete(id);
                 return;
               }
-              readRetryAfter.current.delete(message.id);
+              readRetryAfter.current.delete(id);
               if (getMemoryCacheScope() !== scope) return;
               const current = currentReadState.current;
               // A queued manual change already controls the UI; let its own
               // acknowledgment reconcile state rather than override it here.
               if (!preserveManualUnread.current) {
-                page.updateEntry(message.id, (item) => ({ ...item, unread: false }));
+                readUpdateEntry.current(id, (item) => ({ ...item, unread: false }));
               }
               void syncMailThreadUnreadCache({
                 accountId: account,
                 threadId: thread.id,
                 unread: false,
                 patchList: !preserveManualUnread.current && canClearThreadUnread(
-                  current.messages, message.id, current.completeReadState,
+                  current.messages, id, current.completeReadState,
                 ),
                 cancelRefetch: false,
               });
             } catch (error) {
               if (isTransientReadAckFailure(error)) {
-                readRequests.current.delete(message.id);
-                readRetryAfter.current.set(message.id, Date.now() + readAckRetryCooldownMs);
+                readRequests.current.delete(id);
+                readRetryAfter.current.set(id, Date.now() + readAckRetryCooldownMs);
               }
               if (header.isConnected && getMemoryCacheScope() === scope) {
                 notify.error({
-                  id: `mail-read:${account}:${message.id}`,
+                  id: `mail-read:${account}:${id}`,
                   title: `未能标记为已读：${getErrorInfo(error).message}`,
                 });
               }
@@ -870,14 +890,22 @@ function LiveThread({
     };
 
     const observer = typeof IntersectionObserver === 'function'
-      ? new IntersectionObserver(() => handleVisibility(), { root: viewport, threshold: [0, 0.25, 1] })
+      ? new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          const header = entry.target as HTMLElement;
+          if (entry.isIntersecting && root.contains(header)) intersecting.add(header);
+          else intersecting.delete(header);
+        }
+        handleVisibility();
+      }, { root: viewport, threshold: [0, 0.25, 1] })
       : null;
     const observeHeaders = () => {
       observer?.disconnect();
+      intersecting.clear();
       headers = Array.from(root.querySelectorAll<HTMLElement>(selector))
         .filter((header) => candidates.has(header.dataset.workspaceRow ?? ''));
       for (const header of headers) observer?.observe(header);
-      handleVisibility();
+      handleVisibility(undefined, true);
     };
     // Collapsed historical groups can mount their headers after the query settles.
     const changes = new MutationObserver((records) => {
@@ -904,14 +932,10 @@ function LiveThread({
       window.removeEventListener('online', handleVisibility);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [account, address, aliases, canWrite, isDiskSnapshot, messages, page.error, page.updateEntry, scope, thread.id]);
+  }, [account, candidateRevision, canWrite, isDiskSnapshot, readBlocked, scope, thread.id]);
 
   const contactPictures = useLiveContactPictures(account, messages);
-  const [composeError, setComposeError] = useState('');
-  const [preparing, setPreparing] = useState(false);
   const [taskDialogDraft, setTaskDialogDraft] = useState<QuickTaskDraft | null>(null);
-  const prepare = useRef<AbortController | null>(null);
-  useEffect(() => () => prepare.current?.abort(), []);
 
   const linkedTasksQuery = useQuery({
     queryKey: ['tasks', 'related', account, 'mail_thread', thread.id],
@@ -960,46 +984,17 @@ function LiveThread({
     });
   }
 
-  async function respond(
+  function respond(
     action: string,
     message: { id: string; originalThreadId?: string | null } | undefined = latest,
-  ): Promise<void> {
-    if (
-      !canWrite ||
-      !message ||
-      message.id.startsWith('optimistic:') ||
-      prepare.current ||
-      (action !== 'reply' && action !== 'forward')
-    ) {
-      return;
-    }
-    const targetThreadId = message.originalThreadId ?? thread.id;
-    const controller = new AbortController();
-    prepare.current = controller;
-    setPreparing(true);
-    setComposeError('');
-    try {
-      const { message: original } = await readNylasComposeOriginal(
-        account, targetThreadId, message.id, controller.signal,
-      ) as { message: LiveMessageDetail };
-      if (controller.signal.aborted) return;
-      if (action === 'forward' && (original.truncated || original.bodyMissing)) {
-        setComposeError('这封邮件的完整正文无法读取，暂不能转发。');
-        return;
-      }
-      onCompose({
-        kind: action,
-        thread: targetThreadId,
-        original: original as LiveMailOriginalMessage,
-      });
-    } catch (error: unknown) {
-      if (!controller.signal.aborted) {
-        setComposeError(getErrorInfo(error).message);
-      }
-    } finally {
-      if (!controller.signal.aborted) setPreparing(false);
-      prepare.current = null;
-    }
+  ): void {
+    if (!canWrite || !message || message.id.startsWith('optimistic:') ||
+      (action !== 'reply' && action !== 'forward')) return;
+    onCompose({
+      kind: action,
+      thread: message.originalThreadId ?? thread.id,
+      sourceMessageId: message.id,
+    });
   }
 
   useEffect(() => {
@@ -1048,7 +1043,7 @@ function LiveThread({
         allowedActions={[
           ...(isMailThreadId(thread.id) ? ['popout', 'task'] : []),
           ...(canWrite
-            ? ['unread', 'trash', ...(onArchive ? ['archive'] : []), ...(!preparing && latest ? ['reply', 'forward'] : [])]
+            ? ['unread', 'trash', ...(onArchive ? ['archive'] : []), ...(latest ? ['reply', 'forward'] : [])]
             : []),
         ]}
         onAction={(action) => {
@@ -1117,7 +1112,6 @@ function LiveThread({
           ) : undefined
         }
       />
-      {composeError && <p role="alert">{composeError}</p>}
       {page.error != null && (
         <MailReadError error={page.error} retry={() => void page.load(page.cursor)} />
       )}
@@ -1151,7 +1145,7 @@ function LiveThread({
             accountId: account,
             threadId: thread.id,
           }}
-          canRespond={canWrite && !preparing}
+          canRespond={canWrite}
           onAction={(action, message) => {
             if (message.id.startsWith('optimistic:')) {
               if (action !== 'contactCopy' && action !== 'contactDraft') return;
@@ -1177,7 +1171,7 @@ function LiveThread({
             );
           }}
           showTracking={showTracking}
-          renderBody={(message, translation) => (
+          renderBody={(message, translation, active) => (
             <LiveProviderBody
               key={JSON.stringify(bodyOptions(message).queryKey)}
               scope={scope}
@@ -1185,6 +1179,7 @@ function LiveThread({
               thread={(message as LiveReaderMessageExtra).originalThreadId ?? thread.id}
               message={message as LiveReaderMessageExtra}
               translation={translation}
+              active={active}
               remoteImages={remoteImages}
               blockTrackers={blockTrackers}
             />
@@ -1234,7 +1229,7 @@ function LiveThread({
       {onResumeDraft && onDeleteDraft && (
         <MailThreadDraftCards
           drafts={threadDrafts}
-          canReply={canWrite && !preparing && Boolean(latest) && folder !== '草稿' && folder !== '废纸篓'}
+          canReply={canWrite && Boolean(latest) && folder !== '草稿' && folder !== '废纸篓'}
           replying={isReplying}
           onQuickReply={() => void respond('reply')}
           onResume={onResumeDraft}
@@ -1300,11 +1295,11 @@ interface LiveInboxProps {
   onUpdateBlockedSenders?: (next: BlockedSenderEntry[]) => Promise<boolean>;
   optimisticReplies?: OptimisticMailReply[];
   onClearOptimisticReply?: (requestKey: string) => void;
-  formalDrafts?: readonly StoredMailDraft[];
+  formalDrafts?: readonly MailDraftIndexRow[];
   activeComposerDraftId?: string | null;
   activeComposerThreadId?: string | null;
-  onResumeDraft?: (draft: StoredMailDraft) => void;
-  onDeleteDraft?: (draft: StoredMailDraft) => void;
+  onResumeDraft?: (draft: MailDraftIndexRow) => void;
+  onDeleteDraft?: (draft: MailDraftIndexRow) => void;
 }
 
 function LiveInbox({
@@ -1337,6 +1332,7 @@ function LiveInbox({
   onResumeDraft,
   onDeleteDraft,
 }: LiveInboxProps) {
+  const draftSummaries = useMemo(() => projectThreadDraftSummaries(formalDrafts), [formalDrafts]);
   const [notice, setNotice] = useState('');
   const [mutationError, setMutationError] = useState('');
   const updating = useRef(new Set<string>());
@@ -1356,7 +1352,9 @@ function LiveInbox({
   useScrollTopFade(navigation.list, opened?.id);
   useScrollTopFade(readerScroll, opened?.id);
   const view = liveViews.get(folder) ?? 'all';
-  const scrollScope = `mail:${account}:${view}:${query.trim()}`;
+  const deferredQuery = useDeferredValue(query);
+  const filterQuery = query.trim() ? deferredQuery.trim() : '';
+  const scrollScope = `mail:${account}:${view}:${filterQuery}`;
   const inboxScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const inboxQueryKey = useMemo(() => queryKeys.mail.inbox(account, view), [account, view]);
   useEffect(() => {
@@ -1367,13 +1365,7 @@ function LiveInbox({
       LiveMailPageResponse<LiveThreadItem, 'threads'> & { threads: LiveThreadItem[] }
     >('mailLists', `${account}:${view}`, Date.now(), generation).then((cached) => {
       if (!cached || getMemoryCacheScope() !== expectedScope) return;
-      if (appQueryClient.getQueryData(inboxQueryKey) !== undefined) return;
-      appQueryClient.setQueryData(
-        inboxQueryKey,
-        { pages: [{ ...cached.data, isDiskSnapshot: true }], pageParams: [null] },
-        { updatedAt: cached.updatedAt },
-      );
-      void appQueryClient.invalidateQueries({ queryKey: inboxQueryKey, refetchType: 'active' });
+      showPagedMailSnapshot(inboxQueryKey, cached.data, cached.updatedAt);
     });
   }, [inboxScope, account, view, inboxQueryKey]);
   const fetchPage = useCallback<FetchLiveMailPage<LiveThreadItem, 'threads'>>(
@@ -1418,80 +1410,45 @@ function LiveInbox({
   const page = useLiveMailPage(inboxQueryKey, fetchPage, 'threads', {
     staleTime: cachePolicies.mailList.staleTime,
     gcTime: cachePolicies.mailList.gcTime,
+    refreshHeadOnly: true,
   });
   useEffect(() => {
-    if (!account || view !== 'inbox' || page.pending) return;
-    if (!navigator.onLine || document.visibilityState !== 'visible') return;
+    if (!account || view !== 'inbox' || page.fetching || !page.pages || page.error || opened) return;
+    if (document.visibilityState !== 'visible') return;
     const expectedScope = inboxScope;
     const generation = getCacheSessionGeneration();
     let cancelled = false;
-    const timer = setTimeout(() => {
-      const warm = async () => {
-        for (const targetView of ['sent', 'archive'] as const) {
-          if (cancelled || getMemoryCacheScope() !== expectedScope) return;
-          const targetKey = queryKeys.mail.inbox(account, targetView);
-          const state = appQueryClient.getQueryState(targetKey);
-          if (state?.fetchStatus === 'fetching' || (state?.data && !state.isInvalidated)) continue;
-          const cached = await readPersistentIdbEntry<
-            LiveMailPageResponse<LiveThreadItem, 'threads'> & { threads: LiveThreadItem[] }
-          >('mailLists', `${account}:${targetView}`);
-          if (cancelled || getMemoryCacheScope() !== expectedScope) return;
-          if (cached && Date.now() - cached.updatedAt <= cachePolicies.mailList.staleTime) {
-            appQueryClient.setQueryData(
-              targetKey,
-              { pages: [cached.data], pageParams: [null] },
-              { updatedAt: cached.updatedAt },
-            );
-            continue;
-          }
-          await appQueryClient.prefetchInfiniteQuery({
-            queryKey: targetKey,
-            initialPageParam: null as string | null,
-            getNextPageParam: (
-              lastPage: LiveMailPageResponse<LiveThreadItem, 'threads'> & { threads: LiveThreadItem[] },
-            ) => lastPage.nextCursor ?? null,
-            staleTime: cachePolicies.mailList.staleTime,
-            gcTime: cachePolicies.mailList.gcTime,
-            pages: 1,
-            retry: false,
-            queryFn: async ({ signal }) => {
-              const expectedScopeKey = getActiveCacheScopeKey();
-              const result = (await readNylasInbox(
-                account,
-                null,
-                signal,
-                targetView as Parameters<typeof readNylasInbox>[3],
-              )) as unknown as LiveMailPageResponse<LiveThreadItem, 'threads'> & {
-                threads: LiveThreadItem[];
-              };
-              signal.throwIfAborted();
-              if (getMemoryCacheScope() === expectedScope) {
-                void writePersistentIdbEntry(
-                  'mailLists',
-                  `${account}:${targetView}`,
-                  result,
-                  generation,
-                  Date.now(),
-                  expectedScopeKey,
-                  account,
-                );
-              }
-              return result;
-            },
-          });
+    let idleId: number | undefined;
+    const warmFromDisk = async () => {
+      for (const targetView of ['sent', 'archive'] as const) {
+        if (cancelled || getMemoryCacheScope() !== expectedScope || document.visibilityState !== 'visible') return;
+        const targetKey = queryKeys.mail.inbox(account, targetView);
+        const state = appQueryClient.getQueryState(targetKey);
+        if (state?.fetchStatus === 'fetching' || state?.data) continue;
+        const cached = await readPersistentIdbEntry<
+          LiveMailPageResponse<LiveThreadItem, 'threads'> & { threads: LiveThreadItem[] }
+        >('mailLists', `${account}:${targetView}`, Date.now(), generation);
+        if (cancelled || getMemoryCacheScope() !== expectedScope || document.visibilityState !== 'visible') return;
+        if (cached && Date.now() - cached.updatedAt <= cachePolicies.mailList.staleTime) {
+          showPagedMailSnapshot(targetKey, cached.data, cached.updatedAt);
         }
-      };
+      }
+    };
+    // No off-screen server reads: a fresh disk snapshot can make switching instant,
+    // while an authoritative fetch belongs to the selected folder.
+    const timer = setTimeout(() => {
       if (typeof window.requestIdleCallback === 'function') {
-        window.requestIdleCallback(() => void warm());
+        idleId = window.requestIdleCallback(() => void warmFromDisk());
       } else {
-        void warm();
+        void warmFromDisk();
       }
     }, 1500);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      if (idleId !== undefined) window.cancelIdleCallback?.(idleId);
     };
-  }, [account, inboxScope, page.pending, view]);
+  }, [account, inboxScope, opened, page.error, page.fetching, page.pages, view]);
   const classificationPending = classifiedFolder &&
     getErrorInfo(page.error).code === 'mail_inbox_classification_pending';
   const waitingForRows = classificationPending || syncInProgress;
@@ -1826,33 +1783,29 @@ function LiveInbox({
     }
   }
 
-  const group = useMemo(() => dateGroup(), []);
-  const term = query.trim().toLocaleLowerCase();
-  const sorted = useMemo(
-    () =>
-      page.entries
-        .filter(
-          (item) =>
-            !term ||
-            [subject(item), item.snippet, addressList(item.participants)].some((value) =>
-              value.toLocaleLowerCase().includes(term),
-            ),
-        )
-        .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0)),
-    [page.entries, term],
+  const { prefs, nowMs } = useDateTimeState();
+  const timeZone = resolveEffectiveTimeZone(prefs.timeZone);
+  const today = dayKey(nowMs);
+  const group = useMemo(() => dateGroup(new Date(nowMs)), [today, timeZone]);
+  const searchIndex = useMemo(() => new WeakMap<LiveThreadItem, string[]>(), [inboxScope]);
+  const itemDayIndex = useMemo(() => new WeakMap<object, string>(), [timeZone]);
+  const term = filterQuery.toLocaleLowerCase();
+  const currentTerm = query.trim().toLocaleLowerCase();
+  const ordered = useMemo(
+    () => [...page.entries].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0)),
+    [page.entries],
   );
-  const memoryScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
-  const preload = useMailThreadPreload({
-    enabled: !opened && !page.error && (page.source === 'archive' || page.source === 'sqlite'),
-    scope: memoryScope,
-    account,
-    rows: sorted,
-    list: navigation.list,
-  });
-  const openFromList = (item: LiveThreadItem) => {
-    preload.cancel();
-    openThread(item);
-  };
+  const sorted = useMemo(() => {
+    if (!term) return ordered;
+    return ordered.filter((item) => {
+      let parts = searchIndex.get(item);
+      if (!parts) {
+        parts = [subject(item), item.snippet, addressList(item.participants)].map((value) => value.toLocaleLowerCase());
+        searchIndex.set(item, parts);
+      }
+      return parts.some((value) => value.includes(term));
+    });
+  }, [ordered, searchIndex, term]);
   type ListItem = LiveThreadItem | { id: string; timestamp: number; failedAttempt: MailSendHistoryEntry };
   const listEntries = useMemo((): ListItem[] => {
     if (view !== 'sent' || !sendFailures.failedAttempts.length) return sorted;
@@ -1952,8 +1905,15 @@ function LiveInbox({
     }
   }
   const groups = useMemo(
-    () => Map.groupBy(listEntries, (item) => group(dateFields(item.timestamp).date)),
-    [group, listEntries],
+    () => Map.groupBy(listEntries, (item) => {
+      let key = itemDayIndex.get(item);
+      if (key === undefined) {
+        key = item.timestamp ? dayKey(item.timestamp * 1000) : '';
+        itemDayIndex.set(item, key);
+      }
+      return group(key);
+    }),
+    [group, itemDayIndex, listEntries],
   );
   const virtualRows = useMemo<VirtualListRow<ListItem>[]>(() => {
     const rows: VirtualListRow<ListItem>[] = [];
@@ -2115,7 +2075,6 @@ function LiveInbox({
           className={`mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset workspace-scroll-no-gutter${selecting ? ' mx-selecting' : ''}`}
           onScroll={(event) => {
             saveScroll();
-            preload.scheduleIdle();
             const el = event.currentTarget;
             if (
               shouldAutoPrefetch({
@@ -2132,10 +2091,7 @@ function LiveInbox({
             }
           }}
           ref={navigation.list}
-          onPointerOver={preload.onPointerOver}
-          onPointerOut={preload.onPointerOut}
-          onFocusCapture={preload.onFocus}
-          onBlurCapture={preload.onBlur}
+          aria-busy={currentTerm !== term || undefined}
         >
 
           {page.error != null && !classificationPending && (
@@ -2182,7 +2138,7 @@ function LiveInbox({
                 );
               }
               const correspondent = mailListCorrespondent(item, address, aliases);
-              const draftSummary = projectThreadDraftSummary(formalDrafts, item.id);
+              const draftSummary = draftSummaries.get(item.id);
               return (
                 <MailListRow
                   key={item.id}
@@ -2235,9 +2191,9 @@ function LiveInbox({
                       : undefined
                   }
                   readSource={(signal) => readLatestMailSource(account, item.id, signal)}
-                  onOpen={() => openFromList(item)}
+                  onOpen={() => openThread(item)}
                   onAction={async (action) => {
-                    if (action === 'open') openFromList(item);
+                    if (action === 'open') openThread(item);
                     if (action === 'popout') {
                       if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
                     }
@@ -2424,7 +2380,7 @@ function LocalInbox({
   }, [routeId, opened?.id, routeAttempt]);
 
   const mailboxPictures = useLiveMailboxPictures(accountsQuery.accounts);
-  const accounts = accountsQuery.accounts.map(
+  const accounts = useMemo(() => accountsQuery.accounts.map(
     (
       {
         id,
@@ -2453,7 +2409,7 @@ function LocalInbox({
       defaultNewSignature,
       defaultReplySignature,
     }),
-  );
+  ), [accountsQuery.accounts, mailboxPictures]);
 
   const defaultAccountId =
     sendPreferences?.defaultSendAccount && sendPreferences.defaultSendAccount !== 'primary'
@@ -2484,31 +2440,17 @@ function LocalInbox({
     if (!mailboxId || !isDesktopRuntime()) return;
     void desktopPlatform.triggerMailSync(mailboxId).catch(() => {});
   }, [mailboxId]);
-  useEffect(() => {
-    if (!mailboxId) return;
-    const commonViews = ['all', 'sent'] as const;
-    const currentView = liveViews.get(folder) ?? 'all';
-    for (const candidate of commonViews) {
-      if (candidate === currentView) continue;
-      const key = queryKeys.mail.inbox(mailboxId, candidate);
-      if (appQueryClient.getQueryData(key)) continue;
-      void appQueryClient.prefetchInfiniteQuery({
-        queryKey: key,
-        initialPageParam: null as string | null,
-        getNextPageParam: (lastPage: unknown) =>
-          (lastPage as { nextCursor?: string | null } | null)?.nextCursor ?? null,
-        staleTime: cachePolicies.mailList.staleTime,
-        queryFn: ({ signal }) => readNylasInbox(mailboxId, null, signal, candidate),
-      });
-    }
-  }, [mailboxId, folder]);
   const [draftList, setDraftList] = useState<{
-    mailbox: string; owner: string; rows?: StoredMailDraft[]; error?: boolean;
+    mailbox: string; owner: string; rows?: MailDraftIndexRow[]; error?: boolean;
   } | null>(null);
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftFeedback, setDraftFeedback] = useState<{ id: string; text: string }>();
   const openDraftAttempt = useRef<AbortController | null>(null);
   const deletedDraftIds = useRef(new Set<string>());
+  const draftTombstone = useCallback(
+    (mailbox: string, id: string) => JSON.stringify([accountEmail, mailbox, id]),
+    [accountEmail],
+  );
   const inDrafts = folder === '草稿' && !workflow && !opened && !routeId;
   const currentDraftOwner = useRef(accountEmail);
   currentDraftOwner.current = accountEmail;
@@ -2519,7 +2461,7 @@ function LocalInbox({
   useEffect(() => {
     if (!mailboxId) return;
     let active = true;
-    localMailDraftStore(accountEmail, mailboxId).list().then(
+    localMailDraftStore(accountEmail, mailboxId).listIndex().then(
       (rows) => { if (active) setDraftList({ mailbox: mailboxId, owner: accountEmail, rows }); },
       () => { if (active) setDraftList({ mailbox: mailboxId, owner: accountEmail, error: true }); },
     );
@@ -2529,38 +2471,87 @@ function LocalInbox({
     openDraftAttempt.current?.abort();
   }, [accountEmail, mailboxId]);
 
+  const updateDraftIndex = useCallback((mailbox: string, id: string, row?: MailDraftIndexRow) => {
+    setDraftList((current) => {
+      if (current?.owner !== accountEmail || current.mailbox !== mailbox || !current.rows) return current;
+      const existing = current.rows.find((entry) => entry.id === id);
+      if (row && existing && existing.updatedAt >= row.updatedAt) return current;
+      if (!row && !existing) return current;
+      const rows = current.rows.filter((entry) => entry.id !== id);
+      if (row) {
+        const i = rows.findIndex((entry) => entry.updatedAt < row.updatedAt);
+        rows.splice(i === -1 ? rows.length : i, 0, row);
+      }
+      return { ...current, rows };
+    });
+  }, [accountEmail]);
+
   const currentDrafts = draftList?.mailbox === mailboxId && draftList?.owner === accountEmail ? draftList : null;
   const formalDraftList = useMemo(() => filterFormalMailDrafts(currentDrafts?.rows ?? []), [currentDrafts?.rows]);
-  const draftRows: Array<{ id: string; local: StoredMailDraft }> = formalDraftList
-    .map((row) => ({ id: row.id, local: row }))
-    .sort((a, b) => b.local.updatedAt - a.local.updatedAt);
-  const draftQuery = query.trim().toLowerCase();
-  const visibleDrafts = draftRows.filter(({ local }) =>
-    [local.composer.draft?.name, local.composer.draft?.to, local.composer.draft?.body]
-      .some((value) => value?.toLowerCase().includes(draftQuery)),
-  );
+  const draftRows = formalDraftList;
+  const deferredDraftQuery = useDeferredValue(query);
+  const draftQuery = deferredDraftQuery.trim().toLowerCase();
+  const [extendedDraftMatches, setExtendedDraftMatches] = useState<{
+    owner: string; mailbox: string; query: string; rows: MailDraftIndexRow[]; ids: Set<string>;
+  }>();
+  const visibleDrafts = useMemo(() => {
+    if (!inDrafts || !draftQuery) return draftRows;
+    const extended = extendedDraftMatches?.owner === accountEmail && extendedDraftMatches.mailbox === mailboxId &&
+      extendedDraftMatches.query === draftQuery && extendedDraftMatches.rows === draftRows
+      ? extendedDraftMatches.ids : undefined;
+    return draftRows.filter((row) => draftIndexMatches(row, draftQuery) || extended?.has(row.id));
+  }, [accountEmail, draftQuery, draftRows, extendedDraftMatches, inDrafts, mailboxId]);
+  const stillSearchingDraftBodies = Boolean(inDrafts && draftQuery && mailboxId &&
+    draftRows.some((row) => row.bodyHasMore && !draftIndexMatches(row, draftQuery)) &&
+    (extendedDraftMatches?.owner !== accountEmail || extendedDraftMatches.mailbox !== mailboxId ||
+      extendedDraftMatches.query !== draftQuery || extendedDraftMatches.rows !== draftRows));
+  useEffect(() => {
+    if (!inDrafts || !mailboxId || !draftQuery) return;
+    const candidates = draftRows.filter((row) => row.bodyHasMore && !draftIndexMatches(row, draftQuery));
+    if (!candidates.length) return;
+    const generation = getCacheSessionGeneration();
+    let active = true;
+    const isCurrent = () => active && generation === getCacheSessionGeneration();
+    const store = localMailDraftStore(accountEmail, mailboxId);
+    // Ordinary listing only reads the projection. Explicit searches can check
+    // the complete text when a long body did not match its preview.
+    void (async () => {
+      const ids = new Set<string>();
+      for (const row of candidates) {
+        if (!isCurrent()) return;
+        const item = await store.get(row.id).catch(() => undefined);
+        if (item?.updatedAt === row.updatedAt && item.composer.draft?.body.toLowerCase().includes(draftQuery)) {
+          ids.add(row.id);
+        }
+      }
+      if (isCurrent()) setExtendedDraftMatches({ owner: accountEmail, mailbox: mailboxId, query: draftQuery, rows: draftRows, ids });
+    })();
+    return () => { active = false; };
+  }, [accountEmail, draftQuery, draftRows, inDrafts, mailboxId]);
   const draftGroupLabel = useMemo(() => dateGroup(), []);
-  const groupedDrafts = Array.from(
+  const groupedDrafts = useMemo(() => !inDrafts ? [] : Array.from(
     Map.groupBy(visibleDrafts, (row) =>
-      draftGroupLabel(dateFields(Math.floor(row.local.updatedAt / 1000)).date),
+      draftGroupLabel(dateFields(Math.floor(row.updatedAt / 1000)).date),
     ),
-  );
+  ), [draftGroupLabel, inDrafts, visibleDrafts]);
 
   const persistDraft = useCallback(async (spec: LiveMailComposerSpec, expectedIntent?: string) => {
     const mailbox = spec.localDraftMailbox;
     const id = spec.localDraftId;
     if (!id || !mailbox || accountEmail !== currentDraftOwner.current) return;
-    if (deletedDraftIds.current.has(id)) return;
+    const tombstone = draftTombstone(mailbox, id);
+    if (deletedDraftIds.current.has(tombstone)) return;
     const store = localMailDraftStore(accountEmail, mailbox);
-    let savedVersion: number | undefined;
-    await store.update(id, (previous) => {
-      if (deletedDraftIds.current.has(id)) return undefined;
+    const generation = getCacheSessionGeneration();
+    const saved = await store.update(id, (previous) => {
+      if (generation !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return undefined;
+      if (deletedDraftIds.current.has(tombstone)) return undefined;
       if (expectedIntent) {
         if (previous?.composer.retryPayload?.requestKey !== expectedIntent) return undefined;
       } else if (previous?.composer.retryPayload || previous?.updatedAt !== spec.localDraftUpdatedAt) {
         return undefined;
       }
-      savedVersion = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
+      const savedVersion = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
       return {
         ...previous,
         id,
@@ -2576,27 +2567,28 @@ function LocalInbox({
         },
       };
     });
-    if (savedVersion === undefined) {
+    if (!saved) {
       if (expectedIntent) return;
       throw Object.assign(new Error('本机草稿已在别处更改。请重新打开草稿，避免覆盖其他修改。'), { draftConflict: true });
     }
-    if (accountEmail !== currentDraftOwner.current) return;
-    setDraftRevision((revision) => revision + 1);
+    if (generation !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return;
+    // A temporary edit is not a row in the Drafts or Inbox views.
+    if (!saved.temporary || expectedIntent) updateDraftIndex(mailbox, id, saved);
     if (!spec.temporary) {
       setDraftFeedback({ id, text: '已保存到本机' });
     }
-    return savedVersion;
-  }, [accountEmail]);
+    return saved.updatedAt;
+  }, [accountEmail, draftTombstone, updateDraftIndex]);
 
   async function checkProviderDraftBeforeSend(spec: LiveMailComposerSpec): Promise<MailDraftSendSource> {
     if (!spec.localDraftId || !spec.localDraftMailbox) throw new Error('无法确定草稿，邮件未发送。');
     const session = getCacheSessionGeneration();
     const mailbox = spec.localDraftMailbox;
-    const local = await localMailDraftStore(accountEmail, mailbox).get(spec.localDraftId);
+    const local = await localMailDraftStore(accountEmail, mailbox).getIndex(spec.localDraftId);
     if (session !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) {
       throw new Error('登录已切换，邮件未发送。请重新打开草稿。');
     }
-    if (local?.composer.retryPayload || local?.updatedAt !== spec.localDraftUpdatedAt) {
+    if (local?.sendIntent || local?.updatedAt !== spec.localDraftUpdatedAt) {
       throw new Error('本机草稿已在别处更改，请重新打开草稿。');
     }
     return { localId: spec.localDraftId, mailbox };
@@ -2606,58 +2598,62 @@ function LocalInbox({
     mailbox: string,
     id: string,
     expectedUpdatedAt?: number,
-  ) => {
+  ): Promise<boolean> => {
     const session = getCacheSessionGeneration();
+    const sameSession = () => session === getCacheSessionGeneration() &&
+      accountEmail === currentDraftOwner.current;
     try {
+      if (!sameSession()) return false;
       const store = localMailDraftStore(accountEmail, mailbox);
-      const local = await store.get(id);
-      if (local?.composer.retryPayload) {
+      const local = await store.getIndex(id);
+      if (!sameSession()) return false;
+      if (local?.sendIntent) {
         notify.warning({ title: '此草稿的发送结果待确认，请先查看发送状态。' });
-        return;
+        return false;
       }
-      if (session !== getCacheSessionGeneration()) return;
-      if (local && expectedUpdatedAt !== undefined && local.updatedAt !== expectedUpdatedAt) {
+      if (local && local.updatedAt !== expectedUpdatedAt) {
         notify.warning({ title: '本机草稿已在别处更新，请刷新后再删除。' });
         setDraftRevision((revision) => revision + 1);
-        return;
+        return false;
       }
       if (local) {
-        const expected = expectedUpdatedAt ?? local.updatedAt;
         const removed = await store.removeIf(
           id,
-          (current) => current.updatedAt === expected && !current.composer.retryPayload,
+          (current) => sameSession() && current.updatedAt === expectedUpdatedAt && !current.sendIntent,
         );
+        if (!sameSession()) return false;
         if (!removed) {
           notify.warning({ title: '本机草稿已在别处更新，请刷新后再删除。' });
-        } else {
-          deletedDraftIds.current.add(id);
+          setDraftRevision((revision) => revision + 1);
+          return false;
         }
-      } else {
-        deletedDraftIds.current.add(id);
       }
-      setDraftRevision((revision) => revision + 1);
+      deletedDraftIds.current.add(draftTombstone(mailbox, id));
+      updateDraftIndex(mailbox, id);
+      return true;
     } catch {
-      notify.error({ title: '未能移除本机草稿，请重试。' });
+      if (sameSession()) notify.error({ title: '未能移除本机草稿，请重试。' });
+      return false;
     }
-  }, [accountEmail]);
+  }, [accountEmail, draftTombstone, updateDraftIndex]);
 
-  const removeSentDraft = useCallback(async (spec: LiveMailComposerSpec) => {
-    const intent = spec.retryPayload?.requestKey;
-    if (!spec.localDraftMailbox || !spec.localDraftId || !intent || accountEmail !== currentDraftOwner.current) return;
+  const removeSentDraft = useCallback(async (mailbox?: string, id?: string, intent?: string) => {
+    if (!mailbox || !id || !intent || accountEmail !== currentDraftOwner.current) return;
     // Nylas Draft DELETE is unconditional: it could erase an external edit
     // between a revision read and the delete. Server projects exact sent-copy
     // matches; only remove the exact locally checkpointed intent here.
-    const store = localMailDraftStore(accountEmail, spec.localDraftMailbox);
+    const store = localMailDraftStore(accountEmail, mailbox);
+    const generation = getCacheSessionGeneration();
     try {
-      if (!await store.removeIf(spec.localDraftId, (current) => current.composer.retryPayload?.requestKey === intent)) return;
-      deletedDraftIds.current.add(spec.localDraftId);
-      if (accountEmail !== currentDraftOwner.current) return;
-      setDraftRevision((revision) => revision + 1);
+      if (!await store.removeIf(id, (current) => current.sendIntent === intent)) return;
+      deletedDraftIds.current.add(draftTombstone(mailbox, id));
+      if (generation !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return;
+      updateDraftIndex(mailbox, id);
       setComposer((active) => active?.retryPayload?.requestKey === intent ? null : active);
     } catch {
       notify.error({ title: '确认发送后未能移除本机草稿，请刷新后查看。' });
     }
-  }, [accountEmail]);
+  }, [accountEmail, draftTombstone, updateDraftIndex]);
 
   const reconcileSentDrafts = useCallback((sender: string, jobs: ReadonlySet<string>, signal: AbortSignal) => {
     const generation = getCacheSessionGeneration();
@@ -2666,14 +2662,15 @@ function LocalInbox({
     void (async () => {
       for (const mailbox of connectedDraftMailboxes.current) {
         if (!active()) return;
-        const rows = await localMailDraftStore(accountEmail, mailbox).list().catch(() => []);
-        for (const { composer: draft } of rows) {
+        const store = localMailDraftStore(accountEmail, mailbox);
+        const rows = await store.listPending().catch(() => []);
+        for (const row of rows) {
           if (!active()) return;
-          const intent = draft.retryPayload?.requestKey;
-          if (!intent || draft.accountId !== sender) continue;
+          const intent = row.sendIntent;
+          if (!intent || row.accountId !== sender) continue;
           const status = await readNylasSendStatus(intent, signal).catch(() => null);
           if (active() && status?.state === 'sent' && jobs.has(status.jobId)) {
-            await removeSentDraft(draft);
+            await removeSentDraft(mailbox, row.id, intent);
           }
         }
       }
@@ -2698,10 +2695,7 @@ function LocalInbox({
   };
 
   async function openMailDraft(row: typeof draftRows[number]) {
-    if (!mailboxId || sendQueue.hasPending()) {
-      notify.info({ title: '请先等待邮件发送完成或撤销发送。' });
-      return;
-    }
+    if (!mailboxId) return;
     openDraftAttempt.current?.abort();
     const attempt = new AbortController();
     openDraftAttempt.current = attempt;
@@ -2713,19 +2707,25 @@ function LocalInbox({
     };
     let latest: StoredMailDraft | undefined;
     try {
-      latest = await localMailDraftStore(accountEmail, mailboxId).get(row.local.id);
+      latest = await localMailDraftStore(accountEmail, mailboxId).get(row.id);
     } catch {
       if (current()) notify.error({ title: '无法读取本机草稿，请重试。' });
       return;
     }
     if (!current()) return;
-    if (latest?.updatedAt !== row.local.updatedAt) {
+    const sendIntent = latest?.composer.retryPayload?.requestKey;
+    if (sendIntent && sendQueue.hasPending(sendIntent)) {
+      notify.info({ title: '此草稿正在发送，请等待完成或撤销发送。' });
+      return;
+    }
+    if (latest?.updatedAt !== row.updatedAt) {
       setDraftRevision((revision) => revision + 1);
       notify.warning({ title: '本机草稿已在别处更改，请重新打开。' });
       return;
     }
     const item: LiveMailComposerSpec = {
       ...latest.composer,
+      localDraftMailbox: mailboxId,
       localDraftUpdatedAt: latest.updatedAt,
       remoteDraftConflict: false,
       remoteDraftVersion: undefined,
@@ -2735,7 +2735,7 @@ function LocalInbox({
       return;
     }
     navigateToDraftThread(item.thread);
-    setDraftFeedback({ id: row.local.id, text: '已保存到本机' });
+    setDraftFeedback({ id: row.id, text: '已保存到本机' });
     setComposer(item);
   }
 
@@ -2846,7 +2846,7 @@ function LocalInbox({
       } else {
         notify.success({ id, action: undefined, title: archived ? '发送已受理，原邮件已归档' : '邮箱服务已受理' });
       }
-      void removeSentDraft(pendingComposer);
+      void removeSentDraft(pendingComposer.localDraftMailbox, pendingComposer.localDraftId, payload.requestKey);
       if (archived) {
         clearOptimisticReply(payload.requestKey);
       } else {
@@ -3015,20 +3015,29 @@ function LocalInbox({
 
   // A saved client intent is a recovery pointer, never an instruction to send.
   // Use GET even if the original POST response (including its job ID) was lost.
+  const watchRecoveredDraft = useRef(watchSend);
+  watchRecoveredDraft.current = watchSend;
   useEffect(() => {
     if (!accountEmail || !mailboxId) return;
     const controller = new AbortController();
-    void localMailDraftStore(accountEmail, mailboxId).list().then(async (drafts) => {
-      for (const { composer: item } of drafts) {
-        if (controller.signal.aborted) break;
+    const generation = getCacheSessionGeneration();
+    const active = () => !controller.signal.aborted && generation === getCacheSessionGeneration();
+    const store = localMailDraftStore(accountEmail, mailboxId);
+    void store.listPending().then(async (drafts) => {
+      for (const row of drafts) {
+        if (!active()) break;
+        if (!row.sendIntent || !row.accountId) continue;
+        const draft = await store.get(row.id).catch(() => undefined);
+        if (!active() || !draft || draft.composer.retryPayload?.requestKey !== row.sendIntent) continue;
+        const item = draft.composer;
         const payload = item.retryPayload;
         if (!payload || !item.accountId) continue;
         const status = await readNylasSendStatus(payload.requestKey, controller.signal).catch(() => null);
-        if (status && !controller.signal.aborted) watchSend(item, payload, item.accountId, status);
+        if (status && active()) watchRecoveredDraft.current(item, payload, item.accountId, status);
       }
     }).catch(() => { /* Draft storage errors are reported on the Drafts page. */ });
     return () => controller.abort();
-  }, [accountEmail, mailboxId, watchSend]);
+  }, [accountEmail, mailboxId]);
 
   async function scheduleSend({
     accountId,
@@ -3236,7 +3245,7 @@ function LocalInbox({
         }}
         onConnect={goSettings}
         inboxUnreadCount={inboxUnread.count}
-        draftCount={currentDrafts?.rows?.length ?? null}
+        draftCount={currentDrafts?.rows ? formalDraftList.length : null}
         junkUnreadCount={sidebarCounts.junkUnreadCount}
         trashUnreadCount={sidebarCounts.trashUnreadCount}
       />
@@ -3305,11 +3314,10 @@ function LocalInbox({
                 <DateGroupHeader label={label} />
                 <div className="mx-group-rows">
                   {groupRows.map((row) => {
-                    const draft = row.local.composer.draft;
-                    const title = draft?.name?.trim() || '（无主题）';
-                    const senderAccount = accounts.find((item) => item.id === row.local.composer.accountId) ?? account;
-                    const toList = mailRecipients(draft?.to ?? '').map((entry) =>
-                      recipientIdentity(entry, draft?.recipientNames),
+                    const title = row.subject.trim() || '（无主题）';
+                    const senderAccount = accounts.find((item) => item.id === row.accountId) ?? account;
+                    const toList = mailRecipients(row.to).map((entry) =>
+                      recipientIdentity(entry, row.recipientNames),
                     );
                     const correspondent = toList.length
                       ? mailListCorrespondent(
@@ -3326,25 +3334,24 @@ function LocalInbox({
                           title: '我 → 无收件人',
                           direction: { kind: 'outgoing' as const, counterpart: '无收件人' },
                         };
-                    const time = Math.floor(row.local.updatedAt / 1000);
-                    const body = draft?.body ?? '';
+                    const time = Math.floor(row.updatedAt / 1000);
                     return <div key={row.id} className="flex items-center">
                       <div className="min-w-0 flex-1">
                         <MailListRow
                           readOnly
-                          message={{ id: row.id, name: title, folder, from: correspondent.label, body, ...dateFields(time) }}
+                          message={{ id: row.id, name: title, folder, from: correspondent.label, body: row.bodyPreview, ...dateFields(time) }}
                           fromTitle={correspondent.title}
                           direction={correspondent.direction}
                           unread={false}
                           count={1}
-                          hasAttachments={Boolean(draft?.files.length || draft?.localAttachments?.length)}
+                          hasAttachments={row.attachmentCount > 0}
                           onOpen={() => void openMailDraft(row)}
                           onAction={() => {}}
                         />
                       </div>
-                      {!row.local.composer.retryPayload && <Button type="button" variant="ghost"
+                      {!row.sendIntent && <Button type="button" variant="ghost"
                         aria-label={`删除草稿：${title}`}
-                        onClick={() => void removeLocalDraft(account.id, row.id, row.local.updatedAt)}>
+                        onClick={() => void removeLocalDraft(account.id, row.id, row.updatedAt)}>
                         删除
                       </Button>}
                     </div>;
@@ -3352,7 +3359,8 @@ function LocalInbox({
                 </div>
               </div>
             ))}
-            {draftRows.length > 0 && !visibleDrafts.length && <MailState title="没有匹配的草稿" />}
+            {draftRows.length > 0 && !visibleDrafts.length &&
+              (stillSearchingDraftBodies ? <MailLoading fillList /> : <MailState title="没有匹配的草稿" />)}
             {currentDrafts && !currentDrafts.error && !draftRows.length &&
               <MailState centered media={<EmptyTrayIllustration />}
                 title={folderEmptyCopy.草稿.title} description={folderEmptyCopy.草稿.description} />}
@@ -3391,13 +3399,13 @@ function LocalInbox({
           formalDrafts={formalDraftList}
           activeComposerDraftId={composer?.localDraftId ?? null}
           activeComposerThreadId={composer && composer.kind !== 'new' ? (composer.thread ?? null) : null}
-          onResumeDraft={(draft) => void openMailDraft({ id: draft.id, local: draft })}
+          onResumeDraft={(draft) => void openMailDraft(draft)}
           onDeleteDraft={(draft) => void removeLocalDraft(account.id, draft.id, draft.updatedAt)}
         />
       )}
       {composer && composerAccount && (
         <LiveMailComposer
-          key={composer.localDraftId ?? `${composer.kind}:${composer.accountId ?? ''}`}
+          key={composer.localDraftId ?? JSON.stringify([composer.kind, composer.accountId, composer.thread, composer.sourceMessageId])}
           account={composerAccount}
           accounts={accounts}
           composer={composer}
@@ -3408,7 +3416,7 @@ function LocalInbox({
           onClose={() => setComposer(null)}
           draftMailbox={account.id}
           onPersistDraft={persistDraft}
-          onDiscardDraft={(draftId, expectedUpdatedAt) => removeLocalDraft(account.id, draftId, expectedUpdatedAt)}
+          onDiscardDraft={removeLocalDraft}
           onCheckDraftRevision={checkProviderDraftBeforeSend}
           draftFeedback={draftFeedback}
           onScheduleSend={scheduleSend}

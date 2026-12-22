@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useInfiniteList } from '@/hooks/list';
 
@@ -19,6 +19,7 @@ export interface UseLiveMailPageOptions {
   gcTime?: number;
   maxPages?: number;
   enabled?: boolean;
+  refreshHeadOnly?: boolean;
 }
 
 export function useLiveMailPage<TItem extends { id: string }, K extends string>(
@@ -38,21 +39,13 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
   const getNextPageParam = useCallback((lastPage: PageType) => lastPage.nextCursor ?? null, []);
   const queryClient = useQueryClient();
   const queryFn = useCallback(
-    async ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) => {
-      try {
-        return await fetchPage(pageParam, signal);
-      } catch (error) {
-        if (pageParam !== null && (error as { code?: string } | null)?.code === 'mail_cursor_expired') {
-          queueMicrotask(() => {
-            void queryClient.resetQueries({ queryKey, exact: true }).then(() =>
-              queryClient.refetchQueries({ queryKey, exact: true }),
-            );
-          });
-        }
-        throw error;
-      }
-    },
-    [fetchPage, queryClient, queryKey],
+    ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) => fetchPage(pageParam, signal),
+    [fetchPage],
+  );
+  const retry = useCallback(
+    (failureCount: number, error: unknown) => failureCount < 1 &&
+      (error as { code?: string } | null)?.code !== 'mail_cursor_expired',
+    [],
   );
   const list = useInfiniteList<PageType, TItem, string | null>({
     queryKey,
@@ -66,6 +59,8 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
     maxPages: options?.maxPages,
     enabled: options?.enabled,
     refetchOnWindowFocus: false,
+    refreshHeadOnReconnect: options?.refreshHeadOnly,
+    retry,
   });
 
   const cursor =
@@ -75,14 +70,32 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
   const refreshing = list.pages[0]?.refreshing === true;
   const source = list.pages[0]?.source ?? null;
 
-  const isCursorExpired = () =>
-    (list.error as { code?: string } | null)?.code === 'mail_cursor_expired';
+  const expiredCursor = (list.nextPageError as { code?: string } | null)?.code === 'mail_cursor_expired'
+    ? list.nextPageError : null;
+  const recovery = useRef<{ error: unknown; request: Promise<void> } | null>(null);
+  const recoverCursor = useCallback(() => {
+    if (!expiredCursor) return Promise.resolve();
+    if (recovery.current?.error === expiredCursor) return recovery.current!.request;
+    // resetQueries already refetches the active query. A second refetch can
+    // race the restored list and unnecessarily reset its fresh cursor.
+    const request = queryClient.resetQueries({ queryKey, exact: true, type: 'active' }, { cancelRefetch: false });
+    recovery.current = { error: expiredCursor, request };
+    return request;
+  }, [expiredCursor, queryClient, queryKey]);
+
+  useEffect(() => {
+    if (!expiredCursor) {
+      recovery.current = null;
+      return;
+    }
+    if (options?.enabled !== false) void recoverCursor();
+  }, [expiredCursor, options?.enabled, recoverCursor]);
 
   const load = useCallback(
     async (nextCursor: string | null = null) => {
-      if (isCursorExpired()) {
-        await queryClient.resetQueries({ queryKey, exact: true });
-        await list.refetch();
+      if (expiredCursor) return recoverCursor();
+      if (options?.refreshHeadOnly && list.headError) {
+        await list.refreshHead();
         return;
       }
       if (nextCursor) {
@@ -91,24 +104,31 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
       }
       await list.refetch();
     },
-    [list, queryClient, queryKey],
+    [expiredCursor, list, options?.refreshHeadOnly, recoverCursor],
   );
 
   const refresh = useCallback(
     async (_options?: { manual?: boolean }) => {
-      if (isCursorExpired()) {
-        await queryClient.resetQueries({ queryKey, exact: true });
+      if (expiredCursor) return recoverCursor();
+      if (options?.refreshHeadOnly) {
+        if (_options?.manual && list.pages.length > 1) {
+          await list.refreshLoadedPages();
+        } else {
+          await list.refreshHead({ reportError: _options?.manual === true });
+        }
+      } else {
+        await list.invalidate();
       }
-      await list.invalidate();
     },
-    [list, queryClient, queryKey],
+    [expiredCursor, list, options?.refreshHeadOnly, recoverCursor],
   );
 
   return {
     entries: list.items,
     cursor,
-    pending: list.isPending || list.isFetchingNextPage,
-    error: list.error,
+    pending: list.isPending || list.isFetchingNextPage || Boolean(expiredCursor),
+    fetching: list.isFetching,
+    error: expiredCursor ? null : list.error,
     refreshing,
     source,
     pages: list.pages.length,

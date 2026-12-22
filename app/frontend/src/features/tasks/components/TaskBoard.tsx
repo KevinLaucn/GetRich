@@ -213,7 +213,7 @@ function BoardColumn({
         </Button>
       </div>
 
-      <div className="flex flex-1 flex-col gap-2.5 p-2.5">
+      <div className="flex flex-1 flex-col gap-2.5 p-2.5" aria-busy={query.isPlaceholderData || undefined}>
         {query.isLoading && mergedItems.length === 0 ? (
           <div className="space-y-2">
             <Skeleton className="h-20 w-full rounded-lg" />
@@ -241,7 +241,7 @@ function BoardColumn({
           ))
         )}
 
-        {!demoTasks && query.hasNextPage ? (
+        {!demoTasks && query.hasNextPage && !query.isPlaceholderData ? (
           <Button
             type="button"
             variant="ghost"

@@ -18,6 +18,7 @@ export interface TaskListProps {
   error: string | null;
   hasMore: boolean;
   loadingMore: boolean;
+  refreshing?: boolean;
   filtered: boolean;
   onRetry: () => void;
   onLoadMore: () => void;
@@ -51,6 +52,7 @@ export function TaskList({
   error,
   hasMore,
   loadingMore,
+  refreshing,
   filtered,
   onRetry,
   onLoadMore,
@@ -117,7 +119,7 @@ export function TaskList({
   }
 
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col" aria-busy={refreshing || undefined}>
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-sm">
           <thead>

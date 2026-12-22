@@ -199,6 +199,22 @@
 .cx-turn {
   margin-block: var(--space-workspace-edge);
 }
+.cx-virtual-history {
+  overflow-anchor: none;
+}
+.cx-virtual-history-row {
+  display: flow-root;
+  padding-block-start: var(--space-workspace-list-gap);
+}
+.cx-virtual-history-row[data-first='true'] {
+  padding-block-start: var(--space-workspace-edge);
+}
+.cx-virtual-history-row :is(.cx-day, .cx-turn) {
+  margin-block-start: 0;
+}
+.cx-virtual-history-row .cx-turn {
+  margin-block-end: 0;
+}
 .cx-turn[data-author='operator'] :is(p, .cx-rich-body) {
   text-align: end;
 }

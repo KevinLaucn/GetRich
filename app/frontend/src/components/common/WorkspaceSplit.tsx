@@ -55,6 +55,7 @@ export interface WorkspaceSplitProps {
   ref?: Ref<HTMLDivElement>;
   leading?: ReactNode;
   leadingLabel?: string;
+  onCompactChange?: (compact: boolean) => void;
   children: ReactNode;
 }
 
@@ -70,6 +71,7 @@ export function WorkspaceSplit({
   ref,
   leading,
   leadingLabel,
+  onCompactChange,
   children,
 }: WorkspaceSplitProps) {
   const container = useRef<HTMLDivElement | null>(null);
@@ -84,11 +86,14 @@ export function WorkspaceSplit({
     [ref],
   );
   useLayoutEffect(() => {
+    let lastCompact: boolean | undefined;
     const measure = () => {
       if (group.current) {
-        setCompact(
-          getComputedStyle(group.current).getPropertyValue('--split-compact').trim() === '1',
-        );
+        const next = getComputedStyle(group.current).getPropertyValue('--split-compact').trim() === '1';
+        if (next === lastCompact) return;
+        lastCompact = next;
+        setCompact(next);
+        onCompactChange?.(next);
       }
     };
     measure();
@@ -96,7 +101,7 @@ export function WorkspaceSplit({
     const observer = new ResizeObserver(measure);
     observer.observe(container.current);
     return () => observer.disconnect();
-  }, []);
+  }, [onCompactChange]);
 
   const panels = (
     <TypedResizablePanelGroup

@@ -1,4 +1,8 @@
-import { cleanRichHtml, type CleanRichHtmlResult } from '@/components/editor/safe-rich-html';
+import {
+  cleanRichHtml,
+  type CleanRichHtmlResult,
+  type RichHtmlSource,
+} from '@/components/editor/safe-rich-html';
 import { safeMailStyle } from './safe-mail-style.ts';
 
 const mailLayoutTags = new Set<string>([
@@ -95,29 +99,40 @@ export interface CleanMailHtmlOptions {
   unavailableImage?: (source: Element) => HTMLElement | null;
   decorateMailElement?: (source: Element, target: HTMLElement, src?: string) => void;
   fullDocument?: boolean;
+  rootNodes?: Iterable<Node>;
+  skipSourceNode?: (source: Node) => boolean;
 }
 
 export interface CleanMailHtmlResult extends CleanRichHtmlResult {
   blockedTrackers: number;
 }
 
+export function mailImageBlocked(source: Element, blockTrackers: boolean): boolean {
+  // Rendering a sent copy must never register as a recipient open.
+  return ownOpenPixel.test(source.getAttribute('src') || '') ||
+    (blockTrackers && isEmailTrackerImage(source));
+}
+
 export function cleanMailHtml(
-  html: string,
-  { imageSource, blockTrackers = true, decorateMailElement, unavailableImage, fullDocument = false }: CleanMailHtmlOptions = {},
+  html: string | RichHtmlSource,
+  {
+    imageSource, blockTrackers = true, decorateMailElement, unavailableImage, fullDocument = false,
+    rootNodes, skipSourceNode,
+  }: CleanMailHtmlOptions = {},
 ): CleanMailHtmlResult {
   const preserveAlignment = Boolean(decorateMailElement);
   let blockedTrackers = 0;
   const result = cleanRichHtml(html, {
     imageSource,
     fullDocument,
+    rootNodes,
+    skipSourceNode,
     layout: {
       allowedTags: preserveAlignment ? alignedLayoutTags : mailLayoutTags,
       mapTag: (tag: string) => (tag === 'CENTER' && !preserveAlignment ? 'DIV' : tag),
       skipImage(source: Element) {
-        // Rendering a sent copy must never register as a recipient open.
-        if (ownOpenPixel.test(source.getAttribute('src') || '')) return true;
-        if (!blockTrackers || !isEmailTrackerImage(source)) return false;
-        blockedTrackers += 1;
+        if (!mailImageBlocked(source, blockTrackers)) return false;
+        if (!ownOpenPixel.test(source.getAttribute('src') || '')) blockedTrackers += 1;
         return true;
       },
       unavailableImage,

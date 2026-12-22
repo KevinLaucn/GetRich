@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  isCancelledError,
+  onlineManager,
   useInfiniteQuery,
+  useIsFetching,
   useQueryClient,
   type InfiniteData,
 } from '@tanstack/react-query';
@@ -8,13 +11,13 @@ import {
   LIST_DEFAULTS,
   batchUpdateItemsInPages,
   flattenPages,
-  mergeHeadPageIntoInfiniteData,
   prependItemInPages,
   removeItemsInPages,
   restoreItemInPages,
   updateItemInPages,
   upsertItemInPages,
 } from '@/lib/list';
+import { listHeadQueryKey, refreshInfiniteListHead, registerActiveListHead } from '@/lib/list/head-refresh';
 
 export interface UseInfiniteListOptions<TPage, TItem, TCursor = string | null> {
   queryKey: readonly unknown[];
@@ -29,6 +32,8 @@ export interface UseInfiniteListOptions<TPage, TItem, TCursor = string | null> {
   maxPages?: number;
   enabled?: boolean;
   refetchOnWindowFocus?: boolean;
+  refreshHeadOnReconnect?: boolean;
+  retry?: (failureCount: number, error: unknown) => boolean;
 }
 
 export function useInfiniteList<TPage, TItem, TCursor = string | null>({
@@ -44,6 +49,8 @@ export function useInfiniteList<TPage, TItem, TCursor = string | null>({
   maxPages,
   enabled = true,
   refetchOnWindowFocus = false,
+  refreshHeadOnReconnect = false,
+  retry,
 }: UseInfiniteListOptions<TPage, TItem, TCursor>) {
   const queryClient = useQueryClient();
 
@@ -74,68 +81,63 @@ export function useInfiniteList<TPage, TItem, TCursor = string | null>({
     gcTime,
     maxPages,
     enabled,
+    ...(retry ? { retry } : {}),
     refetchOnMount: false,
     refetchOnWindowFocus,
+    refetchOnReconnect: refreshHeadOnReconnect ? false : undefined,
   });
 
   const serializedKey = useMemo(() => JSON.stringify(queryKey), [queryKey]);
-  const headRevalidatingKeyRef = useRef<string | null>(null);
+  const headFetching = useIsFetching({ queryKey: listHeadQueryKey(queryKey), exact: true }) > 0;
+  const [headError, setHeadError] = useState<{ scope: string; value: unknown }>();
+  const mountedScope = useRef<string | null>(null);
+  const loadedRefresh = useRef<{ scope: string; request: Promise<void> } | null>(null);
+  const refreshHead = useCallback(async ({ reportError = true } = {}) => {
+    if (!enabled) return;
+    const full = loadedRefresh.current;
+    if (full?.scope === serializedKey) return full.request;
+    setHeadError(undefined);
+    try {
+      await refreshInfiniteListHead({
+        queryClient, queryKey, read: (signal) => queryFn({ pageParam: null, signal }),
+        getNextPageParam, getItems, setItems, getItemKey,
+      });
+    } catch (error) {
+      // Keep the last good entries. Manual refresh can show the existing retry UI.
+      if (reportError && !isCancelledError(error) && mountedScope.current === serializedKey) {
+        setHeadError({ scope: serializedKey, value: error });
+      }
+    }
+  }, [enabled, getItemKey, getItems, getNextPageParam, queryClient, queryFn, queryKey, serializedKey, setItems]);
 
   useEffect(() => {
     if (!enabled) return;
+    mountedScope.current = serializedKey;
     const state = queryClient.getQueryState<InfiniteData<TPage, TCursor | null>>(queryKey);
-    const existingPages = state?.data?.pages ?? [];
-    if (!existingPages.length) return;
-    const isStale =
-      state?.isInvalidated === true ||
-      Date.now() - (state?.dataUpdatedAt ?? 0) >= staleTime;
-    if (!isStale || query.isFetching) return;
-    if (headRevalidatingKeyRef.current === serializedKey) return;
-
-    const controller = new AbortController();
-    headRevalidatingKeyRef.current = serializedKey;
-    void queryFn({ pageParam: null, signal: controller.signal })
-      .then((freshFirstPage) => {
-        if (controller.signal.aborted) return;
-        queryClient.setQueryData<InfiniteData<TPage, TCursor | null>>(queryKey, (current) =>
-          mergeHeadPageIntoInfiniteData(
-            current,
-            freshFirstPage,
-            getItems,
-            setItems,
-            getItemKey,
-            getNextPageParam,
-          ),
-        );
-      })
-      .catch(() => {
-        // Keep existing cached pages when background head revalidation fails
-      })
-      .finally(() => {
-        if (headRevalidatingKeyRef.current === serializedKey) {
-          headRevalidatingKeyRef.current = null;
-        }
-      });
-
+    if (state?.data?.pages.length && state.fetchStatus === 'idle' &&
+        (state.isInvalidated || Date.now() - state.dataUpdatedAt >= staleTime)) {
+      void refreshHead({ reportError: false });
+    }
+    const unregister = refreshHeadOnReconnect
+      ? registerActiveListHead(queryClient, queryKey, () => refreshHead({ reportError: false }))
+      : undefined;
+    const unsubscribe = refreshHeadOnReconnect
+      ? onlineManager.subscribe((online) => {
+          const current = queryClient.getQueryState(queryKey);
+          if (!online) return;
+          if (!current?.data) {
+            if (current?.fetchStatus === 'idle') void queryClient.refetchQueries({ queryKey, exact: true, type: 'active' });
+          } else {
+            void refreshHead({ reportError: false });
+          }
+        })
+      : undefined;
     return () => {
-      controller.abort();
-      if (headRevalidatingKeyRef.current === serializedKey) {
-        headRevalidatingKeyRef.current = null;
-      }
+      mountedScope.current = null;
+      unregister?.();
+      unsubscribe?.();
     };
-  }, [
-    enabled,
-    getItemKey,
-    getItems,
-    getNextPageParam,
-    query.isFetching,
-    queryClient,
-    queryFn,
-    queryKey,
-    serializedKey,
-    setItems,
-    staleTime,
-  ]);
+  }, [enabled, queryClient, queryKey, refreshHead, refreshHeadOnReconnect, serializedKey, staleTime]);
 
   const pages = query.data?.pages ?? [];
   const items = useMemo(
@@ -145,12 +147,35 @@ export function useInfiniteList<TPage, TItem, TCursor = string | null>({
 
   const fetchNextPage = useCallback(async () => {
     if (!query.hasNextPage || query.isFetchingNextPage) return;
-    await query.fetchNextPage();
-  }, [query]);
+    const head = queryClient.getQueryCache().find({ queryKey: listHeadQueryKey(queryKey), exact: true });
+    if (head?.state.fetchStatus === 'fetching') await head.promise?.catch(() => undefined);
+    if (mountedScope.current !== serializedKey) return;
+    await query.fetchNextPage({ cancelRefetch: false });
+  }, [query, queryClient, queryKey, serializedKey]);
 
   const refetch = useCallback(async () => {
     await query.refetch();
   }, [query]);
+
+  /** Explicit refresh repairs the loaded tail too, using newly returned cursors.
+   * Passive events still use the bounded head-only refresh. */
+  const refreshLoadedPages = useCallback(() => {
+    if (!enabled || mountedScope.current !== serializedKey) return Promise.resolve();
+    if (loadedRefresh.current?.scope === serializedKey) return loadedRefresh.current.request;
+    setHeadError(undefined);
+    const record = {
+      scope: serializedKey,
+      request: queryClient.cancelQueries({ queryKey: listHeadQueryKey(queryKey), exact: true })
+        .then(async () => {
+          if (mountedScope.current === serializedKey) await query.refetch();
+        })
+        .finally(() => {
+          if (loadedRefresh.current === record) loadedRefresh.current = null;
+        }),
+    };
+    loadedRefresh.current = record;
+    return record.request;
+  }, [enabled, query, queryClient, queryKey, serializedKey]);
 
   const invalidate = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey, exact: true });
@@ -218,12 +243,16 @@ export function useInfiniteList<TPage, TItem, TCursor = string | null>({
     items,
     hasNextPage: Boolean(query.hasNextPage),
     isPending: query.isPending,
-    isFetching: query.isFetching,
+    isFetching: query.isFetching || headFetching,
     isFetchingNextPage: query.isFetchingNextPage,
+    nextPageError: query.isFetchNextPageError ? query.error : null,
     isError: query.isError,
-    error: query.error ?? null,
+    headError: headError?.scope === serializedKey ? headError.value : null,
+    error: query.error ?? (headError?.scope === serializedKey ? headError.value : null),
     fetchNextPage,
     refetch,
+    refreshHead,
+    refreshLoadedPages,
     invalidate,
     updateItem,
     batchUpdateItems,

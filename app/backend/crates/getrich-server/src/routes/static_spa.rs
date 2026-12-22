@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use getrich_core::navigation::{is_app_page_path, mail_detail_redirect, workspace_redirect_path};
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use crate::auth::resolve_allowed_origin;
@@ -24,6 +24,118 @@ static TTF_FONT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static HASHED_BUNDLE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/assets/.+-[A-Za-z0-9_-]{6,}\.(js|css|svg)$").unwrap());
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssetEncoding {
+    Brotli,
+    Gzip,
+    Identity,
+}
+
+impl AssetEncoding {
+    fn sidecar(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Brotli => Some(("br", "br")),
+            Self::Gzip => Some(("gz", "gzip")),
+            Self::Identity => None,
+        }
+    }
+}
+
+// Parse HTTP quality values in thousandths; no floating-point/malformed values.
+fn quality(value: &str) -> Option<u16> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let base = match whole {
+        "0" => 0,
+        "1" => 1000,
+        _ => return None,
+    };
+    if fraction.len() > 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let fraction = fraction
+        .bytes()
+        .zip([100, 10, 1])
+        .fold(0u16, |sum, (b, place)| sum + u16::from(b - b'0') * place);
+    let result = base + fraction;
+    (result <= 1000).then_some(result)
+}
+
+fn asset_encodings(headers: &HeaderMap) -> impl Iterator<Item = AssetEncoding> {
+    let mut brotli = None;
+    let mut gzip = None;
+    let mut identity = None;
+    let mut wildcard = None;
+    for value in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(value) = value.to_str() else { continue };
+        for member in value.split(',') {
+            let (coding, weight) = member.trim().split_once(';').unwrap_or((member.trim(), ""));
+            let coding = coding.trim();
+            let slot = if coding.eq_ignore_ascii_case("br") {
+                &mut brotli
+            } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+                &mut gzip
+            } else if coding.eq_ignore_ascii_case("identity") {
+                &mut identity
+            } else if coding == "*" {
+                &mut wildcard
+            } else {
+                continue;
+            };
+            let q = if weight.is_empty() && !member.contains(';') {
+                1000
+            } else {
+                weight
+                    .trim()
+                    .split_once('=')
+                    .filter(|(key, _)| key.trim().eq_ignore_ascii_case("q"))
+                    .and_then(|(_, value)| quality(value.trim()))
+                    .unwrap_or(0)
+            };
+            // An explicit exclusion wins over a duplicate advertisement.
+            *slot = Some(slot.map_or(q, |prior: u16| prior.min(q)));
+        }
+    }
+    // Prefer br to gzip at equal advertised quality. Identity without a weight
+    // is the fallback, unless it was explicitly excluded by identity or *.
+    let mut variants = [
+        (brotli.or(wildcard).unwrap_or(0), AssetEncoding::Brotli),
+        (gzip.or(wildcard).unwrap_or(0), AssetEncoding::Gzip),
+        (
+            identity.unwrap_or(u16::from(wildcard != Some(0))),
+            AssetEncoding::Identity,
+        ),
+    ];
+    variants.sort_by_key(|(q, _)| std::cmp::Reverse(*q));
+    variants
+        .into_iter()
+        .filter_map(|(q, encoding)| (q > 0).then_some(encoding))
+}
+
+async fn read_bundle_variant(
+    target: &Path,
+    dist_root: &Path,
+    headers: &HeaderMap,
+) -> Result<(Vec<u8>, AssetEncoding), StatusCode> {
+    for encoding in asset_encodings(headers) {
+        let Some((suffix, _)) = encoding.sidecar() else {
+            return tokio::fs::read(target)
+                .await
+                .map(|bytes| (bytes, encoding))
+                .map_err(|_| StatusCode::NOT_FOUND);
+        };
+        let mut sidecar = target.as_os_str().to_owned();
+        sidecar.push(".");
+        sidecar.push(suffix);
+        if let Ok(path) = tokio::fs::canonicalize(PathBuf::from(sidecar)).await
+            && path.starts_with(dist_root)
+            && let Ok(bytes) = tokio::fs::read(path).await
+        {
+            return Ok((bytes, encoding));
+        }
+    }
+    Err(StatusCode::NOT_ACCEPTABLE)
+}
 
 fn compute_etag(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -134,12 +246,34 @@ pub async fn handle_request(
         }
     }
 
-    let bytes = match tokio::fs::read(&target).await {
-        Ok(b) => b,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    // Sidecars are generated only for public, fingerprinted JS/CSS. HTML,
+    // attachments and authenticated API responses never opt into this path.
+    let vary_encoding =
+        !is_page && matches!(ext.as_str(), ".js" | ".css") && HASHED_BUNDLE_RE.is_match(path);
+    let (bytes, encoding) = if vary_encoding {
+        match read_bundle_variant(&target, &dist_root, &headers).await {
+            Ok(variant) => variant,
+            Err(StatusCode::NOT_ACCEPTABLE) => {
+                return (
+                    StatusCode::NOT_ACCEPTABLE,
+                    [
+                        (header::VARY, "Accept-Encoding"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                )
+                    .into_response();
+            }
+            Err(status) => return status.into_response(),
+        }
+    } else {
+        match tokio::fs::read(&target).await {
+            Ok(bytes) => (bytes, AssetEncoding::Identity),
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        }
     };
 
     let etag = compute_etag(&bytes);
+    let content_length = bytes.len();
     let is_hashed_asset = !is_page
         && ((ext == ".ttf" && TTF_FONT_RE.is_match(path))
             || (ext == ".png" && PNG_ASSET_RE.is_match(path))
@@ -182,8 +316,18 @@ pub async fn handle_request(
         *res.status_mut() = StatusCode::OK;
         res.headers_mut()
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        res.headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(content_length));
+        if let Some((_, coding)) = encoding.sidecar() {
+            res.headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+        }
         res
     };
+    if vary_encoding {
+        res.headers_mut()
+            .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
     if let Ok(val) = HeaderValue::from_str(&etag) {
         res.headers_mut().insert(header::ETAG, val);
     }
@@ -205,6 +349,30 @@ pub async fn handle_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_encoding_respects_weights_exclusions_and_split_headers() {
+        use AssetEncoding::{Brotli, Gzip, Identity};
+        let parse = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(
+                    header::ACCEPT_ENCODING,
+                    HeaderValue::from_str(value).unwrap(),
+                );
+            }
+            asset_encodings(&headers).collect::<Vec<_>>()
+        };
+        assert_eq!(parse(&[]), [Identity]);
+        assert_eq!(parse(&[""]), [Identity]);
+        assert_eq!(parse(&["gzip, BR"]), [Brotli, Gzip, Identity]);
+        assert_eq!(parse(&["br;q=0.1", "gzip;q=0.9"]), [Gzip, Brotli, Identity]);
+        assert_eq!(parse(&["br;q=0, *;q=0.8"]), [Gzip, Identity]);
+        assert_eq!(parse(&["identity;q=1, br;q=0.001"]), [Identity, Brotli]);
+        assert_eq!(parse(&["gzip", "gzip;q=0"]), [Identity]);
+        assert_eq!(parse(&["br;q=1.01, gzip;q=0.1234, *;q=0"]), []);
+        assert_eq!(parse(&["br;"]), [Identity]);
+    }
 
     #[test]
     fn etag_and_hashed_bundle_matching_work() {

@@ -1,7 +1,7 @@
 import type { ComponentPropsWithoutRef, ComponentType, ReactNode } from 'react';
 import { WorkspaceSplit, WorkspaceSplitSidebar, WorkspaceSplitMain } from './WorkspaceSplit';
 import { WorkspaceNavigation, type WorkspaceNavigationRow } from './WorkspaceNavigation';
-import { WorkspaceSearch } from './WorkspaceField';
+import { WorkspaceSearch, type WorkspaceSearchProps } from './WorkspaceField';
 import { Button } from '@/components/ui/button';
 
 const TypedButton = Button as ComponentType<
@@ -23,6 +23,7 @@ export interface WorkspaceDirectoryProps<
   searchPlaceholder?: string;
   query: string;
   onQueryChange: (query: string) => void;
+  searchComposition?: Pick<WorkspaceSearchProps, 'onCompositionStart' | 'onCompositionEnd'>;
   categoryLabel: string;
   categories: ReadonlyArray<WorkspaceDirectoryCountedItem<TCategory>>;
   category: TCategory;
@@ -60,6 +61,7 @@ export function WorkspaceDirectory<
   searchPlaceholder,
   query,
   onQueryChange,
+  searchComposition,
   categoryLabel,
   categories,
   category,
@@ -89,6 +91,7 @@ export function WorkspaceDirectory<
           placeholder={searchPlaceholder}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
+          {...searchComposition}
         />
         <p className="workspace-nav-section" data-first="">
           {categoryLabel}

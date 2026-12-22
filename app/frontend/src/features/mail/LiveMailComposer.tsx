@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCacheSessionGeneration } from '@/lib/query-client';
+import { readNylasComposeOriginal } from '@/services/integrations/nylas';
 import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
 import {
@@ -10,6 +12,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import type { RichTextEditorSnapshot } from '@/components/editor/RichTextEditor';
 import { resolveDraftKind, type MailDraftKind } from './local-mail-drafts';
 import {
   MailComposeForm,
@@ -61,6 +64,7 @@ export interface LiveMailComposerSpec {
   accountId?: string;
   thread?: string;
   original?: LiveMailOriginalMessage;
+  sourceMessageId?: string;
   draft?: MailComposeDraft;
   retryPayload?: MailSendRequest;
   sendError?: string;
@@ -86,7 +90,7 @@ export interface LiveMailComposerProps {
   onClose: () => void;
   draftMailbox: string;
   onPersistDraft: (composer: LiveMailComposerSpec, expectedIntent?: string) => Promise<number | undefined>;
-  onDiscardDraft?: (draftId: string, expectedUpdatedAt?: number) => Promise<void>;
+  onDiscardDraft?: (mailbox: string, draftId: string, expectedUpdatedAt?: number) => Promise<boolean>;
   onCheckDraftRevision: (composer: LiveMailComposerSpec) => Promise<MailDraftSendSource>;
   draftFeedback?: { id: string; text: string };
   onScheduleSend: (args: {
@@ -101,6 +105,10 @@ export interface LiveMailComposerProps {
   replyMode?: 'reply' | 'replyAll';
   undoSendSeconds?: number;
   defaultSendArchive?: boolean;
+}
+
+function materializeDraft(draft: MailComposeDraft, snapshot?: RichTextEditorSnapshot): MailComposeDraft {
+  return snapshot ? { ...draft, editorState: snapshot.serialize() } : draft;
 }
 
 function composeDraft(
@@ -175,7 +183,15 @@ export function LiveMailComposer({
   undoSendSeconds = 0,
   defaultSendArchive = false,
 }: LiveMailComposerProps) {
-  const { kind, original, thread } = composer;
+  const { kind, thread, sourceMessageId } = composer;
+  const [loadedOriginal, setLoadedOriginal] = useState<LiveMailOriginalMessage>();
+  const [sourceRetry, setSourceRetry] = useState(0);
+  const [sourceError, setSourceError] = useState('');
+  const original = composer.original ?? loadedOriginal;
+  const sourceNeeded = Boolean(sourceMessageId && !original);
+  const sourceEdited = useRef(new Set<keyof MailComposeDraft>());
+  const composeDefaults = useRef({ account, replyMode });
+  composeDefaults.current = { account, replyMode };
   const [sendAccountId, setSendAccountId] = useState(() => composer.accountId ?? account.id);
   const writableAccounts = kind === 'new' ? accounts.filter(({ canWrite }) => canWrite) : [account];
   const sender = writableAccounts.find(({ id, canWrite }) => id === sendAccountId && canWrite);
@@ -184,27 +200,68 @@ export function LiveMailComposer({
   );
   const initialDraft = useRef(draft);
   const currentDraft = useRef(draft);
+  const editorSnapshot = useRef<RichTextEditorSnapshot | undefined>(undefined);
   const currentSender = useRef(sendAccountId);
+  const [localDraftMailbox] = useState(() => composer.localDraftMailbox ?? composer.accountId ?? draftMailbox);
   const localDraftId = useRef(composer.localDraftId);
   const localDraftUpdatedAt = useRef(composer.localDraftUpdatedAt);
   const [draftEditorId] = useState(() => crypto.randomUUID());
-  const queuedDraft = useRef<LiveMailComposerSpec | null>(null);
+  const queuedDraft = useRef<{ spec: LiveMailComposerSpec; editor?: RichTextEditorSnapshot } | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const writeTail = useRef(Promise.resolve());
   const lastSaveFailed = useRef(false);
   const warnedBeforeDiscard = useRef(false);
   const closing = useRef(false);
+  const [closePending, setClosePending] = useState(false);
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(Boolean(composer.retryPayload));
   const [error, setError] = useState(composer.sendError ?? '');
-  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
+  const [closeConfirmation, setCloseConfirmation] = useState<'source-pending' | 'new-draft' | null>(null);
   const isFormalDraftRef = useRef(
     kind !== 'new' || Boolean(composer.localDraftId && !composer.temporary),
   );
   const inFlight = useRef(false);
   const preparingSend = useRef<AbortController | null>(null);
+  const [forwardProgress, setForwardProgress] = useState<{ done: number; total: number }>();
   useEffect(() => () => preparingSend.current?.abort(), []);
   const previous = useRef<MailSendRequest | null>(composer.retryPayload ?? null);
+  useEffect(() => {
+    if (!sourceNeeded || !sourceMessageId || !thread) return;
+    const controller = new AbortController();
+    const session = getCacheSessionGeneration();
+    const active = () => !controller.signal.aborted && session === getCacheSessionGeneration();
+    setSourceError('');
+    void readNylasComposeOriginal(account.id, thread, sourceMessageId, controller.signal)
+      .then(({ message }) => {
+        if (!active()) return;
+        if (!message.id) throw new Error('未能核实原邮件，请重试。');
+        if (kind === 'forward' && (message.truncated || message.bodyMissing)) {
+          throw new Error('无法读取完整原文，暂不能转发。');
+        }
+        const verified = message as LiveMailOriginalMessage;
+        const current = composeDefaults.current;
+        const defaults = composeDraft(kind, verified, current.account, current.replyMode);
+        const latest = currentDraft.current;
+        const merged = {
+          ...latest,
+          name: sourceEdited.current.has('name') ? latest.name : defaults.name,
+          to: sourceEdited.current.has('to') ? latest.to : defaults.to,
+          cc: sourceEdited.current.has('cc') ? latest.cc : defaults.cc,
+          recipientNames: { ...defaults.recipientNames, ...latest.recipientNames },
+        };
+        initialDraft.current = defaults;
+        currentDraft.current = merged;
+        setDraft(merged);
+        setLoadedOriginal(verified);
+      })
+      .catch((cause) => {
+        if (active()) setSourceError(cause instanceof Error ? cause.message : '未能读取原邮件。');
+      });
+    return () => controller.abort();
+    // The account view object is rebuilt for avatars, sync status and directory
+    // refreshes. Only a different mailbox or source may restart its read.
+  }, [account.id, kind, sourceNeeded, sourceMessageId, sourceRetry, thread]);
+
   const signature = Object.hasOwn(draft, 'signature')
     ? (draft.signature ?? null)
     : defaultMailSignature(sender, kind);
@@ -215,10 +272,15 @@ export function LiveMailComposer({
     [kind, original, originalComplete],
   );
 
-  const writeDraft = useCallback((spec: LiveMailComposerSpec) => {
+  const writeDraft = useCallback((spec: LiveMailComposerSpec, snapshot?: RichTextEditorSnapshot) => {
     const write = writeTail.current.then(async () => {
       try {
-        const savedVersion = await onPersistDraft({ ...spec, localDraftUpdatedAt: localDraftUpdatedAt.current, draftEditorId });
+        const savedVersion = await onPersistDraft({
+          ...spec,
+          draft: spec.draft ? materializeDraft(spec.draft, snapshot) : undefined,
+          localDraftUpdatedAt: localDraftUpdatedAt.current,
+          draftEditorId,
+        });
         if (savedVersion === undefined) throw new Error('本机草稿已在别处更改，请重新打开草稿。');
         localDraftUpdatedAt.current = savedVersion;
         lastSaveFailed.current = false;
@@ -233,13 +295,14 @@ export function LiveMailComposer({
   }, [draftEditorId, onPersistDraft]);
 
   const flushDraft = useCallback(() => {
+    if (closing.current) return Promise.resolve(false);
     clearTimeout(saveTimer.current);
-    const spec = queuedDraft.current;
+    const queued = queuedDraft.current;
     queuedDraft.current = null;
-    if (!spec) return writeTail.current.then(() => !lastSaveFailed.current);
-    return writeDraft(spec).then(() => true, (error) => {
+    if (!queued) return writeTail.current.then(() => !lastSaveFailed.current);
+    return writeDraft(queued.spec, queued.editor).then(() => true, (error) => {
       const text = error instanceof Error && 'draftConflict' in error ? error.message : '无法自动保存本地草稿';
-      notify.error({ id: `mail-autosave:${spec.localDraftId}`, title: text });
+      notify.error({ id: `mail-autosave:${queued.spec.localDraftId}`, title: text });
       return false;
     });
   }, [writeDraft]);
@@ -262,7 +325,9 @@ export function LiveMailComposer({
         next.body.trim() ||
         next.files.length ||
         next.localAttachments?.length ||
-        next.editorState?.includes('"type":"mail-image"'),
+        (editorSnapshot.current
+          ? editorSnapshot.current.hasInlineImages()
+          : next.editorState?.includes('"type":"mail-image"')),
       ) ||
       (['name', 'to', 'cc', 'bcc'] as const).some((field) => next[field].trim() !== initial[field].trim()) ||
       next.signature !== initial.signature ||
@@ -279,6 +344,8 @@ export function LiveMailComposer({
     const isTemp = temporaryOverride ?? (kind === 'new' && !isFormalDraftRef.current);
     return {
       ...composer,
+      original,
+      sourceMessageId: undefined,
       replyMode: effectiveReplyMode,
       draftKind: resolveDraftKind({
         kind,
@@ -288,7 +355,7 @@ export function LiveMailComposer({
       temporary: isTemp || undefined,
       accountId,
       localDraftId: localDraftId.current,
-      localDraftMailbox: composer.localDraftMailbox ?? draftMailbox,
+      localDraftMailbox,
       localDraftUpdatedAt: localDraftUpdatedAt.current,
       draftEditorId,
       draft: { ...next, imagePending: false },
@@ -296,18 +363,29 @@ export function LiveMailComposer({
   }
 
   function queueDraft(next: MailComposeDraft, accountId: string) {
+    if (sourceNeeded || closing.current) return;
     const hasChanges = hasEffectiveChanges(next);
     if (!localDraftId.current && !hasChanges) return;
     localDraftId.current ??= crypto.randomUUID();
-    queuedDraft.current = draftSpec(next, accountId);
+    queuedDraft.current = { spec: draftSpec(next, accountId), editor: editorSnapshot.current };
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(flushDraft, 500);
   }
+
+  // Only authoritatively resolved drafts may persist; carry across typing
+  // that happened while the quote was loading.
+  useEffect(() => {
+    if (loadedOriginal && !closing.current && sourceEdited.current.size) {
+      queueDraft(currentDraft.current, currentSender.current);
+      sourceEdited.current.clear();
+    }
+  }, [closePending, loadedOriginal]);
 
   function selectSender(id: string): void {
     if (
       kind !== 'new' ||
       inFlight.current ||
+      closing.current ||
       uncertain ||
       composer.remoteDraftVersion ||
       !writableAccounts.some((entry) => entry.id === id)
@@ -321,11 +399,13 @@ export function LiveMailComposer({
     queueDraft(currentDraft.current, id);
   }
 
-  const change = (patch: Partial<MailComposeDraft>): void => {
-    if (inFlight.current || uncertain) return;
+  const change = (patch: Partial<MailComposeDraft>, snapshot?: RichTextEditorSnapshot): void => {
+    if (inFlight.current || closing.current || uncertain) return;
     warnedBeforeDiscard.current = false;
     previous.current = null;
+    if (snapshot) editorSnapshot.current = snapshot;
     setError('');
+    if (sourceNeeded) for (const field of Object.keys(patch) as (keyof MailComposeDraft)[]) sourceEdited.current.add(field);
     const next = { ...currentDraft.current, ...patch };
     currentDraft.current = next;
     setDraft(next);
@@ -335,7 +415,7 @@ export function LiveMailComposer({
   };
 
   async function deliver(mode: 'send' | 'draft' | 'schedule', archiveAfterSend = false): Promise<void> {
-    if (mode !== 'send' || inFlight.current || (!uncertain && sender?.canWrite !== true)) return;
+    if (sourceNeeded || mode !== 'send' || inFlight.current || closing.current || (!uncertain && sender?.canWrite !== true)) return;
     const accountId = sender?.id ?? composer.accountId;
     if (!accountId) return;
     inFlight.current = true;
@@ -343,6 +423,7 @@ export function LiveMailComposer({
     setError('');
     let checkpointed = uncertain;
     try {
+      const draft = materializeDraft(currentDraft.current, editorSnapshot.current);
       if (!previous.current) {
         if (!await flushDraft()) throw new Error('当前草稿尚未保存。请复制本次修改，再重新打开草稿。');
         localDraftId.current ??= crypto.randomUUID();
@@ -398,8 +479,20 @@ export function LiveMailComposer({
           }
           const controller = new AbortController();
           preparingSend.current = controller;
-          files = await prepareMailForwardFiles(accountId, thread, original, originalQuote.inlineCids, files, controller.signal);
-          controller.signal.throwIfAborted();
+          try {
+            files = await prepareMailForwardFiles(
+              accountId, thread, original, originalQuote.inlineCids, files, controller.signal,
+              (done, total) => { if (!controller.signal.aborted) setForwardProgress({ done, total }); },
+            );
+            if (controller.signal.aborted) throw new Error('已取消准备附件，邮件未发送。');
+          } catch (cause) {
+            if (controller.signal.aborted) throw new Error('已取消准备附件，邮件未发送。');
+            throw cause;
+          } finally {
+            controller.abort();
+            preparingSend.current = null;
+            setForwardProgress(undefined);
+          }
         }
         const recipientList = (value: string) =>
           mailRecipients(value).map((entry) => recipientIdentity(entry, draft.recipientNames));
@@ -438,7 +531,7 @@ export function LiveMailComposer({
           });
         } catch {
           previous.current = null;
-          queuedDraft.current = spec;
+          queuedDraft.current = { spec };
           throw new Error('无法保存本地发送状态，邮件尚未发送。');
         }
         checkpointed = true;
@@ -496,35 +589,44 @@ export function LiveMailComposer({
   async function discardDraft(): Promise<void> {
     if (inFlight.current || closing.current || uncertain) return;
     closing.current = true;
+    setClosePending(true);
     clearTimeout(saveTimer.current);
-    queuedDraft.current = null;
     try {
+      // Finish any already-started write and delete exactly that saved revision,
+      // not the stale version from before autosave (or another editor's update).
+      await writeTail.current;
       if (localDraftId.current && onDiscardDraft) {
-        await onDiscardDraft(localDraftId.current, localDraftUpdatedAt.current);
+        if (!await onDiscardDraft(localDraftMailbox, localDraftId.current, localDraftUpdatedAt.current)) {
+          setError('未能放弃草稿。当前编辑仍保留，请检查提示后重试。');
+          return;
+        }
       }
+      queuedDraft.current = null;
       onClose();
     } finally {
       closing.current = false;
+      setClosePending(false);
     }
   }
 
   async function saveFormalAndClose(): Promise<void> {
-    if (inFlight.current || closing.current) return;
+    if (inFlight.current || closing.current || closeConfirmation !== 'new-draft') return;
     closing.current = true;
+    setClosePending(true);
     clearTimeout(saveTimer.current);
-    queuedDraft.current = null;
-    isFormalDraftRef.current = true;
     localDraftId.current ??= crypto.randomUUID();
     try {
-      await writeDraft(draftSpec(currentDraft.current, currentSender.current, false));
-      setConfirmSaveOpen(false);
+      await writeDraft(draftSpec(currentDraft.current, currentSender.current, false), editorSnapshot.current);
+      queuedDraft.current = null;
+      isFormalDraftRef.current = true;
       onClose();
     } catch (err) {
       const text = err instanceof Error && 'draftConflict' in err ? err.message : '无法保存草稿，请重试。';
-      setConfirmSaveOpen(false);
+      setCloseConfirmation(null);
       setError(text);
     } finally {
       closing.current = false;
+      setClosePending(false);
     }
   }
 
@@ -534,43 +636,46 @@ export function LiveMailComposer({
       title={titles[kind]}
       close={() => {
         if (inFlight.current || closing.current) return;
-        if (kind === 'new' && !isFormalDraftRef.current && !uncertain) {
+        if ((sourceNeeded || (kind === 'new' && !isFormalDraftRef.current)) && !uncertain) {
           if (!hasEffectiveChanges(currentDraft.current)) {
             void discardDraft();
             return;
           }
-          setConfirmSaveOpen(true);
+          setCloseConfirmation(sourceNeeded ? 'source-pending' : 'new-draft');
           return;
         }
+        const save = flushDraft();
         closing.current = true;
-        void flushDraft().then((saved) => {
+        setClosePending(true);
+        void save.then((saved) => {
           if (saved || warnedBeforeDiscard.current) onClose();
           else {
             warnedBeforeDiscard.current = true;
             setError('本次修改未保存。请先复制需要保留的内容；再次关闭将放弃本次修改。');
           }
-        }).finally(() => { closing.current = false; });
+        }).finally(() => { closing.current = false; setClosePending(false); });
       }}
       width="wide"
       bodyLayout="flush"
       instant
-      dismissDisabled={pending}
+      dismissDisabled={pending || closePending}
       contentClassName="mx-mail-compose-dialog"
     >
       <MailComposeForm
         live
+        deferEditorSerialization
         readOnlyFields={uncertain}
         draft={{
           ...draft,
           signature,
-          saving: pending,
+          saving: pending || closePending,
           saveError: error || (sender?.canWrite ? '' : '此邮箱不可发信，草稿会自动保存在此浏览器。'),
         }}
-        sendDisabled={sender?.canWrite !== true || (!uncertain && includeOriginal && !originalQuote)}
+        sendDisabled={sourceNeeded || sender?.canWrite !== true || (!uncertain && includeOriginal && !originalQuote)}
         checkSendStatus={uncertain}
         draftStatus={draftFeedback?.id === localDraftId.current ? draftFeedback?.text : undefined}
         onDiscardDraft={onDiscardDraft ? () => void discardDraft() : undefined}
-        discardDisabled={pending || uncertain}
+        discardDisabled={pending || uncertain || closePending}
         accounts={writableAccounts}
         sender={sender ?? account}
         directory={draft.recipientNames ?? {}}
@@ -580,7 +685,18 @@ export function LiveMailComposer({
         defaultSendArchive={kind === 'reply' && Boolean(thread && original) &&
           (previous.current ? previous.current.archiveAfterSend === true : defaultSendArchive)}
         onDeliver={(mode, _at, archiveAfterSend) => void deliver(mode, archiveAfterSend)}
-        quotedPreview={kind === 'forward' && original ? (
+        preparationStatus={forwardProgress && forwardProgress.total > 0 ? (
+          <div className="flex items-center gap-2">
+            <p role="status">正在准备附件（{forwardProgress.done}/{forwardProgress.total}）</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => preparingSend.current?.abort()}>取消准备</Button>
+          </div>
+        ) : undefined}
+        quotedPreview={sourceNeeded ? (
+          <div className="flex items-center gap-2" role={sourceError ? 'alert' : 'status'}>
+            <p>{sourceError || '正在读取原邮件，可先编辑正文。'}</p>
+            {sourceError && <Button type="button" variant="outline" size="sm" onClick={() => setSourceRetry((n) => n + 1)}>重试</Button>}
+          </div>
+        ) : kind === 'forward' && original ? (
           <>
             {originalQuote && <ProviderMailBody body={originalQuote.body.innerHTML} />}
             {originalQuote?.unsupportedEmbeddedImage && (
@@ -638,21 +754,23 @@ export function LiveMailComposer({
         ) : null}
       />
     </Modal>
-    <AlertDialog open={confirmSaveOpen} onOpenChange={setConfirmSaveOpen}>
+    <AlertDialog open={closeConfirmation !== null} onOpenChange={(open: boolean) => {
+      if (!open && !closing.current) setCloseConfirmation(null);
+    }}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>保留这封邮件？</AlertDialogTitle>
+          <AlertDialogTitle>{closeConfirmation === 'source-pending' ? '放弃本次编辑？' : '保留这封邮件？'}</AlertDialogTitle>
           <AlertDialogDescription>
-            这封新邮件还没有发送。保存后可在草稿箱继续编辑。
+            {closeConfirmation === 'source-pending' ? '打开此提示时原邮件尚未读取。可返回编辑页查看当前状态。' : '这封新邮件还没有发送。保存后可在草稿箱继续编辑。'}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <Button
             type="button"
             variant="ghost"
-            disabled={closing.current}
+            disabled={closePending}
             onClick={() => {
-              setConfirmSaveOpen(false);
+              setCloseConfirmation(null);
               void discardDraft();
             }}
           >
@@ -661,18 +779,18 @@ export function LiveMailComposer({
           <Button
             type="button"
             variant="outline"
-            disabled={closing.current}
-            onClick={() => setConfirmSaveOpen(false)}
+            disabled={closePending}
+            onClick={() => setCloseConfirmation(null)}
           >
             继续编辑
           </Button>
-          <Button
+          {closeConfirmation === 'new-draft' && <Button
             type="button"
-            disabled={closing.current}
+            disabled={closePending}
             onClick={() => void saveFormalAndClose()}
           >
             保存草稿
-          </Button>
+          </Button>}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

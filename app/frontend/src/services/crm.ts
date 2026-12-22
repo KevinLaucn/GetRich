@@ -33,6 +33,7 @@ import type {
   CrmRecordDto,
   CrmRecordPatchRequest,
   CrmSnapshotResponse,
+  CrmSearchResponse,
   CrmTaskCreateRequest,
   CrmTaskDto,
   CrmTaskListResponse,
@@ -161,6 +162,10 @@ export async function migrateBrowserCrmIfNeeded(
     // Keep original localStorage intact on migration failure.
     return false;
   }
+}
+
+export function searchCrmRecords(q: string, signal?: AbortSignal): Promise<CrmSearchResponse> {
+  return requestAccountOperation('crmSearchRecords', { query: { q }, signal });
 }
 
 export async function fetchCrmSnapshot(

@@ -108,6 +108,7 @@ export function useWorkbenchAssistant(
   route = 'home',
   enabled = true,
   liveAccountEmail?: string | null,
+  loadRemotePanelData = false,
 ): WorkbenchAssistantModel {
   const liveMode = Boolean(liveAccountEmail);
   const effectiveEnabled = enabled || liveMode;
@@ -135,7 +136,7 @@ export function useWorkbenchAssistant(
   const providersQuery = useQuery({
     queryKey: queryKeys.agent.providers(scope),
     queryFn: () => listAgentProviders(),
-    enabled: liveMode,
+    enabled: liveMode && loadRemotePanelData,
     staleTime: cachePolicies.mailList.staleTime,
   });
 
@@ -146,21 +147,21 @@ export function useWorkbenchAssistant(
   const modelsQuery = useQuery({
     queryKey: queryKeys.agent.models(scope, ''),
     queryFn: () => listAgentModels(),
-    enabled: liveMode && aiConnected,
+    enabled: liveMode && loadRemotePanelData && aiConnected,
     staleTime: cachePolicies.mailList.staleTime,
   });
 
   const prefsQuery = useQuery({
     queryKey: queryKeys.agent.preferences(scope),
     queryFn: () => readAgentPreferences(),
-    enabled: liveMode,
+    enabled: liveMode && loadRemotePanelData,
     staleTime: cachePolicies.mailList.staleTime,
   });
 
   const agentSessionsQuery = useQuery({
     queryKey: queryKeys.agent.sessions(scope),
     queryFn: () => listAgentSessions(30),
-    enabled: liveMode,
+    enabled: liveMode && loadRemotePanelData,
     staleTime: cachePolicies.mailList.staleTime,
   });
 
@@ -628,7 +629,7 @@ export function useWorkbenchAssistant(
     busy: session.thread.some((turn) => ['thinking', 'streaming'].includes(turn.status)),
     liveMode,
     aiConnected,
-    providersLoading: providersQuery.isLoading,
+    providersLoading: liveMode && (!loadRemotePanelData || providersQuery.isLoading),
     models: modelsQuery.data?.items ?? [],
     selectedModelId,
     setSelectedModelId,

@@ -47,10 +47,10 @@ import {
 } from './MailMessageMeta';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { DateTimeText } from '@/components/common/datetime';
-import { draftPreviewSnippet, type StoredMailDraft } from './local-mail-drafts';
+import { draftPreviewSnippet, type MailDraftIndexRow } from './local-mail-drafts';
 import { MailMessageBody } from './MailMessageBody';
 import { MailReaderDocument, MailReaderPreparationContext } from './MailReaderDocument';
-import type { PreparedMailReaderDocument } from './mail-reader-document';
+import type { MailReaderSource } from './mail-reader-document';
 import { MailReaderPreparationCache } from './mail-reader-preparation-cache';
 import { splitThreadCards, type MailThreadItem } from './mail-threads';
 import type { LocalMailAttachmentEntry } from './mail-local-attachments';
@@ -96,7 +96,7 @@ interface MailTranslationSource {
   threadId: string;
 }
 
-type RenderMailBody = (message: MailThreadReaderMessage, translation: ReactNode) => ReactNode;
+type RenderMailBody = (message: MailThreadReaderMessage, translation: ReactNode, active: boolean) => ReactNode;
 type PrepareMailBody = (message: MailThreadReaderMessage, signal: AbortSignal) => Promise<void>;
 type IsMailBodyReady = (message: MailThreadReaderMessage) => boolean;
 
@@ -436,7 +436,7 @@ function MailThreadCard({
               </div>
             </div>
             <div id={translationId}>
-              {renderBody ? renderBody(message, translationBody) : (
+              {renderBody ? renderBody(message, translationBody, open) : (
                 <>
                   {translationBody}
                   <div hidden={Boolean(translationBody)}>
@@ -445,6 +445,7 @@ function MailThreadCard({
                         body={message.html}
                         snippet={message.body}
                         truncated={message.truncated}
+                        mediaEnabled={open && !translationBody}
                       />
                     ) : (
                       <MailMessageBody
@@ -511,7 +512,7 @@ export function MailThreadReader({
   const { first, middle, last } = splitThreadCards(messages, openedIds);
   const preparationScope = translationSource?.scope ?? messages[0]?.id;
   const preparationCache = useMemo(
-    () => new MailReaderPreparationCache<PreparedMailReaderDocument>(),
+    () => new MailReaderPreparationCache<MailReaderSource>(),
     [preparationScope],
   );
   const latestId = messages.at(-1)?.id;
@@ -564,12 +565,12 @@ export function MailThreadReader({
 }
 
 export interface MailThreadDraftCardsProps {
-  drafts: readonly StoredMailDraft[];
+  drafts: readonly MailDraftIndexRow[];
   canReply?: boolean;
   replying?: boolean;
   onQuickReply?: () => void;
-  onResume: (draft: StoredMailDraft) => void;
-  onDelete: (draft: StoredMailDraft) => void;
+  onResume: (draft: MailDraftIndexRow) => void;
+  onDelete: (draft: MailDraftIndexRow) => void;
 }
 
 export function MailThreadDraftCards({
@@ -585,10 +586,8 @@ export function MailThreadDraftCards({
   return (
     <div className="mx-thread-drafts" aria-label={drafts.length ? '未发送的回复草稿' : '快捷回复'}>
       {drafts.map((item) => {
-        const snippet = draftPreviewSnippet(item.composer) || '（无正文）';
-        const attachmentCount =
-          (item.composer.draft?.files.length ?? 0) +
-          (item.composer.draft?.localAttachments?.length ?? 0);
+        const snippet = draftPreviewSnippet(item) || '（无正文）';
+        const { attachmentCount } = item;
         const timestampSec = Math.floor(item.updatedAt / 1000);
         return (
           <div
@@ -631,7 +630,7 @@ export function MailThreadDraftCards({
                     size="icon-xs"
                     className="mx-detail-action mx-thread-action"
                     aria-label="删除草稿"
-                    disabled={Boolean(item.composer.retryPayload)}
+                    disabled={Boolean(item.sendIntent)}
                     onClick={(event) => {
                       event.stopPropagation();
                       onDelete(item);

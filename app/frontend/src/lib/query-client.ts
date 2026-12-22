@@ -738,11 +738,11 @@ export const cachePolicies = {
   userPreferences: { staleTime: 2 * 60_000, gcTime: 20 * 60_000 },
   mailList: { staleTime: 3 * 60_000, gcTime: 10 * 60_000 },
   mailDetail: { staleTime: mailDetailStaleTime, gcTime: 15 * 60_000 },
-  mailPreload: { staleTime: mailDetailStaleTime, gcTime: 2 * 60_000 },
   mailBody: { staleTime: 10 * 60_000, gcTime: 30 * 60_000 },
   unreadCount: { staleTime: 15_000, gcTime: 5 * 60_000 },
   contactPicture: { staleTime: 10 * 60_000, gcTime: 30 * 60_000 },
   socialInbox: { staleTime: 2 * 60_000, gcTime: 10 * 60_000 },
+  socialHistory: { staleTime: 60_000, gcTime: 5 * 60_000 },
   jobStatus: { staleTime: 2_000, gcTime: 5 * 60_000 },
 } as const;
 
@@ -806,6 +806,7 @@ export const queryKeys = {
     all: ['social'] as const,
     config: (scope: string) => ['social', 'config', scope] as const,
     inbox: (scope: string) => ['social', 'inbox', scope] as const,
+    messageScope: (scope: string) => ['social', 'messages', scope] as const,
     messages: (scope: string, accountId: string, conversationId: string, cursor?: string) =>
       ['social', 'messages', scope, accountId, conversationId, cursor ?? ''] as const,
   },
@@ -816,6 +817,7 @@ export const queryKeys = {
   crm: {
     all: ['crm'] as const,
     snapshot: (scope: string) => ['crm', 'snapshot', scope] as const,
+    search: (scope: string, query: string) => ['crm', 'search', scope, query] as const,
     detail: (scope: string, kind: string, id: string) => ['crm', 'detail', scope, kind, id] as const,
     mail: (scope: string, kind: string, id: string, accountId?: string, search?: string) =>
       ['crm', 'mail', scope, kind, id, accountId ?? '', search ?? ''] as const,
@@ -826,8 +828,8 @@ export const queryKeys = {
   },
   tasks: {
     all: ['tasks'] as const,
-    list: (scope: string, paramsKey = '') => ['tasks', 'list', scope, paramsKey] as const,
-    board: (scope: string, paramsKey = '') => ['tasks', 'board', scope, paramsKey] as const,
+    list: (scope: string, paramsKey = '', search = '') => ['tasks', 'list', scope, paramsKey, search] as const,
+    board: (scope: string, paramsKey = '', search = '') => ['tasks', 'board', scope, paramsKey, search] as const,
     detail: (scope: string, taskId: string) => ['tasks', 'detail', scope, taskId] as const,
     summary: (scope: string) => ['tasks', 'summary', scope] as const,
     activities: (scope: string, taskId: string) => ['tasks', 'activities', scope, taskId] as const,
@@ -861,6 +863,17 @@ export const appQueryClient = new QueryClient({
     },
   },
 });
+
+/** Paint disk data immediately without cancelling the already-started authority read. */
+export function showPagedMailSnapshot<T extends object>(queryKey: readonly unknown[], page: T, updatedAt: number): boolean {
+  if (appQueryClient.getQueryData(queryKey) !== undefined) return false;
+  appQueryClient.setQueryData(queryKey, { pages: [{ ...page, isDiskSnapshot: true }], pageParams: [null] }, { updatedAt });
+  void appQueryClient.invalidateQueries(
+    { queryKey, exact: true, refetchType: 'active' },
+    { cancelRefetch: false },
+  );
+  return true;
+}
 
 export async function invalidateMailAfterSend(accountId: string, threadId?: string): Promise<void> {
   const { mail } = queryKeys;

@@ -5,8 +5,10 @@ import {
   cachePolicies,
   getActiveCacheScopeKey,
   getCacheSessionGeneration,
+  getMemoryCacheScope,
   queryKeys,
   readPersistentCache,
+  subscribeCacheScope,
   writePersistentCache,
 } from '@/lib/query-client';
 import {
@@ -17,6 +19,7 @@ import {
   type SocialInboxConversation,
   type SocialInboxList,
   type SocialInboxMessage,
+  type SocialInboxMessages,
 } from '@/services/http-client';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 
@@ -70,6 +73,7 @@ export function useSocialInboxConfiguration(enabled = true) {
       if (scopeKey !== (getActiveCacheScopeKey() || 'default')) return;
       void queryClient.cancelQueries({ queryKey, exact: true }, { revert: false, silent: true });
       setCachedConfig(next);
+      queryClient.removeQueries({ queryKey: queryKeys.social.messageScope(getMemoryCacheScope()) });
       // A changed subscription invalidates the existing account list, including cached empty results.
       void queryClient.resetQueries({ queryKey: queryKeys.social.inbox(scopeKey), exact: true });
     },
@@ -124,7 +128,7 @@ export function socialReplyFailure(error: unknown): { message: string; definitel
 }
 
 export function useSocialInbox(scope: string | null) {
-  const [revision, setRevision] = useState(0);
+  const queryClient = useQueryClient();
   const queryKey = useMemo(() => queryKeys.social.inbox(scope ?? ''), [scope]);
   const integrationSnapshot = useSyncExternalStore(
     integrationStatuses.subscribe,
@@ -167,15 +171,22 @@ export function useSocialInbox(scope: string | null) {
     staleTime: cachePolicies.socialInbox.staleTime,
     gcTime: cachePolicies.socialInbox.gcTime,
     enabled: Boolean(scope),
+    refreshHeadOnReconnect: true,
+    // Conversation paging falls back to an explicit retry on provider failures.
+    retry: () => false,
   });
 
-  const { invalidate } = list;
+  const { refreshHead } = list;
   const refresh = useCallback(() => {
-    setRevision((value) => value + 1);
-    if (scope) {
-      void invalidate();
-    }
-  }, [invalidate, scope]);
+    if (!scope || getActiveCacheScopeKey() !== scope) return;
+    void refreshHead();
+    const memoryScope = getMemoryCacheScope();
+    const historyKey = { queryKey: queryKeys.social.messageScope(memoryScope) };
+    // A head request started before the event must not satisfy its invalidation.
+    void queryClient.cancelQueries(historyKey).then(() => {
+      if (getMemoryCacheScope() === memoryScope) return queryClient.invalidateQueries(historyKey);
+    });
+  }, [queryClient, refreshHead, scope]);
 
   const data = useMemo<SocialInboxList | undefined>(() => {
     if (!scope || !list.pages.length) return undefined;
@@ -242,9 +253,10 @@ export function useSocialInbox(scope: string | null) {
     error: scope && list.error ? socialInboxError(list.error) : undefined,
     loading: Boolean(scope) && (list.isPending || list.isFetchingNextPage),
     hasNextPage: list.hasNextPage,
+    isFetching: list.isFetching,
     isFetchingNextPage: list.isFetchingNextPage,
+    nextPageError: scope && list.nextPageError ? socialInboxError(list.nextPageError) : undefined,
     fetchNextPage: list.fetchNextPage,
-    revision,
     refresh,
   };
 }
@@ -252,88 +264,164 @@ export function useSocialInbox(scope: string | null) {
 export type SocialInboxState = ReturnType<typeof useSocialInbox>;
 
 interface MessagePageState {
-  key: string;
   messages: SocialInboxMessage[];
-  loaded: boolean;
   cursor?: string | null;
-  failedCursor?: string | null;
-  error?: string;
-  loadedOlder?: boolean;
+  loadedOlder: boolean;
+}
+
+const EMPTY_MESSAGES: SocialInboxMessage[] = [];
+const historyUnavailable = (error: unknown) => [
+  'integration_changed', 'integration_disabled', 'inbox_access_unavailable',
+  'inbox_account_unavailable', 'inbox_conversation_unavailable',
+  'login_required', 'request_not_allowed',
+].includes((error as Partial<ApiContractError> | undefined)?.code ?? '');
+
+function combineMessages(
+  older: readonly SocialInboxMessage[],
+  newer: readonly SocialInboxMessage[],
+): SocialInboxMessage[] {
+  const messages = new Map(older.map((message) => [message.id, message]));
+  for (const message of newer) messages.set(message.id, message);
+  return Array.from(messages.values()).sort((a, b) => (a.sentAt ?? '').localeCompare(b.sentAt ?? ''));
+}
+
+function updateMessageHistory(
+  fresh: SocialInboxMessages,
+  previous: MessagePageState | undefined,
+  cursor?: string,
+): MessagePageState {
+  if (cursor) {
+    // Newer authoritative data beats a duplicate row from an older response.
+    return {
+      messages: combineMessages(fresh.messages, previous?.messages ?? EMPTY_MESSAGES),
+      cursor: fresh.nextCursor === cursor ? null : fresh.nextCursor,
+      loadedOlder: true,
+    };
+  }
+
+  // A terminal head response covers the whole history and may remove old rows.
+  if (!previous?.loadedOlder || !fresh.nextCursor || !fresh.messages.length) {
+    return {
+      messages: combineMessages(EMPTY_MESSAGES, fresh.messages),
+      cursor: fresh.nextCursor,
+      loadedOlder: false,
+    };
+  }
+
+  // The head is authoritative in its observed timestamp window. A row that
+  // moved beyond the head when new messages arrived is still part of history.
+  // Keep ties and unknown timestamps conservatively: the provider's cursor
+  // may split equal times; matching fresh IDs still replace old values.
+  const boundary = fresh.messages.reduce<string | undefined>((oldest, item) => {
+    const when = item.sentAt ?? undefined;
+    return when && (!oldest || when < oldest) ? when : oldest;
+  }, undefined);
+  const preserved = previous.messages.filter((item) => !boundary || !item.sentAt || item.sentAt <= boundary);
+  return {
+    messages: combineMessages(preserved, fresh.messages),
+    cursor: previous.cursor,
+    loadedOlder: true,
+  };
 }
 
 export function useSocialInboxMessages(
   accountId: string | undefined,
   conversationId: string | undefined,
-  revision: number,
 ) {
-  const key = accountId && conversationId ? JSON.stringify([accountId, conversationId]) : '';
-  const [page, setPage] = useState<MessagePageState>();
-  const [busy, setBusy] = useState(false);
-  const inFlight = useRef<AbortController | null>(null);
-  const load = useCallback((cursor?: string) => {
-    if (!key || !accountId || !conversationId || inFlight.current) return;
+  const queryClient = useQueryClient();
+  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
+  const enabled = Boolean(accountId && conversationId && getActiveCacheScopeKey());
+  const queryKey = useMemo(
+    () => queryKeys.social.messages(scope, accountId ?? '', conversationId ?? ''),
+    [scope, accountId, conversationId],
+  );
+  const key = JSON.stringify(queryKey);
+  const inFlight = useRef<{ key: string; controller: AbortController } | null>(null);
+  const [paging, setPaging] = useState<{ key: string; pending: boolean; error?: unknown }>();
+  const read = useCallback(async (signal: AbortSignal, cursor?: string) => {
+    const fresh = await requestAccountOperation('socialInboxMessagesRead', {
+      body: { accountId: accountId!, conversationId: conversationId!, cursor },
+      signal,
+    });
+    signal.throwIfAborted();
+    if (getMemoryCacheScope() !== scope) throw new DOMException('Chat cache scope changed', 'AbortError');
+    return fresh;
+  }, [accountId, conversationId, scope]);
+  const query = useQuery({
+    queryKey,
+    enabled,
+    ...cachePolicies.socialHistory,
+    refetchOnWindowFocus: false,
+    retry: (failures, error) => !historyUnavailable(error) && failures < 1,
+    queryFn: async ({ signal }) => {
+      try {
+        const fresh = await read(signal);
+        return updateMessageHistory(fresh, queryClient.getQueryData<MessagePageState>(queryKey));
+      } catch (error) {
+        if (!signal.aborted && getMemoryCacheScope() === scope && historyUnavailable(error)) {
+          // Past content cannot survive an explicit loss of provider/channel access.
+          queryClient.setQueryData<MessagePageState>(queryKey, { messages: [], loadedOlder: false });
+        }
+        throw error;
+      }
+    },
+  });
+
+  useEffect(() => {
+    setPaging(undefined);
+    return () => {
+      if (inFlight.current?.key === key) {
+        inFlight.current.controller.abort();
+        inFlight.current = null;
+      }
+    };
+  }, [key]);
+
+  const loadMore = useCallback(() => {
+    const cursor = queryClient.getQueryData<MessagePageState>(queryKey)?.cursor;
+    if (!enabled || !cursor || inFlight.current || getMemoryCacheScope() !== scope) return;
     const controller = new AbortController();
-    inFlight.current = controller;
-    setBusy(true);
-    void requestAccountOperation('socialInboxMessagesRead', {
-      body: { accountId, conversationId, cursor },
-      signal: controller.signal,
-    }).then(
-      (result) => {
-        if (controller.signal.aborted) return;
-        setPage((previous) => {
-          const messages = new Map<string, SocialInboxMessage>();
-          const current = previous?.key === key ? previous : undefined;
-          if (current && (cursor || current.loadedOlder)) {
-            for (const message of current.messages) messages.set(message.id, message);
-          }
-          for (const message of result.messages) messages.set(message.id, message);
-          return {
-            key,
-            messages: Array.from(messages.values()).sort((a, b) => (a.sentAt ?? '').localeCompare(b.sentAt ?? '')),
-            loaded: true,
-            cursor: !cursor && current?.loadedOlder ? current.cursor : result.nextCursor,
-            failedCursor: undefined,
-            loadedOlder: Boolean(cursor || current?.loadedOlder),
-          };
-        });
+    const pending = { key, controller };
+    inFlight.current = pending;
+    setPaging({ key, pending: true });
+    void read(controller.signal, cursor).then(
+      (fresh) => {
+        if (controller.signal.aborted || inFlight.current !== pending || getMemoryCacheScope() !== scope) return;
+        const previous = queryClient.getQueryState<MessagePageState>(queryKey);
+        // A concurrent head refresh can invalidate this older cursor.
+        if (previous?.data?.cursor === cursor) {
+          queryClient.setQueryData(queryKey, updateMessageHistory(fresh, previous.data, cursor),
+            { updatedAt: previous.dataUpdatedAt });
+        }
+        setPaging({ key, pending: false });
       },
       (error: unknown) => {
-        if (controller.signal.aborted) return;
-        setPage((previous) => ({
-          ...(previous?.key === key ? previous : { key, messages: [], loaded: false }),
-          failedCursor: cursor ?? null,
-          error: socialInboxError(error),
-        }));
+        if (controller.signal.aborted || inFlight.current !== pending || getMemoryCacheScope() !== scope) return;
+        if (historyUnavailable(error) && queryClient.getQueryData(queryKey)) {
+          queryClient.setQueryData<MessagePageState>(queryKey, { messages: [], loadedOlder: false });
+        }
+        setPaging({ key, pending: false, error });
       },
     ).finally(() => {
-      if (inFlight.current === controller) {
-        inFlight.current = null;
-        setBusy(false);
-      }
+      if (inFlight.current === pending) inFlight.current = null;
     });
-  }, [key, accountId, conversationId]);
-  useEffect(() => {
-    if (!key) {
-      setPage(undefined);
-      setBusy(false);
-      return;
-    }
-    load();
-    return () => {
-      inFlight.current?.abort();
-      inFlight.current = null;
-    };
-  }, [key, load, revision]);
-  const current = page?.key === key ? page : undefined;
-  const loading = !!key && (!current || busy);
+  }, [enabled, key, queryClient, queryKey, read, scope]);
+
+  const currentPaging = paging?.key === key ? paging : undefined;
+  const error = currentPaging?.error ?? query.error;
+  const unavailable = historyUnavailable(error);
   return {
-    messages: current?.messages ?? [],
-    loading,
-    initialLoading: loading && !current?.loaded,
-    error: current?.error,
-    more: Boolean(current?.cursor),
-    loadMore: () => { if (current?.cursor) load(current.cursor); },
-    retry: () => load(current?.failedCursor ?? undefined),
+    messages: enabled && !unavailable ? (query.data?.messages ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
+    loading: enabled && (query.isPending || currentPaging?.pending === true),
+    initialLoading: enabled && query.isPending,
+    refreshing: enabled && query.isFetching && Boolean(query.data),
+    error: error ? socialInboxError(error) : undefined,
+    more: enabled && !unavailable && Boolean(query.data?.cursor),
+    loadMore,
+    retry: () => {
+      if (currentPaging?.error) setPaging(undefined);
+      if (currentPaging?.error && !unavailable && query.data?.cursor) loadMore();
+      else void query.refetch();
+    },
   };
 }

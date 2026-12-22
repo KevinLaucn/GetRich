@@ -14,6 +14,8 @@ export interface CleanRichHtmlOptions {
   keepChecklist?: boolean;
   layout?: RichHtmlLayout;
   fullDocument?: boolean;
+  rootNodes?: Iterable<Node>;
+  skipSourceNode?: (source: Node) => boolean;
 }
 
 export interface CleanRichHtmlResult {
@@ -60,39 +62,53 @@ export function safeRichLink(value: string): string | null {
 }
 
 const MAX_RICH_HTML_BYTES = 1_500_000;
-const MAX_RICH_DOM_NODES = 12_000;
-const MAX_RICH_DOM_DEPTH = 48;
+export const MAX_RICH_DOM_NODES = 12_000;
+export const MAX_RICH_DOM_DEPTH = 48;
 const MAX_RICH_TABLE_CELLS = 4_000;
 
-export function cleanRichHtml(
-  html: string,
-  { imageSource, keepChecklist = false, layout, fullDocument = false }: CleanRichHtmlOptions = {},
-): CleanRichHtmlResult {
-  let truncatedByBudget = false;
-  if (html.length > MAX_RICH_HTML_BYTES) {
-    html = html.slice(0, MAX_RICH_HTML_BYTES);
-    truncatedByBudget = true;
-  }
+export function isSkippedRichHtmlElement(element: Element): boolean {
+  return skipTags.has(element.tagName);
+}
+
+export interface RichHtmlSource {
+  readonly fragment: DocumentFragment;
+  readonly document?: Document;
+  readonly truncated: boolean;
+}
+
+export function parseRichHtmlSource(html: string, fullDocument = false): RichHtmlSource {
+  const truncated = html.length > MAX_RICH_HTML_BYTES;
+  if (truncated) html = html.slice(0, MAX_RICH_HTML_BYTES);
   // Parse into an inert fragment or inert HTMLDocument; only pass freshly created,
   // allowed elements and validated links downstream. Never load external assets.
-  const clean = document.implementation.createHTMLDocument('');
-  let sourceFragment: DocumentFragment;
-  let sourceDocument: Document | undefined;
   if (fullDocument && typeof DOMParser !== 'undefined') {
-    sourceDocument = new DOMParser().parseFromString(html, 'text/html');
-    sourceFragment = document.createDocumentFragment();
-    if (sourceDocument.body) {
-      layout?.decorateElement(sourceDocument.body, clean.body);
-    }
-  } else {
-    const template = document.createElement('template');
-    template.innerHTML = html;
-    sourceFragment = template.content;
+    return {
+      document: new DOMParser().parseFromString(html, 'text/html'),
+      fragment: document.createDocumentFragment(),
+      truncated,
+    };
+  }
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  return { fragment: template.content, truncated };
+}
+
+export function cleanRichHtml(
+  html: string | RichHtmlSource,
+  { imageSource, keepChecklist = false, layout, fullDocument = false, rootNodes, skipSourceNode }: CleanRichHtmlOptions = {},
+): CleanRichHtmlResult {
+  const { fragment: sourceFragment, document: sourceDocument, truncated } =
+    typeof html === 'string' ? parseRichHtmlSource(html, fullDocument) : html;
+  let truncatedByBudget = truncated && rootNodes === undefined;
+  const clean = document.implementation.createHTMLDocument('');
+  if (sourceDocument?.body) {
+    layout?.decorateElement(sourceDocument.body, clean.body);
   }
   let omittedImage = false;
   let visitedNodes = 0;
   let tableCells = 0;
   function append(parent: ParentNode, source: Node, depth: number) {
+    if (skipSourceNode?.(source)) return;
     if (visitedNodes >= MAX_RICH_DOM_NODES) {
       truncatedByBudget = true;
       return;
@@ -108,7 +124,7 @@ export function cleanRichHtml(
     }
     if (source.nodeType !== Node.ELEMENT_NODE) return;
     const sourceEl = source as Element;
-    if (skipTags.has(sourceEl.tagName)) return;
+    if (isSkippedRichHtmlElement(sourceEl)) return;
     if (sourceEl.tagName === 'TD' || sourceEl.tagName === 'TH') {
       tableCells += 1;
       if (tableCells > MAX_RICH_TABLE_CELLS) {
@@ -181,8 +197,8 @@ export function cleanRichHtml(
     }
     sourceEl.childNodes.forEach((child) => append(target, child, depth + 1));
   }
-  const rootChildren = sourceDocument?.body ? sourceDocument.body.childNodes : sourceFragment.childNodes;
-  rootChildren.forEach((child) => append(clean.body, child, 0));
+  const rootChildren = rootNodes ?? sourceDocument?.body?.childNodes ?? sourceFragment.childNodes;
+  for (const child of rootChildren) append(clean.body, child, 0);
   if (truncatedByBudget) {
     const notice = clean.createElement('p');
     notice.textContent = '邮件正文过大，已按安全渲染预算截断后续内容。';

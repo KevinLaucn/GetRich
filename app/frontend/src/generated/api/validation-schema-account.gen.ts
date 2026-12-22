@@ -1,0 +1,166 @@
+// Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
+import * as z from 'zod';
+import { zEmptyObject } from './validation-schema-common.gen.ts';
+
+export const zBlockedSender = z.object({
+    blockedAt: z.string().nullish(),
+    email: z.string(),
+    name: z.string().nullish()
+});
+
+export const zForegroundMailEvent = z.object({
+    account: z.string(),
+    description: z.string(),
+    id: z.string(),
+    path: z.string(),
+    receipt: z.string(),
+    subtitle: z.string(),
+    title: z.string()
+});
+
+export const zLoginRequest = z.object({
+    email: z.string(),
+    password: z.string()
+});
+
+export const zPushAckRequest = z.object({
+    receipt: z.string()
+});
+
+export const zPushAckResponse = z.object({
+    accepted: z.boolean()
+});
+
+export const zPushStatusResponse = z.object({
+    endpointHash: z.string().nullish(),
+    publicKey: z.string()
+});
+
+export const zPushSubscriptionKeys = z.object({
+    auth: z.string(),
+    p256dh: z.string()
+});
+
+export const zPushSubscription = z.object({
+    endpoint: z.string(),
+    expirationTime: z.number().nullish(),
+    keys: zPushSubscriptionKeys
+});
+
+export const zPushSubscribeRequest = z.object({
+    subscription: zPushSubscription,
+    timeZone: z.string().nullish()
+});
+
+export const zPushTestRequest = z.object({
+    testId: z.string()
+});
+
+export const zPushTestResponse = z.object({
+    result: z.string()
+});
+
+export const zRemoteImagesMode = z.enum([
+    'manual',
+    'always',
+    'never'
+]);
+
+export const zReplyMode = z.enum(['reply', 'replyAll']);
+
+export const zMailPreferences = z.object({
+    browserNotificationsEnabled: z.boolean(),
+    chatNotificationsEnabled: z.boolean().optional(),
+    mailAutoArchiveOnSend: z.boolean(),
+    mailBlockTrackersEnabled: z.boolean(),
+    mailBlockedSenders: z.array(zBlockedSender),
+    mailDefaultReplyMode: zReplyMode,
+    mailDefaultSendAccount: z.string(),
+    mailNotificationPreview: z.boolean(),
+    mailNotificationScope: z.string(),
+    mailNotificationSound: z.boolean(),
+    mailNotificationsEnabled: z.boolean(),
+    mailOpenTrackingEnabled: z.boolean(),
+    mailRemoteImagesEnabled: z.boolean(),
+    mailRemoteImagesMode: zRemoteImagesMode,
+    mailUndoSendSeconds: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    quietHoursEnabled: z.boolean(),
+    quietHoursEnd: z.string(),
+    quietHoursStart: z.string(),
+    taskNotificationsEnabled: z.boolean().optional()
+});
+
+export const zMailPreferencesPatch = z.object({
+    browserNotificationsEnabled: z.boolean().nullish(),
+    chatNotificationsEnabled: z.boolean().nullish(),
+    mailAutoArchiveOnSend: z.boolean().nullish(),
+    mailBlockTrackersEnabled: z.boolean().nullish(),
+    mailBlockedSenders: z.array(zBlockedSender).nullish(),
+    mailDefaultReplyMode: zReplyMode.nullish(),
+    mailDefaultSendAccount: z.string().nullish(),
+    mailNotificationPreview: z.boolean().nullish(),
+    mailNotificationScope: z.string().nullish(),
+    mailNotificationSound: z.boolean().nullish(),
+    mailNotificationsEnabled: z.boolean().nullish(),
+    mailOpenTrackingEnabled: z.boolean().nullish(),
+    mailRemoteImagesEnabled: z.boolean().nullish(),
+    mailRemoteImagesMode: zRemoteImagesMode.nullish(),
+    mailUndoSendSeconds: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    quietHoursEnabled: z.boolean().nullish(),
+    quietHoursEnd: z.string().nullish(),
+    quietHoursStart: z.string().nullish(),
+    taskNotificationsEnabled: z.boolean().nullish()
+});
+
+export const zSessionResponse = z.object({
+    email: z.string(),
+    isSuperAdmin: z.boolean()
+});
+
+export const zSystemCapabilitiesResponse = z.object({
+    accountApiEnabled: z.boolean(),
+    apiVersion: z.string(),
+    capabilities: z.array(z.string()),
+    minDesktopVersion: z.string(),
+    nylasEnabled: z.boolean(),
+    recommendedDesktopVersion: z.string(),
+    serverVersion: z.string()
+});
+
+export const zDesktopSessionRefreshResponse = zSessionResponse;
+
+export const zAccountLoginBody = zLoginRequest;
+
+export const zAccountLoginResponse = zSessionResponse;
+
+export const zAccountLogoutBody = zEmptyObject;
+
+export const zAccountLogoutResponse = zEmptyObject;
+
+export const zPreferencesReadResponse = zMailPreferences;
+
+export const zPreferencesUpdateBody = zMailPreferencesPatch;
+
+export const zPreferencesUpdateResponse = zMailPreferences;
+
+export const zPushDeleteResponse = zEmptyObject;
+
+export const zPushStatusResponse2 = zPushStatusResponse;
+
+export const zPushSubscribeBody = zPushSubscribeRequest;
+
+export const zPushSubscribeResponse = zEmptyObject;
+
+export const zPushForegroundResponse = zForegroundMailEvent;
+
+export const zPushAckBody = zPushAckRequest;
+
+export const zPushAckResponse2 = zPushAckResponse;
+
+export const zPushTestBody = zPushTestRequest;
+
+export const zPushTestResponse2 = zPushTestResponse;
+
+export const zAccountSessionResponse = zSessionResponse;
+
+export const zSystemCapabilitiesResponse2 = zSystemCapabilitiesResponse;

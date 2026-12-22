@@ -15,6 +15,7 @@ import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { queueMailPreview } from './mail-preview-queue';
+import { afterMailReaderPaint } from './mail-reader-paint';
 import {
   Attachment,
   AttachmentAction,
@@ -55,6 +56,7 @@ export interface MailFilesProps {
   pdfPreviewHref?: (id: string) => string;
   onRemove?: (filename: string) => void;
   readOnly?: boolean;
+  automaticPreviews?: boolean;
 }
 
 export function MailFiles({
@@ -66,6 +68,7 @@ export function MailFiles({
   loadPdfPreview,
   onRemove,
   readOnly = false,
+  automaticPreviews = true,
 }: MailFilesProps) {
   const [error, setError] = useState('');
   const [downloading, setDownloading] = useState<string | null>(null);
@@ -101,6 +104,7 @@ export function MailFiles({
         loadAttachment={loadAttachment}
         pdfPreviewHref={pdfPreviewHref}
         loadPdfPreview={loadPdfPreview}
+        automaticPreviews={automaticPreviews}
       />
     );
   }
@@ -223,11 +227,13 @@ function MailAttachmentGallery({
   loadAttachment,
   pdfPreviewHref,
   loadPdfPreview,
+  automaticPreviews,
 }: {
   entries: ProviderAttachmentEntry[];
   loadAttachment: NonNullable<MailFilesProps['loadAttachment']>;
   pdfPreviewHref?: MailFilesProps['pdfPreviewHref'];
   loadPdfPreview?: MailFilesProps['loadPdfPreview'];
+  automaticPreviews: boolean;
 }) {
   const request = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -334,7 +340,7 @@ function MailAttachmentGallery({
             loadAttachment={loadAttachment}
             pdfPreviewHref={pdfPreviewHref}
             previewPdf={loadPdfPreview ? previewPdf : undefined}
-            automaticPreviewAllowed={Boolean(entry.id && previewIds.has(entry.id))}
+            automaticPreviewAllowed={automaticPreviews && Boolean(entry.id && previewIds.has(entry.id))}
             busy={busy}
             save={save}
           />
@@ -448,9 +454,13 @@ function MailAttachmentTile({
             observer?.disconnect();
             load();
           });
-    if (observer) observer.observe(media.current);
-    else load();
+    const stopPaint = afterMailReaderPaint(() => {
+      if (controller.signal.aborted || !media.current) return;
+      if (observer) observer.observe(media.current);
+      else load();
+    });
     return () => {
+      stopPaint();
       observer?.disconnect();
       controller.abort();
       if (url) URL.revokeObjectURL(url);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ContactRound, ExternalLink, History, Link2, StickyNote, UserPlus } from 'lucide-react';
 import { people } from '@/services/demo-records';
@@ -33,6 +33,7 @@ import { usesLocalAccountApi } from '@/services/auth/account-session';
 import { isDesktopRuntime } from '@/lib/platform';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import { notify } from '@/components/common/notifications';
+import { readCRM, subscribeCRM } from '@/services/crm-browser-store';
 
 export interface ExternalContactSummary {
   name: string;
@@ -86,12 +87,7 @@ function useMatchedCrmContact(source?: ContactSource | null, route?: string) {
   const isLiveServer = Boolean(source?.live) && (usesLocalAccountApi || isDesktopRuntime());
   const scope = crmScopeKey();
 
-  const snapshotQuery = useQuery({
-    queryKey: queryKeys.crm.snapshot(scope),
-    queryFn: ({ signal }) => fetchCrmSnapshot(isLiveServer ? { dataSource: 'live' } : { dataSource: 'example' }, null, signal),
-    staleTime: cachePolicies.mailList.staleTime,
-    gcTime: cachePolicies.mailList.gcTime,
-  });
+  const localSnapshot = useSyncExternalStore(subscribeCRM, readCRM, readCRM);
 
   const lookupQuery = useQuery({
     queryKey: [...queryKeys.crm.all, 'lookup', scope, channel, lookupValue.trim().toLowerCase()],
@@ -101,7 +97,7 @@ function useMatchedCrmContact(source?: ContactSource | null, route?: string) {
     gcTime: cachePolicies.mailDetail.gcTime,
   });
 
-  const contacts = snapshotQuery.data?.snapshot.contacts ?? [];
+  const contacts = localSnapshot.contacts;
   const localMatched = useMemo<CrmRecord | null>(() => {
     if (isLiveServer || !lookupValue.trim()) return null;
     const normalized = lookupValue.trim().toLowerCase();
@@ -128,7 +124,7 @@ function useMatchedCrmContact(source?: ContactSource | null, route?: string) {
     isLiveServer,
     lookup: lookupQuery.data,
     localMatched,
-    contacts,
+    scope,
   };
 }
 
@@ -144,7 +140,7 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
     isLiveServer,
     lookup,
     localMatched,
-    contacts,
+    scope,
   } = useMatchedCrmContact(source, route);
 
   const [creating, setCreating] = useState(false);
@@ -153,6 +149,15 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
   const [linking, setLinking] = useState(false);
   const [linkSearch, setLinkSearch] = useState('');
   const [linkingBusy, setLinkingBusy] = useState(false);
+  // Exact identity matching is enough for the sidebar. The old full directory
+  // is required only by the explicit "associate existing customer" picker.
+  const linkDirectory = useQuery({
+    queryKey: queryKeys.crm.snapshot(scope),
+    queryFn: ({ signal }) => fetchCrmSnapshot({ dataSource: 'live' }, null, signal),
+    enabled: isLiveServer && linking,
+    ...cachePolicies.mailList,
+  });
+
 
   const matchedCandidate =
     lookup?.exactContactId
@@ -214,7 +219,7 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
     ['备注', person?.note ?? source?.note],
   ];
 
-  const linkCandidates = contacts.filter((c) => {
+  const linkCandidates = (linking ? linkDirectory.data?.snapshot.contacts ?? [] : []).filter((c) => {
     const q = linkSearch.trim().toLowerCase();
     if (!q) return true;
     return [c.name, c.contact, c.company].join(' ').toLowerCase().includes(q);
@@ -433,7 +438,13 @@ export function ContactProfile({ source, route }: ContactProfileProps) {
               placeholder="搜索客户姓名、公司或联系方式…"
             />
             <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
-              {linkCandidates.length === 0 ? (
+              {linkDirectory.isPending ? (
+                <p className="py-4 text-center text-xs text-muted-foreground" role="status">正在读取客户列表…</p>
+              ) : linkDirectory.isError && !linkDirectory.data ? (
+                <p className="py-4 text-center text-xs text-muted-foreground" role="status">
+                  未能读取客户列表。 <Button variant="link" size="xs" onClick={() => void linkDirectory.refetch()}>重试</Button>
+                </p>
+              ) : linkCandidates.length === 0 ? (
                 <p className="py-4 text-center text-xs text-muted-foreground">没有匹配的客户</p>
               ) : (
                 linkCandidates.slice(0, 20).map((c) => (

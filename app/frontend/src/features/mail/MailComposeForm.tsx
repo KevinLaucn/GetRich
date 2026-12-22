@@ -1,6 +1,6 @@
 import { Skeleton } from '@/components/ui/skeleton';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import { lazy, Suspense, useId, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight, Info, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { WorkspaceInput, WorkspaceTextarea } from '@/components/common/WorkspaceField';
@@ -19,6 +19,7 @@ import { MailAccountMenu, type MailAccountMenuOption } from './MailAccountMenu';
 import { MailComposeFooter } from './MailComposeFooter';
 import { maxLocalAttachmentBytes, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { MailSignaturePreview } from './MailSignaturePreview';
+import type { RichTextEditorSnapshot } from '@/components/editor/RichTextEditor';
 
 const RichTextEditor = lazy(() => import('@/components/editor/RichTextEditor'));
 
@@ -171,12 +172,14 @@ export interface MailComposeFormProps {
   sender: MailComposeSenderOption;
   directory: Record<string, string>;
   onSenderChange: (id: string) => void;
-  onChange: (patch: Partial<MailComposeDraft>) => void;
+  onChange: (patch: Partial<MailComposeDraft>, snapshot?: RichTextEditorSnapshot) => void;
+  deferEditorSerialization?: boolean;
   onDeliver: (mode: 'send' | 'draft' | 'schedule', at?: number, archiveAfterSend?: boolean) => void;
   defaultSendArchive?: boolean;
   canArchiveReply?: boolean;
   live?: boolean;
   quotedPreview?: ReactNode;
+  preparationStatus?: ReactNode;
   readOnlyFields?: boolean;
   sendDisabled?: boolean;
   checkSendStatus?: boolean;
@@ -193,10 +196,12 @@ export function MailComposeForm({
   onSenderChange,
   onChange,
   onDeliver,
+  deferEditorSerialization,
   defaultSendArchive = false,
   canArchiveReply = false,
   live = false,
   quotedPreview,
+  preparationStatus,
   readOnlyFields = false,
   sendDisabled = false,
   checkSendStatus = false,
@@ -206,6 +211,11 @@ export function MailComposeForm({
 }: MailComposeFormProps) {
   const [ccOpen, setCcOpen] = useState(() => Boolean(draft.cc));
   const [bccOpen, setBccOpen] = useState(() => Boolean(draft.bcc));
+  const hasCc = Boolean(draft.cc);
+  useEffect(() => {
+    // Reply-all recipients can arrive after this editor is already mounted.
+    if (hasCc) setCcOpen(true);
+  }, [hasCc]);
   const [subjectOpen, setSubjectOpen] = useState(draft.kind !== 'reply');
   const subjectId = useId();
   const formatId = useId();
@@ -357,8 +367,9 @@ export function MailComposeForm({
               namespace="facai-mail"
               initialText={draft.body}
               initialState={draft.editorState ?? undefined}
-              onChange={(patch) => {
-                if (!draft.saving) onChange(patch);
+              deferSerialization={deferEditorSerialization}
+              onChange={(patch, snapshot) => {
+                if (!draft.saving) onChange(patch, snapshot);
               }}
               placeholder={draft.kind === 'reply' ? '输入回复…' : '输入邮件内容…'}
               formatting={formatting}
@@ -389,6 +400,7 @@ export function MailComposeForm({
           {quotedPreview}
         </div>
       </fieldset>
+      {preparationStatus}
       <MailComposeFooter
         formatting={formatting}
         formatId={formatId}

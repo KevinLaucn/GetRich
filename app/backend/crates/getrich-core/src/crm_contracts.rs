@@ -146,6 +146,20 @@ pub struct CrmRecordDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct CrmSearchHit {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CrmSearchResponse {
+    pub items: Vec<CrmSearchHit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct CrmSnapshotResponse {
     pub sources: Vec<CrmClassificationDto>,
     pub levels: Vec<CrmClassificationDto>,

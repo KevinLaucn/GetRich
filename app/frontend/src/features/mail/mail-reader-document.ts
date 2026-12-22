@@ -1,4 +1,11 @@
-import { cleanMailHtml } from './clean-mail-html';
+import {
+  isSkippedRichHtmlElement,
+  MAX_RICH_DOM_DEPTH,
+  MAX_RICH_DOM_NODES,
+  parseRichHtmlSource,
+  type RichHtmlSource,
+} from '@/components/editor/safe-rich-html';
+import { cleanMailHtml, mailImageBlocked } from './clean-mail-html';
 import {
   boundedMailImageDimension,
   inlineMailImageDimensions,
@@ -129,10 +136,16 @@ export function inlineKey(src: string): string {
 
 export function mailReaderInlineRefs(html: string, ids: readonly string[], includeHistory: boolean): string[] {
   if (!html || !ids.length) return [];
-  const { visibleInlineIds, historyInlineIds } = prepareMailReaderDocument(html, { collectInlineIds: true });
-  const available = new Set(ids);
-  const relevant = includeHistory ? [...visibleInlineIds, ...historyInlineIds] : visibleInlineIds;
-  return [...new Set(relevant.filter((id) => available.has(id)))].slice(0, 40);
+  const source = parseMailReaderSource(html);
+  const visible = prepareMailReaderPart(source, 'visible')?.inlineIds ?? [];
+  const history = includeHistory ? prepareMailReaderPart(source, 'history')?.inlineIds ?? [] : [];
+  return mailReaderPartInlineRefs([...visible, ...history], ids);
+}
+
+export function mailReaderPartInlineRefs(refs: readonly string[], availableIds: readonly string[]): string[] {
+  if (!refs.length || !availableIds.length) return [];
+  const available = new Set(availableIds);
+  return [...new Set(refs.filter((id) => available.has(id)))].slice(0, 40);
 }
 
 function safeExternalImage(src: string): string | null {
@@ -303,11 +316,11 @@ function reservedPlaceholder(source: Element): HTMLSpanElement | null {
   return box;
 }
 
-const readerImage = 'img, [data-mail-image-reserved], [data-mail-image-unavailable]';
 type QuoteKind = 'block' | 'tail';
 
 // Only recognize provider reply scaffolding, never an ordinary editorial blockquote.
 function historyQuoteKind(element: Element): QuoteKind | null {
+  if (element.tagName !== 'BLOCKQUOTE' && element.tagName !== 'DIV') return null;
   if (
     element.matches('blockquote[type="cite"], blockquote.gmail_quote') ||
     (element.matches('div.gmail_quote, div.gmail_quote_container') &&
@@ -319,60 +332,35 @@ function historyQuoteKind(element: Element): QuoteKind | null {
   return null;
 }
 
-function extractHistoryQuotes(
-  content: HTMLElement,
-  candidates: Array<[HTMLElement, QuoteKind]>,
-): HTMLElement | null {
-  const selected = new Set<Node>();
-  for (const [node, kind] of candidates) {
-    if (kind === 'tail') {
-      if (node.parentNode !== content || !node.nextSibling) continue;
-      for (let sibling: Node | null = node; sibling; sibling = sibling.nextSibling) {
-        selected.add(sibling);
-      }
-    } else {
-      selected.add(node);
+function meaningfulMailLeaf(node: Node, blockTrackers: boolean): boolean {
+  if (node.nodeType === Node.TEXT_NODE) return Boolean(node.textContent?.trim());
+  if (!(node instanceof Element) || node.tagName !== 'IMG' || mailImageBlocked(node, blockTrackers)) return false;
+  const src = (node.getAttribute('src') ?? '').trim();
+  return /^cid:/i.test(src) || isInlineMailImage(src) || Boolean(safeExternalImage(src));
+}
+
+// Inspect raw, detached structure only: never copy/format quoted content here.
+// Return true from the visitor to stop, or false to skip the node's descendants.
+function scanMailSource(
+  roots: Iterable<Node>,
+  visit: (node: Node, depth: number) => boolean | undefined,
+): void {
+  let remaining = MAX_RICH_DOM_NODES;
+  function scan(nodes: Iterable<Node>, depth: number): boolean {
+    if (depth > MAX_RICH_DOM_DEPTH) return false;
+    for (const node of nodes) {
+      if (remaining-- <= 0) return true;
+      const next = visit(node, depth);
+      if (next === true) return true;
+      if (
+        next !== false && node instanceof Element &&
+        !isSkippedRichHtmlElement(node) && node.tagName !== 'HR' && node.tagName !== 'IMG' &&
+        scan(node.childNodes, depth + 1)
+      ) return true;
     }
+    return false;
   }
-  const roots = [...selected]
-    .filter((node) => {
-      for (let parent = node.parentNode; parent && parent !== content; parent = parent.parentNode) {
-        if (selected.has(parent)) return false;
-      }
-      return true;
-    })
-    .sort((left, right) =>
-      left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
-    );
-  if (!roots.length) return null;
-  const meaningful = (node: Node): boolean =>
-    node.nodeType === Node.TEXT_NODE
-      ? Boolean((node.textContent ?? '').trim())
-      : node instanceof Element
-        ? Boolean((node.textContent ?? '').trim() || node.matches(readerImage) || node.querySelector(readerImage))
-        : false;
-  if (!roots.some(meaningful)) return null;
-  const remainder = content.ownerDocument.createTreeWalker(
-    content,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    {
-      acceptNode(node: Node) {
-        if (selected.has(node)) return NodeFilter.FILTER_REJECT;
-        return (node.nodeType === Node.TEXT_NODE && meaningful(node)) ||
-          (node instanceof Element && node.matches(readerImage))
-          ? NodeFilter.FILTER_ACCEPT
-          : NodeFilter.FILTER_SKIP;
-      },
-    },
-  );
-  if (!remainder.nextNode()) return null;
-  const history = content.ownerDocument.createElement('body');
-  for (const attr of ['class', 'id', 'dir', 'style']) {
-    const val = content.getAttribute(attr);
-    if (val !== null) history.setAttribute(attr, val);
-  }
-  history.append(...roots);
-  return history;
+  scan(roots, 0);
 }
 
 const plainUrlPattern = /(https?:\/\/[^\s<>"')]+|mailto:[^\s<>"')]+)/gi;
@@ -412,13 +400,24 @@ function wrapPlainTextBody(body: HTMLElement): void {
   body.replaceChildren(container);
 }
 
-export interface PrepareMailReaderOptions {
+export interface PrepareMailReaderPartOptions {
+  allowInlineData?: boolean;
   remoteImages?: boolean;
-  remoteHistoryImages?: boolean;
   inlineImages?: Record<string, string | null | undefined>;
-  blockTrackers?: boolean;
   pendingInlineIds?: readonly string[];
+}
+
+export interface PrepareMailReaderOptions extends PrepareMailReaderPartOptions {
+  remoteHistoryImages?: boolean;
+  blockTrackers?: boolean;
   collectInlineIds?: boolean;
+}
+
+export interface PreparedMailReaderPart {
+  content: HTMLElement;
+  css: string;
+  withheldExternalImages: boolean;
+  inlineIds: string[];
 }
 
 export interface PreparedMailReaderDocument {
@@ -430,96 +429,213 @@ export interface PreparedMailReaderDocument {
   historyInlineIds: string[];
 }
 
-export function prepareMailReaderDocument(
-  body: string | null | undefined,
-  { remoteImages = false, remoteHistoryImages = false, inlineImages, blockTrackers = true, pendingInlineIds = [], collectInlineIds = false }: PrepareMailReaderOptions = {},
-): PreparedMailReaderDocument {
-  const candidates: Array<[HTMLElement, QuoteKind]> = [];
+export interface MailReaderSource {
+  readonly hasHistory: boolean;
+}
+
+type ReaderPart = 'visible' | 'history';
+
+interface ReaderSourceState {
+  raw: RichHtmlSource;
+  historyRoots: Set<Node>;
+  visibleStyles: Element[];
+  blockTrackers: boolean;
+  css: Partial<Record<ReaderPart, string>>;
+  mediaKeys: WeakMap<Element, string>;
+  inlineSources: Map<string, Element>;
+  mediaSequence: number;
+}
+
+// The raw DOM is inert and private. Only freshly sanitized document parts leave this module.
+const readerSources = new WeakMap<MailReaderSource, ReaderSourceState>();
+
+export function parseMailReaderSource(
+  body?: string | null,
+  { blockTrackers = true }: { blockTrackers?: boolean } = {},
+): MailReaderSource {
+  const raw = parseRichHtmlSource(body ?? '', true);
+  const root = raw.document?.body ?? raw.fragment;
+  const historyRoots = new Set<Node>();
+  const visibleStyles = new Set<Element>(raw.document?.head?.querySelectorAll('style') ?? []);
+  let visibleMeaningful = false;
+  scanMailSource(root.childNodes, (node, depth) => {
+    if (historyRoots.has(node)) return false;
+    if (node instanceof Element) {
+      const kind = historyQuoteKind(node);
+      if (kind === 'block') {
+        historyRoots.add(node);
+        return false;
+      }
+      if (kind === 'tail' && depth === 0 && node.nextSibling) {
+        for (let sibling: Node | null = node; sibling; sibling = sibling.nextSibling) historyRoots.add(sibling);
+        return true;
+      }
+      if (node.tagName === 'STYLE') visibleStyles.add(node);
+    }
+    if (!visibleMeaningful && meaningfulMailLeaf(node, blockTrackers)) visibleMeaningful = true;
+    return undefined;
+  });
+  let historyMeaningful = false;
+  if (visibleMeaningful && historyRoots.size) {
+    scanMailSource(historyRoots, (node) => {
+      if (meaningfulMailLeaf(node, blockTrackers)) {
+        historyMeaningful = true;
+        return true;
+      }
+      return undefined;
+    });
+  }
+  const hasHistory = visibleMeaningful && historyMeaningful;
+  if (!hasHistory && historyRoots.size) {
+    // Provider markup can wrap the entire body. Do not hide the only content.
+    scanMailSource(root.childNodes, (node) => {
+      if (node instanceof Element && node.tagName === 'STYLE') visibleStyles.add(node);
+      return undefined;
+    });
+    historyRoots.clear();
+  }
+  const source = Object.freeze({ hasHistory });
+  readerSources.set(source, {
+    raw, historyRoots, visibleStyles: [...visibleStyles], blockTrackers, css: {}, mediaKeys: new WeakMap(),
+    inlineSources: new Map(),
+    mediaSequence: 0,
+  });
+  return source;
+}
+
+function partStyles(source: ReaderSourceState, part: ReaderPart): string {
+  const cached = source.css[part];
+  if (cached !== undefined) return cached;
+  let authoredCss = '';
+  const collect = (element: Element) => {
+    if (authoredCss.length >= cssBudget) return;
+    authoredCss += (element.textContent ?? '').slice(0, cssBudget - authoredCss.length) + '\n';
+  };
+  source.visibleStyles.forEach(collect);
+  if (part === 'history' && authoredCss.length < cssBudget) {
+    scanMailSource(source.historyRoots, (node) => {
+      if (node instanceof Element && node.tagName === 'STYLE') collect(node);
+      return authoredCss.length >= cssBudget || undefined;
+    });
+  }
+  const css = safeRules(authoredCss);
+  source.css[part] = css;
+  return css;
+}
+
+function mediaKey(state: ReaderSourceState, source: Element, target: HTMLElement): void {
+  let key = state.mediaKeys.get(source);
+  if (!key) {
+    key = String(++state.mediaSequence);
+    state.mediaKeys.set(source, key);
+  }
+  target.setAttribute('data-mail-media-key', key);
+  const original = (source.getAttribute('src') ?? '').trim();
+  const cid = /^cid:/i.test(original) ? inlineKey(original) : '';
+  if (cid) {
+    state.inlineSources.set(key, source);
+    target.setAttribute('data-mail-inline-ref', cid);
+  }
+}
+
+/** Project one CID from the same inert source used by the sanitizer. */
+export function prepareMailReaderInlineSlot(
+  source: MailReaderSource,
+  baseline: Element,
+  value?: string | null,
+): Element {
+  const state = readerSources.get(source);
+  const key = baseline.getAttribute('data-mail-media-key');
+  const original = key && state?.inlineSources.get(key);
+  if (!state || !original || value === undefined) return baseline;
+  if (value === null || !isInlineMailImage(value)) {
+    const fallback = mailImageUnavailable(original, baseline);
+    mediaKey(state, original, fallback);
+    return fallback;
+  }
+  const image = baseline.ownerDocument.createElement('img');
+  image.alt = (original.getAttribute('alt') ?? '').slice(0, 300);
+  decorate(original, image, value);
+  mediaKey(state, original, image);
+  return image;
+}
+
+export function prepareMailReaderPart(
+  source: MailReaderSource,
+  part: ReaderPart,
+  { allowInlineData = true, remoteImages = false, inlineImages, pendingInlineIds = [] }: PrepareMailReaderPartOptions = {},
+): PreparedMailReaderPart | null {
+  const state = readerSources.get(source);
+  if (!state || (part === 'history' && !source.hasHistory)) return null;
   let withheldExternalImages = false;
-  const inlineSlots = new Map<HTMLElement, string>();
-  const externalSlots = new Map<HTMLElement, { source: Element; url: string; reserved: boolean }>();
-  const { clean, source, sourceDocument } = cleanMailHtml(body || '', {
-    blockTrackers,
-    fullDocument: true,
-    decorateMailElement: (sourceElement, target, imageUrl) => {
-      decorate(sourceElement, target, imageUrl);
-      const kind = historyQuoteKind(sourceElement);
-      if (kind) candidates.push([target, kind]);
+  const inlineIds = new Set<string>();
+  const pending = new Set(pendingInlineIds);
+  const { clean } = cleanMailHtml(state.raw, {
+    blockTrackers: state.blockTrackers,
+    rootNodes: part === 'history' ? state.historyRoots : undefined,
+    skipSourceNode: part === 'visible' && source.hasHistory ? (node) => state.historyRoots.has(node) : undefined,
+    decorateMailElement: (original, target, imageUrl) => {
+      decorate(original, target, imageUrl);
+      if (imageUrl) mediaKey(state, original, target);
     },
     imageSource: (value) => {
       const src = value.trim();
       if (/^cid:/i.test(src)) {
         const key = inlineKey(src);
+        if (key) inlineIds.add(key);
         const data = inlineImages && Object.hasOwn(inlineImages, key) ? inlineImages[key] : null;
         return typeof data === 'string' && isInlineMailImage(data) ? data : null;
       }
-      if (isInlineMailImage(src)) return src;
-      // External URLs wait until the sanitized quote partition is known.
-      return null;
+      if (isInlineMailImage(src)) return allowInlineData ? src : null;
+      const url = safeExternalImage(src);
+      if (url && !remoteImages) withheldExternalImages = true;
+      return remoteImages ? url : null;
     },
     unavailableImage: (element) => {
       const src = (element.getAttribute('src') ?? '').trim();
-      if (/^cid:/i.test(src)) {
+      const isCid = /^cid:/i.test(src);
+      const isEmbedded = !isCid && !allowInlineData && isInlineMailImage(src);
+      if (!isCid && !isEmbedded && !safeExternalImage(src)) return null;
+      const box = reservedPlaceholder(element);
+      let slot: HTMLElement;
+      if (isCid) {
         const key = inlineKey(src);
-        const box = reservedPlaceholder(element);
-        if (collectInlineIds || (pendingInlineIds.includes(key) && !Object.hasOwn(inlineImages ?? {}, key))) {
-          const slot = box ?? element.ownerDocument.createElement('span');
+        if (pending.has(key) && !Object.hasOwn(inlineImages ?? {}, key)) {
+          slot = box ?? element.ownerDocument.createElement('span');
           slot.setAttribute('data-mail-image-reserved', '');
           slot.setAttribute('aria-hidden', 'true');
-          if (collectInlineIds) inlineSlots.set(slot, key);
-          return slot;
+        } else {
+          slot = mailImageUnavailable(element, box ?? element);
         }
-        return mailImageUnavailable(element, box ?? element);
+      } else {
+        slot = box ?? element.ownerDocument.createElement('span');
+        if (!box) slot.hidden = true;
       }
-      const url = safeExternalImage(src);
-      if (!url) return null;
-      const box = reservedPlaceholder(element);
-      const slot = box ?? element.ownerDocument.createElement('span');
-      // A valid image is meaningful content even when its dimensions are unknown.
-      slot.setAttribute('data-mail-image-reserved', '');
-      externalSlots.set(slot, { source: element, url, reserved: Boolean(box) });
+      mediaKey(state, element, slot);
       return slot;
     },
   });
-  const history = extractHistoryQuotes(clean.body, candidates);
-  const visibleInlineIds: string[] = [];
-  const historyInlineIds: string[] = [];
-  for (const [slot, id] of inlineSlots) {
-    (history?.contains(slot) ? historyInlineIds : visibleInlineIds).push(id);
-  }
-  for (const [slot, { source, url, reserved }] of externalSlots) {
-    const allowed = history?.contains(slot) ? remoteHistoryImages : remoteImages;
-    if (!allowed) {
-      withheldExternalImages = true;
-      if (!reserved) slot.remove();
-      continue;
-    }
-    const image = clean.createElement('img');
-    image.alt = (source.getAttribute('alt') ?? '').slice(0, 300);
-    decorate(source, image, url);
-    slot.replaceWith(image);
-  }
-  if (collectInlineIds) {
-    return { content: clean.body, history, css: '', withheldExternalImages, visibleInlineIds, historyInlineIds };
-  }
-  let authoredCss = '';
-  const styleNodes = sourceDocument
-    ? sourceDocument.querySelectorAll('style')
-    : source.querySelectorAll('style');
-  for (const element of styleNodes) {
-    authoredCss += (element.textContent ?? '').slice(0, cssBudget - authoredCss.length) + '\n';
-    if (authoredCss.length >= cssBudget) break;
-  }
-  const safeCss = safeRules(authoredCss);
-  if (!clean.body.childElementCount && !safeCss && (clean.body.textContent ?? '').trim()) {
+  const css = partStyles(state, part);
+  if (part === 'visible' && !clean.body.childElementCount && !css && clean.body.textContent?.trim()) {
     wrapPlainTextBody(clean.body);
   }
+  return { content: clean.body, css, withheldExternalImages, inlineIds: [...inlineIds] };
+}
+
+export function prepareMailReaderDocument(
+  body: string | null | undefined,
+  { allowInlineData = true, remoteImages = false, remoteHistoryImages = false, inlineImages, blockTrackers = true, pendingInlineIds = [], collectInlineIds = false }: PrepareMailReaderOptions = {},
+): PreparedMailReaderDocument {
+  const source = parseMailReaderSource(body, { blockTrackers });
+  const options = { allowInlineData, inlineImages, pendingInlineIds };
+  const visible = prepareMailReaderPart(source, 'visible', { ...options, remoteImages })!;
+  const history = prepareMailReaderPart(source, 'history', { ...options, remoteImages: remoteHistoryImages });
   return {
-    content: clean.body,
-    history,
-    css: safeCss,
-    withheldExternalImages,
-    visibleInlineIds,
-    historyInlineIds,
+    content: visible.content,
+    history: history?.content ?? null,
+    css: collectInlineIds ? '' : visible.css,
+    withheldExternalImages: visible.withheldExternalImages || Boolean(history?.withheldExternalImages),
+    visibleInlineIds: collectInlineIds ? visible.inlineIds : [],
+    historyInlineIds: collectInlineIds ? history?.inlineIds ?? [] : [],
   };
 }

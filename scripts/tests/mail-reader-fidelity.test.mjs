@@ -22,7 +22,7 @@ test('mail-reader-document.ts supports full HTML document parsing, legacy attrib
     join(root, 'app/frontend/src/features/mail/mail-reader-document.ts'),
     'utf8',
   );
-  assert.ok(src.includes('fullDocument: true'), 'Reader must parse full HTML document including head/body');
+  assert.match(src, /parseRichHtmlSource\(body \?\? '', true\)/, 'Reader must begin with one full HTML document parse including head/body');
   assert.ok(src.includes('applyLegacyHtmlAttributes'), 'Reader must preserve legacy HTML attributes (bgcolor, font, align, etc.)');
   assert.ok(src.includes('linear-gradient'), 'Reader must allow safe gradient values');
   assert.ok(src.includes('/\\burl\\s*\\(/i'), 'Reader must block url() resource functions in CSS');

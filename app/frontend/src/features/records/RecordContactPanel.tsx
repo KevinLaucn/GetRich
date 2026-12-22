@@ -1,15 +1,17 @@
-import { useMemo } from 'react';
+import { lazy, useMemo } from 'react';
 import { ContactRound, History, StickyNote } from 'lucide-react';
 import {
   useRegisterContextTools,
   type ContextToolDefinition,
 } from '@/components/common/context-panel';
-import {
-  ContactHistoryView,
-  ContactNotesView,
-  ContactProfile,
-  type ContactSource,
-} from './ContactProfile';
+import { Skeleton } from '@/components/ui/skeleton';
+import { OptionalFeatureBoundary } from '@/components/common/OptionalFeatureBoundary';
+import type { ContactSource } from './ContactProfile';
+
+const ContactProfile = lazy(() => import('./ContactProfile').then(m => ({ default: m.ContactProfile })));
+const ContactHistoryView = lazy(() => import('./ContactProfile').then(m => ({ default: m.ContactHistoryView })));
+const ContactNotesView = lazy(() => import('./ContactProfile').then(m => ({ default: m.ContactNotesView })));
+const contactFallback = <Skeleton className="m-3 h-10" aria-label="正在加载联系人面板" aria-busy="true" />;
 
 export interface RecordContactPanelProps {
   route: string;
@@ -27,7 +29,11 @@ export function RecordContactPanel({ route, source }: RecordContactPanelProps) {
         id: 'contact',
         label: '联系人信息',
         icon: ContactRound,
-        render: () => <ContactProfile source={source} route={route} />,
+        render: () => (
+          <OptionalFeatureBoundary label="联系人信息" fallback={contactFallback}>
+            <ContactProfile source={source} route={route} />
+          </OptionalFeatureBoundary>
+        ),
       },
     ];
     if (route === 'mail' || route === 'chat') {
@@ -36,13 +42,21 @@ export function RecordContactPanel({ route, source }: RecordContactPanelProps) {
           id: 'history',
           label: '历史沟通记录',
           icon: History,
-          render: () => <ContactHistoryView source={source} />,
+          render: () => (
+            <OptionalFeatureBoundary label="历史沟通记录" fallback={contactFallback}>
+              <ContactHistoryView source={source} />
+            </OptionalFeatureBoundary>
+          ),
         },
         {
           id: 'notes',
           label: '联系人备注',
           icon: StickyNote,
-          render: () => <ContactNotesView source={source} />,
+          render: () => (
+            <OptionalFeatureBoundary label="联系人备注" fallback={contactFallback}>
+              <ContactNotesView source={source} />
+            </OptionalFeatureBoundary>
+          ),
         },
       );
     }

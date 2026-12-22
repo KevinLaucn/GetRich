@@ -51,24 +51,33 @@ export function useTaskSummary(scope: string, enabled: boolean) {
   });
 }
 
+// Only the text can differ: never use old rows from a different login,
+// status filter, or board column as temporary search results.
+function sameTaskSearchView(current: readonly string[], previous?: readonly unknown[]): boolean {
+  return previous?.length === current.length &&
+    current.slice(0, -1).every((part, index) => previous[index] === part);
+}
+
 export function useTaskList(
   scope: string,
   params: TasksListParams,
   enabled: boolean,
 ) {
-  const paramsKey = JSON.stringify(params);
+  const { search, ...filters } = params;
+  const queryKey = queryKeys.tasks.list(scope, JSON.stringify(filters), search);
   return useInfiniteQuery({
-    queryKey: queryKeys.tasks.list(scope, paramsKey),
+    queryKey,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       listTasks({
         ...params,
         cursor: pageParam,
         limit: params.limit ?? 30,
-      }),
+      }, signal),
     getNextPageParam: (lastPage) =>
       lastPage.hasMore ? (lastPage.nextCursor ?? undefined) : undefined,
     enabled,
+    placeholderData: (data, previous) => sameTaskSearchView(queryKey, previous?.queryKey) ? data : undefined,
     staleTime: cachePolicies.mailList.staleTime,
   });
 }
@@ -80,21 +89,22 @@ export function useTaskBoardColumn(
   enabled: boolean,
   dueToday = false,
 ) {
-  const paramsKey = JSON.stringify({ status, search, dueToday });
+  const queryKey = queryKeys.tasks.board(scope, JSON.stringify({ status, dueToday }), search);
   return useInfiniteQuery({
-    queryKey: queryKeys.tasks.board(scope, paramsKey),
+    queryKey,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       listTasks({
         status,
         search: search || undefined,
         dueToday: dueToday ? true : undefined,
         cursor: pageParam,
         limit: 20,
-      }),
+      }, signal),
     getNextPageParam: (lastPage) =>
       lastPage.hasMore ? (lastPage.nextCursor ?? undefined) : undefined,
     enabled,
+    placeholderData: (data, previous) => sameTaskSearchView(queryKey, previous?.queryKey) ? data : undefined,
     staleTime: cachePolicies.mailList.staleTime,
   });
 }

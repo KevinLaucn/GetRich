@@ -10,6 +10,7 @@ import {
   $createTextNode,
   $getRoot,
   $insertNodes,
+  $nodesOfType,
   type LexicalEditor,
 } from 'lexical';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
@@ -22,7 +23,7 @@ import { ListPlugin } from '@lexical/react/LexicalListPlugin';
 import { CheckListPlugin } from '@lexical/react/LexicalCheckListPlugin';
 import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin';
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
-import { RichTextPaste } from './RichTextPaste';
+import { RichImageNode, RichTextPaste } from './RichTextPaste';
 import { cleanRichHtml, safeRichLink } from './safe-rich-html';
 import { richTextEditorNodes } from './rich-text-content';
 import { RichTextLinkPreview } from './RichTextLinkPreview';
@@ -91,11 +92,17 @@ export interface RichTextEditorChange {
   imagePending?: boolean;
 }
 
+export interface RichTextEditorSnapshot {
+  serialize: () => string;
+  hasInlineImages: () => boolean;
+}
+
 export interface RichTextEditorProps {
   initialText?: string;
   initialHtml?: string;
   initialState?: InitialEditorStateType;
-  onChange: (change: RichTextEditorChange) => void;
+  onChange: (change: RichTextEditorChange, snapshot?: RichTextEditorSnapshot) => void;
+  deferSerialization?: boolean;
   placeholder?: string;
   formatting?: boolean;
   formatId?: string;
@@ -111,6 +118,7 @@ export default function RichTextEditor({
   initialHtml,
   initialState,
   onChange,
+  deferSerialization,
   placeholder,
   formatting,
   formatId,
@@ -165,7 +173,19 @@ export default function RichTextEditor({
         ignoreSelectionChange
         onChange={(state) => {
           const body = state.read(() => $getRoot().getTextContent());
-          onChange({ body, editorState: JSON.stringify(state.toJSON()) });
+          if (!deferSerialization) {
+            onChange({ body, editorState: JSON.stringify(state.toJSON()) });
+            return;
+          }
+          // Lexical's callback supplies the immutable state for this edit.
+          // Consumers that already debounce persistence can serialize that exact
+          // state at flush/send time without traversing it on every keystroke.
+          let serialized: string | undefined;
+          let hasImages: boolean | undefined;
+          onChange({ body }, {
+            serialize: () => serialized ??= JSON.stringify(state.toJSON()),
+            hasInlineImages: () => hasImages ??= state.read(() => $nodesOfType(RichImageNode).length > 0),
+          });
         }}
       />
     </LexicalComposer>

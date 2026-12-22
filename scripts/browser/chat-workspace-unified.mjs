@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
-const PORT = 4191;
+const PORT = Number(process.env.CHAT_TEST_PORT ?? 4191);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const folder = await mkdtemp(join(tmpdir(), 'getrich-chat-p2-'));
 const screenshotDir = process.env.CHAT_SCREENSHOT_DIR || '';
@@ -55,7 +55,7 @@ const chrome = spawn(
 );
 
 let ws;
-try {
+audit: try {
   let dev;
   for (let n = 0; n < 50; n++) {
     try {
@@ -103,6 +103,8 @@ try {
   };
 
   const inboxPageRequests = [];
+  const deepLinkRetryAudit = process.argv.includes('--deep-link-retry');
+  let failNextPage = deepLinkRetryAudit;
   let changeToken = '1:0';
   let statusReads = 0;
   const messageHistoryRequests = [];
@@ -118,6 +120,8 @@ try {
   }));
 
   await call('Page.enable');
+  await call('Network.enable');
+  await call('Network.setBlockedURLs', { urls: ['https://*/*'] });
   await call('Fetch.enable', { patterns: [{ urlPattern: `${BASE_URL}/api/*` }] });
 
   listeners.add(async (msg) => {
@@ -155,6 +159,7 @@ try {
       const body = request.postData ? JSON.parse(request.postData) : {};
       inboxPageRequests.push(body);
       if (body.cursor === 'page-2') {
+        if (failNextPage) return reply(503, { error: 'inbox_access_unavailable' });
         return reply(200, {
           accounts: [{ id: 'acc-ig-1', channel: 'instagram', label: '@studio.ig' }],
           conversations: [
@@ -186,6 +191,21 @@ try {
     if (path === '/api/account/chat/inbox/messages') {
       const body = request.postData ? JSON.parse(request.postData) : {};
       messageHistoryRequests.push(body);
+      if (body.conversationId === 'conv-1') {
+        const page = body.cursor === 'older' ? [0, 19] : changeToken === '1:0' ? [18, 138] : [19, 139];
+        return reply(200, {
+          messages: Array.from({ length: page[1] - page[0] }, (_, index) => {
+            const id = page[0] + index;
+            return {
+              id: `long-${id}`,
+              text: id === 18 && body.cursor ? 'old duplicate' : `History fixture ${id}`,
+              sentAt: new Date(1700000000000 + id * 1_500).toISOString(),
+              outgoing: id % 2 === 0,
+            };
+          }),
+          nextCursor: body.cursor ? null : 'older',
+        });
+      }
       return reply(200, {
         messages: [
           {
@@ -205,6 +225,35 @@ try {
     return reply(200, {});
   });
 
+  if (deepLinkRetryAudit) {
+    const linkedId = 'acc-ig-1:conv-1000';
+    await call('Page.navigate', { url: `${BASE_URL}/app/chat?conversation=${encodeURIComponent(linkedId)}` });
+    const until = async (condition) => {
+      for (let i = 0; i < 150; i++) {
+        if (await evaluate(condition)) return;
+        await wait(60);
+      }
+      throw Error('Not observed: ' + condition);
+    };
+    const tailReads = () => inboxPageRequests.filter(({ cursor }) => cursor === 'page-2').length;
+    await until("document.body.innerText.includes('会话链接暂时无法打开') || document.body.innerText.includes('加载下一页失败')");
+    await wait(1800);
+    assert.equal(tailReads(), 1, 'Do not autonomously repeat the same failed cursor');
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('conversation')"), linkedId);
+    assert.equal(messageHistoryRequests.length, 0);
+    await evaluate("document.querySelector('[aria-label=刷新会话]').click()");
+    await wait(1500);
+    assert.ok(inboxPageRequests.filter(({ cursor }) => !cursor).length > 1, 'Refresh checked the inbox head');
+    assert.equal(tailReads(), 1, 'Refreshing the inbox head does not retry a failed linked page');
+    failNextPage = false;
+    await evaluate("[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === '重试').click()");
+    await until("document.body.innerText.includes('Hello from conv-1000')");
+    assert.equal(tailReads(), 2, 'One explicit retry loads the failed cursor and opens the linked conversation');
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('conversation')"), linkedId);
+    assert.equal(messageHistoryRequests[0]?.conversationId, 'conv-1000');
+    console.log('Chat deep link: single failed page request, preserved URL, explicit retry opens target.');
+    break audit;
+  }
   await call('Page.navigate', { url: `${BASE_URL}/app/chat` });
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 15000;
@@ -351,6 +400,67 @@ try {
     tick();
   })`);
 
+  assert.equal(messageHistoryRequests.length, 1, 'Warm reopen must not read the head again');
+  const setSearch = (value) => evaluate(`(() => {
+    const input = document.querySelector('input[type="search"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const waitFor = (expression) => evaluate(`new Promise((resolve, reject) => {
+    const deadline = performance.now() + 5000;
+    const tick = () => {
+      if ((${expression})) return resolve(true);
+      if (performance.now() > deadline) return reject(new Error("Chat expectation timed out: " + JSON.stringify({rows:[...document.querySelectorAll("[data-chat-history-key]")].map(x=>x.dataset.chatHistoryKey), body:document.querySelector(".cx-thread")?.innerText.slice(0,200), scroll:document.querySelector(".cx-thread-viewport")?.scrollTop})));
+      requestAnimationFrame(tick);
+    };
+    tick();
+  })`);
+  await setSearch('Customer 1');
+  await waitFor("document.querySelector('[data-chat-row-key=\"acc-ig-1:conv-1\"]')");
+  await evaluate(`document.querySelector('[data-chat-row-key="acc-ig-1:conv-1"]').click()`);
+  await waitFor(`(() => {
+    const latest = document.querySelector('[data-chat-history-key="long-137"]');
+    return latest && latest.getBoundingClientRect().top < document.querySelector('.cx-thread-viewport').getBoundingClientRect().bottom;
+  })()`);
+  const composerResult = await evaluate(`(() => {
+    const textarea = document.querySelector('textarea');
+    const latest = document.querySelector('[data-chat-history-key="long-137"]');
+    const viewport = document.querySelector('.cx-thread-viewport');
+    const initialScroll = viewport.scrollTop;
+    textarea.focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, 'Typing');
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    return new Promise((resolve) => requestAnimationFrame(() => resolve({
+      retained: latest === document.querySelector('[data-chat-history-key="long-137"]'),
+      focus: document.activeElement === textarea,
+      distance: Math.abs(initialScroll - viewport.scrollTop),
+      mounted: document.querySelectorAll('[data-chat-history-key]').length,
+    })));
+  })()`);
+  assert.ok(composerResult.mounted > 0 && composerResult.mounted < 35, 'History DOM must be bounded');
+  assert.ok(composerResult.retained && composerResult.focus && composerResult.distance <= 1, 'Typing must preserve focus, scroll and rendered history identity');
+  await evaluate(`document.querySelector('.cx-thread-viewport').scrollTop = 0`);
+  await waitFor(`document.querySelector('[data-chat-history-key="long-18"]')`);
+  const oldAnchorTop = await evaluate(`document.querySelector('[data-chat-history-key="long-18"]').getBoundingClientRect().top`);
+  await evaluate(`[...document.querySelectorAll('.cx-thread button')].find(button => button.textContent.includes('加载更早消息')).click()`);
+  await waitFor(`!document.querySelector('[data-chat-history-controls] button')`);
+  const anchor = await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const matches = document.querySelectorAll('[data-chat-history-key="long-18"]');
+    resolve({ count: matches.length, top: matches[0]?.getBoundingClientRect().top,
+      authoritative: matches[0]?.textContent.includes('History fixture 18') });
+  })))`);
+  assert.equal(anchor.count, 1, 'Prepend must keep its previous viewport anchor and deduplicate IDs');
+  assert.ok(anchor.authoritative, 'A duplicate on an older page must not overwrite the current head record');
+  assert.ok(Math.abs(anchor.top - oldAnchorTop) <= 8, 'Prepend must not jump: '+JSON.stringify({oldAnchorTop,anchor}));
+  const beforeWarm = messageHistoryRequests.length;
+  await evaluate(`document.querySelector('[data-chat-back]').click()`);
+  await setSearch('Customer 0');
+  await waitFor("document.querySelector('[data-chat-row-key=\"acc-ig-1:conv-0\"]')");
+  await evaluate(`document.querySelector('[data-chat-row-key="acc-ig-1:conv-0"]').click()`);
+  await waitFor("document.body.innerText.includes('Hello from conv-0')");
+  assert.equal(messageHistoryRequests.length, beforeWarm, 'A/B/A must use scoped history without a second read');
+  await evaluate(`document.querySelector('[data-chat-back]').click()`);
+
   // Keep navigating within one inbox across the eight-second polling interval.
   const beforeStatus = statusReads;
   const beforePages = inboxPageRequests.length;
@@ -365,6 +475,19 @@ try {
   assert.ok(statusReads > beforeStatus, 'Opening conversations must not postpone webhook polling');
   assert.equal(inboxPageRequests.length, beforePages + 1, 'A changed token should refresh the inbox once');
   assert.ok(await evaluate(`document.body.innerText.includes('New webhook preview')`));
+
+  // Inactive cached conversations are stale after a webhook, not dropped.
+  const beforeWebhookReopen = messageHistoryRequests.length;
+  await setSearch('Customer 1');
+  await waitFor("document.querySelector('[data-chat-row-key=\"acc-ig-1:conv-1\"]')");
+  await evaluate(`document.querySelector('[data-chat-row-key="acc-ig-1:conv-1"]').click()`);
+  await waitFor(`document.querySelector('[data-chat-history-key="long-138"]')`);
+  assert.equal(messageHistoryRequests.length, beforeWebhookReopen + 1, 'Webhook invalidation must revalidate inactive history once on reopen');
+  assert.equal(messageHistoryRequests.at(-1)?.cursor, undefined, 'Revalidation must not restart the older-page chain');
+  await evaluate(`document.querySelector('.cx-thread-viewport').scrollTop = 0`);
+  await waitFor(`document.querySelector('[data-chat-history-key="long-0"]')`);
+  assert.ok(!(await evaluate(`Boolean(document.querySelector('[data-chat-history-controls] button'))`)), 'Revalidation must preserve the exhausted older cursor');
+  await evaluate(`document.querySelector('[data-chat-back]').click()`);
 
   // Test mobile viewport (390x844) & dark theme no overflow
   await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });

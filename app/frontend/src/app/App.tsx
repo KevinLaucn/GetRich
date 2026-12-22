@@ -1,8 +1,10 @@
-import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef, lazy } from 'react';
 import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
+import { Skeleton } from '@/components/ui/skeleton';
 import { AppShell } from '@/components/blocks/app-shell-31/components/app-shell';
 import { NotificationHost, notify } from '@/components/common/notifications';
+import { OptionalFeatureBoundary } from '@/components/common/OptionalFeatureBoundary';
 import { Tooltip } from '@base-ui/react/tooltip';
 import { setDateTimePreferences } from '@/lib/datetime';
 import { RecordContactPanel } from '@/features/records/RecordContactPanel';
@@ -12,14 +14,10 @@ import {
   RightContextToolbar,
   type ContextToolDefinition,
 } from '@/components/common/context-panel';
-import { WorkbenchAssistantContent } from '@/features/assistant/WorkbenchAssistant';
 import { useWorkbenchAssistant } from '@/features/assistant/useWorkbenchAssistant';
 import { WorkspacePage } from '@/pages/WorkspacePage';
-import { GlobalSearch } from '@/features/search/GlobalSearch';
-import { RecordDetails } from '@/features/records/RecordDetails';
 import { quotes } from '@/services/demo-records';
-import { useCRM } from '@/features/crm/useCRM';
-import { crmRows, crmStorageKey } from '@/features/crm/crm-browser-store';
+import { readCRM, crmStorageKey } from '@/features/crm/crm-browser-store';
 import { nav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
 import { useSocialInbox } from '@/features/chat/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
@@ -27,14 +25,11 @@ import { contactDetailPath, workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
 import { formatCacheScopeKey, setActiveCacheScope } from '@/lib/query-client';
 import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
-import { navigateTo } from '@/lib/browser-navigation';
+import { navigateTo, readPath } from '@/lib/browser-navigation';
+import { resolveCrmMode, searchCrmRecords } from '@/services/crm';
 import { workspaceBindings } from '@/lib/shortcuts/bindings';
 import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
 import { enterOpenMenuOnArrow, enterOpenModalOnTab, hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
-import {
-  DesktopUpdateDialog,
-  DesktopUpdateFooterButton,
-} from '@/features/desktop/DesktopUpdateDialog';
 import { WorkspaceShortcuts } from './WorkspaceShortcuts';
 import { readLocalProfile, saveLocalProfile } from '@/services/auth/local-profile';
 import { useAccountMailPreferences } from '@/features/mail/useAccountMailPreferences';
@@ -45,6 +40,18 @@ import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrati
 import { canUseNylasEndpoint, readNylasMailAccounts } from '@/services/integrations/nylas';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { usesLocalAccountApi } from '@/services/auth/account-session';
+
+// Each boundary is conditional on using the feature, not just on reaching the workbench.
+const WorkbenchAssistantContent = lazy(() => import('@/features/assistant/WorkbenchAssistant')
+  .then(({ WorkbenchAssistantContent }) => ({ default: WorkbenchAssistantContent })));
+const GlobalSearch = lazy(() => import('@/features/search/GlobalSearch')
+  .then(({ GlobalSearch }) => ({ default: GlobalSearch })));
+const RecordDetails = lazy(() => import('@/features/records/RecordDetails')
+  .then(({ RecordDetails }) => ({ default: RecordDetails })));
+const DesktopUpdateDialog = lazy(() => import('@/features/desktop/DesktopUpdateDialog')
+  .then(({ DesktopUpdateDialog }) => ({ default: DesktopUpdateDialog })));
+const DesktopUpdateFooterButton = lazy(() => import('@/features/desktop/DesktopUpdateDialog')
+  .then(({ DesktopUpdateFooterButton }) => ({ default: DesktopUpdateFooterButton })));
 
 export interface WorkspaceRecord {
   id: string;
@@ -128,6 +135,11 @@ export function App(props: AppProps) {
       <AuthenticatedWorkspace {...props} />
     </MailSyncProvider>
   );
+}
+
+function ActivateAssistantQueries({ activate }: { activate: () => void }) {
+  useEffect(() => activate(), [activate]);
+  return null;
 }
 
 function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: endSession }: AppProps) {
@@ -222,11 +234,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const suppressUnreadHints = useQuietHours(profile);
   useWatchMailSyncAccounts(liveMode ? liveMailboxes : noLiveMailboxes, suppressUnreadHints);
   const example = usesExampleData(profile);
-  const crm = useCRM(crmStorageKey(profile, accountEmail), profile, accountEmail);
-  const customers = useMemo<WorkspaceRecord[]>(() => [
-    ...(crmRows(crm, 'contact') as WorkspaceRecord[]),
-    ...(crmRows(crm, 'company') as WorkspaceRecord[]),
-  ], [crm]);
   const visibleQuotes: WorkspaceRecord[] = example ? (quotes as unknown as WorkspaceRecord[]) : [];
   const lastProfile = useRef<LocalProfile>(localProfile);
   const updateProfile = (patch: Partial<LocalProfile>): boolean => {
@@ -276,7 +283,13 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const [search, setSearch] = useState<boolean>(false);
   const [detail, setDetail] = useState<WorkspaceRecord | null>(null);
   const liveAiAccount = usesLiveData(profile) && usesLocalAccountApi ? accountEmail : null;
-  const assistantModel = useWorkbenchAssistant(route, example, liveAiAccount);
+  const [openedAssistantFor, setOpenedAssistantFor] = useState<string | null>(null);
+  const activateAssistant = useCallback(() => {
+    if (liveAiAccount) setOpenedAssistantFor(liveAiAccount);
+  }, [liveAiAccount]);
+  const assistantModel = useWorkbenchAssistant(
+    route, example, liveAiAccount, Boolean(liveAiAccount && openedAssistantFor === liveAiAccount),
+  );
   const [contactsByRoute, setContactsByRoute] = useState<
     Partial<Record<WorkspaceRoute, WorkspaceRecord | null>>
   >({});
@@ -333,7 +346,10 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const selectedTab = selections[route];
   const tab = selectedTab && visibleTabs.includes(selectedTab) ? selectedTab : visibleTabs[0];
   const selectTab = (view: string): void => setSelections((prev) => ({ ...prev, [route]: view }));
+  const crmLookup = useRef<AbortController | null>(null);
+  useEffect(() => () => crmLookup.current?.abort(), [cacheScope]);
   const go = (requestedPage: string, record?: WorkspaceRecord | null): void => {
+    crmLookup.current?.abort();
     const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) ? requestedPage : 'home';
     setSearch(false);
     if (page === 'contacts' && record?.id) {
@@ -354,17 +370,40 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       setDetail(null);
     }
   };
-  const all = [
-    ...nav.map(([page, name]) => ({ name, page })),
-    ...visibleQuotes.map((x) => ({ ...x, page: 'quotes' as const })),
-    ...customers.map((x) => ({ ...x, page: 'contacts' as const })),
-  ];
-  const d: WorkspaceRecord[] = [...visibleQuotes, ...customers];
-  const openAlert = (alert: AlertTarget): void =>
-    go(
-      alert.page,
-      d.find((x) => x.id === alert.id),
-    );
+  const crmMode = resolveCrmMode(profile);
+  const localCrmKey = crmStorageKey(profile, accountEmail);
+  const openAlert = ({ page, id }: AlertTarget): void => {
+    if (page !== 'contacts') {
+      go(page, visibleQuotes.find((record) => record.id === id));
+      return;
+    }
+    const openMatch = (record: WorkspaceRecord | undefined): void => {
+      if (record) {
+        go(page, record);
+      } else {
+        notify.warning({ title: '客户记录不存在或已不可访问。' });
+      }
+    };
+    crmLookup.current?.abort();
+    if (crmMode !== 'live') {
+      const snapshot = readCRM(localCrmKey);
+      openMatch(snapshot.contacts.find((record) => record.id === id) ??
+        snapshot.companies.find((record) => record.id === id));
+      return;
+    }
+    const controller = new AbortController();
+    const path = readPath();
+    crmLookup.current = controller;
+    void searchCrmRecords(id, controller.signal).then((result) => {
+      if (controller.signal.aborted || readPath() !== path) return;
+      // This is an exact navigation target, never a fuzzy match.
+      openMatch(result.items.find((record) => record.id === id));
+    }, () => {
+      if (!controller.signal.aborted && readPath() === path) {
+        notify.error({ title: '未能打开客户记录，请重试。' });
+      }
+    });
+  };
   const openAlertRef = useRef(openAlert);
   openAlertRef.current = openAlert;
   const globalContextTools = useMemo<readonly ContextToolDefinition[]>(
@@ -375,19 +414,25 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         icon: Sparkles,
         placement: 'top',
         render: () => (
-          <WorkbenchAssistantContent
-            model={assistantModel}
-            available={example || Boolean(liveAiAccount)}
-            openAlert={(target) => {
-              if ('id' in target && target.id) {
-                openAlertRef.current({ id: target.id, page: target.page });
-              }
-            }}
-          />
+          <>
+            <ActivateAssistantQueries activate={activateAssistant} />
+            <OptionalFeatureBoundary label="招财 AI"
+              fallback={<Skeleton className="m-3 h-10" aria-label="正在加载招财 AI" aria-busy="true" />}>
+              <WorkbenchAssistantContent
+                model={assistantModel}
+                available={example || Boolean(liveAiAccount)}
+                openAlert={(target) => {
+                  if ('id' in target && target.id) {
+                    openAlertRef.current({ id: target.id, page: target.page });
+                  }
+                }}
+              />
+            </OptionalFeatureBoundary>
+          </>
         ),
       },
     ],
-    [assistantModel, example],
+    [activateAssistant, assistantModel, example, liveAiAccount],
   );
   return (
     <Tooltip.Provider delay={150}>
@@ -404,7 +449,11 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
           onSettings={() => go('settings')}
           renderFooterAction={(className: string) => (
             <>
-              <DesktopUpdateFooterButton className={className} />
+              {isDesktopRuntime() && (
+                <OptionalFeatureBoundary label="桌面更新">
+                  <DesktopUpdateFooterButton className={className} />
+                </OptionalFeatureBoundary>
+              )}
               <WorkspaceShortcuts
                 className={className}
                 open={shortcutsOpen}
@@ -451,14 +500,27 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       </AppShell>
       <NotificationHost />
       {search && (
-        <GlobalSearch
-          records={all}
-          go={(requestedPage, record) => go(requestedPage, record as WorkspaceRecord | undefined)}
-          close={() => setSearch(false)}
-        />
+        <OptionalFeatureBoundary label="全局搜索" onFailure={() => setSearch(false)}>
+          <GlobalSearch
+            records={[
+              ...nav.map(([page, name]) => ({ name, page })),
+              ...visibleQuotes.map((x) => ({ ...x, page: 'quotes' as const })),
+            ]}
+            crmScope={crmMode === 'live' ? formatCacheScopeKey(cacheScope) : null}
+            localCrmKey={crmMode === 'live' ? null : localCrmKey}
+            go={(requestedPage, record) => go(requestedPage, record as WorkspaceRecord | undefined)}
+            close={() => setSearch(false)}
+          />
+        </OptionalFeatureBoundary>
       )}
-      {detail && <RecordDetails detail={{ ...detail, status: detail.status ?? '' }} close={() => setDetail(null)} />}
-      <DesktopUpdateDialog />
+      {detail && (
+        <OptionalFeatureBoundary label="记录详情" onFailure={() => setDetail(null)}>
+          <RecordDetails detail={{ ...detail, status: detail.status ?? '' }} close={() => setDetail(null)} />
+        </OptionalFeatureBoundary>
+      )}
+      {isDesktopRuntime() && (
+        <OptionalFeatureBoundary label="桌面更新"><DesktopUpdateDialog /></OptionalFeatureBoundary>
+      )}
     </div>
       </ContextPanelProvider>
     </Tooltip.Provider>

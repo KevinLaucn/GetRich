@@ -3,46 +3,12 @@ import { useQueries } from '@tanstack/react-query';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import { readNylasContactPicture } from '@/services/integrations/nylas';
 import { integrationStatuses } from '@/services/integrations/connection-state';
+import { queueMailContactPicture } from './mail-preview-queue';
 
 export interface ContactPictureMessage {
   from?: Array<{ email?: string | null }> | null;
   to?: Array<{ email?: string | null }> | null;
   cc?: Array<{ email?: string | null }> | null;
-}
-
-const MAX_CONCURRENT_PICTURE_REQUESTS = 2;
-let activePictureRequests = 0;
-const pendingPictureQueue: Array<() => void> = [];
-
-function schedulePictureRequest<T>(
-  signal: AbortSignal,
-  task: () => Promise<T>,
-): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(new DOMException('Aborted', 'AbortError'));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const run = () => {
-      if (signal.aborted) {
-        reject(new DOMException('Aborted', 'AbortError'));
-        return;
-      }
-      activePictureRequests += 1;
-      void task()
-        .then(resolve, reject)
-        .finally(() => {
-          activePictureRequests = Math.max(0, activePictureRequests - 1);
-          const next = pendingPictureQueue.shift();
-          if (next) next();
-        });
-    };
-
-    if (activePictureRequests < MAX_CONCURRENT_PICTURE_REQUESTS) {
-      run();
-    } else {
-      pendingPictureQueue.push(run);
-    }
-  });
 }
 
 export function useLiveContactPictures(
@@ -76,7 +42,7 @@ export function useLiveContactPictures(
       gcTime: cachePolicies.contactPicture.gcTime,
       retry: false,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        const { url } = await schedulePictureRequest(signal, () =>
+        const { url } = await queueMailContactPicture(signal, () =>
           readNylasContactPicture(account, email, signal),
         );
         return url ?? null;

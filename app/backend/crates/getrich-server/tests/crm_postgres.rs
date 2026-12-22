@@ -68,6 +68,47 @@ async fn crm_postgres_migration_permissions_identities_tasks_files_and_import() 
         )
         .await
         .expect("create contact");
+    let response = store.search_records(subject, "包装有限公司").await.unwrap();
+    assert_eq!(response.items.len(), 2); // Also matches the contact's company name.
+    assert_eq!(response.items[0].id, contact.id);
+    assert_eq!(response.items[1].record_type, "company");
+    let by_email = store
+        .search_records(subject, "ZHANG@example.test")
+        .await
+        .unwrap();
+    assert_eq!(by_email.items[0].id, contact.id);
+    let by_id = store.search_records(subject, &company.id).await.unwrap();
+    assert_eq!(by_id.items[0].id, company.id);
+    assert!(
+        store
+            .search_records("other@example.test", &company.id)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(
+        store
+            .search_records(subject, "%")
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(
+        store
+            .search_records(subject, "")
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(matches!(
+        store.search_records(subject, &"界".repeat(129)).await,
+        Err(CrmError::InvalidInput(_))
+    ));
+    let hit = serde_json::to_value(&response.items[0]).unwrap();
+    assert_eq!(hit.as_object().unwrap().len(), 3);
     assert_eq!(contact.identities.len(), 1);
     assert_eq!(contact.identities[0].channel, "email");
     assert_eq!(contact.identities[0].external_value, "zhang@example.test");

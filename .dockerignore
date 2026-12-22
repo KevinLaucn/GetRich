@@ -30,6 +30,9 @@
 !app/contracts/navigation/*.mjs
 !app/contracts/navigation/*.d.mts
 !app/contracts/openapi.json
+!scripts
+!scripts/build
+!scripts/build/compress-web-assets.mjs
 **/.env*
 **/*.pem
 **/*.key

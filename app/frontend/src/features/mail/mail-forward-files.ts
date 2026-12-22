@@ -31,6 +31,34 @@ export async function prepareMailForwardFiles(
   inlineCids: readonly string[],
   outgoing: MailSendFile[],
   signal?: AbortSignal,
+  onProgress?: (done: number, total: number) => void,
+): Promise<MailSendFile[]> {
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  try {
+    controller.signal.throwIfAborted();
+    return await collectForwardFiles(
+      account, thread, original, inlineCids, outgoing, controller.signal,
+      (done, total) => { if (!controller.signal.aborted) onProgress?.(done, total); },
+    );
+  } finally {
+    // If either parallel attachment fails, stop its sibling before the user
+    // retries. Keep the first actual failure, not the induced second abort.
+    controller.abort();
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+async function collectForwardFiles(
+  account: string,
+  thread: string,
+  original: LiveMailOriginalMessage,
+  inlineCids: readonly string[],
+  outgoing: MailSendFile[],
+  signal: AbortSignal,
+  onProgress: (done: number, total: number) => void,
 ): Promise<MailSendFile[]> {
   const attachments = original.attachments ?? [];
   if ((original.files?.length ?? 0) > attachments.length) {
@@ -40,34 +68,66 @@ export async function prepareMailForwardFiles(
   if (total + attachments.reduce((sum, { byteSize }) => sum + (byteSize ?? 0), 0) > mailSendRawFileLimit) {
     throw new Error(attachmentSizeError);
   }
-  if (outgoing.length + attachments.length > mailSendFileCountLimit || inlineCids.length > mailSendFileCountLimit) {
+  if (outgoing.length + attachments.length + inlineCids.length > mailSendFileCountLimit) {
     throw new Error('原邮件附件数量超过当前发送上限，邮件未发送。');
   }
 
   const originals: MailSendFile[] = [];
-  // One source download at a time with an aggregate budget. Prepare the
-  // immutable bytes before recording a send request; retry it verbatim.
-  for (const { id, filename, contentType, byteSize } of attachments) {
+  let done = 0;
+  const partCount = attachments.length + inlineCids.length;
+  const progressed = () => onProgress(++done, partCount);
+  onProgress(0, partCount);
+  const download = async (
+    { id, filename, contentType, byteSize }: (typeof attachments)[number],
+    limit: number,
+  ) => {
+    signal.throwIfAborted();
     let file: Blob;
-    const remaining = mailSendRawFileLimit - total;
     try {
-      file = await readNylasAttachment(account, thread, original.id, id, signal, remaining);
+      file = await readNylasAttachment(account, thread, original.id, id, signal, limit);
     } catch (cause) {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       const reason = cause instanceof Error ? cause.message : '下载失败';
       throw new Error(`无法附加原邮件文件「${filename}」：${reason}。邮件未发送。`);
     }
     if (typeof byteSize === 'number' && byteSize > 0 && file.size !== byteSize) {
       throw new Error(`原邮件附件「${filename}」下载不完整，邮件未发送。请重新打开原邮件后重试。`);
     }
-    if (file.size > remaining) throw new Error(attachmentSizeError);
-    total += file.size;
-    originals.push({
-      filename: filename.replace(/[\u0000-\u001f\u007f/\\]/g, '_') || 'attachment',
-      content_type: contentType || 'application/octet-stream',
-      content: await fileBase64(file),
-      content_id: null,
-    });
+    if (file.size > limit) throw new Error(attachmentSizeError);
+    const content = await fileBase64(file);
+    signal.throwIfAborted();
+    progressed();
+    return {
+      size: file.size,
+      part: {
+        filename: filename.replace(/[\u0000-\u001f\u007f/\\]/g, '_') || 'attachment',
+        content_type: contentType || 'application/octet-stream',
+        content,
+        content_id: null,
+      },
+    };
+  };
+  const declared = (file: (typeof attachments)[number] | undefined) =>
+    file && typeof file.byteSize === 'number' && file.byteSize > 0 ? file.byteSize : 0;
+  // Reserve exact byte budgets for at most two known-size files. Unknown-size
+  // files and inline images remain sequential under the shared budget.
+  for (let i = 0; i < attachments.length;) {
+    const first = attachments[i];
+    const second = attachments[i + 1];
+    const a = declared(first);
+    const b = declared(second);
+    const remaining = mailSendRawFileLimit - total;
+    if (remaining <= 0) throw new Error(attachmentSizeError);
+    const two = a > 0 && b > 0;
+    if (a + (two ? b : 0) > remaining) throw new Error(attachmentSizeError);
+    const results = two
+      ? await Promise.all([download(first, a), download(second, b)])
+      : [await download(first, a || remaining)];
+    for (const result of results) {
+      total += result.size;
+      originals.push(result.part);
+    }
+    i += results.length;
   }
 
   for (const [index, cid] of inlineCids.entries()) {
@@ -75,7 +135,7 @@ export async function prepareMailForwardFiles(
     try {
       result = await readNylasInlineImage(account, thread, original.id, cid, signal, 'forward');
     } catch {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       throw new Error('无法附加原邮件的内嵌图片，邮件未发送。请重新打开原邮件后重试。');
     }
     const url = (result as { url?: unknown } | null)?.url;
@@ -97,6 +157,7 @@ export async function prepareMailForwardFiles(
       content: data,
       content_id: cid,
     });
+    progressed();
   }
   return [...outgoing, ...originals];
 }

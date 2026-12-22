@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { QueryObserver } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryObserver } from '@tanstack/react-query';
 import {
   PERSISTENT_CACHE_POLICIES,
   appQueryClient,
@@ -20,6 +20,7 @@ import {
   setActiveCacheScope,
   setUiViewState,
   syncMailThreadUnreadCache,
+  showPagedMailSnapshot,
   trimPersistentIdbPolicy,
   validatePersistentIdbPayload,
   writePersistentCache,
@@ -127,8 +128,6 @@ test('syncMailThreadUnreadCache updates list cache and invalidates sidebar unrea
 test('cachePolicies define bounded staleTime and gcTime per data domain', () => {
   assert.ok(cachePolicies.staticConfig.staleTime > cachePolicies.mailList.staleTime);
   assert.ok(cachePolicies.jobStatus.staleTime < cachePolicies.userPreferences.staleTime);
-  assert.equal(cachePolicies.mailPreload.staleTime, cachePolicies.mailDetail.staleTime);
-  assert.ok(cachePolicies.mailPreload.gcTime < cachePolicies.mailDetail.gcTime);
   for (const policy of Object.values(cachePolicies)) {
     assert.ok(Number.isFinite(policy.staleTime) && policy.staleTime >= 0);
     assert.ok(Number.isFinite(policy.gcTime) && policy.gcTime >= policy.staleTime);
@@ -428,5 +427,37 @@ test('trimPersistentIdbPolicy uses range-indexed openKeyCursor with bounded batc
     assert.ok(records.has('mailThreads:scopeB:t-0'));
   } finally {
     globalThis.IDBKeyRange = prevKeyRange;
+  }
+});
+
+test('mail list and thread disk snapshots share the in-flight authoritative read', async (t) => {
+  t.after(() => appQueryClient.clear());
+  for (const queryKey of [queryKeys.mail.inbox('qa', 'inbox'), queryKeys.mail.thread('qa', 'thread')]) {
+    let reads = 0;
+    let aborts = 0;
+    let release;
+    const page = { items: ['server'] };
+    const observer = new InfiniteQueryObserver(appQueryClient, {
+      queryKey, initialPageParam: null, getNextPageParam: () => undefined, retry: false,
+      queryFn: ({ signal }) => {
+        reads += 1;
+        signal.addEventListener('abort', () => { aborts += 1; });
+        return new Promise((resolve) => { release = () => resolve(page); });
+      },
+    });
+    const stop = observer.subscribe(() => {});
+    try {
+      assert.equal(reads, 1);
+      assert.equal(showPagedMailSnapshot(queryKey, { items: ['disk'] }, 1), true);
+      assert.deepEqual(appQueryClient.getQueryData(queryKey).pages, [{ items: ['disk'], isDiskSnapshot: true }]);
+      assert.equal(reads, 1, 'hydration must not restart the GET');
+      assert.equal(aborts, 0, 'the original request stays live');
+      release();
+      await observer.getCurrentQuery().promise;
+      assert.deepEqual(appQueryClient.getQueryData(queryKey).pages, [page]);
+      assert.equal(showPagedMailSnapshot(queryKey, { items: ['old'] }, 1), false);
+    } finally {
+      stop();
+    }
   }
 });

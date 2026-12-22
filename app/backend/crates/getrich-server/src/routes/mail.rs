@@ -1400,12 +1400,26 @@ pub async fn get_inbox(
                     .cloned()
                     .unwrap_or_default();
                 let next_cursor = if items.len() > INBOX_PAGE_SIZE {
-                    let c_id = NylasRuntime::new_random_id();
                     let sort_at = parse_sort_at_ms(items[INBOX_PAGE_SIZE - 1].get("sortAt"));
                     let local_id = items[INBOX_PAGE_SIZE - 1]
                         .get("localId")
                         .and_then(|v| v.as_str())
                         .map(ToString::to_string);
+                    // Stable only for the exact scoped archive keyset boundary.
+                    // Rotating provider cursors are deliberately left unchanged.
+                    let c_id =
+                        if let (Some(sort_at), Some(local_id)) = (sort_at, local_id.as_deref()) {
+                            nylas.opaque_handle(&[
+                                "archive-inbox-page-v1",
+                                &scope,
+                                view_str,
+                                q.search.as_deref().unwrap_or_default(),
+                                &sort_at.to_string(),
+                                local_id,
+                            ])
+                        } else {
+                            NylasRuntime::new_random_id()
+                        };
                     nylas
                         .keep_handle(
                             c_id.clone(),

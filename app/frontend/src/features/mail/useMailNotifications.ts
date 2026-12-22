@@ -3,6 +3,7 @@ import { NOTIFICATION_INTERACTION_POLICY, notify } from '@/components/common/not
 import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath, taskDetailPath } from '@/config/page-paths';
 import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
 import { appQueryClient, broadcastQueryInvalidation, queryKeys } from '@/lib/query-client';
+import { invalidatePagedListHeads } from '@/lib/list/head-refresh';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
   acknowledgeForegroundMail,
@@ -270,7 +271,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
     };
     const invalidateAccountMail = (accountId: string) => {
       refreshDesktopMailbox(accountId);
-      void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(accountId) });
+      void invalidatePagedListHeads(appQueryClient, queryKeys.mail.lists(accountId));
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.threads(accountId) });
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(accountId) });
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.totalCount(accountId) });

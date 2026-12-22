@@ -1,4 +1,5 @@
 use axum::body::Bytes;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -8,8 +9,8 @@ use getrich_core::contracts::{
     CrmContactDetailResponse, CrmFileDto, CrmFileListResponse, CrmFileUploadRequest,
     CrmIdentityAddResponse, CrmIdentityInput, CrmIdentityLookupResponse, CrmImportSnapshotRequest,
     CrmImportSnapshotResponse, CrmMailListResponse, CrmRecordCreateRequest, CrmRecordDto,
-    CrmRecordPatchRequest, CrmSnapshotResponse, CrmTaskCreateRequest, CrmTaskDto,
-    CrmTaskListResponse, CrmTaskPatchRequest, EmptyObject,
+    CrmRecordPatchRequest, CrmSearchResponse, CrmSnapshotResponse, CrmTaskCreateRequest,
+    CrmTaskDto, CrmTaskListResponse, CrmTaskPatchRequest, EmptyObject,
 };
 use getrich_db::crm::{CrmError, CrmStore, MAX_CRM_FILE_BYTES};
 use serde::Deserialize;
@@ -90,6 +91,47 @@ fn parse_json<T: serde::de::DeserializeOwned>(
         ));
     }
     serde_json::from_slice(body).map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid_json"))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct CrmSearchQuery {
+    pub q: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/account/crm/search",
+    params(CrmSearchQuery),
+    responses(
+        (status = 200, body = CrmSearchResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse),
+    ),
+    operation_id = "crmSearchRecords"
+)]
+pub async fn crm_search_records(
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<CrmSearchQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(query) = query else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    let (_origin, session, _, _) =
+        match require_auth_and_origin_with_query(&state, &headers, "GET", &query).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
+    let store = match require_crm_store(&state) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    match store.search_records(&session.email, &query.q).await {
+        Ok(result) => json_ok(StatusCode::OK, &result),
+        Err(err) => map_crm_error(err),
+    }
 }
 
 #[utoipa::path(

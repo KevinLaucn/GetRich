@@ -2036,6 +2036,66 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         "forward job never reached the simulated Nylas send"
     );
 
+    // An unchanged archive keyset can keep already loaded pages during a head refresh.
+    // Adding a newer row changes that boundary, so the UI must follow the new cursor.
+    for n in 0..51 {
+        archive
+            .write_message(
+                "fixture-app",
+                "us",
+                "fixture-grant",
+                Some("ops@example.test"),
+                &json!({
+                    "id": format!("cursor-fixture-message-{n}"),
+                    "thread_id": format!("cursor-fixture-thread-{n}"),
+                    "subject": format!("CursorFixture {n}"),
+                    "date": 1734270000 + n,
+                    "folders": ["INBOX"],
+                }),
+                chrono::Utc::now(),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let filtered_path = format!("{all_mail_path}&search=CursorFixture");
+    let (code, first) = request(&app, "GET", &filtered_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(code, StatusCode::OK, "{first}");
+    assert_eq!(first["threads"].as_array().unwrap().len(), 50);
+    let cursor = first["nextCursor"].as_str().expect("archive cursor");
+    let (code, repeated) = request(&app, "GET", &filtered_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(repeated["nextCursor"], cursor);
+    let (code, tail) = request(
+        &app,
+        "GET",
+        &format!("{filtered_path}&cursor={cursor}"),
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{tail}");
+    assert_eq!(tail["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(tail["threads"][0]["subject"], "CursorFixture 0");
+    archive
+        .write_message(
+            "fixture-app",
+            "us",
+            "fixture-grant",
+            Some("ops@example.test"),
+            &json!({"id":"cursor-fixture-newest","thread_id":"cursor-fixture-newest-thread",
+                "subject":"CursorFixture newest","date":1734271000,"folders":["INBOX"]}),
+            chrono::Utc::now(),
+            None,
+        )
+        .await
+        .unwrap();
+    let (code, shifted) = request(&app, "GET", &filtered_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(code, StatusCode::OK, "{shifted}");
+    assert_eq!(shifted["threads"][0]["subject"], "CursorFixture newest");
+    assert_ne!(shifted["nextCursor"].as_str().unwrap(), cursor);
+
     let (status, result) = request(
         &app,
         "POST",
