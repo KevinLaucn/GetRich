@@ -209,7 +209,8 @@ pub(super) async fn rewrite_crm_mail_files(
         return;
     };
     let app_id = &cfg.settings.application_id;
-    let encode = |raw: &str| url::form_urlencoded::byte_serialize(raw.as_bytes()).collect::<String>();
+    let encode =
+        |raw: &str| url::form_urlencoded::byte_serialize(raw.as_bytes()).collect::<String>();
     for file in files {
         if file.source_channel != "email" {
             continue;

@@ -363,9 +363,9 @@ impl FolderRoleCache {
     fn get_fresh(&self, key: &FolderCacheKey, ttl: Duration) -> Option<Vec<FolderRoleEntry>> {
         let slot = self.slot(key);
         let guard = slot.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().and_then(|snap| {
-            (snap.fetched_at.elapsed() < ttl).then(|| snap.entries.clone())
-        })
+        guard
+            .as_ref()
+            .and_then(|snap| (snap.fetched_at.elapsed() < ttl).then(|| snap.entries.clone()))
     }
 
     fn set(&self, key: &FolderCacheKey, entries: Vec<FolderRoleEntry>) {
@@ -511,7 +511,10 @@ impl NylasClient {
         entries
     }
 
-    pub fn find_folder_id_in_entries(entries: &[FolderRoleEntry], attribute: &str) -> Option<String> {
+    pub fn find_folder_id_in_entries(
+        entries: &[FolderRoleEntry],
+        attribute: &str,
+    ) -> Option<String> {
         let target_attr = format!("\\{}", attribute.to_ascii_lowercase());
         entries
             .iter()
@@ -579,9 +582,7 @@ impl NylasClient {
         let mut page_token: Option<String> = None;
         let mut all_entries = Vec::new();
         for _ in 0..10 {
-            let page = self
-                .folders(settings, grant, page_token.as_deref())
-                .await?;
+            let page = self.folders(settings, grant, page_token.as_deref()).await?;
             let data = page
                 .get("data")
                 .and_then(|v| v.as_array())
@@ -1718,6 +1719,7 @@ impl NylasClient {
 
     /// Restore an archived thread back into Inbox when the user replies to it without
     /// requesting archive-after-send. Never pulls Trash/Spam threads into Inbox.
+    #[allow(clippy::too_many_arguments)]
     pub async fn restore_archived_thread_to_inbox(
         &self,
         settings: &NylasSettings,
@@ -1815,10 +1817,13 @@ impl NylasClient {
         {
             return Ok(None);
         }
-        let is_archived_non_gmail = |labels: &[String]| {
-            archive_folder.is_some_and(|arch| labels.iter().any(|l| l == arch))
-        };
-        if !gmail && !messages.iter().any(|(_, labels)| is_archived_non_gmail(labels)) {
+        let is_archived_non_gmail =
+            |labels: &[String]| archive_folder.is_some_and(|arch| labels.iter().any(|l| l == arch));
+        if !gmail
+            && !messages
+                .iter()
+                .any(|(_, labels)| is_archived_non_gmail(labels))
+        {
             return Ok(None);
         }
         let is_sent_or_draft = |labels: &[String]| {
@@ -1862,10 +1867,9 @@ impl NylasClient {
                     })
                 })
                 .or_else(|| {
-                    messages
-                        .iter()
-                        .rev()
-                        .find(|(_, labels)| !is_sent_or_draft(labels) && is_archived_non_gmail(labels))
+                    messages.iter().rev().find(|(_, labels)| {
+                        !is_sent_or_draft(labels) && is_archived_non_gmail(labels)
+                    })
                 })
                 .or_else(|| {
                     preferred_message_id.and_then(|pref| {

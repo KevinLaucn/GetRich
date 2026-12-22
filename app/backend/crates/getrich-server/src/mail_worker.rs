@@ -860,7 +860,8 @@ async fn run_mail_send(
             let mut progressed = false;
             while let Some(job) = queue.claim_mail_send(120_000).await? {
                 progressed = true;
-                if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
+                if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled)
+                {
                     return Ok(());
                 }
                 if let Err(err) = execute_mail_send_job(
@@ -874,7 +875,9 @@ async fn run_mail_send(
                 )
                 .await
                 {
-                    tracing::error!("Mail send job execution failed without stopping worker: {err}");
+                    tracing::error!(
+                        "Mail send job execution failed without stopping worker: {err}"
+                    );
                 }
             }
             if let Some(followup) = queue.claim_mail_followup(120_000).await? {
@@ -1192,7 +1195,14 @@ async fn execute_mail_followup_job(
 
     let mut outcome: Result<(), NylasError> = Ok(());
     if let Some(target) = &followup.archive_target {
-        outcome = archive_verified_reply(client, settings, &followup.account_id, Some(archive), target).await;
+        outcome = archive_verified_reply(
+            client,
+            settings,
+            &followup.account_id,
+            Some(archive),
+            target,
+        )
+        .await;
     } else if let Some(target) = &followup.restore_inbox_target {
         outcome = restore_archived_reply_to_inbox(
             client,
@@ -1230,7 +1240,10 @@ async fn execute_mail_followup_job(
             } else {
                 if followup.archive_target.is_some() {
                     queue
-                        .set_mail_followup_warning(followup.send_job_id, Some(MAIL_SENT_ARCHIVE_FAILED))
+                        .set_mail_followup_warning(
+                            followup.send_job_id,
+                            Some(MAIL_SENT_ARCHIVE_FAILED),
+                        )
                         .await?;
                 }
                 queue

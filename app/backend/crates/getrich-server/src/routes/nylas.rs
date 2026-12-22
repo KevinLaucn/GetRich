@@ -109,7 +109,9 @@ pub async fn load_current_nylas_config(
             webhook_state: stored.webhook_state(),
             webhook_destination_id: stored.webhook_destination_id,
             sync_enabled: stored.enabled && nylas.sync_available && stored.sync_enabled,
-            tracking_available: stored.enabled && nylas.tracking_available && stored.tracking_enabled,
+            tracking_available: stored.enabled
+                && nylas.tracking_available
+                && stored.tracking_enabled,
             callback_checked_url: stored.callback_checked_url,
         }));
     }

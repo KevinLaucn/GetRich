@@ -393,7 +393,10 @@ impl BackgroundJobQueue {
         self.claim_inner(kinds, lease_ms, true).await
     }
 
-    pub async fn claim_mail_followup(&self, lease_ms: i64) -> Result<Option<BackgroundJob>, DbError> {
+    pub async fn claim_mail_followup(
+        &self,
+        lease_ms: i64,
+    ) -> Result<Option<BackgroundJob>, DbError> {
         if self.queue != "mail_send" {
             return Err(DbError::InvalidInput("mail send queue".to_owned()));
         }

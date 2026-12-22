@@ -126,15 +126,15 @@ fn quarantine_bad_body(cp: &mut Value, id: &str, now: DateTime<Utc>) {
         .unwrap_or_else(|| json!(now));
     let manual = attempts >= 8;
     let backoff = (15 * (1i64 << (attempts - 1).min(12))).min(86_400);
-    if !map.contains_key(id) && map.len() >= 500 {
-        if let Some(evict) = map
+    if !map.contains_key(id)
+        && map.len() >= 500
+        && let Some(evict) = map
             .iter()
             .find(|(_, v)| v["manual"] == true)
             .or_else(|| map.iter().next())
             .map(|(k, _)| k.clone())
-        {
-            map.remove(&evict);
-        }
+    {
+        map.remove(&evict);
     }
     map.insert(
         id.to_owned(),
@@ -626,10 +626,8 @@ impl MailReconciliation {
                     let observed = Utc::now();
                     match self.full_message(account, id, false).await {
                         Ok(Some(row)) => {
-                            let was_quarantined = cp
-                                .get("badBodies")
-                                .and_then(|m| m.get(id))
-                                .is_some();
+                            let was_quarantined =
+                                cp.get("badBodies").and_then(|m| m.get(id)).is_some();
                             clear_bad_body(cp, id);
                             if was_quarantined
                                 && let Some(thread_id) = valid_ref(&row["thread_id"])
@@ -859,8 +857,16 @@ mod tests {
         let mut cp = json!({});
         begin(&mut cp, now);
         quarantine_bad_body(&mut cp, "msg-bad", now);
-        assert!(bad_body_should_skip(&cp, "msg-bad", now + Duration::seconds(5)));
-        assert!(!bad_body_should_skip(&cp, "msg-bad", now + Duration::seconds(20)));
+        assert!(bad_body_should_skip(
+            &cp,
+            "msg-bad",
+            now + Duration::seconds(5)
+        ));
+        assert!(!bad_body_should_skip(
+            &cp,
+            "msg-bad",
+            now + Duration::seconds(20)
+        ));
         finish(&mut cp, now + Duration::seconds(1), Duration::seconds(30));
         assert_eq!(cp["state"], "complete");
         assert!(cp.get("requireFullRetry").is_none());
@@ -869,7 +875,11 @@ mod tests {
             quarantine_bad_body(&mut cp, "msg-bad", now + Duration::hours(step));
         }
         assert_eq!(cp["badBodies"]["msg-bad"]["manual"], true);
-        assert!(bad_body_should_skip(&cp, "msg-bad", now + Duration::days(30)));
+        assert!(bad_body_should_skip(
+            &cp,
+            "msg-bad",
+            now + Duration::days(30)
+        ));
         clear_bad_body(&mut cp, "msg-bad");
         assert!(cp.get("badBodies").is_none());
     }

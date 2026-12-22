@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.31] - 2026-12-22
+
+### 修复
+
+- 修复 Rust 后端 `cargo fmt` 格式与 `clippy::too_many_arguments` 静态检查警告，确保 CI 流水线与生产镜像正常构建。
+
 ## [0.1.30] - 2026-12-22
 
 ### 新增
