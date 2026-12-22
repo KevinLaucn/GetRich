@@ -12,6 +12,7 @@ use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -218,11 +219,20 @@ impl NylasSettings {
 pub struct NylasError {
     pub code: &'static str,
     pub retry_after: Option<String>,
+    mail_read_transport_failure: bool,
 }
 
 impl NylasError {
     pub fn new(code: &'static str, retry_after: Option<String>) -> Self {
-        Self { code, retry_after }
+        Self {
+            code,
+            retry_after,
+            mail_read_transport_failure: false,
+        }
+    }
+
+    pub fn mail_read_transport_failure(&self) -> bool {
+        self.mail_read_transport_failure
     }
 }
 
@@ -451,6 +461,7 @@ pub struct NylasClient {
     http: reqwest::Client,
     folder_cache: Arc<FolderRoleCache>,
     rate_limiter: Arc<NylasRateLimiter>,
+    last_successful_mail_read_ms: Arc<AtomicI64>,
 }
 
 /// A validated immediate-send acknowledgement; this is not recipient delivery.
@@ -506,6 +517,32 @@ impl NylasSendReceipt {
     }
 }
 
+struct NylasRequestPermits {
+    _app: tokio::sync::OwnedSemaphorePermit,
+    _mailbox: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+/// One prepared provider send. Holds the exact scoped request slots already
+/// granted; consuming this value cannot acquire another slot or queue again.
+pub struct NylasSendAdmission<'a> {
+    client: &'a NylasClient,
+    settings: &'a NylasSettings,
+    grant: &'a str,
+    _permits: NylasRequestPermits,
+}
+
+impl NylasSendAdmission<'_> {
+    pub async fn send(
+        self,
+        body: &Value,
+        idempotency_key: &str,
+    ) -> Result<NylasSendReceipt, NylasError> {
+        self.client
+            .send_admitted_message(self.settings, self.grant, body, idempotency_key)
+            .await
+    }
+}
+
 #[derive(Default)]
 struct RequestOpts<'a> {
     method: Option<Method>,
@@ -516,6 +553,8 @@ struct RequestOpts<'a> {
     expected_success_status: Option<u16>,
     revoke_grant: bool,
     message_lookup: bool,
+    sent_evidence_lookup: bool,
+    limits_prepared: bool,
 }
 
 impl Default for NylasClient {
@@ -535,7 +574,15 @@ impl NylasClient {
             http,
             folder_cache: Arc::new(FolderRoleCache::default()),
             rate_limiter: Arc::new(NylasRateLimiter::default()),
+            last_successful_mail_read_ms: Arc::new(AtomicI64::new(0)),
         }
+    }
+
+    pub fn last_successful_mail_read_at(&self) -> Option<DateTime<Utc>> {
+        let millis = self.last_successful_mail_read_ms.load(Ordering::Relaxed);
+        (millis > 0)
+            .then(|| DateTime::from_timestamp_millis(millis))
+            .flatten()
     }
 
     pub fn parse_folder_role_entries(data: &[Value]) -> Vec<FolderRoleEntry> {
@@ -658,6 +705,52 @@ impl NylasClient {
         Ok(all_entries)
     }
 
+    async fn acquire_request_permits(
+        &self,
+        settings: &NylasSettings,
+        path: &str,
+    ) -> Result<NylasRequestPermits, NylasError> {
+        let unavailable = |_| NylasError::new("provider_unavailable", None);
+        let grant_ref = path
+            .strip_prefix("/v3/grants/")
+            .and_then(|rest| rest.split('/').next())
+            .filter(|value| !value.is_empty());
+        let mailbox_slot = grant_ref.map(|grant| {
+            self.rate_limiter
+                .mailbox_slot(&settings.application_id, settings.region_str(), grant)
+        });
+        // Wait for capacity in this mailbox first. Requests waiting behind a
+        // busy mailbox must not occupy application-wide slots.
+        let mailbox = if let Some(slot) = &mailbox_slot {
+            let permit = slot
+                .semaphore
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(unavailable)?;
+            Some(permit)
+        } else {
+            None
+        };
+        let app_slot = self
+            .rate_limiter
+            .app_slot(&settings.application_id, settings.region_str());
+        let app = app_slot
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(unavailable)?;
+        app_slot.pace(NYLAS_MIN_INTERVAL_PER_APP).await;
+        if let Some(slot) = &mailbox_slot {
+            slot.pace(NYLAS_MIN_INTERVAL_PER_MAILBOX).await;
+        }
+        Ok(NylasRequestPermits {
+            _app: app,
+            _mailbox: mailbox,
+        })
+    }
+
     async fn request_raw(
         &self,
         settings: &NylasSettings,
@@ -675,6 +768,7 @@ impl NylasClient {
             }
         });
 
+        let mail_read = method == Method::GET && path.starts_with("/v3/grants/");
         let mut req = self
             .http
             .request(method, &url)
@@ -695,51 +789,31 @@ impl NylasClient {
             req = req.json(body);
         }
 
-        let grant_ref = path
-            .strip_prefix("/v3/grants/")
-            .and_then(|rest| rest.split('/').next())
-            .filter(|s| !s.is_empty());
-        let app_slot = self
-            .rate_limiter
-            .app_slot(&settings.application_id, settings.region_str());
-        let mailbox_slot = grant_ref.map(|grant| {
-            self.rate_limiter
-                .mailbox_slot(&settings.application_id, settings.region_str(), grant)
-        });
-
-        let _app_permit = app_slot
-            .semaphore
-            .acquire()
-            .await
-            .map_err(|_| NylasError::new("provider_unavailable", None))?;
-        let _mailbox_permit = match mailbox_slot.as_ref() {
-            Some(slot) => Some(
-                slot.semaphore
-                    .acquire()
-                    .await
-                    .map_err(|_| NylasError::new("provider_unavailable", None))?,
-            ),
-            None => None,
+        let _permits = if opts.limits_prepared {
+            None
+        } else {
+            Some(self.acquire_request_permits(settings, path).await?)
         };
-        app_slot.pace(NYLAS_MIN_INTERVAL_PER_APP).await;
-        if let Some(slot) = mailbox_slot.as_ref() {
-            slot.pace(NYLAS_MIN_INTERVAL_PER_MAILBOX).await;
-        }
 
-        let res = req
-            .send()
-            .await
-            .map_err(|_| NylasError::new("provider_unavailable", None))?;
+        let res = req.send().await.map_err(|error| {
+            let mut failure = NylasError::new("provider_unavailable", None);
+            // Only failed transport on a real GET can unlock an early
+            // reconciliation probe. HTTP status, payload and sends cannot.
+            failure.mail_read_transport_failure =
+                mail_read && (error.is_connect() || error.is_timeout());
+            failure
+        })?;
 
         let status = res.status().as_u16();
-        let retry_after = if status == 429 {
-            res.headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .map(ToString::to_string)
-        } else {
-            None
-        };
+        let retry_after =
+            if status == 429 || (opts.sent_evidence_lookup && (500..=599).contains(&status)) {
+                res.headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .map(ToString::to_string)
+            } else {
+                None
+            };
 
         if !res.status().is_success() {
             if opts.revoke_grant && status == 404 {
@@ -771,6 +845,7 @@ impl NylasClient {
                 401 | 403 => "provider_auth",
                 429 => "provider_limit",
                 404 => "provider_not_found",
+                500..=599 if opts.sent_evidence_lookup => "provider_unavailable",
                 400 if opts.sync_cursor => "mail_cursor_expired",
                 _ => "provider_rejected",
             };
@@ -829,8 +904,21 @@ impl NylasClient {
         payload: Option<&Value>,
         opts: RequestOpts<'_>,
     ) -> Result<Value, NylasError> {
+        let mail_read = payload.is_none()
+            && opts.method.as_ref().is_none_or(|m| *m == Method::GET)
+            && path.starts_with("/v3/grants/");
         let bytes = self.request_raw(settings, path, payload, opts).await?;
-        serde_json::from_slice(&bytes).map_err(|_| NylasError::new("invalid_response", None))
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| NylasError::new("invalid_response", None))?;
+        if mail_read
+            && value
+                .get("data")
+                .is_some_and(|data| data.is_array() || data.is_object())
+        {
+            self.last_successful_mail_read_ms
+                .fetch_max(Utc::now().timestamp_millis(), Ordering::Relaxed);
+        }
+        Ok(value)
     }
 
     fn mailbox_path(grant: &str, resource: &str, params: &[(&str, &str)]) -> String {
@@ -1699,6 +1787,42 @@ impl NylasClient {
         inbox: &str,
         archive_folder: Option<&str>,
     ) -> ArchiveThreadOutcome {
+        self.archive_selected_inbox_messages(
+            settings,
+            grant,
+            thread_id,
+            inbox,
+            archive_folder,
+            None,
+        )
+        .await
+    }
+
+    pub async fn snapshot_inbox_archive_members(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        inbox: &str,
+        gmail: bool,
+    ) -> Result<Vec<String>, NylasError> {
+        self.list_archive_candidates(settings, grant, thread_id, inbox, gmail)
+            .await
+            .map(|rows| rows.into_iter().map(|(id, _)| id).collect())
+    }
+
+    pub async fn archive_selected_inbox_messages(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        inbox: &str,
+        archive_folder: Option<&str>,
+        allowed: Option<&HashSet<String>>,
+    ) -> ArchiveThreadOutcome {
+        if allowed.is_some_and(HashSet::is_empty) {
+            return ArchiveThreadOutcome::default();
+        }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let candidates = tokio::time::timeout_at(
             deadline,
@@ -1726,6 +1850,9 @@ impl NylasClient {
         let is_inbox =
             |folder: &str| folder == inbox || (gmail && folder.eq_ignore_ascii_case("INBOX"));
         for (id, current) in candidates {
+            if allowed.is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
             let preserve: Vec<&str> = current
                 .iter()
                 .map(String::as_str)
@@ -2256,13 +2383,42 @@ impl NylasClient {
             None,
             RequestOpts {
                 json_limit: Some(64 * 1024),
+                sent_evidence_lookup: true,
                 ..Default::default()
             },
         )
         .await
     }
 
+    pub async fn admit_send<'a>(
+        &'a self,
+        settings: &'a NylasSettings,
+        grant: &'a str,
+    ) -> Result<NylasSendAdmission<'a>, NylasError> {
+        let path = Self::mailbox_path(grant, "messages/send", &[]);
+        let permits = self.acquire_request_permits(settings, &path).await?;
+        Ok(NylasSendAdmission {
+            client: self,
+            settings,
+            grant,
+            _permits: permits,
+        })
+    }
+
     pub async fn send_message(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        body: &Value,
+        idempotency_key: &str,
+    ) -> Result<NylasSendReceipt, NylasError> {
+        self.admit_send(settings, grant)
+            .await?
+            .send(body, idempotency_key)
+            .await
+    }
+
+    async fn send_admitted_message(
         &self,
         settings: &NylasSettings,
         grant: &str,
@@ -2277,6 +2433,7 @@ impl NylasClient {
                 Some(body),
                 RequestOpts {
                     idempotency_key: Some(idempotency_key),
+                    limits_prepared: true,
                     expected_success_status: Some(200),
                     json_limit: Some(4 * 1024 * 1024),
                     ..Default::default()
@@ -2588,6 +2745,44 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "provider_limit");
+    }
+
+    #[tokio::test]
+    async fn mailbox_capacity_wait_does_not_hold_application_slots() {
+        let client = NylasClient::new();
+        let settings = NylasSettings {
+            application_id: "fixture-capacity".into(),
+            api_key: "fixture".into(),
+            region: NylasRegion::Us,
+            base_url_override: None,
+        };
+        let mut occupied = Vec::new();
+        for _ in 0..NYLAS_MAX_CONCURRENT_PER_MAILBOX {
+            occupied.push(client.admit_send(&settings, "busy").await.unwrap());
+        }
+        let mut queued = Vec::new();
+        for _ in 0..NYLAS_MAX_CONCURRENT_PER_APP {
+            let mut pending = Box::pin(client.admit_send(&settings, "busy"));
+            assert!(futures::poll!(pending.as_mut()).is_pending());
+            queued.push(pending);
+        }
+        let other =
+            tokio::time::timeout(Duration::from_secs(1), client.admit_send(&settings, "free"))
+                .await
+                .expect("mailbox with available capacity must bypass same-mailbox waiters")
+                .unwrap();
+        let app = client
+            .rate_limiter
+            .app_slot(&settings.application_id, settings.region_str());
+        assert_eq!(
+            app.semaphore.available_permits(),
+            NYLAS_MAX_CONCURRENT_PER_APP - NYLAS_MAX_CONCURRENT_PER_MAILBOX - 1
+        );
+        drop((queued, occupied, other));
+        assert_eq!(
+            app.semaphore.available_permits(),
+            NYLAS_MAX_CONCURRENT_PER_APP
+        );
     }
 
     #[tokio::test]

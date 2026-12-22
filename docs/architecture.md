@@ -109,6 +109,7 @@ flowchart LR
   - `app/backend/crates/getrich-integrations`：Nylas v3、Frankfurter、Zernio、Web Push（VAPID）外部适配器。
   - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`），独立的签名 webhook、像素路由和 Tokio 同步任务。各模块继续使用不同数据库角色；部署共用镜像和进程不等于授予共享权限。镜像内一次性数据库入口为 `getrich-bootstrap`，OpenAPI 生成入口为 `getrich-openapi`。
 - **生产部署边界**：长期运行应用、PostgreSQL 与内部 Redis（`app`、`migrate`、`postgres`、`redis`）；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，PostgreSQL 与 Redis 均不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
+- **Web 登录会话**：有 PostgreSQL 的部署只持久化会话摘要，浏览器仍用 HttpOnly/Secure/SameSite Cookie，最长 8 小时且不滑动续期。更换 App 不丢会话，退出、重新登录和凭据变更都使旧会话失效；Redis 不承担鉴权。没有数据库的独立预览仍使用进程内会话，桌面端保留独立的设备授权。
 - 单一契约链路：`utoipa-axum`（`OpenApiRouter` 同一次注册运行路由与 OpenAPI）→ `app/contracts/openapi.json` → `@hey-api/openapi-ts`（生成 `types.gen.ts`、`sdk.gen.ts` 与 `zod.gen.ts`）→ `app/frontend/src/services/http-client.ts`（禁止手改生成目录）。
 - 集成与头像公共约定：新增第三方集成必须接入统一生命周期契约（`GET /api/account/integrations/lifecycle`、`PATCH /api/account/integrations/{provider}/enabled`）并在后端执行停用门禁；全站联系人头像统一复用 `ContactAvatar`（`app/frontend/src/components/common/ChatAvatar.tsx`）与 `resolveContactAvatar`。
 - 后台任务与异步队列：统一复用 `getrich_core::contracts::job_queue::JobQueueStore` 契约与 `getrich_db::jobs::BackgroundJobQueue`（PostgreSQL 持久化权威来源），在 `hybrid` 模式下结合 `getrich-infra`（Redis ZSET 延迟唤醒与 Pub/Sub 提示）加快到期任务唤醒，故障时自动回退至 `LISTEN / NOTIFY` 与补偿扫描，禁止业务模块直接引入 `redis` 客户端或自建独立队列，详见 [后台任务](background-jobs.md)。

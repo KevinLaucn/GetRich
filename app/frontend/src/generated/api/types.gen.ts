@@ -1218,6 +1218,7 @@ export type MailHealthSummaryResponse = {
     accounts: Array<MailAccountHealthSummary>;
     latestWebhookFinishedAt?: string | null;
     latestWebhookReceivedAt?: string | null;
+    notifications?: null | MailNotificationHealthSummary;
     overallStatus: string;
     sendFailed7d: number;
     sendSucceeded7d: number;
@@ -1240,10 +1241,13 @@ export type MailInboxResponse = {
     threads: Array<MailThread>;
 };
 
+export type MailInlineImagePurpose = 'forward';
+
 export type MailInlineImageQuery = {
     account: string;
     cid: string;
     message: string;
+    purpose?: null | MailInlineImagePurpose;
     thread: string;
 };
 
@@ -1290,6 +1294,15 @@ export type MailMessageQuery = {
 
 export type MailMessageResponse = {
     message: MailMessageDetail;
+};
+
+export type MailNotificationHealthSummary = {
+    failedJobs7d: number;
+    foregroundAcknowledged7d: number;
+    oldestDueAt?: string | null;
+    processedWithoutDelivery7d: number;
+    pushServiceAccepted7d: number;
+    queued: number;
 };
 
 export type MailNotificationPreviewResponse = {
@@ -4970,6 +4983,10 @@ export type AccountLoginErrors = {
      * Unauthorized
      */
     401: ApiErrorResponse;
+    /**
+     * Session service temporarily unavailable
+     */
+    503: ApiErrorResponse;
 };
 
 export type AccountLoginError = AccountLoginErrors[keyof AccountLoginErrors];
@@ -4989,6 +5006,15 @@ export type AccountLogoutData = {
     query?: never;
     url: '/api/account/logout';
 };
+
+export type AccountLogoutErrors = {
+    /**
+     * Session service temporarily unavailable
+     */
+    503: ApiErrorResponse;
+};
+
+export type AccountLogoutError = AccountLogoutErrors[keyof AccountLogoutErrors];
 
 export type AccountLogoutResponses = {
     /**
@@ -5325,6 +5351,10 @@ export type AccountSessionErrors = {
      * Unauthorized
      */
     401: ApiErrorResponse;
+    /**
+     * Session service temporarily unavailable
+     */
+    503: ApiErrorResponse;
 };
 
 export type AccountSessionError = AccountSessionErrors[keyof AccountSessionErrors];
@@ -6137,6 +6167,7 @@ export type MailInlineImageData = {
         thread: string;
         message: string;
         cid: string;
+        purpose?: null | MailInlineImagePurpose;
     };
     url: '/api/integrations/nylas/mail/inline-image';
 };

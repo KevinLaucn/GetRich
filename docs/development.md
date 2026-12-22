@@ -59,7 +59,7 @@ docker pull node:22-bookworm
 node scripts/check-mail-container-recovery.mjs getrich:local
 ```
 
-脚本使用随机 Compose 项目、回环端口、临时 PostgreSQL、Redis、测试管理员和模拟 Nylas，只允许发送到 `recipient@example.test`。分别验证 3 秒和 5 秒撤销窗口暂停并恢复 App、同一请求编号重试、到期前撤销，以及停 Redis 后强杀和重建 App。每项同时核对 PostgreSQL 状态、尝试次数和模拟发送次数。不要用此检查代替真实邮箱验收；它也不覆盖服务商已经受理后强杀、在途历史同步或跨版本升级。
+脚本使用随机 Compose 项目、回环端口、临时 PostgreSQL、Redis、测试管理员和模拟 Nylas，只允许发送到 `recipient@example.test`。发件覆盖 3 秒和 5 秒撤销窗口内暂停并恢复 App、重复请求、到期前撤销，以及停 Redis 后强杀和重建 App，同时核对数据库状态、尝试次数和模拟发送次数。收件覆盖补拉正文部分失败时保留上次成功时间、恢复后再更新时间。该检查不覆盖真实邮箱、服务商已经受理后强杀、在途历史同步或跨版本升级。
 
 生产部署使用 [HTTPS 与数据库初始化](production-https.md) 的编排与按服务拆分的环境文件。提交不包含私有 `.env` 或实际的 `config/*.env`。服务器用不可变 `GETRICH_IMAGE` 拉取、启动应用和一次性迁移任务，不在服务器构建、克隆源码或人工执行 SQL。宿主机反代独立管理 HTTPS，应用和长期数据库以外不运行其他生产容器；可选邮件任务由 Rust 应用执行，不新增 Compose profile。
 

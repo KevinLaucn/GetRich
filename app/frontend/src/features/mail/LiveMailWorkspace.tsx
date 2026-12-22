@@ -165,6 +165,13 @@ import {
   waitForMailBody,
   type MailThreadRevision,
 } from './mail-read-queries';
+import {
+  acknowledgeVisibleMessage,
+  canClearThreadUnread,
+  canRearmReadAck,
+  isTransientReadAckFailure,
+  readAckRetryCooldownMs,
+} from './mail-read-state';
 import { useMailThreadPreload } from './useMailThreadPreload';
 import { useLiveContactPictures } from './useLiveContactPictures';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
@@ -748,10 +755,13 @@ function LiveThread({
     )?.pages?.[0]?.isDiskSnapshot === true);
   const readRoot = useRef<HTMLElement>(null);
   const readRequests = useRef(new Set<string>());
+  const readRetryAfter = useRef(new Map<string, number>());
   const readQueue = useRef<Promise<unknown>>(Promise.resolve());
   const preserveManualUnread = useRef(false);
-  const currentReadState = useRef({ account, canWrite, scope, messages });
-  currentReadState.current = { account, canWrite, scope, messages };
+  const completeReadState = page.pages > 0 && !page.cursor && !page.error &&
+    activeOriginalThreadId === null && !isDiskSnapshot && page.source !== 'sqlite';
+  const currentReadState = useRef({ account, canWrite, scope, messages, completeReadState });
+  currentReadState.current = { account, canWrite, scope, messages, completeReadState };
   const effectiveUnread = messages.some((message) => message.unread === true) ||
     ((!messages.length || !!page.cursor || !!page.error || activeOriginalThreadId !== null ||
       messages.some((message) => message.unread == null)) && thread.unread);
@@ -793,41 +803,65 @@ function LiveThread({
     const selector = '.mx-thread-header[data-workspace-row]';
     let headers: HTMLElement[] = [];
     let frame = 0;
-    const handleVisibility = () => {
+    let retryTrigger: string | undefined;
+    const handleVisibility = (event?: Event) => {
+      if (event?.type === 'online' || (event && retryTrigger !== 'online')) retryTrigger = event.type;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
+        const trigger = retryTrigger;
+        retryTrigger = undefined;
+        if (navigator.onLine === false) return;
         for (const header of headers) {
           const id = header.dataset.workspaceRow;
           const message = id ? candidates.get(id) : undefined;
           if (!message || preserveManualUnread.current || readRequests.current.has(message.id) ||
+              !canRearmReadAck(readRetryAfter.current.get(message.id), trigger) ||
               !isMailHeaderVisible(header, viewport)) continue;
           const target = message.originalThreadId ?? thread.id;
           readRequests.current.add(message.id);
           readQueue.current = readQueue.current.then(async () => {
-            const current = currentReadState.current;
-            if (!header.isConnected || preserveManualUnread.current || !current.canWrite ||
-                current.scope !== scope || current.account !== account ||
-                !isMailHeaderVisible(header, viewport)) {
-              readRequests.current.delete(message.id);
-              return;
-            }
+            const isCurrent = () => {
+              const current = currentReadState.current;
+              return header.isConnected && !preserveManualUnread.current && current.canWrite &&
+                getMemoryCacheScope() === scope && current.scope === scope && current.account === account &&
+                navigator.onLine !== false && isMailHeaderVisible(header, viewport);
+            };
             try {
-              await updateNylasUnread(account, target, false, message.id);
-              if (getMemoryCacheScope() !== scope) return;
-              page.updateEntry(message.id, (item) => ({ ...item, unread: false }));
-              const hasRemainingUnread = currentReadState.current.messages.some(
-                (item) => item.id !== message.id && item.unread === true,
+              const acknowledged = await acknowledgeVisibleMessage(
+                () => updateNylasUnread(account, target, false, message.id),
+                isCurrent,
               );
+              if (!acknowledged) {
+                readRequests.current.delete(message.id);
+                return;
+              }
+              readRetryAfter.current.delete(message.id);
+              if (getMemoryCacheScope() !== scope) return;
+              const current = currentReadState.current;
+              // A queued manual change already controls the UI; let its own
+              // acknowledgment reconcile state rather than override it here.
+              if (!preserveManualUnread.current) {
+                page.updateEntry(message.id, (item) => ({ ...item, unread: false }));
+              }
               void syncMailThreadUnreadCache({
                 accountId: account,
                 threadId: thread.id,
                 unread: false,
-                patchList: !hasRemainingUnread,
+                patchList: !preserveManualUnread.current && canClearThreadUnread(
+                  current.messages, message.id, current.completeReadState,
+                ),
                 cancelRefetch: false,
               });
             } catch (error) {
+              if (isTransientReadAckFailure(error)) {
+                readRequests.current.delete(message.id);
+                readRetryAfter.current.set(message.id, Date.now() + readAckRetryCooldownMs);
+              }
               if (header.isConnected && getMemoryCacheScope() === scope) {
-                notify.error({ title: `未能标记为已读：${getErrorInfo(error).message}` });
+                notify.error({
+                  id: `mail-read:${account}:${message.id}`,
+                  title: `未能标记为已读：${getErrorInfo(error).message}`,
+                });
               }
             }
           });
@@ -836,7 +870,7 @@ function LiveThread({
     };
 
     const observer = typeof IntersectionObserver === 'function'
-      ? new IntersectionObserver(handleVisibility, { root: viewport, threshold: [0, 0.25, 1] })
+      ? new IntersectionObserver(() => handleVisibility(), { root: viewport, threshold: [0, 0.25, 1] })
       : null;
     const observeHeaders = () => {
       observer?.disconnect();
@@ -857,6 +891,8 @@ function LiveThread({
     observeHeaders();
     viewport.addEventListener('scroll', handleVisibility, { passive: true });
     window.addEventListener('resize', handleVisibility);
+    window.addEventListener('focus', handleVisibility);
+    window.addEventListener('online', handleVisibility);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       changes.disconnect();
@@ -864,9 +900,11 @@ function LiveThread({
       cancelAnimationFrame(frame);
       viewport.removeEventListener('scroll', handleVisibility);
       window.removeEventListener('resize', handleVisibility);
+      window.removeEventListener('focus', handleVisibility);
+      window.removeEventListener('online', handleVisibility);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [account, address, aliases, canWrite, messages, page.error, page.updateEntry, scope, thread.id]);
+  }, [account, address, aliases, canWrite, isDiskSnapshot, messages, page.error, page.updateEntry, scope, thread.id]);
 
   const contactPictures = useLiveContactPictures(account, messages);
   const [composeError, setComposeError] = useState('');
@@ -1682,6 +1720,7 @@ function LiveInbox({
     { sender, moveToSpam }: { sender: ResolvedBlockSender; moveToSpam?: boolean },
   ): Promise<void> {
     if (!sender?.email || !onUpdateBlockedSenders) return;
+    const session = getCacheSessionGeneration();
     const normalizedEmail = sender.email.trim().toLowerCase();
     const existing = blockedSenders.filter(
       (item) => item.email?.toLowerCase() !== normalizedEmail,
@@ -1695,13 +1734,19 @@ function LiveInbox({
       ...existing,
     ];
     const saved = await onUpdateBlockedSenders(next);
+    if (session !== getCacheSessionGeneration()) return;
     if (!saved) {
       notify.error({ title: '保存屏蔽列表失败，请重试' });
       return;
     }
     if (moveToSpam && thread) {
-      notify.success({ title: '已屏蔽该发件人并将当前邮件移入垃圾邮件' });
-      void moveThread(thread, 'spam', { silent: true });
+      const moved = await moveThread(thread, 'spam', { silent: true });
+      if (session !== getCacheSessionGeneration()) return;
+      if (moved) {
+        notify.success({ title: '已屏蔽该发件人并将当前邮件移入垃圾邮件' });
+      } else {
+        notify.warning({ title: '已屏蔽该发件人，但未能将当前邮件移入垃圾邮件。' });
+      }
     } else {
       notify.success({ title: '已屏蔽该发件人' });
     }
@@ -2776,14 +2821,13 @@ function LocalInbox({
     payload: MailSendRequest,
     accountId: string,
     initial: { jobId: string; undoUntil?: string | null; messageId?: string | null },
-    notificationId?: string,
   ) => {
     const editableDraft = { ...pendingComposer, accountId, retryPayload: undefined, sendError: undefined };
     const { jobId } = initial;
     const generation = getCacheSessionGeneration();
     const sameSession = () => generation === getCacheSessionGeneration() &&
       accountEmail === currentDraftOwner.current;
-    const id = notificationId ?? `mail-outbox:${jobId}`;
+    const id = `mail-outbox:${jobId}`;
     const archivePending = 'mail_sent_archive_pending';
     const archiveFailed = 'mail_sent_archive_failed';
     const remainingMs = Math.max(0, (Date.parse(initial.undoUntil ?? '') || 0) - Date.now());
@@ -3048,7 +3092,8 @@ function LocalInbox({
         if (!sameSession()) return;
         if (!accepted.jobId) throw new Error('无法读取发送任务。');
         invalidateOutboxHistory();
-        watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId }, notifyId);
+        notify.dismiss(notifyId);
+        watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId });
       })
       .catch(async (cause: unknown) => {
         if (!sameSession()) return;

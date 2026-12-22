@@ -49,6 +49,11 @@ async fn background_jobs_are_scoped_and_recover_leases() {
     ));
     assert!(other_queue.get(left.job.id).await.unwrap().is_none());
     assert!(other_queue.claim(&kinds, lease).await.unwrap().is_none());
+    assert_eq!(
+        queue.next_pending_run_at().await.unwrap(),
+        Some(left.job.run_at)
+    );
+    assert_eq!(other_queue.next_pending_run_at().await.unwrap(), None);
     assert!(
         queue
             .claim(&["unregistered"], lease)
@@ -101,6 +106,62 @@ async fn background_jobs_are_scoped_and_recover_leases() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        queue.next_pending_run_at().await.unwrap(),
+        Some(future.job.run_at)
+    );
+    let soon = queue
+        .enqueue(
+            job_kind,
+            "customer-1",
+            "redis-rebuild",
+            Utc::now() + Duration::minutes(2),
+            2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        queue.next_pending_run_at().await.unwrap(),
+        Some(soon.job.run_at)
+    );
+    let legacy = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO facai.background_jobs
+           (workspace_id, id, queue, job_type, dedupe_key, subject_ref, payload, next_run_at)
+         VALUES ($1, $2, 'legacy_jobs', 'crm.followup', 'no-subject',
+                 NULL, NULL, now() + interval '1 minute')",
+    )
+    .bind(other)
+    .bind(legacy)
+    .execute(&db)
+    .await
+    .unwrap();
+    let jobs = BackgroundJobQueue::list_upcoming_pending(&db, 900, 256)
+        .await
+        .unwrap();
+    assert!(
+        jobs.iter()
+            .any(|job| job.id == legacy && job.queue == "legacy_jobs")
+    );
+    let restored: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.workspace_id == workspace && job.queue == "reminders")
+        .collect();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].id, soon.job.id);
+    assert_eq!(restored[0].kind, job_kind);
+    assert_eq!(restored[0].run_at, soon.job.run_at);
+    assert_eq!(
+        queue.cancel(soon.job.id).await.unwrap().unwrap().status,
+        "cancelled"
+    );
+    assert!(
+        !BackgroundJobQueue::list_upcoming_pending(&db, 900, 256)
+            .await
+            .unwrap()
+            .iter()
+            .any(|job| job.id == soon.job.id)
+    );
     assert!(queue.claim(&kinds, lease).await.unwrap().is_none());
     assert_eq!(
         queue.cancel(future.job.id).await.unwrap().unwrap().status,
@@ -159,6 +220,12 @@ async fn background_jobs_are_scoped_and_recover_leases() {
         "mail_send",
     )
     .unwrap();
+    let expire_send = |id| {
+        sqlx::query("UPDATE facai.background_jobs SET lease_until = now() - interval '1 second' WHERE workspace_id=$1 AND id=$2")
+            .bind(getrich_db::jobs::SYSTEM_WORKSPACE_ID)
+            .bind(id)
+            .execute(&db)
+    };
     let send_payload = serde_json::json!({
         "account_id": "acc-1",
         "app_id": "app-1",
@@ -206,7 +273,7 @@ async fn background_jobs_are_scoped_and_recover_leases() {
     );
     assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
 
-    // Ambiguous send failure transitions to blocked(send_unconfirmed) and records latest_error_code.
+    // A crash before submission preserves the payload and allows a fenced retry.
     let due_send = send_queue
         .enqueue_with_payload(
             "mail.send",
@@ -221,13 +288,34 @@ async fn background_jobs_are_scoped_and_recover_leases() {
     let claimed_send = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
     assert_eq!(claimed_send.id, due_send.job.id);
     assert_eq!(claimed_send.payload, Some(send_payload.clone()));
-    sqlx::query(
-        "UPDATE facai.background_jobs SET lease_until = now() - interval '2 hours' WHERE id = $1",
-    )
-    .bind(claimed_send.id)
-    .execute(&db)
-    .await
-    .unwrap();
+    assert_eq!(
+        expire_send(claimed_send.id).await.unwrap().rows_affected(),
+        1
+    );
+    let requeued = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
+    assert_eq!(requeued.id, claimed_send.id);
+    assert_eq!(requeued.attempts, 2);
+    assert_eq!(requeued.payload, Some(send_payload.clone()));
+    assert!(
+        !send_queue
+            .begin_mail_submission(claimed_send.id, claimed_send.lease_token.unwrap(), true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        send_queue
+            .begin_mail_submission(requeued.id, requeued.lease_token.unwrap(), true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !send_queue
+            .begin_mail_submission(requeued.id, requeued.lease_token.unwrap(), true)
+            .await
+            .unwrap()
+    );
+    // Once possibly submitted, an expired lease never permits another POST.
+    assert_eq!(expire_send(requeued.id).await.unwrap().rows_affected(), 1);
     assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
     let blocked_send = send_queue
         .find_mail_send(Some(claimed_send.id), None)
@@ -235,7 +323,7 @@ async fn background_jobs_are_scoped_and_recover_leases() {
         .unwrap()
         .unwrap();
     assert_eq!(blocked_send.status, "blocked");
-    assert_eq!(blocked_send.attempts, 1);
+    assert_eq!(blocked_send.attempts, 2);
     assert_eq!(
         blocked_send.payload.unwrap()["payload"],
         serde_json::Value::Null
@@ -247,6 +335,37 @@ async fn background_jobs_are_scoped_and_recover_leases() {
             .unwrap()
             .as_deref(),
         Some("send_unconfirmed")
+    );
+    assert_eq!(blocked_send.mail_submission_started, Some(true));
+
+    // A pre-upgrade claim with no phase is also never re-submitted.
+    let legacy = send_queue
+        .enqueue_with_payload(
+            "mail.send",
+            "nylas/acc-1/req-legacy",
+            "legacy-mail-lease",
+            due,
+            3,
+            Some(&send_payload),
+        )
+        .await
+        .unwrap();
+    let legacy_claim = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
+    assert_eq!(legacy_claim.id, legacy.job.id);
+    sqlx::query("UPDATE facai.background_jobs SET mail_submission_started = NULL, lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(legacy_claim.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
+    assert_eq!(
+        send_queue
+            .find_mail_send(Some(legacy_claim.id), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "blocked"
     );
 
     let key = "1700000000000.00000000-0000-0000-0000-000000000003";
@@ -265,6 +384,12 @@ async fn background_jobs_are_scoped_and_recover_leases() {
         .unwrap();
     let first = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
     assert_eq!(first.id, pending.job.id);
+    assert!(
+        send_queue
+            .begin_mail_submission(first.id, first.lease_token.unwrap(), true)
+            .await
+            .unwrap()
+    );
     send_queue
         .finish(
             first.id,
@@ -278,14 +403,40 @@ async fn background_jobs_are_scoped_and_recover_leases() {
     let second = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
     assert_eq!(second.attempts, 2);
     assert_eq!(second.payload, Some(retry_payload));
+    assert_eq!(
+        send_queue
+            .find_mail_send(Some(second.id), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .mail_submission_started,
+        Some(false)
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(
+            "SELECT mail_evidence_next_at FROM facai.background_jobs WHERE id = $1"
+        )
+        .bind(second.id)
+        .fetch_one(&db)
+        .await
+        .unwrap(),
+        None
+    );
     assert!(
         send_queue
-            .record_mail_accept(
+            .begin_mail_submission(second.id, second.lease_token.unwrap(), true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        send_queue
+            .record_mail_accept_with_followup(
                 second.id,
                 second.lease_token.unwrap(),
                 "proof-1",
                 Some("thread-1"),
-                Some("mail_sent_archive_pending")
+                Some("mail_sent_archive_pending"),
+                Some(&serde_json::json!({"send_job_id": second.id, "archive_target": {"thread":"thread-1"}})),
             )
             .await
             .unwrap()
@@ -302,8 +453,19 @@ async fn background_jobs_are_scoped_and_recover_leases() {
     assert_eq!(metadata["request_key"], key);
     assert!(metadata.get("payload").is_none());
     assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
+    let followup = send_queue
+        .claim_mail_followup(lease)
+        .await
+        .unwrap()
+        .unwrap();
     send_queue
-        .set_mail_followup_warning(accepted.id, Some("mail_sent_archive_failed"))
+        .finish(
+            followup.id,
+            followup.lease_token.unwrap(),
+            "failed",
+            Some("provider_limit"),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(

@@ -16,7 +16,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::auth::{check_same_origin, read_cookie, resolve_allowed_origin};
-use crate::routes::{apply_api_headers, is_json_content_type, json_error, json_ok};
+use crate::routes::{
+    account::require_admin_access_session, apply_api_headers, is_json_content_type, json_error,
+    json_ok,
+};
 use crate::state::{
     AppState, LocalNylasJsonAccount, LocalNylasJsonConfig, NylasRuntime, PendingNylasDraft,
     PendingOAuthState,
@@ -222,13 +225,7 @@ async fn require_nylas_session(
             .sessions
             .as_ref()
             .and_then(|s| s.read_session_cookie(headers));
-        let valid = match (state.sessions.as_ref(), tok.as_deref()) {
-            (Some(s), Some(t)) => s.is_admin_session(t).await,
-            _ => false,
-        };
-        if !valid {
-            return Err(json_error(StatusCode::UNAUTHORIZED, "login_required"));
-        }
+        require_admin_access_session(state, tok.as_deref()).await?;
         return Ok((origin, tok));
     }
     Ok((origin, None))
@@ -651,14 +648,14 @@ pub async fn get_callback(
         let Some(ref pending) = *guard else {
             return redirect_oauth("expired", false, None, secure);
         };
-        if state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
-            let active = match (state.sessions.as_ref(), pending.session_id.as_deref()) {
-                (Some(s), Some(sid)) => s.is_admin_session(sid).await,
-                _ => false,
-            };
-            if !active {
-                return redirect_oauth("expired", false, None, secure);
+        if state.sessions.as_ref().is_some_and(|s| s.is_configured())
+            && let Err(response) =
+                require_admin_access_session(&state, pending.session_id.as_deref()).await
+        {
+            if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+                return response;
             }
+            return redirect_oauth("expired", false, None, secure);
         }
         let state_param = params.get("state").map(String::as_str);
         let cookie_state = read_cookie(&headers, OAUTH_COOKIE);
@@ -712,14 +709,14 @@ pub async fn get_callback(
         let Ok(account) = nylas.client.grant(&current.settings, &grant_id).await else {
             return redirect_oauth("failed", true, return_to, secure);
         };
-        if state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
-            let active = match (state.sessions.as_ref(), attempt.session_id.as_deref()) {
-                (Some(s), Some(sid)) => s.is_admin_session(sid).await,
-                _ => false,
-            };
-            if !active {
-                return redirect_oauth("expired", true, return_to, secure);
+        if state.sessions.as_ref().is_some_and(|s| s.is_configured())
+            && let Err(response) =
+                require_admin_access_session(&state, attempt.session_id.as_deref()).await
+        {
+            if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+                return response;
             }
+            return redirect_oauth("expired", true, return_to, secure);
         }
         if pg
             .bind_account(

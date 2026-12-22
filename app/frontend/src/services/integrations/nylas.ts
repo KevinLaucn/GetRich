@@ -1,5 +1,42 @@
 import { desktopPlatform, isDesktopRuntime, withDesktopCache } from '../../lib/platform/index.ts';
-import { requestApi, requestGeneratedOperation, type ApiRouteId, type MailAccountsResponse, type MailAliasesResponse, type MailArchivedResponse, type MailConnectionCheckResponse, type MailConnectionDetailsResponse, type MailConnectionTestResponse, type MailContactPictureResponse, type MailConversationMeta, type MailConversationSearchResponse, type MailConversationSplitResponse, type MailConversationUnlinkResponse, type MailDisconnectedResponse, type MailHealthSummaryResponse, type MailMessageResponse, type MailSignatureResponse, type MailSpammedResponse, type MailSyncStatus, type MailThreadResponse, type MailThreadRouteResponse, type MailThreadScopeMode, type MailSidebarCountsResponse, type MailTrashResponse, type MailUnreadCountResponse, type MailUnreadResponse, type MailView, type MailWebhookStatusResponse, type NylasAuthProvider, type NylasAuthorizeResponse, type NylasRegion, type NylasSaveResponse, type NylasStatusResponse, type NylasTestRequest, type NylasTestResponse } from '../http-client.ts';
+import {
+  requestApi,
+  requestGeneratedOperation,
+  type ApiRouteId,
+  type MailAccountsResponse,
+  type MailAliasesResponse,
+  type MailArchivedResponse,
+  type MailConnectionCheckResponse,
+  type MailConnectionDetailsResponse,
+  type MailConnectionTestResponse,
+  type MailContactPictureResponse,
+  type MailConversationMeta,
+  type MailConversationSearchResponse,
+  type MailConversationSplitResponse,
+  type MailConversationUnlinkResponse,
+  type MailDisconnectedResponse,
+  type MailHealthSummaryResponse,
+  type MailMessageResponse,
+  type MailSignatureResponse,
+  type MailSpammedResponse,
+  type MailSyncStatus,
+  type MailThreadResponse,
+  type MailThreadRouteResponse,
+  type MailThreadScopeMode,
+  type MailSidebarCountsResponse,
+  type MailTrashResponse,
+  type MailUnreadCountResponse,
+  type MailUnreadResponse,
+  type MailView,
+  type MailWebhookStatusResponse,
+  type NylasAuthProvider,
+  type NylasAuthorizeResponse,
+  type NylasRegion,
+  type NylasSaveResponse,
+  type NylasStatusResponse,
+  type NylasTestRequest,
+  type NylasTestResponse,
+} from '../http-client.ts';
 import { usesLocalAccountApi } from '../auth/account-session.ts';
 import { binaryApiHref } from '../http-client.ts';
 import type { MailSenderDefaults, MailSenderDefaultsPatch } from '../http-client.ts';
@@ -15,6 +52,7 @@ import {
 
 export interface NylasRequestError extends Error {
   code: string;
+  status?: number;
   retryAfter?: number;
 }
 
@@ -100,6 +138,7 @@ async function requestOnce<T>(
     if (code && code !== 'invalid_response')
       throw Object.assign(new Error(errorText[code] ?? '请求格式不正确。'), {
         code,
+        status: (error as { status?: number }).status,
       });
     if (signal?.aborted || id !== 'mailSend') throw error;
     throw Object.assign(new Error('未能确认发送结果。请先查看已发送，重试会沿用同一个发送编号。'), {
@@ -113,8 +152,11 @@ async function requestOnce<T>(
         (errCode ? `连接暂未完成（${errCode}），请稍后重试。` : '连接暂未完成，请稍后重试。'),
     ) as NylasRequestError;
     error.code = errCode || 'invalid_response';
+    error.status = response.status;
     error.retryAfter =
-      typeof data?.retryAfter === 'number' && Number.isInteger(data.retryAfter) && data.retryAfter >= 0
+      typeof data?.retryAfter === 'number' &&
+      Number.isInteger(data.retryAfter) &&
+      data.retryAfter >= 0
         ? data.retryAfter
         : retryAfterSeconds(response.headers.get('Retry-After'));
     throw error;
@@ -132,14 +174,10 @@ function request<T>(
   return !payload && id.startsWith('mail') ? retryMailRead(operation, signal) : operation();
 }
 
-export const readNylasConnection = (
-  signal?: AbortSignal,
-): Promise<NylasStatusResponse> =>
+export const readNylasConnection = (signal?: AbortSignal): Promise<NylasStatusResponse> =>
   request<NylasStatusResponse>('nylasStatus', undefined, null, signal);
 
-export const testNylasConnection = (
-  values: NylasTestRequest,
-): Promise<NylasTestResponse> =>
+export const testNylasConnection = (values: NylasTestRequest): Promise<NylasTestResponse> =>
   request<NylasTestResponse>('nylasTest', undefined, values);
 
 // Only the account directory is shared. Paging, unread counts and sync have separate lifecycles.
@@ -150,9 +188,7 @@ export function invalidateMailAccountDirectory(): void {
   previous?.controller.abort();
 }
 
-export function readNylasMailAccounts(
-  signal?: AbortSignal,
-): Promise<MailAccountsResponse> {
+export function readNylasMailAccounts(signal?: AbortSignal): Promise<MailAccountsResponse> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   if (!accountDirectory || accountDirectory.expiresAt <= Date.now()) {
     const controller = new AbortController();
@@ -163,12 +199,7 @@ export function readNylasMailAccounts(
       pending: true,
     };
     accountDirectory = slot;
-    slot.promise = request<MailAccountsResponse>(
-      'mailAccounts',
-      undefined,
-      null,
-      controller.signal,
-    )
+    slot.promise = request<MailAccountsResponse>('mailAccounts', undefined, null, controller.signal)
       .then((value) => {
         controller.signal.throwIfAborted();
         slot.expiresAt = Date.now() + 3000;
@@ -220,27 +251,18 @@ async function updateAccountDirectory<T>(
   return result;
 }
 
-export const saveNylasConnection = (
-  testId: string,
-): Promise<NylasSaveResponse> =>
+export const saveNylasConnection = (testId: string): Promise<NylasSaveResponse> =>
   updateAccountDirectory<NylasSaveResponse>('nylasSave', undefined, { testId });
 
-export const readNylasMailSync = (
-  account: string,
-  signal?: AbortSignal,
-): Promise<MailSyncStatus> =>
+export const readNylasMailSync = (account: string, signal?: AbortSignal): Promise<MailSyncStatus> =>
   request<MailSyncStatus>('mailSync', { account }, null, signal);
 
 export const retryNylasMailSync = (
   account: string,
   signal?: AbortSignal,
-): Promise<MailSyncStatus> =>
-  request<MailSyncStatus>('mailSyncRetry', { account }, {}, signal);
+): Promise<MailSyncStatus> => request<MailSyncStatus>('mailSyncRetry', { account }, {}, signal);
 
-export const resyncNylasMail = (
-  account: string,
-  signal?: AbortSignal,
-): Promise<MailSyncStatus> =>
+export const resyncNylasMail = (account: string, signal?: AbortSignal): Promise<MailSyncStatus> =>
   request<MailSyncStatus>('mailResync', { account }, {}, signal);
 
 export const readNylasMailHealthSummary = (
@@ -253,12 +275,7 @@ export const readNylasContactPicture = (
   email: string,
   signal?: AbortSignal,
 ): Promise<MailContactPictureResponse> =>
-  request<MailContactPictureResponse>(
-    'mailContactPicture',
-    { account, email },
-    null,
-    signal,
-  );
+  request<MailContactPictureResponse>('mailContactPicture', { account, email }, null, signal);
 
 export const setNylasSenderDefaults = (
   account: string,
@@ -272,10 +289,7 @@ export const archiveNylasThread = (
 ): Promise<MailArchivedResponse> =>
   request<MailArchivedResponse>('mailArchive', { account }, { thread });
 
-export const spamNylasThread = (
-  account: string,
-  thread: string,
-): Promise<MailSpammedResponse> =>
+export const spamNylasThread = (account: string, thread: string): Promise<MailSpammedResponse> =>
   request<MailSpammedResponse>('mailSpam', { account }, { thread });
 
 export const trashNylasThread = (
@@ -302,11 +316,7 @@ export const setNylasMailboxSignature = (
   account: string,
   signatureHtml: string,
 ): Promise<MailSignatureResponse> =>
-  updateAccountDirectory<MailSignatureResponse>(
-    'mailSignature',
-    { account },
-    { signatureHtml },
-  );
+  updateAccountDirectory<MailSignatureResponse>('mailSignature', { account }, { signatureHtml });
 
 export const readNylasThreadRoute = (
   thread: string,
@@ -337,9 +347,10 @@ export const readNylasInbox = (
   signal?: AbortSignal,
   view: MailView = 'inbox',
 ): Promise<unknown> => {
-  const nativeReader = view === 'important' || view === 'other' || view === 'archive'
-    ? undefined
-    : () => desktopPlatform.readMailInboxLocal(account, view, cursor);
+  const nativeReader =
+    view === 'important' || view === 'other' || view === 'archive'
+      ? undefined
+      : () => desktopPlatform.readMailInboxLocal(account, view, cursor);
   if (isDesktopRuntime() && cursor?.startsWith('sqlite:') && nativeReader) {
     return nativeReader().then((page) => {
       signal?.throwIfAborted();
@@ -375,35 +386,48 @@ export const readNylasThread = (
   signal?: AbortSignal,
   archiveOnly = false,
   scope?: MailThreadScopeMode,
-): Promise<MailThreadResponse> =>
-  archiveOnly
-    ? requestGeneratedOperation('mailThread', {
-        query: { account, thread, cache: 'archive', ...(scope ? { scope } : {}) },
-        signal,
-      })
-    : withDesktopCache({
-        namespace: 'mail-thread',
-        cacheKey: `mail:thread:${account}:${thread}:${scope ?? 'conversation'}:${cursor ?? 'first'}`,
-        signal,
-        localReader: () =>
-          cursor || scope === 'original_thread'
-            ? Promise.resolve(null)
-            : (desktopPlatform.readMailThreadLocal(account, thread) as Promise<MailThreadResponse | null>),
-        fetcher: () =>
-          retryMailRead(
-            () =>
-              requestGeneratedOperation('mailThread', {
-                query: {
-                  account,
-                  thread,
-                  ...(cursor ? { cursor } : {}),
-                  ...(scope ? { scope } : {}),
-                },
-                signal,
-              }),
+): Promise<MailThreadResponse> => {
+  if (archiveOnly) {
+    return requestGeneratedOperation('mailThread', {
+      query: { account, thread, cache: 'archive', ...(scope ? { scope } : {}) },
+      signal,
+    });
+  }
+  const readNative = (page: string | null) =>
+    desktopPlatform.readMailThreadLocal(
+      account,
+      thread,
+      page,
+      scope === 'original_thread',
+    ) as Promise<MailThreadResponse | null>;
+  if (isDesktopRuntime() && cursor?.startsWith('sqlite-thread:')) {
+    return readNative(cursor).then((page) => {
+      signal?.throwIfAborted();
+      if (page === null) throw new Error('本地邮件线程已更新，请重新打开。');
+      return page;
+    });
+  }
+  return withDesktopCache({
+    namespace: 'mail-thread',
+    cacheKey: `mail:thread:${account}:${thread}:${scope ?? 'conversation'}:${cursor ?? 'first'}`,
+    signal,
+    localReader: cursor ? undefined : () => readNative(null),
+    fetcher: () =>
+      retryMailRead(
+        () =>
+          requestGeneratedOperation('mailThread', {
+            query: {
+              account,
+              thread,
+              ...(cursor ? { cursor } : {}),
+              ...(scope ? { scope } : {}),
+            },
             signal,
-          ),
-      });
+          }),
+        signal,
+      ),
+  });
+};
 
 export const readNylasMailConversationMeta = (
   account: string,
@@ -497,8 +521,13 @@ export const readNylasMessage = (
     cacheKey: `mail:message:${account}:${thread}:${message}`,
     signal,
     localReader: () =>
-      desktopPlatform.readMailMessageLocal(account, thread, message) as Promise<MailMessageResponse | null>,
-    fetcher: () => request<MailMessageResponse>('mailMessage', { account, thread, message }, null, signal),
+      desktopPlatform.readMailMessageLocal(
+        account,
+        thread,
+        message,
+      ) as Promise<MailMessageResponse | null>,
+    fetcher: () =>
+      request<MailMessageResponse>('mailMessage', { account, thread, message }, null, signal),
   });
 
 // Compose receives a bounded original, never a truncated local reader snapshot.
@@ -508,7 +537,12 @@ export const readNylasComposeOriginal = (
   message: string,
   signal?: AbortSignal,
 ): Promise<MailMessageResponse> =>
-  request<MailMessageResponse>('mailMessage', { account, thread, message, purpose: 'compose' }, null, signal);
+  request<MailMessageResponse>(
+    'mailMessage',
+    { account, thread, message, purpose: 'compose' },
+    null,
+    signal,
+  );
 
 export const readNylasInlineImage = (
   account: string,
@@ -516,8 +550,14 @@ export const readNylasInlineImage = (
   message: string,
   cid: string,
   signal?: AbortSignal,
+  purpose?: 'forward',
 ): Promise<unknown> =>
-  request<unknown>('mailInlineImage', { account, thread, message, cid }, null, signal);
+  request<unknown>(
+    'mailInlineImage',
+    { account, thread, message, cid, ...(purpose ? { purpose } : {}) },
+    null,
+    signal,
+  );
 
 export async function readNylasRawMessage(
   account: string,
@@ -540,8 +580,12 @@ export async function readNylasRawMessage(
   return { kind, blob: await response.blob() };
 }
 
-export const nylasPdfPreviewHref = (account: string, thread: string, message: string, attachment: string) =>
-  binaryApiHref('mailAttachment', { account, thread, message, attachment, preview: 'pdf' });
+export const nylasPdfPreviewHref = (
+  account: string,
+  thread: string,
+  message: string,
+  attachment: string,
+) => binaryApiHref('mailAttachment', { account, thread, message, attachment, preview: 'pdf' });
 
 export async function readNylasPdfPreview(
   account: string,
@@ -558,7 +602,7 @@ export async function readNylasPdfPreview(
     throw new Error('无法预览此 PDF，请下载附件后查看。');
   }
   const blob = await response.blob();
-  if (await blob.slice(0, 5).text() !== '%PDF-') throw new Error('PDF 附件格式无法验证。');
+  if ((await blob.slice(0, 5).text()) !== '%PDF-') throw new Error('PDF 附件格式无法验证。');
   return blob;
 }
 
@@ -571,7 +615,13 @@ export async function readNylasAttachment(
   maxBytes?: number,
 ): Promise<Blob> {
   const { response, data } = await requestApi<NylasErrorPayload>('mailAttachment', {
-    query: { account, thread, message, attachment, ...(maxBytes === undefined ? {} : { maxBytes: String(maxBytes) }) },
+    query: {
+      account,
+      thread,
+      message,
+      attachment,
+      ...(maxBytes === undefined ? {} : { maxBytes: String(maxBytes) }),
+    },
     signal,
   });
   if (!response.ok) {
@@ -617,7 +667,11 @@ export const updateNylasUnread = (
   unread: boolean,
   message?: string,
 ): Promise<MailUnreadResponse> =>
-  request<MailUnreadResponse>('mailUnread', { account }, { thread, unread, ...(message ? { message } : {}) });
+  request<MailUnreadResponse>(
+    'mailUnread',
+    { account },
+    { thread, unread, ...(message ? { message } : {}) },
+  );
 
 export type MailSendQueuedResponse = import('@/generated/api').MailSentResponse;
 
@@ -629,7 +683,8 @@ export type MailSendHistory = import('@/generated/api').MailSendHistoryResponse;
 export const sendNylasMessage = (
   account: string,
   payload: Record<string, unknown>,
-): Promise<MailSendQueuedResponse> => request<MailSendQueuedResponse>('mailSend', { account }, payload);
+): Promise<MailSendQueuedResponse> =>
+  request<MailSendQueuedResponse>('mailSend', { account }, payload);
 
 export const readNylasSendStatus = (
   jobId: string,
@@ -643,41 +698,34 @@ export const cancelNylasSend = (jobId: string): Promise<MailSendCancelResult> =>
 export const releaseNylasSend = (account: string, requestKey: string) =>
   requestGeneratedOperation('mailSendRelease', { path: { jobId: requestKey }, body: { account } });
 
-export const readNylasSendHistory = (account: string, signal?: AbortSignal): Promise<MailSendHistory> =>
-  request<MailSendHistory>('mailSendHistory', { account, includeThreadRefs: 'true' }, undefined, signal);
+export const readNylasSendHistory = (
+  account: string,
+  signal?: AbortSignal,
+): Promise<MailSendHistory> =>
+  request<MailSendHistory>(
+    'mailSendHistory',
+    { account, includeThreadRefs: 'true' },
+    undefined,
+    signal,
+  );
 
 export const checkNylasMailboxConnection = (
   account: string,
   signal?: AbortSignal,
 ): Promise<MailConnectionCheckResponse> =>
-  request<MailConnectionCheckResponse>(
-    'mailConnectionCheck',
-    { account },
-    null,
-    signal,
-  );
+  request<MailConnectionCheckResponse>('mailConnectionCheck', { account }, null, signal);
 
 export const readNylasMailboxConnectionDetails = (
   account: string,
   signal?: AbortSignal,
 ): Promise<MailConnectionDetailsResponse> =>
-  request<MailConnectionDetailsResponse>(
-    'mailConnectionDetails',
-    { account },
-    null,
-    signal,
-  );
+  request<MailConnectionDetailsResponse>('mailConnectionDetails', { account }, null, signal);
 
 export const testNylasMailboxConnection = (
   account: string,
   signal?: AbortSignal,
 ): Promise<MailConnectionTestResponse> =>
-  request<MailConnectionTestResponse>(
-    'mailConnectionTest',
-    { account },
-    null,
-    signal,
-  );
+  request<MailConnectionTestResponse>('mailConnectionTest', { account }, null, signal);
 
 export const readNylasMailboxWebhook = (
   account: string,
@@ -737,11 +785,15 @@ export async function authorizeNylasMailbox(
 export const listProviderMailDrafts = (account: string, cursor?: string, signal?: AbortSignal) =>
   requestGeneratedOperation('listNylasMailDrafts', { query: { account, cursor }, signal });
 
-export const saveProviderMailDraft = (account: string, body: import('@/generated/api/types.gen').MailDraftWrite) =>
-  requestGeneratedOperation('saveNylasMailDraft', { query: { account }, body });
+export const saveProviderMailDraft = (
+  account: string,
+  body: import('@/generated/api/types.gen').MailDraftWrite,
+) => requestGeneratedOperation('saveNylasMailDraft', { query: { account }, body });
 
-export const discardProviderMailDraft = (account: string, body: import('@/generated/api/types.gen').MailDraftDiscard) =>
-  requestGeneratedOperation('discardNylasMailDraft', { query: { account }, body });
+export const discardProviderMailDraft = (
+  account: string,
+  body: import('@/generated/api/types.gen').MailDraftDiscard,
+) => requestGeneratedOperation('discardNylasMailDraft', { query: { account }, body });
 
 export const readProviderMailDraftVersion = (account: string, id: string, signal?: AbortSignal) =>
   requestGeneratedOperation('readNylasMailDraftVersion', { query: { account, id }, signal });

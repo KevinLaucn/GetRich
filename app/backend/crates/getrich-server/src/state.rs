@@ -663,9 +663,13 @@ pub async fn invalidate_mail_scope_with_infra(
         return;
     }
     let scope = CacheKeyBuilder::mail_scope(app_id, region, account_id);
-    for domain in ["mail_counts", "mail_inbox", "mail_thread"] {
-        infra.cache.bump_epoch(domain, &scope).await;
-    }
+    // Start the independent epoch changes together, but await all fences before
+    // returning to an interactive caller or publishing completion.
+    let _ = tokio::join!(
+        infra.cache.bump_epoch("mail_counts", &scope),
+        infra.cache.bump_epoch("mail_inbox", &scope),
+        infra.cache.bump_epoch("mail_thread", &scope),
+    );
     if infra.client.mode().queue_enabled() {
         let _ = infra
             .events

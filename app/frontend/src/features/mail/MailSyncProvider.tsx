@@ -24,6 +24,7 @@ import {
   normalizeMailSyncStatus,
   syncCountLabel,
   syncFailureHint,
+  syncFreshnessAdvanced,
   syncNotification,
   type MailSyncStatusInput,
   type NormalizedMailSyncStatus,
@@ -55,7 +56,7 @@ const activePollInterval = 4_000;
 const inactivePollInterval = 30_000;
 const healthPollInterval = 120_000;
 const alertCooldownMs = 5 * 60_000;
-const seenKey = 'getrich-mail-sync-observed:';
+const seenKey = 'getrich-mail-sync-observed:v2:';
 const requestStatus = '暂时无法读取同步进度';
 
 function previousStatus(id: string): NormalizedMailSyncStatus | null {
@@ -139,26 +140,29 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     activeToastIds.current.delete(scopeKey);
   }, []);
 
-  const emitErrorToast = useCallback((scopeKey: string, key: string, title: string, description: string) => {
-    if (quietHoursRef.current) return;
-    const now = Date.now();
-    const lastSent = notifiedAlerts.current.get(key);
-    if (lastSent !== undefined && now - lastSent < alertCooldownMs) return;
-    notifiedAlerts.current.set(key, now);
-    let ids = activeToastIds.current.get(scopeKey);
-    if (!ids) {
-      ids = new Set();
-      activeToastIds.current.set(scopeKey, ids);
-    }
-    ids.add(key);
-    notify.error({
-      id: key,
-      event: key.includes('disconnected') ? 'connectionLost' : 'syncFailed',
-      source: 'sync',
-      title,
-      description,
-    });
-  }, []);
+  const emitErrorToast = useCallback(
+    (scopeKey: string, key: string, title: string, description: string) => {
+      if (quietHoursRef.current) return;
+      const now = Date.now();
+      const lastSent = notifiedAlerts.current.get(key);
+      if (lastSent !== undefined && now - lastSent < alertCooldownMs) return;
+      notifiedAlerts.current.set(key, now);
+      let ids = activeToastIds.current.get(scopeKey);
+      if (!ids) {
+        ids = new Set();
+        activeToastIds.current.set(scopeKey, ids);
+      }
+      ids.add(key);
+      notify.error({
+        id: key,
+        event: key.includes('disconnected') ? 'connectionLost' : 'syncFailed',
+        source: 'sync',
+        title,
+        description,
+      });
+    },
+    [],
+  );
 
   const watchAccounts = useCallback((mailboxes: SyncAccountEntry[]) => {
     const next = mailboxes
@@ -172,18 +176,14 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
-  const apply = useCallback((account: SyncAccountEntry, payload: MailSyncStatusInput) => {
-    const { id, email } = account;
+  const apply = useCallback(({ id }: SyncAccountEntry, payload: MailSyncStatusInput) => {
     const next = normalizeMailSyncStatus(payload);
     if (!next) return;
     const last = latest.current.get(id) ?? previousStatus(id);
     latest.current.set(id, next);
     const changed = statusChanged(last, next);
     if (changed) rememberStatus(id, next);
-    if (isDesktopRuntime() && next.enabled && (
-      next.lastSyncedAt !== last?.lastSyncedAt ||
-      (last?.enabled === true && next.lastCompletedAt !== last.lastCompletedAt)
-    )) {
+    if (isDesktopRuntime() && syncFreshnessAdvanced(last, next)) {
       void desktopPlatform.triggerMailSync(id).catch(() => {});
     }
     setEntries((current) =>
@@ -336,8 +336,13 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
           apply(account, value);
           if (action === 'resync') {
             setPollRevision((current) => current + 1);
-            if (value.requested) notify.success({ event: 'syncCompleted', source: 'sync', title: '已开始重新同步' });
-            else notify.info({ source: 'sync', title: value.state === 'failed' ? '同步已暂停，请先重试。' : '同步正在进行中' });
+            if (value.requested)
+              notify.success({ event: 'syncCompleted', source: 'sync', title: '已开始重新同步' });
+            else
+              notify.info({
+                source: 'sync',
+                title: value.state === 'failed' ? '同步已暂停，请先重试。' : '同步正在进行中',
+              });
           }
         }
       } catch (error: unknown) {
@@ -381,7 +386,14 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
 
   return (
     <MailSyncContext.Provider
-      value={{ watchAccounts, setQuietHours, entries, retry, resync: (id) => retry(id, 'resync'), sendQueue }}
+      value={{
+        watchAccounts,
+        setQuietHours,
+        entries,
+        retry,
+        resync: (id) => retry(id, 'resync'),
+        sendQueue,
+      }}
     >
       {children}
     </MailSyncContext.Provider>

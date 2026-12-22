@@ -4,6 +4,7 @@ const taskDetail = /^\/app\/tasks(?:\?task=[A-Za-z0-9-]+)?$/;
 const chatInbox = '/app/chat';
 const tasksRoot = '/app/tasks';
 const mailSettings = '/app/settings/mail';
+const mailSent = '/app/mail?tab=sent';
 const defaultPath = '/app/mail';
 function safePath(path, kind) {
   if (typeof path === 'string') {
@@ -12,7 +13,8 @@ function safePath(path, kind) {
       chatConversation.test(path) ||
       taskDetail.test(path) ||
       path === chatInbox ||
-      path === mailSettings
+      path === mailSettings ||
+      path === mailSent
     ) {
       return path;
     }

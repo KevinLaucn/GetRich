@@ -86,29 +86,30 @@ pub fn search_local(
     }
     let capped_limit = limit.clamp(1, 100) as i64;
     let conn = db.conn();
-    if let Some(kind) = kind_filter {
-        let mut stmt = conn.prepare(
-            "SELECT item_id, kind, account_id, title,
-                    snippet(fts_items, 4, '[', ']', '...', 16)
-             FROM fts_items
-             WHERE fts_items MATCH ?1 AND kind = ?2
-             ORDER BY rank
-             LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![sanitized, kind, capped_limit], map_hit)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
-    } else {
-        let mut stmt = conn.prepare(
-            "SELECT item_id, kind, account_id, title,
-                    snippet(fts_items, 4, '[', ']', '...', 16)
-             FROM fts_items
-             WHERE fts_items MATCH ?1
-             ORDER BY rank
-             LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![sanitized, capped_limit], map_hit)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
-    }
+    // Store search text per message, then choose the best hit per account and
+    // current conversation at query time. A split/merge never recopies bodies.
+    let mut stmt = conn.prepare_cached(
+        "WITH hits AS MATERIALIZED (
+           SELECT coalesce(m.conversation_id, m.thread_id) AS item_id,
+                  'mail' AS kind, m.account_id, mail_message_fts.title,
+                  snippet(mail_message_fts, 1, '[', ']', '...', 16) AS hit_snippet,
+                  rank AS score
+           FROM mail_message_fts JOIN mail_messages_cache m ON m.rowid = mail_message_fts.rowid
+           WHERE mail_message_fts MATCH ?1 AND (?2 IS NULL OR ?2 = 'mail')
+           UNION ALL
+           SELECT item_id, kind, account_id, title, snippet(fts_items, 4, '[', ']', '...', 16), rank
+           FROM fts_items WHERE fts_items MATCH ?1 AND (?2 IS NULL OR kind = ?2)
+         ), best AS (
+           SELECT *, row_number() OVER (
+               PARTITION BY kind, account_id, item_id ORDER BY score, title, hit_snippet
+           ) AS group_rank
+           FROM hits
+         )
+         SELECT item_id, kind, account_id, title, hit_snippet
+         FROM best WHERE group_rank = 1 ORDER BY score, account_id, item_id LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(params![sanitized, kind_filter, capped_limit], map_hit)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 fn map_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalSearchHit> {
@@ -122,19 +123,11 @@ fn map_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalSearchHit> {
 }
 
 fn sanitize_fts_query(raw: &str) -> String {
-    raw.split_whitespace()
-        .map(|token| {
-            let clean: String = token
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '@')
-                .collect();
-            if clean.is_empty() {
-                String::new()
-            } else {
-                format!("\"{clean}\"*")
-            }
-        })
-        .filter(|s| !s.is_empty())
+    // Match unicode61 token boundaries. Dropping punctuation would turn
+    // example.com into the nonexistent single token examplecom.
+    raw.split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("\"{token}\"*"))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -163,5 +156,11 @@ mod tests {
         let hits = search_local(&db, "customs invoice", Some("mail"), 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].item_id, "thread-1");
+        assert_eq!(
+            search_local(&db, "alice@example.com", Some("mail"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

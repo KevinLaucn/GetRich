@@ -142,9 +142,28 @@ docker compose config --quiet
 docker compose exec -T postgres test -s /var/lib/postgresql/data/PG_VERSION
 test "$(docker inspect "$(docker compose ps -q postgres)" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}')" = "$PWD/data/postgres"
 docker compose pull app
+# 邮件队列函数可能在迁移中变更；先让旧 App 优雅退出，避免新库与旧 worker 同时运行。
+docker compose stop app
 docker compose up -d --wait app
 ```
 
-不要用 `--no-deps` 跳过初始化依赖：Compose 必须等 `migrate` 成功再启动新版应用。采用新模板后，PostgreSQL 容器若因配置变更重建，也必须读原数据目录。回退前核对旧镜像能否读取新库、是否仍支持当前编排；涉及不兼容 schema 时，用已验证备份恢复到隔离环境后再决定停机切换，不覆盖唯一数据副本。
+启动新版不要用 `--no-deps` 跳过初始化依赖：Compose 必须等 `migrate` 成功再启动新版应用。采用新模板后，PostgreSQL 容器若因配置变更重建，也必须读原数据目录。
+
+**已完成迁移后的回退不同于升级。** 将 `.env` 指回旧镜像再运行普通 `docker compose up app` 会尝试重跑旧迁移器；旧迁移器会拒绝较新的迁移记录，这是预期保护。不要删迁移记录、降级 PostgreSQL 或放宽校验。
+
+仅当目标旧 **App** 已在隔离环境用当前 schema、固定摘要和当前 Compose 配置验证通过，才可以只回退 App、保留当前数据库与成功的迁移器。验收必须涵盖仍要使用的功能，包括登录、邮箱同步、已入队发送恢复、发送结果对账与不重发；仅首页或登录成功不代表可以回退。特别是 v0.1.38 在 v0.1.39 的数据库上能启动和登录，但其旧发件对账 worker 不支持新版的查询结果记录和限流处理，不能仅凭登录烟测批准这一回退。
+
+```sh
+# 在 /opt/GetRich，确认 .env 仍记录已迁移的当前发布版本，并验证回退目标后执行。
+test -n "${GETRICH_ROLLBACK_IMAGE:?必须提供隔离验收通过的回退镜像摘要}"
+printf '%s\n' "$GETRICH_ROLLBACK_IMAGE" | grep -qE '^[^[:space:]]+@sha256:[0-9a-f]{64}$'
+GETRICH_IMAGE="$GETRICH_ROLLBACK_IMAGE" docker compose pull app
+docker compose stop app
+# 此处是已有数据库的 App 单独回退，不启动旧 migrate，不改 PostgreSQL/Redis。
+GETRICH_IMAGE="$GETRICH_ROLLBACK_IMAGE" docker compose up -d --wait --no-deps app
+docker compose ps app postgres redis
+```
+
+回退期间保留当前 `.env` 与已通过的 `migrate` 容器，记录实际运行的 App 摘要；普通 `up` 会按 `.env` 重新启动当前版。若目标尚未完成业务兼容验证，优先准备向前修复；涉及不兼容 schema 或迁移未完整成功时，用已验证备份恢复到隔离环境评估后再决定切换，不覆盖唯一数据副本。
 
 生产镜像默认进入「真实数据」，没有接入的集成显示未连接或空状态，不自动填充示例。本机开发预览仍可使用样例；浏览器中已明确选择的数据模式保留。

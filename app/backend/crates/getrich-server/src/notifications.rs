@@ -1,8 +1,10 @@
 use crate::config::AppConfig;
 use crate::integration_settings::SavedNylasSettings;
 use crate::state::{
-    AppState, MailForegroundHub, PushRuntime, notification_subject, push_encryption_workspace,
+    AppState, MailForegroundHub, NotificationRuntime, PushRuntime, notification_subject,
+    push_encryption_workspace,
 };
+use futures::{StreamExt, stream};
 use getrich_core::contracts::{
     MailAccountHealthSummary, NotificationDeliveryAdapter, NotificationDeliveryEndpoint,
     NotificationDeliveryOutcome, NotificationKind, NotificationTarget, SocialInboxChannel,
@@ -12,7 +14,7 @@ use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use getrich_core::navigation::mail_thread_path;
 use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::notifications::{
-    NOTIFICATION_JOB_TYPE, NewNotificationEvent, NotificationTargetDevice, StoredNotificationEvent,
+    NewNotificationEvent, NotificationTargetDevice, StoredNotificationEvent,
     UnifiedNotificationStore,
 };
 use getrich_integrations::web_push::send_web_push_with_client;
@@ -22,14 +24,24 @@ use sqlx::postgres::PgListener;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
 const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(120);
+const TERMINAL_NOTICE_INTERVAL: Duration = Duration::from_secs(15);
+const DEVICE_FANOUT: usize = 4;
 const LEASE_DURATION_MS: i64 = 120_000;
+const MAIL_SEND_FAILED_KEY: &str = "mail_health:send_failed:";
+const MAIL_SENT_PATH: &str = "/app/mail?tab=sent";
+const MAIL_SEND_FAILED_TITLE: &str = "邮件未发送";
+const MAIL_SEND_FAILED_BODY: &str = "请在邮件的发送记录中查看。";
+
+pub(crate) fn mail_send_owner_scope(crypto: &CredentialCrypto, email: &str) -> String {
+    crypto.stable_id("mail-send-owner-v1", &[email])
+}
 
 pub struct WebPushDeliveryAdapter {
     pub push: Arc<PushRuntime>,
@@ -211,17 +223,27 @@ pub fn build_event_for_target(
         "chat_message" => NotificationKind::ChatMessage,
         _ => NotificationKind::TaskReminder,
     };
-    let (generic_title, generic_body) = generic_copy(kind);
+    let failed_send = stored
+        .event_key
+        .strip_prefix(MAIL_SEND_FAILED_KEY)
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let (generic_title, generic_body) = if failed_send.is_some() {
+        (MAIL_SEND_FAILED_TITLE, MAIL_SEND_FAILED_BODY)
+    } else {
+        generic_copy(kind)
+    };
     let (target, path) = resolve_target_and_path(stored);
     let channel = parse_channel(stored.channel.as_deref());
 
-    let event_id = if stored.event_key.starts_with("mail_health:") {
+    let event_id = if let Some(job_id) = failed_send {
+        job_id.simple().to_string()
+    } else if stored.event_key.starts_with("mail_health:") {
         stored.id.simple().to_string()
     } else {
         stored.event_key.clone()
     };
 
-    if !allow_preview {
+    if !allow_preview || failed_send.is_some() {
         return WorkspaceNotificationEvent {
             id: event_id,
             receipt: Uuid::new_v4().to_string(),
@@ -234,7 +256,7 @@ pub fn build_event_for_target(
             title: generic_title.to_owned(),
             subtitle: None,
             description: generic_body.to_owned(),
-            preview_redacted: true,
+            preview_redacted: !allow_preview,
             target,
             path,
         };
@@ -304,129 +326,153 @@ pub async fn deliver_stored_event(
     let targets = store
         .list_pending_targets(stored.id, &stored.recipient_subject)
         .await?;
-    let mut needs_retry = false;
     let adapter = push.map(|p| WebPushDeliveryAdapter {
         push: Arc::clone(p),
     });
+    let mut outcomes = stream::iter(targets)
+        .map(|target| {
+            let adapter = &adapter;
+            async move {
+                let device_str = target.device_id.to_string();
+                if !target_allows_event(&target, stored) {
+                    store
+                        .record_delivery(stored.id, target.device_id, "suppressed", attempt, None)
+                        .await?;
+                    return Ok(false);
+                }
+                let payload = build_event_for_target(stored, target.mail_notification_preview);
+                if foreground.offer_unified(&device_str, payload.clone()).await {
+                    store
+                        .record_delivery(
+                            stored.id,
+                            target.device_id,
+                            "foreground_sent",
+                            attempt,
+                            None,
+                        )
+                        .await?;
+                    return Ok(false);
+                }
+                if !target.browser_notifications_enabled {
+                    store
+                        .record_delivery(stored.id, target.device_id, "suppressed", attempt, None)
+                        .await?;
+                    return Ok(false);
+                }
+                let (Some(adapter_ref), Some(crypto_ref)) = (adapter.as_ref(), crypto) else {
+                    store
+                        .record_delivery(
+                            stored.id,
+                            target.device_id,
+                            "suppressed",
+                            attempt,
+                            Some("web_push_unconfigured"),
+                        )
+                        .await?;
+                    return Ok(false);
+                };
+                let ctx = EncryptionContext {
+                    purpose: "mail-web-push",
+                    workspace_id: push_encryption_workspace(config),
+                    record_id: &device_str,
+                };
+                let Ok(plain) = crypto_ref.decrypt(&target.encrypted_subscription, &ctx) else {
+                    let _ = store.remove_device(target.device_id).await;
+                    store
+                        .record_delivery(
+                            stored.id,
+                            target.device_id,
+                            "gone",
+                            attempt,
+                            Some("subscription_scope_mismatch"),
+                        )
+                        .await?;
+                    return Ok(false);
+                };
+                let Ok(subscription) = serde_json::from_str(&plain) else {
+                    let _ = store.remove_device(target.device_id).await;
+                    store
+                        .record_delivery(
+                            stored.id,
+                            target.device_id,
+                            "gone",
+                            attempt,
+                            Some("invalid_subscription"),
+                        )
+                        .await?;
+                    return Ok(false);
+                };
+                let endpoint = NotificationDeliveryEndpoint::WebPush {
+                    device_id: device_str,
+                    subscription,
+                };
+                let mut needs_retry = false;
+                match adapter_ref.deliver(&payload, &endpoint).await {
+                    NotificationDeliveryOutcome::Sent => {
+                        store
+                            .record_delivery(
+                                stored.id,
+                                target.device_id,
+                                "push_sent",
+                                attempt,
+                                None,
+                            )
+                            .await?;
+                    }
+                    NotificationDeliveryOutcome::Gone => {
+                        let _ = store.remove_device(target.device_id).await;
+                        store
+                            .record_delivery(
+                                stored.id,
+                                target.device_id,
+                                "gone",
+                                attempt,
+                                Some("endpoint_gone"),
+                            )
+                            .await?;
+                    }
+                    NotificationDeliveryOutcome::Retry => {
+                        needs_retry = true;
+                        store
+                            .record_delivery(
+                                stored.id,
+                                target.device_id,
+                                "failed",
+                                attempt,
+                                Some("push_delivery_retry"),
+                            )
+                            .await?;
+                    }
+                    NotificationDeliveryOutcome::Unsupported => {
+                        store
+                            .record_delivery(
+                                stored.id,
+                                target.device_id,
+                                "suppressed",
+                                attempt,
+                                Some("unsupported_endpoint"),
+                            )
+                            .await?;
+                    }
+                }
 
-    for target in targets {
-        let device_str = target.device_id.to_string();
-        if !target_allows_event(&target, stored) {
-            store
-                .record_delivery(stored.id, target.device_id, "suppressed", attempt, None)
-                .await?;
-            continue;
-        }
-        let payload = build_event_for_target(stored, target.mail_notification_preview);
-        if foreground.offer_unified(&device_str, payload.clone()).await {
-            store
-                .record_delivery(
-                    stored.id,
-                    target.device_id,
-                    "foreground_sent",
-                    attempt,
-                    None,
-                )
-                .await?;
-            continue;
-        }
-        if !target.browser_notifications_enabled {
-            store
-                .record_delivery(stored.id, target.device_id, "suppressed", attempt, None)
-                .await?;
-            continue;
-        }
-        let (Some(adapter_ref), Some(crypto_ref)) = (adapter.as_ref(), crypto) else {
-            store
-                .record_delivery(
-                    stored.id,
-                    target.device_id,
-                    "suppressed",
-                    attempt,
-                    Some("web_push_unconfigured"),
-                )
-                .await?;
-            continue;
-        };
-        let ctx = EncryptionContext {
-            purpose: "mail-web-push",
-            workspace_id: push_encryption_workspace(config),
-            record_id: &device_str,
-        };
-        let Ok(plain) = crypto_ref.decrypt(&target.encrypted_subscription, &ctx) else {
-            let _ = store.remove_device(target.device_id).await;
-            store
-                .record_delivery(
-                    stored.id,
-                    target.device_id,
-                    "gone",
-                    attempt,
-                    Some("subscription_scope_mismatch"),
-                )
-                .await?;
-            continue;
-        };
-        let Ok(subscription) = serde_json::from_str(&plain) else {
-            let _ = store.remove_device(target.device_id).await;
-            store
-                .record_delivery(
-                    stored.id,
-                    target.device_id,
-                    "gone",
-                    attempt,
-                    Some("invalid_subscription"),
-                )
-                .await?;
-            continue;
-        };
-        let endpoint = NotificationDeliveryEndpoint::WebPush {
-            device_id: device_str,
-            subscription,
-        };
-        match adapter_ref.deliver(&payload, &endpoint).await {
-            NotificationDeliveryOutcome::Sent => {
-                store
-                    .record_delivery(stored.id, target.device_id, "push_sent", attempt, None)
-                    .await?;
+                Ok::<_, getrich_db::pool::DbError>(needs_retry)
             }
-            NotificationDeliveryOutcome::Gone => {
-                let _ = store.remove_device(target.device_id).await;
-                store
-                    .record_delivery(
-                        stored.id,
-                        target.device_id,
-                        "gone",
-                        attempt,
-                        Some("endpoint_gone"),
-                    )
-                    .await?;
-            }
-            NotificationDeliveryOutcome::Retry => {
-                needs_retry = true;
-                store
-                    .record_delivery(
-                        stored.id,
-                        target.device_id,
-                        "failed",
-                        attempt,
-                        Some("push_delivery_retry"),
-                    )
-                    .await?;
-            }
-            NotificationDeliveryOutcome::Unsupported => {
-                store
-                    .record_delivery(
-                        stored.id,
-                        target.device_id,
-                        "suppressed",
-                        attempt,
-                        Some("unsupported_endpoint"),
-                    )
-                    .await?;
+        })
+        .buffer_unordered(DEVICE_FANOUT);
+    let mut retry = false;
+    let mut first_error = None;
+    while let Some(outcome) = outcomes.next().await {
+        // Let other in-flight devices finish even if one durable write fails.
+        // A retry only sees unfinished devices and reuses the event identity.
+        match outcome {
+            Ok(value) => retry |= value,
+            Err(error) => {
+                first_error.get_or_insert(error);
             }
         }
     }
-    Ok(needs_retry)
+    first_error.map_or(Ok(retry), Err)
 }
 
 async fn check_mail_health_alerts(
@@ -435,255 +481,430 @@ async fn check_mail_health_alerts(
     archive: &MailArchiveStore,
     cfg: &SavedNylasSettings,
 ) {
-    if !cfg.enabled || !cfg.sync_enabled {
+    if !cfg.enabled {
         return;
     }
     let Some(admin_email) = config.admin_email.as_deref() else {
         return;
     };
     let settings = cfg.settings(None);
+    let workspace_scope = push_encryption_workspace(config).to_owned();
+    let recipient_subject = notification_subject(config, admin_email);
     let Ok(raw) = archive
         .health_summary(&settings.application_id, settings.region_str())
         .await
     else {
         return;
     };
-    let accounts: Vec<MailAccountHealthSummary> = raw
-        .get("accounts")
-        .cloned()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    let send_unconfirmed = raw["sendUnconfirmed"].as_i64().unwrap_or(0);
-
     let bucket = chrono::Utc::now().timestamp() / 21_600;
-    let workspace_scope = push_encryption_workspace(config).to_owned();
-    let recipient_subject = notification_subject(config, admin_email);
 
-    let mut alerts: Vec<(String, String, String, String)> = Vec::new();
-    for account in &accounts {
-        let label = if account.address.is_empty() {
-            account.account_id.as_str()
-        } else {
-            account.address.as_str()
-        };
-        if !account.connected {
-            alerts.push((
-                format!("mail_health:disconnected:{}:{bucket}", account.account_id),
-                account.account_id.clone(),
-                format!("邮箱授权已断开：{label}"),
-                "请前往系统设置重新授权邮箱，以免影响收发与同步。".to_owned(),
-            ));
-        } else if account.sync_state == "failed" {
-            alerts.push((
-                format!("mail_health:sync_failed:{}:{bucket}", account.account_id),
-                account.account_id.clone(),
-                format!("邮件同步异常：{label}"),
-                account
-                    .sync_error
-                    .clone()
-                    .unwrap_or_else(|| "邮件后台同步暂停，请检查邮箱连接状态。".to_owned()),
-            ));
-        }
-    }
-    if send_unconfirmed > 0 {
-        alerts.push((
-            format!("mail_health:send_issue:{bucket}"),
-            "system".to_owned(),
-            "存在待确认的发件任务".to_owned(),
-            format!("当前有 {send_unconfirmed} 封已发邮件待确认状态。"),
-        ));
-    }
-
-    for (event_key, source_account_id, title_label, preview_snippet) in alerts {
+    for alert in mail_health_alerts(&raw, cfg.sync_enabled, bucket) {
         let event = NewNotificationEvent {
-            event_key,
+            event_key: alert.key,
             kind: "mail_new".to_owned(),
             workspace_scope: workspace_scope.clone(),
             recipient_subject: recipient_subject.clone(),
-            source_account_id,
+            source_account_id: alert.account_id,
             channel: None,
             target_type: "mail_thread".to_owned(),
             target_payload: json!({ "path": "/app/settings/mail" }),
             sender_label: Some("邮件系统健康监控".to_owned()),
-            title_label: Some(title_label),
-            preview_snippet: Some(preview_snippet),
+            title_label: Some(alert.title),
+            preview_snippet: Some(alert.preview),
         };
         let _ = store.enqueue_event_tx(&event).await;
     }
 }
 
-pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<JoinHandle<()>> {
-    let runtime = Arc::clone(state.notifications.as_ref()?);
-    let pool = state
-        .nylas
-        .as_ref()
-        .and_then(|n| n.persisted.as_ref().map(|p| p.pool.clone()));
-    let mail_archive = state.nylas.as_ref().and_then(|n| n.archive.clone());
-    let nylas_settings = state
-        .nylas
-        .as_ref()
-        .and_then(|n| n.persisted.as_ref().map(|p| p.settings.clone()));
-    let config = state.config.clone();
-    let crypto = state.crypto.clone();
-    let push = state.push.clone();
+fn mail_send_failed_event(job: Uuid, workspace: &str, recipient: &str) -> NewNotificationEvent {
+    NewNotificationEvent {
+        event_key: format!("{MAIL_SEND_FAILED_KEY}{job}"),
+        kind: "mail_new".to_owned(),
+        workspace_scope: workspace.to_owned(),
+        recipient_subject: recipient.to_owned(),
+        source_account_id: "system".to_owned(),
+        channel: None,
+        target_type: "mail_thread".to_owned(),
+        target_payload: json!({ "path": MAIL_SENT_PATH }),
+        sender_label: None,
+        title_label: Some(MAIL_SEND_FAILED_TITLE.to_owned()),
+        preview_snippet: None,
+    }
+}
 
-    let infra = Arc::clone(&state.infra);
-    let mut signals = if infra.client.mode().queue_enabled() {
-        Some(infra.subscribe_signals())
-    } else {
-        None
-    };
+struct MailHealthAlert {
+    key: String,
+    account_id: String,
+    title: String,
+    preview: String,
+}
 
-    Some(tokio::spawn(async move {
-        let queue = runtime.store.job_queue();
-        let channel = queue.notify_channel_name();
-        let mut listener = if let Some(ref p) = pool {
-            match PgListener::connect_with(p).await {
-                Ok(mut l) => {
-                    let _ = l.listen(&channel).await;
-                    Some(l)
-                }
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-        let mut pruned_at = Instant::now();
-        let mut health_checked_at = Instant::now() - HEALTH_CHECK_INTERVAL;
+fn mail_health_alerts(
+    raw: &serde_json::Value,
+    receive_sync_enabled: bool,
+    bucket: i64,
+) -> Vec<MailHealthAlert> {
+    let mut alerts = Vec::new();
+    // The outgoing queue and reconciliation keep running when only receive
+    // sync is paused. Health notifications must reflect the same boundary.
+    let send_unconfirmed = raw["sendUnconfirmed"].as_i64().unwrap_or(0);
+    if send_unconfirmed > 0 {
+        alerts.push(MailHealthAlert {
+            key: format!("mail_health:send_issue:{bucket}"),
+            account_id: "system".to_owned(),
+            title: "发件结果待确认".to_owned(),
+            preview: format!("有 {send_unconfirmed} 封邮件的发送结果待确认。核实前请勿重复发送。"),
+        });
+    }
 
-        loop {
-            loop {
-                let claimed = match queue
-                    .claim(&[NOTIFICATION_JOB_TYPE], LEASE_DURATION_MS)
-                    .await
-                {
-                    Ok(Some(job)) => job,
-                    Ok(None) => break,
-                    Err(err) => {
-                        tracing::warn!(error = ?err, "Notification worker failed to claim job");
-                        break;
-                    }
-                };
-                let lease_token = match claimed.lease_token {
-                    Some(token) => token,
-                    None => break,
-                };
-                let (status, error_code, retry_at): (
-                    &str,
-                    Option<&str>,
-                    Option<chrono::DateTime<chrono::Utc>>,
-                ) = match Uuid::parse_str(&claimed.subject_ref) {
-                    Ok(event_id) => match runtime.store.read_event(event_id).await {
-                        Ok(Some(stored)) => {
-                            let attempt = i16::try_from(claimed.attempts).unwrap_or(i16::MAX);
-                            match deliver_stored_event(
-                                &runtime.store,
-                                &runtime.foreground,
-                                &config,
-                                crypto.as_ref(),
-                                push.as_ref(),
-                                &stored,
-                                attempt,
-                            )
-                            .await
-                            {
-                                Ok(true) => (
-                                    "failed",
-                                    Some("notification_retry"),
-                                    Some(
-                                        chrono::Utc::now()
-                                            + chrono::Duration::seconds(
-                                                30 * i64::from(claimed.attempts.max(1)),
-                                            ),
-                                    ),
-                                ),
-                                Ok(false) => ("succeeded", None, None),
-                                Err(_) => (
-                                    "failed",
-                                    Some("notification_db_error"),
-                                    Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
-                                ),
-                            }
-                        }
-                        Ok(None) => ("succeeded", None, None),
-                        Err(_) => (
-                            "failed",
-                            Some("notification_read_error"),
-                            Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
-                        ),
-                    },
-                    Err(_) => ("failed", Some("invalid_notification_ref"), None),
-                };
-                let _ = queue
-                    .finish(claimed.id, lease_token, status, error_code, retry_at)
-                    .await;
-            }
-
-            if pruned_at.elapsed() >= PRUNE_INTERVAL {
-                let _ = runtime.store.prune().await;
-                pruned_at = Instant::now();
-            }
-
-            if health_checked_at.elapsed() >= HEALTH_CHECK_INTERVAL {
-                if let (Some(archive), Some(settings_rx)) =
-                    (mail_archive.as_ref(), nylas_settings.as_ref())
-                {
-                    let maybe_cfg = settings_rx.borrow().clone();
-                    if let Some(cfg) = maybe_cfg {
-                        check_mail_health_alerts(&runtime.store, &config, archive, &cfg).await;
-                    }
-                }
-                health_checked_at = Instant::now();
-            }
-
-            let adaptive_wait = if infra.client.mode().queue_enabled()
-                && infra.client.is_available()
-                && listener.is_some()
-            {
-                Duration::from_secs(60)
+    if receive_sync_enabled {
+        let accounts: Vec<MailAccountHealthSummary> = raw
+            .get("accounts")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        for account in accounts {
+            let label = if account.address.is_empty() {
+                account.account_id.as_str()
             } else {
-                POLL_INTERVAL
+                account.address.as_str()
             };
-            let sleep = tokio::time::sleep(adaptive_wait);
-            tokio::pin!(sleep);
-            loop {
-                tokio::select! {
-                    _ = stop_rx.changed() => {
-                        if *stop_rx.borrow() {
-                            return;
-                        }
+            if !account.connected {
+                alerts.push(MailHealthAlert {
+                    key: format!("mail_health:disconnected:{}:{bucket}", account.account_id),
+                    account_id: account.account_id.clone(),
+                    title: format!("邮箱授权已断开：{label}"),
+                    preview: "请前往系统设置重新授权邮箱，以免影响收发与同步。".to_owned(),
+                });
+            } else if account.sync_state == "failed" {
+                alerts.push(MailHealthAlert {
+                    key: format!("mail_health:sync_failed:{}:{bucket}", account.account_id),
+                    account_id: account.account_id.clone(),
+                    title: format!("邮件同步异常：{label}"),
+                    preview: account
+                        .sync_error
+                        .unwrap_or_else(|| "邮件后台同步暂停，请检查邮箱连接状态。".to_owned()),
+                });
+            }
+        }
+    }
+
+    alerts
+}
+
+struct NotificationWorker {
+    runtime: Arc<NotificationRuntime>,
+    config: AppConfig,
+    crypto: Option<CredentialCrypto>,
+    push: Option<Arc<PushRuntime>>,
+    infra: Arc<getrich_infra::InfraRuntime>,
+    listener_pool: Option<sqlx::PgPool>,
+}
+
+impl NotificationWorker {
+    async fn deliver_job(
+        &self,
+        job: &getrich_db::jobs::BackgroundJob,
+    ) -> (
+        &'static str,
+        Option<&'static str>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        let retry = |code| {
+            (
+                "failed",
+                Some(code),
+                Some(
+                    chrono::Utc::now()
+                        + chrono::Duration::seconds(30 * i64::from(job.attempts.max(1))),
+                ),
+            )
+        };
+        let Ok(id) = Uuid::parse_str(&job.subject_ref) else {
+            return ("failed", Some("invalid_notification_ref"), None);
+        };
+        let stored = match self.runtime.store.read_event(id).await {
+            Ok(Some(event)) => event,
+            Ok(None) => return ("failed", Some("notification_event_missing"), None),
+            Err(_) => return retry("notification_read_error"),
+        };
+        let attempt = i16::try_from(job.attempts).unwrap_or(i16::MAX);
+        let result = deliver_stored_event(
+            &self.runtime.store,
+            &self.runtime.foreground,
+            &self.config,
+            self.crypto.as_ref(),
+            self.push.as_ref(),
+            &stored,
+            attempt,
+        )
+        .await;
+        match result {
+            Ok(true) => retry("notification_retry"),
+            Ok(false) => match self
+                .runtime
+                .store
+                .has_acknowledged_or_accepted_delivery(id)
+                .await
+            {
+                Ok(true) => ("succeeded", None, None),
+                Ok(false) => ("succeeded", Some("notification_no_delivery"), None),
+                Err(_) => retry("notification_db_error"),
+            },
+            Err(_) => retry("notification_db_error"),
+        }
+    }
+
+    async fn delivery_lane(
+        &self,
+        critical: bool,
+        mut wake: broadcast::Receiver<()>,
+        mut stop_rx: watch::Receiver<bool>,
+    ) {
+        let queue = self.runtime.store.job_queue();
+        while !*stop_rx.borrow() {
+            match queue.claim_notification(LEASE_DURATION_MS, critical).await {
+                Ok(Some(job)) => {
+                    let Some(lease) = job.lease_token else {
+                        continue;
+                    };
+                    let (status, error_code, retry_at) = self.deliver_job(&job).await;
+                    if let Err(error) = queue
+                        .finish(job.id, lease, status, error_code, retry_at)
+                        .await
+                    {
+                        tracing::warn!(%error, critical, "Notification lease completion failed");
                     }
-                    _ = &mut sleep => break,
-                    sig = async {
-                        match signals.as_mut() {
-                            Some(rx) => rx.recv().await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
-                        match sig {
-                            Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
-                                if q == "notifications" => break,
-                            Ok(_) => continue,
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                signals = None;
-                                continue;
-                            }
-                        }
-                    }
-                    msg = async {
-                        match listener.as_mut() {
-                            Some(l) => l.recv().await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
-                        if msg.is_err() {
-                            listener = None;
-                        }
-                        break;
+                    // Don't monopolize the executor if many already-suppressed events are due.
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, critical, "Notification worker failed to claim job")
+                }
+            }
+            tokio::select! {
+                _ = stop_rx.changed() => {}
+                _ = tokio::time::sleep(POLL_INTERVAL) => {}
+                result = wake.recv() => {
+                    if matches!(result, Err(broadcast::error::RecvError::Closed)) {
+                        return;
                     }
                 }
             }
         }
+    }
+
+    async fn relay_wakeup(&self, wake: broadcast::Sender<()>, mut stop_rx: watch::Receiver<bool>) {
+        let queue = self.runtime.store.job_queue();
+        let channel = queue.notify_channel_name();
+        let mut listener = if let Some(pool) = &self.listener_pool {
+            if let Ok(mut listener) = PgListener::connect_with(pool).await {
+                listener.listen(&channel).await.ok().map(|_| listener)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut signals = self
+            .infra
+            .client
+            .mode()
+            .queue_enabled()
+            .then(|| self.infra.subscribe_signals());
+        // LISTEN reserves a pooled connection. Both lanes share one listener
+        // and one Redis subscription; delivery capacities remain independent.
+        while !*stop_rx.borrow() {
+            tokio::select! {
+                _ = stop_rx.changed() => return,
+                sig = async {
+                    match signals.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match sig {
+                        Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
+                            if q == "notifications" => { let _ = wake.send(()); }
+                        Ok(_) => {}
+                        Err(broadcast::error::RecvError::Lagged(_)) => { let _ = wake.send(()); }
+                        Err(broadcast::error::RecvError::Closed) => { signals = None; }
+                    }
+                }
+                msg = async {
+                    match listener.as_mut() {
+                        Some(listener) => listener.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if msg.is_err() { listener = None; }
+                    let _ = wake.send(());
+                }
+            }
+        }
+    }
+
+    async fn intake(
+        &self,
+        archive: Option<MailArchiveStore>,
+        settings: Option<watch::Receiver<Option<SavedNylasSettings>>>,
+        wake: broadcast::Sender<()>,
+        mut stop_rx: watch::Receiver<bool>,
+    ) {
+        let mut pruned_at = Instant::now();
+        let mut health_checked_at = Instant::now() - HEALTH_CHECK_INTERVAL;
+        let mut ticker = tokio::time::interval(TERMINAL_NOTICE_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while !*stop_rx.borrow() {
+            tokio::select! {
+                _ = stop_rx.changed() => return,
+                _ = ticker.tick() => {}
+            }
+            let cfg = settings
+                .as_ref()
+                .and_then(|settings| settings.borrow().clone());
+            if let Some(cfg) = cfg.as_ref().filter(|cfg| cfg.enabled) {
+                if let (Some(crypto), Some(admin)) =
+                    (self.crypto.as_ref(), self.config.admin_email.as_deref())
+                {
+                    let config = cfg.settings(None);
+                    let owner = mail_send_owner_scope(crypto, admin);
+                    let workspace = push_encryption_workspace(&self.config);
+                    let subject = notification_subject(&self.config, admin);
+                    match self
+                        .runtime
+                        .store
+                        .enqueue_mail_failure_notices(
+                            &owner,
+                            &config.application_id,
+                            config.region_str(),
+                            |job| mail_send_failed_event(job, workspace, &subject),
+                        )
+                        .await
+                    {
+                        Ok(count) if count > 0 => {
+                            let _ = wake.send(());
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "Failed to queue terminal mail send notices")
+                        }
+                    }
+                }
+                if health_checked_at.elapsed() >= HEALTH_CHECK_INTERVAL {
+                    if let Some(archive) = archive.as_ref() {
+                        check_mail_health_alerts(&self.runtime.store, &self.config, archive, cfg)
+                            .await;
+                    }
+                    health_checked_at = Instant::now();
+                }
+            }
+            if pruned_at.elapsed() >= PRUNE_INTERVAL {
+                if let Err(error) = self.runtime.store.prune().await {
+                    tracing::warn!(%error, "Failed to prune processed notification history");
+                }
+                pruned_at = Instant::now();
+            }
+        }
+    }
+}
+
+pub fn start(state: &AppState, stop_rx: watch::Receiver<bool>) -> Option<JoinHandle<()>> {
+    let runtime = Arc::clone(state.notifications.as_ref()?);
+    let persisted = state.nylas.as_ref().and_then(|n| n.persisted.as_ref());
+    let worker = NotificationWorker {
+        runtime,
+        config: state.config.clone(),
+        crypto: state.crypto.clone(),
+        push: state.push.clone(),
+        infra: Arc::clone(&state.infra),
+        listener_pool: persisted.map(|p| p.pool.clone()),
+    };
+    let archive = state.nylas.as_ref().and_then(|n| n.archive.clone());
+    let settings = persisted.map(|p| p.settings.clone());
+    let (wake, _) = broadcast::channel(8);
+    Some(tokio::spawn(async move {
+        // Critical and ordinary device fanout each have independent bounded
+        // capacity. Neither ordinary delivery nor a healthy perpetually busy
+        // queue can delay durable failure intake or critical dispatch.
+        tokio::join!(
+            worker.delivery_lane(false, wake.subscribe(), stop_rx.clone()),
+            worker.delivery_lane(true, wake.subscribe(), stop_rx.clone()),
+            worker.relay_wakeup(wake.clone(), stop_rx.clone()),
+            worker.intake(archive, settings, wake, stop_rx),
+        );
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_send_failure_has_truthful_copy_even_without_previews() {
+        let job = Uuid::new_v4();
+        let event = mail_send_failed_event(job, "fixture", "fixture-owner");
+        assert!(event.sender_label.is_none());
+        assert!(event.preview_snippet.is_none());
+        assert_eq!(event.event_key, format!("{MAIL_SEND_FAILED_KEY}{job}"));
+        let stored = StoredNotificationEvent {
+            id: Uuid::new_v4(),
+            event_key: event.event_key,
+            kind: event.kind,
+            workspace_scope: event.workspace_scope,
+            recipient_subject: event.recipient_subject,
+            source_account_id: event.source_account_id,
+            channel: event.channel,
+            target_type: event.target_type,
+            target_payload: event.target_payload,
+            sender_label: event.sender_label,
+            title_label: event.title_label,
+            preview_snippet: event.preview_snippet,
+            created_at: "2026-12-22T00:00:00Z".to_owned(),
+        };
+        for allow_preview in [false, true] {
+            let payload = build_event_for_target(&stored, allow_preview);
+            assert_eq!(payload.id, job.simple().to_string());
+            assert_eq!(payload.title, "邮件未发送");
+            assert_eq!(payload.description, "请在邮件的发送记录中查看。");
+            assert_eq!(payload.subtitle, None);
+            assert_eq!(payload.path, "/app/mail?tab=sent");
+            assert_eq!(payload.preview_redacted, !allow_preview);
+        }
+    }
+
+    #[test]
+    fn pausing_receive_sync_does_not_suppress_outbox_health() {
+        let summary = json!({
+            "sendUnconfirmed": 2,
+            "accounts": [{
+                "accountId": "fixture-mailbox", "address": "inbox@example.test",
+                "provider": "google", "connected": true, "syncState": "failed",
+                "syncAttempts": 8, "localMessageCount": 0,
+            }],
+        });
+
+        let paused = mail_health_alerts(&summary, false, 17);
+        assert_eq!(paused.len(), 1);
+        assert_eq!(paused[0].account_id, "system");
+        assert_eq!(paused[0].key, "mail_health:send_issue:17");
+        assert_eq!(paused[0].title, "发件结果待确认");
+        assert_eq!(
+            paused[0].preview,
+            "有 2 封邮件的发送结果待确认。核实前请勿重复发送。"
+        );
+
+        let enabled = mail_health_alerts(&summary, true, 17);
+        assert_eq!(enabled.len(), 2);
+        assert_eq!(enabled[0].key, paused[0].key);
+        assert_eq!(enabled[1].key, "mail_health:sync_failed:fixture-mailbox:17");
+    }
+
+    #[test]
+    fn resolved_outbox_does_not_emit_an_alert_for_old_failures() {
+        let summary = json!({ "sendUnconfirmed": 0, "sendFailed7d": 3 });
+        assert!(mail_health_alerts(&summary, false, 18).is_empty());
+        assert!(mail_health_alerts(&summary, true, 18).is_empty());
+    }
 }

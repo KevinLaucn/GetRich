@@ -216,7 +216,7 @@ async fn main() {
                 true,
                 config.session_cookie_port(),
             )
-            .with_desktop_sessions(pool.clone()),
+            .with_account_database(pool.clone(), &config.public_origin),
         ))
     } else if config.dev_mode && config.is_docker() {
         let verifier = load_dev_account_verifier().await;
@@ -227,7 +227,7 @@ async fn main() {
                 false,
                 config.session_cookie_port(),
             )
-            .with_desktop_sessions(pool.clone()),
+            .with_account_database(pool.clone(), &config.public_origin),
         ))
     } else {
         None

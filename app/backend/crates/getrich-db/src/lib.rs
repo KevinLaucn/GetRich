@@ -13,6 +13,7 @@ pub mod nylas_bindings;
 pub mod pool;
 pub mod push;
 pub mod tasks;
+pub mod web_sessions;
 pub mod webhook_queue;
 
 pub mod desktop_sessions;

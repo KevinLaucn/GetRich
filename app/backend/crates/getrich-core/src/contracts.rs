@@ -2150,6 +2150,20 @@ pub struct MailHealthSummaryResponse {
     pub send_unconfirmed: i64,
     pub send_failed_7d: i64,
     pub accounts: Vec<MailAccountHealthSummary>,
+    /// Added only when the client opts in to mail health response version 2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<MailNotificationHealthSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailNotificationHealthSummary {
+    pub queued: i64,
+    pub oldest_due_at: Option<String>,
+    pub failed_jobs_7d: i64,
+    pub processed_without_delivery_7d: i64,
+    pub foreground_acknowledged_7d: i64,
+    pub push_service_accepted_7d: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2779,6 +2793,12 @@ impl MailContactPictureQuery {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MailInlineImagePurpose {
+    Forward,
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
 #[serde(deny_unknown_fields)]
 pub struct MailInlineImageQuery {
@@ -2786,6 +2806,7 @@ pub struct MailInlineImageQuery {
     pub thread: String,
     pub message: String,
     pub cid: String,
+    pub purpose: Option<MailInlineImagePurpose>,
 }
 
 impl MailInlineImageQuery {

@@ -73,7 +73,7 @@ export async function prepareMailForwardFiles(
   for (const [index, cid] of inlineCids.entries()) {
     let result: unknown;
     try {
-      result = await readNylasInlineImage(account, thread, original.id, cid, signal);
+      result = await readNylasInlineImage(account, thread, original.id, cid, signal, 'forward');
     } catch {
       signal?.throwIfAborted();
       throw new Error('无法附加原邮件的内嵌图片，邮件未发送。请重新打开原邮件后重试。');

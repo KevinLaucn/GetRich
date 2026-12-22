@@ -8,6 +8,15 @@ use crate::pool::DbError;
 pub const NOTIFICATION_QUEUE: &str = "notifications";
 pub const NOTIFICATION_JOB_TYPE: &str = "deliver_notification";
 
+pub struct MailNotificationQueueHealth {
+    pub queued: i64,
+    pub oldest_due_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub failed_jobs_7d: i64,
+    pub processed_without_delivery_7d: i64,
+    pub foreground_acknowledged_7d: i64,
+    pub push_service_accepted_7d: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewNotificationEvent {
     pub event_key: String,
@@ -132,6 +141,49 @@ impl UnifiedNotificationStore {
         tx.commit().await?;
         let _ = self.job_queue().notify_due().await;
         Ok(Some(event_id))
+    }
+
+    /// Drain only new terminal send transitions for the current owner and
+    /// integration. Acknowledge the durable marker in the same transaction
+    /// that persists its notification and queues delivery.
+    pub async fn enqueue_mail_failure_notices(
+        &self,
+        owner_scope: &str,
+        app_id: &str,
+        region: &str,
+        build_event: impl Fn(Uuid) -> NewNotificationEvent,
+    ) -> Result<usize, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let jobs = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM facai.background_jobs
+             WHERE workspace_id = $1 AND queue = 'mail_send' AND job_type = 'mail.send'
+               AND status = 'failed' AND mail_failure_notice_pending
+               AND payload->>'owner_scope' = $2 AND payload->>'app_id' = $3
+               AND payload->>'region' = $4
+             ORDER BY updated_at, id LIMIT 20 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(SYSTEM_WORKSPACE_ID)
+        .bind(owner_scope)
+        .bind(app_id)
+        .bind(region)
+        .fetch_all(&mut *tx)
+        .await?;
+        if jobs.is_empty() {
+            return Ok(0);
+        }
+        for &id in &jobs {
+            Self::enqueue_event_within_tx(&mut tx, &build_event(id)).await?;
+        }
+        sqlx::query(
+            "UPDATE facai.background_jobs SET mail_failure_notice_pending = false
+             WHERE id = ANY($1)",
+        )
+        .bind(&jobs)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let _ = self.job_queue().notify_due().await;
+        Ok(jobs.len())
     }
 
     pub async fn read_event(
@@ -259,6 +311,71 @@ impl UnifiedNotificationStore {
         Ok(())
     }
 
+    pub async fn has_acknowledged_or_accepted_delivery(
+        &self,
+        event_id: Uuid,
+    ) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (
+               SELECT 1 FROM facai.notification_deliveries
+               WHERE event_id = $1 AND status IN ('foreground_sent','push_sent')
+             )",
+        )
+        .bind(event_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn mail_health(
+        &self,
+        workspace_scope: &str,
+        recipient_subject: &str,
+    ) -> Result<MailNotificationQueueHealth, DbError> {
+        use chrono::{DateTime, Utc};
+        let (queued, oldest_due_at, failed_jobs_7d, processed_without_delivery_7d,
+             foreground_acknowledged_7d, push_service_accepted_7d) =
+            sqlx::query_as::<_, (i64, Option<DateTime<Utc>>, i64, i64, i64, i64)>(
+                "WITH owned AS MATERIALIZED (
+                   SELECT e.id, j.status, j.next_run_at, j.lease_until, j.updated_at
+                   FROM facai.notification_events e
+                   JOIN facai.background_jobs j
+                     ON (j.workspace_id,j.queue,j.job_type,j.dedupe_key) =
+                       ($1,'notifications','deliver_notification',e.event_key)
+                   WHERE e.kind='mail_new' AND e.workspace_scope=$2 AND e.recipient_subject=$3
+                 ), device_outcomes AS (
+                   SELECT
+                     count(*) FILTER (WHERE d.status='foreground_sent') AS as_ack,
+                     count(*) FILTER (WHERE d.status='push_sent') AS as_accepted
+                   FROM owned o JOIN facai.notification_deliveries d ON d.event_id=o.id
+                   WHERE d.updated_at >= statement_timestamp() - interval '7 days'
+                 )
+                 SELECT count(*) FILTER (WHERE status IN ('pending','running')),
+                   min(CASE WHEN status='pending' AND next_run_at <= statement_timestamp()
+                              THEN next_run_at
+                            WHEN status='running' AND (lease_until IS NULL OR lease_until <= statement_timestamp())
+                              THEN coalesce(lease_until,updated_at) END),
+                   count(*) FILTER (WHERE status='failed' AND updated_at >= statement_timestamp() - interval '7 days'),
+                   count(*) FILTER (WHERE status='succeeded' AND updated_at >= statement_timestamp() - interval '7 days'
+                     AND NOT EXISTS (SELECT 1 FROM facai.notification_deliveries d WHERE d.event_id=owned.id
+                                     AND d.status IN ('foreground_sent','push_sent'))),
+                   (SELECT as_ack FROM device_outcomes), (SELECT as_accepted FROM device_outcomes)
+                 FROM owned",
+            )
+            .bind(SYSTEM_WORKSPACE_ID)
+            .bind(workspace_scope)
+            .bind(recipient_subject)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(MailNotificationQueueHealth {
+            queued,
+            oldest_due_at,
+            failed_jobs_7d,
+            processed_without_delivery_7d,
+            foreground_acknowledged_7d,
+            push_service_accepted_7d,
+        })
+    }
+
     pub async fn remove_device(&self, device_id: Uuid) -> Result<(), DbError> {
         sqlx::query("SELECT facai.remove_notification_device($1)")
             .bind(device_id)
@@ -269,8 +386,16 @@ impl UnifiedNotificationStore {
 
     pub async fn prune(&self) -> Result<(), DbError> {
         sqlx::query(
-            "DELETE FROM facai.notification_events WHERE created_at < now() - interval '14 days'",
+            "DELETE FROM facai.notification_events e
+             WHERE e.created_at < now() - interval '14 days'
+               AND NOT EXISTS (
+                 SELECT 1 FROM facai.background_jobs j
+                 WHERE (j.workspace_id,j.queue,j.job_type,j.dedupe_key) =
+                       ($1,'notifications','deliver_notification',e.event_key)
+                   AND j.status IN ('pending','running')
+               )",
         )
+        .bind(SYSTEM_WORKSPACE_ID)
         .execute(&self.pool)
         .await?;
         Ok(())

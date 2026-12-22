@@ -968,23 +968,13 @@ export const zMailConnectionTestResponse = z.object({
     state: zMailHealthState
 });
 
-export const zMailHealthSummaryResponse = z.object({
-    accounts: z.array(zMailAccountHealthSummary),
-    latestWebhookFinishedAt: z.string().nullish(),
-    latestWebhookReceivedAt: z.string().nullish(),
-    overallStatus: z.string(),
-    sendFailed7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    sendSucceeded7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    sendUnconfirmed: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    webhookErrors7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    webhookPending: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    windowDescription: z.string()
-});
+export const zMailInlineImagePurpose = z.enum(['forward']);
 
 export const zMailInlineImageQuery = z.object({
     account: z.string(),
     cid: z.string(),
     message: z.string(),
+    purpose: zMailInlineImagePurpose.nullish(),
     thread: z.string()
 });
 
@@ -998,6 +988,29 @@ export const zMailMessageQuery = z.object({
     account: z.string(),
     message: z.string(),
     thread: z.string()
+});
+
+export const zMailNotificationHealthSummary = z.object({
+    failedJobs7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    foregroundAcknowledged7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    oldestDueAt: z.string().nullish(),
+    processedWithoutDelivery7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    pushServiceAccepted7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    queued: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+});
+
+export const zMailHealthSummaryResponse = z.object({
+    accounts: z.array(zMailAccountHealthSummary),
+    latestWebhookFinishedAt: z.string().nullish(),
+    latestWebhookReceivedAt: z.string().nullish(),
+    notifications: zMailNotificationHealthSummary.nullish(),
+    overallStatus: z.string(),
+    sendFailed7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    sendSucceeded7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    sendUnconfirmed: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    webhookErrors7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    webhookPending: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    windowDescription: z.string()
 });
 
 export const zMailPreviewItem = z.object({
@@ -3583,7 +3596,8 @@ export const zMailInlineImageQuery2 = z.object({
     account: z.string(),
     thread: z.string(),
     message: z.string(),
-    cid: z.string()
+    cid: z.string(),
+    purpose: zMailInlineImagePurpose.nullish()
 });
 
 /**

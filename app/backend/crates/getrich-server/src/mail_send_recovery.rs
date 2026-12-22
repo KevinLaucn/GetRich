@@ -1,6 +1,6 @@
 //! Read-back of ambiguous structured Gmail sends through Nylas. This module
 //! never calls a send endpoint, not even after all read attempts fail.
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use getrich_db::{
     mail_archive::MailArchiveStore, mail_conversations::MailConversationStore, pool::DbError,
 };
@@ -18,18 +18,6 @@ fn marker(id: Uuid) -> String {
 
 pub(crate) fn attach_marker(body: &mut Value, id: Uuid) {
     body["metadata"] = serde_json::json!({"key1": marker(id)});
-}
-
-pub(crate) async fn arm(
-    archive: &MailArchiveStore,
-    id: Uuid,
-    token: Uuid,
-) -> Result<bool, DbError> {
-    Ok(sqlx::query_scalar("SELECT facai.arm_mail_lost_ack($1,$2)")
-        .bind(id)
-        .bind(token)
-        .fetch_one(archive.pool())
-        .await?)
 }
 
 fn identity(raw: &Value) -> Option<&str> {
@@ -69,6 +57,51 @@ fn exact_sent<'a>(
     Some((identity(&row["id"])?, identity(&row["thread_id"])?))
 }
 
+fn unavailable_retry_at(
+    now: DateTime<Utc>,
+    attempt: i16,
+    retry_after: Option<&str>,
+) -> Option<DateTime<Utc>> {
+    let fallback_seconds = (60_i64 << (attempt.saturating_sub(1).clamp(0, 5))).min(1_800);
+    let fallback = now + TimeDelta::seconds(fallback_seconds);
+    let Some(value) = retry_after.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Some(fallback);
+    };
+    let requested = if value.bytes().all(|b| b.is_ascii_digit()) {
+        // An oversized delay is not a reason to check early; the SQL
+        // blocked-state horizon also rejects dates outside its remaining window.
+        let seconds: i64 = value.parse().ok()?;
+        now.checked_add_signed(TimeDelta::try_seconds(seconds)?)?
+    } else if let Ok(parsed) = DateTime::parse_from_rfc2822(value) {
+        parsed.with_timezone(&Utc)
+    } else {
+        fallback
+    };
+    Some(fallback.max(requested))
+}
+
+async fn record_no_proof(
+    archive: &MailArchiveStore,
+    settings: &NylasSettings,
+    grant: &str,
+    id: Uuid,
+    attempt: i16,
+    inconclusive: bool,
+    retry_at: Option<DateTime<Utc>>,
+) -> Result<(), DbError> {
+    sqlx::query_scalar::<_, bool>("SELECT facai.record_mail_lost_ack_read($1,$2,$3,$4,$5,$6,$7)")
+        .bind(&settings.application_id)
+        .bind(settings.region_str())
+        .bind(grant)
+        .bind(id)
+        .bind(attempt)
+        .bind(inconclusive)
+        .bind(retry_at)
+        .fetch_one(archive.pool())
+        .await?;
+    Ok(())
+}
+
 pub(crate) async fn check_one(
     archive: &MailArchiveStore,
     client: &NylasClient,
@@ -89,10 +122,39 @@ pub(crate) async fn check_one(
         return Ok(false);
     };
     let tag = marker(id);
-    let Ok(response) = client.messages_by_send_marker(settings, grant, &tag).await else {
-        return Ok(true); // attempt consumed; never guess or submit
+    let response = match client.messages_by_send_marker(settings, grant, &tag).await {
+        Ok(response) => response,
+        Err(error) => {
+            let retry_at = matches!(
+                error.code,
+                "provider_limit" | "provider_unavailable" | "invalid_response"
+            )
+            .then(|| unavailable_retry_at(Utc::now(), attempt, error.retry_after.as_deref()))
+            .flatten();
+            record_no_proof(archive, settings, grant, id, attempt, false, retry_at).await?;
+            return Ok(true);
+        }
     };
+    if !response.get("data").is_some_and(Value::is_array)
+        || !matches!(
+            response.get("next_cursor"),
+            None | Some(Value::Null | Value::String(_))
+        )
+    {
+        record_no_proof(
+            archive,
+            settings,
+            grant,
+            id,
+            attempt,
+            false,
+            unavailable_retry_at(Utc::now(), attempt, None),
+        )
+        .await?;
+        return Ok(true);
+    }
     let Some((message, thread)) = exact_sent(&response, grant, &tag, created_at, Utc::now()) else {
+        record_no_proof(archive, settings, grant, id, attempt, true, None).await?;
         return Ok(true);
     };
     let proof = sqlx::query_scalar::<_, Option<Value>>(
@@ -184,6 +246,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rate_limit_deadline_is_not_shortened() {
+        let now = DateTime::parse_from_rfc3339("2026-12-23T02:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            unavailable_retry_at(now, 1, Some("1200")),
+            Some(now + TimeDelta::minutes(20))
+        );
+        assert_eq!(
+            unavailable_retry_at(now, 2, Some("Wed, 23 Dec 2026 02:30:00 GMT")),
+            Some(now + TimeDelta::minutes(30))
+        );
+        assert_eq!(
+            unavailable_retry_at(now, 2, Some("fake")),
+            Some(now + TimeDelta::minutes(2)),
+        );
+        assert_eq!(
+            unavailable_retry_at(now, 1, Some("9999999999999999999999")),
+            None
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
     async fn lost_send_ack_reads_same_gmail_once_visible_without_a_second_send() {
@@ -194,7 +279,8 @@ mod tests {
         use axum::{
             Json, Router,
             extract::{Query, State},
-            http::StatusCode,
+            http::{StatusCode, header::RETRY_AFTER},
+            response::IntoResponse,
             routing::{get, post},
         };
         use getrich_core::contracts::{IntegrationCallbackState, NylasRegion};
@@ -252,13 +338,14 @@ mod tests {
                 assert_eq!(q["metadata_pair"],format!("key1:{tag}"));
                 assert_eq!(q["limit"],"2");
                 assert_eq!(q.len(),3);
-                if c.reads.fetch_add(1,Ordering::SeqCst)==0 {
-                    Json(json!({"data":[]}))
-                } else {
-                    Json(json!({"data":[{
+                match c.reads.fetch_add(1,Ordering::SeqCst) {
+                    0 => (StatusCode::TOO_MANY_REQUESTS, [(RETRY_AFTER,"1200")], Json(json!({}))).into_response(),
+                    1 => (StatusCode::SERVICE_UNAVAILABLE, [(RETRY_AFTER,"1800")], Json(json!({}))).into_response(),
+                    2 => Json(json!({"data":[]})).into_response(),
+                    _ => Json(json!({"data":[{
                         "id":"gmail-sent-id","thread_id":"gmail-thread","grant_id":GRANT,
                         "metadata":{"key1":tag},"folders":["SENT"],"date":Utc::now().timestamp()
-                    }]}))
+                    }]})).into_response(),
                 }
             })).with_state(calls.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -291,6 +378,7 @@ mod tests {
             payload: json!({"to":[{"email":"recipient@example.test"}],"body":"synthetic only"}),
             prepared_digest: None,
             archive_target: None,
+            archive_snapshot: None,
             restore_inbox_target: None,
             source_thread: None,
             source_message: None,
@@ -344,7 +432,10 @@ mod tests {
                 .await
                 .unwrap()
         ); // not due
-        for state in ["blocked", "succeeded"] {
+        for (i, state) in ["blocked", "blocked", "blocked", "succeeded"]
+            .into_iter()
+            .enumerate()
+        {
             sqlx::query("UPDATE facai.background_jobs SET mail_evidence_next_at=clock_timestamp()-interval '1 second' WHERE id=$1")
                 .bind(queued.id).execute(&owner).await.unwrap();
             assert!(
@@ -352,6 +443,23 @@ mod tests {
                     .await
                     .unwrap()
             );
+            let (inconclusive, delay): (i16, Option<i64>) = sqlx::query_as(
+                "SELECT mail_evidence_inconclusive, floor(extract(epoch FROM (mail_evidence_next_at-clock_timestamp())))::bigint FROM facai.background_jobs WHERE id=$1",
+            )
+            .bind(queued.id)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+            assert_eq!(inconclusive, if i < 2 { 0 } else { 1 });
+            if i < 2 {
+                let expected = [1_200, 1_800][i];
+                assert!((expected - 4..=expected).contains(&delay.unwrap()));
+                let early_attempt = check_one(&archive, &client, &settings, GRANT)
+                    .await
+                    .unwrap();
+                assert!(!early_attempt);
+                assert_eq!(calls.reads.load(Ordering::SeqCst), i + 1);
+            }
             let record = queue
                 .find_mail_send(Some(queued.id), None)
                 .await
@@ -374,7 +482,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(calls.send.load(Ordering::SeqCst), 1);
-        assert_eq!(calls.reads.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.reads.load(Ordering::SeqCst), 4);
         assert_eq!(queue.latest_error_code(queued.id).await.unwrap(), None);
         mock_server.abort();
     }

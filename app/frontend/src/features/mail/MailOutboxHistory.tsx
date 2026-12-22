@@ -30,6 +30,8 @@ function detail(row: Entry): string | null {
   if (row.state === 'unconfirmed') return '请与邮箱的「已发送」核对。这条记录不会自动重发。';
   if (row.state === 'failed' && row.errorCode === 'provider_limit') return '邮箱服务限流，未发送。';
   if (row.state === 'failed' && row.errorCode === 'mail_draft_conflict') return '邮箱草稿无法核对，邮件未发送。';
+  if (row.state === 'failed' && row.errorCode === 'mail_draft_check_unavailable') return '邮箱服务暂时无法核对草稿，邮件未发送。';
+  if (row.state === 'failed' && row.errorCode === 'send_preflight_interrupted') return '发送准备多次中断，邮件尚未提交给邮箱服务。';
   if (row.state === 'failed' && ['provider_auth', 'mail_not_connected', 'provider_not_found', 'integration_disabled'].includes(row.errorCode ?? '')) {
     return '请检查发件邮箱连接。这条记录不会自动重发。';
   }

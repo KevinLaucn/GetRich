@@ -105,6 +105,25 @@ impl NylasWebhookQueue {
         Ok(())
     }
 
+    pub async fn finish_rate_limited(
+        &self,
+        id: Uuid,
+        token: Uuid,
+        retry_at: Option<DateTime<Utc>>,
+        cooldown_at: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.finish_nylas_webhook_rate_limited($1,$2,$3,$4,$5,$6)")
+            .bind(&self.application_id)
+            .bind(&self.region)
+            .bind(id)
+            .bind(token)
+            .bind(retry_at)
+            .bind(cooldown_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn prune(&self) -> Result<(), DbError> {
         sqlx::query("SELECT facai.prune_nylas_webhook_jobs($1,$2)")
             .bind(&self.application_id)

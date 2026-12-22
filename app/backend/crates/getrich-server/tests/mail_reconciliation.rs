@@ -114,7 +114,7 @@ fn worker(pool: &PgPool, base: &str) -> MailReconciliation {
             base_url_override: Some(base.into()),
         },
         webhook_destination: None,
-        webhook_health: None,
+        webhook_health: Arc::new(tokio::sync::Mutex::new(None)),
         infra: None,
         archive_dirty: false,
     }
@@ -479,7 +479,13 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     .unwrap();
 
     let (cancel, stopping) = tokio::sync::watch::channel(false);
-    let reopened = tokio::spawn(mail_worker::run(sync, settings, None, stopping, None));
+    let reopened = tokio::spawn(mail_worker::run(
+        sync.clone(),
+        settings,
+        None,
+        stopping,
+        None,
+    ));
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while calls.restart_body.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -504,6 +510,427 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
     server.abort();
     malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep(&owner).await;
     history_head_reopens_between_durable_backfill_pages(&owner).await;
+    isolated_detail_and_mailbox_cooldown_recover(&owner, &sync).await;
+    network_resume_only_releases_transport_backoff(&owner, &sync).await;
+}
+
+async fn network_resume_only_releases_transport_backoff(owner: &PgPool, sync: &PgPool) {
+    use axum::response::Response;
+    use chrono::Utc;
+    use std::time::{Duration, Instant};
+
+    const APP: &str = "fixture-network-resume-app";
+    const MAILBOXES: [&str; 5] = [
+        "connected-a",
+        "connected-b",
+        "http-auth",
+        "http-429",
+        "http-503",
+    ];
+    let archive = MailArchiveStore::new(owner.clone());
+    let state = |grant| archive.status(APP, REGION, grant);
+    for grant in MAILBOXES {
+        sqlx::query("SELECT facai.upsert_local_nylas_binding($1,'us',$2,$3,'google')")
+            .bind(APP)
+            .bind(grant)
+            .bind(format!("{grant}@example.test"))
+            .execute(owner)
+            .await
+            .unwrap();
+        archive
+            .claim(APP, REGION, grant, "fixture-initial")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            archive
+                .commit(
+                    APP,
+                    REGION,
+                    grant,
+                    "fixture-initial",
+                    &json!({
+                        "mode":"incremental","phase":"listing","folders":[null],"folderIndex":0,
+                        "cursor":"saved-page","runStartedAt":Utc::now(),"attempts":8,
+                        "nextAt": if grant.starts_with("connected") {
+                            Some(Utc::now() + chrono::Duration::hours(1))
+                        } else { None },
+                    })
+                )
+                .await
+                .unwrap()
+        );
+    }
+
+    let counts = Arc::new(std::sync::Mutex::new(HashMap::<String, usize>::new()));
+    let router = Router::new().route(
+        "/v3/grants/{grant}/messages",
+        get({
+            let counts = counts.clone();
+            move |Path(grant): Path<String>, Query(query): Query<HashMap<String, String>>| {
+                let counts = counts.clone();
+                async move {
+                    assert_eq!(
+                        query.get("page_token").map(String::as_str),
+                        Some("saved-page")
+                    );
+                    *counts.lock().unwrap().entry(grant.clone()).or_default() += 1;
+                    let mut res: Response = match grant.as_str() {
+                        "http-auth" => StatusCode::UNAUTHORIZED.into_response(),
+                        "http-429" => (StatusCode::TOO_MANY_REQUESTS, [("Retry-After", "120")])
+                            .into_response(),
+                        "http-503" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        _ => Json(json!({"data":[]})).into_response(),
+                    };
+                    res.headers_mut()
+                        .insert("Connection", "close".parse().unwrap());
+                    res
+                }
+            }
+        }),
+    );
+    let place = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = place.local_addr().unwrap();
+    let base = format!("http://{address}");
+    let bootstrap_router = router.clone();
+    let bootstrap =
+        tokio::spawn(async move { axum::serve(place, bootstrap_router).await.unwrap() });
+    let new_worker = || {
+        let mut running = worker(sync, &base);
+        running.accounts = PostgresNylasStore::new(sync.clone(), APP, REGION, "fake", false);
+        running.settings.application_id = APP.into();
+        running
+    };
+    new_worker().tick().await.unwrap();
+    assert_eq!(state("http-auth").await.unwrap()["state"], "failed");
+    assert_eq!(state("http-429").await.unwrap()["error"], "provider_limit");
+    assert_eq!(
+        state("http-503").await.unwrap()["error"],
+        "provider_rejected"
+    );
+    for grant in ["http-auth", "http-429", "http-503"] {
+        assert!(
+            state(grant)
+                .await
+                .unwrap()
+                .get("mailTransportFailedAt")
+                .is_none()
+        );
+    }
+    bootstrap.abort();
+    let _ = bootstrap.await;
+    // Two real connection refusals come before the provider is rebound.
+    for grant in ["connected-a", "connected-b"] {
+        sqlx::query("UPDATE facai.mail_sync_state s SET checkpoint=checkpoint-'nextAt'
+          FROM facai.local_tracking_account($1,'us',$2) a
+          WHERE (s.workspace_id,s.account_id,s.sync_scope)=(a.workspace_id,a.account_id,'nylas-archive-v1')")
+            .bind(APP).bind(grant).execute(owner).await.unwrap();
+    }
+    let mut recovering = new_worker();
+    recovering.tick().await.unwrap();
+    for grant in ["connected-a", "connected-b"] {
+        let cp = state(grant).await.unwrap();
+        assert!(cp["mailTransportFailedAt"].is_string(), "{grant}: {cp}");
+        assert_eq!(cp["cursor"], "saved-page");
+        assert_eq!(cp["attempts"], 9);
+    }
+    let transport_failed = Instant::now();
+    let provider = tokio::net::TcpListener::bind(address).await.unwrap();
+    let restored = tokio::spawn(async move { axum::serve(provider, router).await.unwrap() });
+    // Do not manipulate the transport deadline: the first eligible retry
+    // must actually occur after the coalesced interval, not the 30m backoff.
+    let resumed_after = tokio::time::timeout(Duration::from_secs(55), async {
+        loop {
+            recovering.tick().await.unwrap();
+            let both_released = {
+                let observed = counts.lock().unwrap();
+                observed.get("connected-b").copied() == Some(1)
+                    && observed.get("connected-a").copied() == Some(1)
+            };
+            if both_released {
+                break transport_failed.elapsed();
+            }
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+    })
+    .await
+    .expect("both backed-off mailboxes should resume when the same listener recovers");
+    assert!(
+        resumed_after >= Duration::from_secs(44),
+        "{resumed_after:?}"
+    );
+    eprintln!("Verified both transport-backed-off mailboxes resumed at {resumed_after:.2?}");
+    assert_eq!(
+        *counts.lock().unwrap(),
+        HashMap::from([
+            ("connected-a".into(), 1),
+            ("connected-b".into(), 1),
+            ("http-auth".into(), 1),
+            ("http-429".into(), 1),
+            ("http-503".into(), 1),
+        ]),
+    );
+    for grant in ["connected-a", "connected-b"] {
+        assert!(
+            state(grant)
+                .await
+                .unwrap()
+                .get("mailTransportFailedAt")
+                .is_none()
+        );
+    }
+    let probes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.mail_archive_network_probe WHERE application_id=$1 AND region=$2"
+    ).bind(APP).bind(REGION).fetch_one(owner).await.unwrap();
+    assert_eq!(probes, 1);
+    // A second worker without positive read evidence still cannot reserve a
+    // probe during the open window, even with an older backed-off mailbox.
+    let grant = "another-parked-mailbox";
+    sqlx::query(
+        "SELECT facai.upsert_local_nylas_binding($1,'us',$2,'parked@example.test','google')",
+    )
+    .bind(APP)
+    .bind(grant)
+    .execute(owner)
+    .await
+    .unwrap();
+    archive
+        .claim(APP, REGION, grant, "fixture-extra")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        archive
+            .commit(
+                APP,
+                REGION,
+                grant,
+                "fixture-extra",
+                &json!({
+                    "state":"retrying","error":"provider_unavailable",
+                    "mailTransportFailedAt":Utc::now()-chrono::Duration::seconds(50),
+                    "nextAt":Utc::now()+chrono::Duration::minutes(5),
+                })
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        MailArchiveStore::new(sync.clone())
+            .claim_with_network_resume(APP, REGION, grant, "should-wait", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    restored.abort();
+}
+
+async fn isolated_detail_and_mailbox_cooldown_recover(owner: &PgPool, sync: &PgPool) {
+    use std::sync::atomic::AtomicBool;
+    const APP: &str = "fixture-inbound-cooldown-app";
+    const GRANT: &str = "fixture-inbound-cooldown-grant";
+    sqlx::query(
+        "SELECT facai.upsert_local_nylas_binding($1,'us',$2,'cooldown@example.test','google')",
+    )
+    .bind(APP)
+    .bind(GRANT)
+    .execute(owner)
+    .await
+    .unwrap();
+    let detail_up = Arc::new(AtomicBool::new(false));
+    let list_up = Arc::new(AtomicBool::new(true));
+    let detail_calls = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route("/v3/grants/{grant}/messages", get({
+            let list_up = list_up.clone();
+            move |Query(query): Query<HashMap<String, String>>| {
+                let list_up = list_up.clone();
+                async move {
+                    if !list_up.load(Ordering::SeqCst) {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let page = if query.contains_key("page_token") {
+                        json!({"data":[{"id":"page-two","thread_id":"thread"}]})
+                    } else {
+                        json!({"data":[{"id":"blocked"},{"id":"page-one","thread_id":"thread"}],"next_cursor":"following"})
+                    };
+                    Json(page).into_response()
+                }
+            }
+        }))
+        .route("/v3/grants/{grant}/messages/{id}", get({
+            let detail_up = detail_up.clone();
+            let detail_calls = detail_calls.clone();
+            move |Path((_grant, id)): Path<(String, String)>| {
+                let detail_up = detail_up.clone();
+                let detail_calls = detail_calls.clone();
+                async move {
+                    if id == "blocked" {
+                        detail_calls.fetch_add(1, Ordering::SeqCst);
+                        if !detail_up.load(Ordering::SeqCst) {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                    }
+                    Json(json!({"data":{"id":id,"thread_id":"thread","body":"durable body","folders":["INBOX"]}})).into_response()
+                }
+            }
+        }));
+    let bind = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", bind.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(bind, router).await.unwrap() });
+    let new_worker = || {
+        let mut worker = worker(sync, &base);
+        worker.accounts = PostgresNylasStore::new(sync.clone(), APP, REGION, "fake", false);
+        worker.settings.application_id = APP.into();
+        worker
+    };
+    let archive = MailArchiveStore::new(owner.clone());
+    let status = || archive.status(APP, REGION, GRANT);
+    let due = || {
+        sqlx::query(
+            "UPDATE facai.mail_sync_state s SET checkpoint =
+               CASE WHEN checkpoint ? 'deferredMessages' THEN jsonb_set(checkpoint,
+                 '{deferredMessages,blocked,nextRetryAt}', to_jsonb(now()-interval '1 second'))
+               ELSE checkpoint END - 'nextAt'
+             FROM facai.local_tracking_account($1,'us',$2) a
+             WHERE s.sync_scope='nylas-archive-v1'
+               AND (s.workspace_id,s.account_id)=(a.workspace_id,a.account_id)",
+        )
+        .bind(APP)
+        .bind(GRANT)
+        .execute(owner)
+    };
+    archive
+        .claim(APP, REGION, GRANT, "initial-fixture")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        archive
+            .commit(
+                APP,
+                REGION,
+                GRANT,
+                "initial-fixture",
+                &json!({
+                    "lastFullAt":chrono::Utc::now(),"lastRunAt":chrono::Utc::now()
+                })
+            )
+            .await
+            .unwrap()
+    );
+    let mut running = new_worker();
+    running.tick().await.unwrap();
+    let cp = status().await.unwrap();
+    assert_eq!(
+        cp["cursor"], "following",
+        "failed detail must not pin the cursor"
+    );
+    assert_eq!(
+        cp["syncedCount"], 1,
+        "healthy sibling must already have its body"
+    );
+    assert_eq!(cp["deferredMessages"]["blocked"]["attempts"], 1);
+    drop(running);
+    let mut restarted = new_worker();
+    restarted.tick().await.unwrap();
+    assert_eq!(status().await.unwrap()["syncedCount"], 2);
+    assert_eq!(
+        detail_calls.load(Ordering::SeqCst),
+        1,
+        "backoff survives worker rebuild"
+    );
+    restarted.tick().await.unwrap();
+    let partial = status().await.unwrap();
+    assert_eq!(partial["state"], "retrying");
+    assert!(
+        partial["lastSyncedAt"].is_null(),
+        "pending body is not a successful sync"
+    );
+    assert!(
+        partial["lastRunAt"].is_string(),
+        "scanned-page watermark is still durable"
+    );
+    detail_up.store(true, Ordering::SeqCst);
+    due().await.unwrap();
+    restarted.tick().await.unwrap();
+    assert_eq!(status().await.unwrap()["syncedCount"], 3);
+    assert!(status().await.unwrap().get("deferredMessages").is_none());
+    // The next incremental page still returns this ID without a thread_id,
+    // so it probes detail for fresh metadata as well as the targeted retry.
+    // Neither observation may create a duplicate archive row.
+    assert_eq!(detail_calls.load(Ordering::SeqCst), 3);
+
+    // Accelerate only the persisted retry deadline. The real worker counts all
+    // consecutive list failures and must remain automatically claimable.
+    list_up.store(false, Ordering::SeqCst);
+    for _ in 0..9 {
+        due().await.unwrap();
+        restarted.tick().await.unwrap();
+    }
+    let cp = status().await.unwrap();
+    assert_eq!(cp["attempts"], 9);
+    assert_eq!(cp["state"], "retrying");
+    assert_eq!(cp["error"], "provider_rejected");
+    list_up.store(true, Ordering::SeqCst);
+    due().await.unwrap();
+    restarted.tick().await.unwrap();
+    let cp = status().await.unwrap();
+    assert_eq!(
+        cp["attempts"], 0,
+        "a successful page resets the failure streak"
+    );
+    assert!(cp.get("error").is_none());
+    assert_eq!(
+        cp["syncedCount"], 3,
+        "replay must not duplicate archived mail"
+    );
+
+    // A signed deletion may land for either an archived row or an ID never
+    // archived. The worker lookup sees both, scoped to the exact grant.
+    let deleted = chrono::Utc::now();
+    for id in ["blocked", "never-archived"] {
+        archive
+            .mark_missing(APP, REGION, GRANT, id, deleted)
+            .await
+            .unwrap();
+    }
+    let ids = vec!["blocked".into(), "never-archived".into(), "page-one".into()];
+    let lookup = MailArchiveStore::new(sync.clone());
+    let verified = lookup
+        .confirmed_absences(APP, REGION, GRANT, &ids)
+        .await
+        .unwrap();
+    assert_eq!(verified.len(), 2);
+    assert_eq!(verified["blocked"], verified["never-archived"]);
+    assert!(
+        lookup
+            .confirmed_absences(APP, REGION, "other-grant", &ids)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    archive
+        .write_message(
+            APP,
+            REGION,
+            GRANT,
+            None,
+            &json!({"id":"blocked","thread_id":"thread","body":"restored synthetic message"}),
+            deleted + chrono::Duration::seconds(1),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !lookup
+            .confirmed_absences(APP, REGION, GRANT, &ids)
+            .await
+            .unwrap()
+            .contains_key("blocked"),
+        "a positive provider observation newer than the deletion revokes the tombstone"
+    );
+    server.abort();
 }
 
 async fn malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep(owner: &PgPool) {
@@ -621,6 +1048,89 @@ async fn malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep
     assert_eq!(state["state"], "complete");
     assert!(state["lastCompletedAt"].is_string());
     assert_eq!(poison_requests.load(Ordering::SeqCst), 2);
+    let first_body = archive
+        .read_message(app, REGION, grant, "thread", "malformed")
+        .await
+        .unwrap()
+        .expect("repair must persist the recovered canonical body");
+    assert_eq!(first_body["body"], "complete synthetic body");
+    assert_eq!(first_body["unread"], true);
+
+    // Recreate only the durable state after eight malformed body attempts.
+    // A fresh manual request still gets a bounded, real provider retry.
+    sqlx::query(
+        "DELETE FROM facai.mail_message_bodies b USING facai.mail_messages m,
+         facai.local_tracking_account($1,$2,$3) a WHERE m.external_id='malformed'
+         AND (m.workspace_id,m.account_id)=(a.workspace_id,a.account_id)
+         AND (b.workspace_id,b.account_id,b.message_id)=(m.workspace_id,m.account_id,m.id)",
+    )
+    .bind(app)
+    .bind(REGION)
+    .bind(grant)
+    .execute(owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE facai.mail_sync_state s SET checkpoint=jsonb_set(checkpoint,'{badBodies}',
+         '{\"malformed\":{\"attempts\":8,\"manual\":true}}'::jsonb)
+         FROM facai.local_tracking_account($1,$2,$3) a
+         WHERE (s.workspace_id,s.account_id,s.sync_scope)=(a.workspace_id,a.account_id,'nylas-archive-v1')",
+    ).bind(app).bind(REGION).bind(grant).execute(owner).await.unwrap();
+    assert!(archive.request_repair(app, REGION, grant).await.unwrap());
+    for _ in 0..4 {
+        runtime.tick().await.unwrap();
+    }
+    let second = archive.status(app, REGION, grant).await.unwrap();
+    assert_eq!(second["state"], "complete");
+    assert_ne!(
+        state["lastManualCompletedAt"],
+        second["lastManualCompletedAt"]
+    );
+    assert_eq!(poison_requests.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        archive
+            .read_message(app, REGION, grant, "thread", "malformed")
+            .await
+            .unwrap()
+            .unwrap()["body"],
+        first_body["body"]
+    );
+    let outcome = archive
+        .write_message_body_only(
+            (app, REGION, grant),
+            "thread",
+            "unseen",
+            chrono::Utc::now(),
+            "must not resurrect",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        getrich_db::mail_archive::MailArchiveBodyFill::Protected
+    );
+    let existing = archive
+        .write_message_body_only(
+            (app, REGION, grant),
+            "thread",
+            "malformed",
+            chrono::Utc::now(),
+            "must not replace",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        existing,
+        getrich_db::mail_archive::MailArchiveBodyFill::Available
+    );
+    assert_eq!(
+        archive
+            .read_message(app, REGION, grant, "thread", "malformed")
+            .await
+            .unwrap()
+            .unwrap()["body"],
+        first_body["body"]
+    );
     service.abort();
 }
 

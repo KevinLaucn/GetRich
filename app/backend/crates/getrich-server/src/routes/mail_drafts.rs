@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::{
     json_error, json_ok,
     mail::{
-        guard_mail_request, mail_send_owner_scope, mail_send_queue, parse_mail_body,
+        guard_mail_request_with_session, mail_send_owner_scope, mail_send_queue, parse_mail_body,
         resolve_message_ref, resolve_scoped_account,
     },
     nylas::{LoadedNylasConfig, nylas_error_response},
@@ -103,6 +103,7 @@ struct DraftMailbox {
     config: LoadedNylasConfig,
     account: StoredNylasAccount,
     scope: String,
+    session: Option<crate::auth::SessionEntry>,
 }
 
 pub(crate) async fn draft_send_version_matches(
@@ -117,17 +118,17 @@ pub(crate) async fn draft_send_version_matches(
         return Ok(source.provider_draft_id.is_none() && source.provider_revision.is_none());
     };
     let current = client.mail_draft(settings, &source.grant_ref, id).await?;
-    Ok(current.get("data").is_some_and(|draft| {
-        field(draft, "id") == Some(id)
-            && local_id(draft) == Some(source.local_draft_id)
-            && mutable(draft)
-            && revision(draft) == expected
-    }))
+    let draft = current
+        .get("data")
+        .filter(|draft| field(draft, "id") == Some(id))
+        .ok_or_else(|| NylasError::new("invalid_response", None))?;
+    Ok(local_id(draft) == Some(source.local_draft_id)
+        && mutable(draft)
+        && revision(draft) == expected)
 }
 
 async fn draft_send_states(
     state: &AppState,
-    headers: &HeaderMap,
     mailbox: &DraftMailbox,
     local: &[Uuid],
     remote: &[String],
@@ -135,9 +136,7 @@ async fn draft_send_states(
     let Some(ref archive) = mailbox.nylas.archive else {
         return Ok(Vec::new());
     };
-    let Some(owner) = mail_send_owner_scope(state, headers).await else {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "login_required"));
-    };
+    let owner = mail_send_owner_scope(state, mailbox.session.as_ref())?;
     mail_send_queue(archive)?
         .mail_draft_send_states(
             &owner,
@@ -158,7 +157,8 @@ async fn mailbox(
     method: &str,
     account: String,
 ) -> Result<DraftMailbox, Response> {
-    let (nylas, config) = guard_mail_request(state, headers, method, uri).await?;
+    let (nylas, config, session) =
+        guard_mail_request_with_session(state, headers, method, uri).await?;
     if !(AccountQuery {
         account: account.clone(),
     })
@@ -175,6 +175,7 @@ async fn mailbox(
         config,
         account,
         scope,
+        session,
     })
 }
 
@@ -393,7 +394,7 @@ pub async fn list_drafts(
         .filter_map(|draft| Uuid::parse_str(draft.local_id.as_deref()?).ok())
         .collect();
     let remote: Vec<_> = drafts.iter().map(|draft| draft.id.clone()).collect();
-    let states = match draft_send_states(&state, &headers, &m, &local, &remote).await {
+    let states = match draft_send_states(&state, &m, &local, &remote).await {
         Ok(states) => states,
         Err(response) => return response,
     };
@@ -474,7 +475,7 @@ pub async fn save_draft(
     let lock = draft_lock(&m.scope, &key);
     let _guard = lock.lock().await;
     let remote_ids: Vec<_> = input.id.iter().cloned().collect();
-    match draft_send_states(&state, &headers, &m, &[uuid], &remote_ids).await {
+    match draft_send_states(&state, &m, &[uuid], &remote_ids).await {
         Ok(states) if !states.is_empty() => {
             return json_error(StatusCode::CONFLICT, "mail_draft_send_active");
         }
@@ -635,15 +636,7 @@ pub async fn discard_draft(
         return json_error(StatusCode::CONFLICT, "mail_draft_conflict");
     };
     let _guard = draft_lock(&m.scope, &key.to_string()).lock().await;
-    match draft_send_states(
-        &state,
-        &headers,
-        &m,
-        &[key],
-        std::slice::from_ref(&input.id),
-    )
-    .await
-    {
+    match draft_send_states(&state, &m, &[key], std::slice::from_ref(&input.id)).await {
         Ok(states) if !states.is_empty() => {
             return json_error(StatusCode::CONFLICT, "mail_draft_send_active");
         }

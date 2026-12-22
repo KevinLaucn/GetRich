@@ -151,7 +151,7 @@ pub async fn run(
         client: client.clone(),
         settings: settings.clone(),
         webhook_destination,
-        webhook_health: None,
+        webhook_health: Arc::new(tokio::sync::Mutex::new(None)),
         infra: infra.clone(),
         archive_dirty: false,
     };
@@ -333,6 +333,28 @@ async fn clean_archived_bodies(
     }
 }
 
+fn webhook_cooldown_until(
+    retry_after: Option<&str>,
+    now: chrono::DateTime<Utc>,
+) -> chrono::DateTime<Utc> {
+    let fallback = now + ChronoDuration::seconds(15);
+    let Some(hint) = retry_after.map(str::trim).filter(|hint| !hint.is_empty()) else {
+        return fallback;
+    };
+    if hint.bytes().all(|b| b.is_ascii_digit()) {
+        let deadline = hint
+            .parse::<i64>()
+            .ok()
+            .and_then(ChronoDuration::try_seconds)
+            .and_then(|duration| now.checked_add_signed(duration))
+            .unwrap_or(chrono::DateTime::<Utc>::MAX_UTC);
+        return fallback.max(deadline);
+    }
+    chrono::DateTime::parse_from_rfc2822(hint)
+        .map(|deadline| fallback.max(deadline.with_timezone(&Utc)))
+        .unwrap_or(fallback)
+}
+
 async fn consume(
     queue: NylasWebhookQueue,
     archive: MailArchiveStore,
@@ -377,7 +399,7 @@ async fn consume(
                             });
                             if valid {
                                 let d = data.unwrap();
-                                if archive
+                                if let Ok(archive_changed) = archive
                                     .write_message(
                                         &settings.application_id,
                                         settings.region_str(),
@@ -388,7 +410,6 @@ async fn consume(
                                         None,
                                     )
                                     .await
-                                    .is_ok()
                                 {
                                     if archive
                                         .confirm_synced_sent_copies(
@@ -405,7 +426,7 @@ async fn consume(
                                         );
                                     }
                                     let _ = queue.finish(job.id, token, None, None).await;
-                                    if let Some(ref infra) = infra {
+                                    if archive_changed && let Some(ref infra) = infra {
                                         crate::state::invalidate_mail_scope_with_infra(
                                             infra,
                                             &settings.application_id,
@@ -463,11 +484,23 @@ async fn consume(
                                     )
                                     .await;
                                 }
+                            } else if e.code == "provider_limit" {
+                                let cooldown =
+                                    webhook_cooldown_until(e.retry_after.as_deref(), Utc::now());
+                                let retry = (job.attempts < MAX_ATTEMPTS)
+                                    .then(|| retry_delay(None, job.attempts).max(cooldown));
+                                if queue
+                                    .finish_rate_limited(job.id, token, retry, cooldown)
+                                    .await
+                                    .is_err()
+                                {
+                                    tracing::warn!("Could not persist inbound Webhook rate limit.");
+                                    break;
+                                }
                             } else {
                                 let retryable = matches!(
                                     e.code,
-                                    "provider_limit"
-                                        | "provider_unavailable"
+                                    "provider_unavailable"
                                         | "provider_rejected"
                                         | "provider_not_found"
                                         | CORROBORATE_MESSAGE_ABSENCE
@@ -574,6 +607,15 @@ struct MailSendFollowupPayload {
     archive_target: Option<ReplyArchiveTarget>,
     #[serde(default)]
     restore_inbox_target: Option<ReplyArchiveTarget>,
+    #[serde(default)]
+    archive_snapshot: Option<ReplyArchiveSnapshot>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ReplyArchiveSnapshot {
+    inbox: String,
+    destination: Option<String>,
+    members: std::collections::HashSet<String>,
 }
 
 async fn resolve_reply_archive_folders(
@@ -640,6 +682,34 @@ async fn resolve_reply_archive_folders(
     Err(NylasError::new("provider_not_found", None))
 }
 
+/// Best effort at admission: keep later arrivals outside this send's
+/// authority even during undo, provider failure, or an app restart.
+pub(crate) async fn capture_reply_archive(
+    client: &NylasClient,
+    settings: &NylasSettings,
+    grant: &str,
+    archive: &MailArchiveStore,
+    target: &ReplyArchiveTarget,
+) -> Option<ReplyArchiveSnapshot> {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let (inbox, destination) =
+            resolve_reply_archive_folders(client, settings, grant, Some(archive), target).await?;
+        let members = client
+            .snapshot_inbox_archive_members(settings, grant, &target.thread, &inbox, target.gmail)
+            .await?
+            .into_iter()
+            .collect();
+        Ok::<_, NylasError>(ReplyArchiveSnapshot {
+            inbox,
+            destination,
+            members,
+        })
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+}
+
 pub(crate) async fn archive_verified_reply(
     client: &NylasClient,
     settings: &NylasSettings,
@@ -653,13 +723,38 @@ pub(crate) async fn archive_verified_reply(
     )
     .await
     .map_err(|_| NylasError::new("provider_unavailable", None))??;
+    apply_verified_archive(
+        client,
+        settings,
+        grant,
+        archive,
+        target,
+        &inbox,
+        destination.as_deref(),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_verified_archive(
+    client: &NylasClient,
+    settings: &NylasSettings,
+    grant: &str,
+    archive: Option<&MailArchiveStore>,
+    target: &ReplyArchiveTarget,
+    inbox: &str,
+    destination: Option<&str>,
+    members: Option<&std::collections::HashSet<String>>,
+) -> Result<(), NylasError> {
     let report = client
-        .archive_inbox_messages(
+        .archive_selected_inbox_messages(
             settings,
             grant,
             &target.thread,
-            &inbox,
-            destination.as_deref(),
+            inbox,
+            destination,
+            members,
         )
         .await;
     if let Some(archive) = archive
@@ -680,8 +775,8 @@ pub(crate) async fn archive_verified_reply(
                 settings.region_str(),
                 grant,
                 &target.thread,
-                &inbox,
-                destination.as_deref(),
+                inbox,
+                destination,
                 &serde_json::Value::Array(proofs),
             )
             .await
@@ -783,6 +878,8 @@ pub struct MailSendPayload {
     pub prepared_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_target: Option<ReplyArchiveTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) archive_snapshot: Option<ReplyArchiveSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_inbox_target: Option<ReplyArchiveTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -935,6 +1032,10 @@ async fn run_mail_send(
         }
     };
 
+    // Own at most this many provider follow-ups; excess work stays pending in
+    // PostgreSQL rather than taking a lease while waiting for an I/O slot.
+    const FOLLOWUP_CONCURRENCY: usize = 2;
+    let mut followups = JoinSet::new();
     let mut infra_rx = infra.as_ref().map(|i| i.subscribe_signals());
     loop {
         if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
@@ -945,8 +1046,13 @@ async fn run_mail_send(
             if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
                 return Ok(());
             }
+            while let Some(completed) = followups.try_join_next() {
+                if let Err(err) = completed {
+                    tracing::warn!("Mail send followup task ended: {err}");
+                }
+            }
             let mut progressed = false;
-            while let Some(job) = queue.claim_mail_send(120_000).await? {
+            if let Some(job) = queue.claim_mail_send(120_000).await? {
                 progressed = true;
                 if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled)
                 {
@@ -969,7 +1075,9 @@ async fn run_mail_send(
                     );
                 }
             }
-            if let Some(followup) = queue.claim_mail_followup(120_000).await? {
+            if followups.len() < FOLLOWUP_CONCURRENCY
+                && let Some(followup) = queue.claim_mail_followup(120_000).await?
+            {
                 progressed = true;
                 let f_queue = queue.clone();
                 let f_archive = archive.clone();
@@ -977,7 +1085,7 @@ async fn run_mail_send(
                 let f_settings = settings.clone();
                 let f_live = live_settings.clone();
                 let f_infra = infra.clone();
-                tokio::spawn(async move {
+                followups.spawn(async move {
                     if let Err(err) = execute_mail_followup_job(
                         &f_queue,
                         &f_archive,
@@ -1006,7 +1114,11 @@ async fn run_mail_send(
         } else {
             Duration::from_secs(1)
         };
-        if let Ok(Some(next_at)) = queue.next_pending_run_at().await {
+        if followups.len() == FOLLOWUP_CONCURRENCY {
+            // A due follow-up cannot run yet. Avoid busy-looping on its
+            // deadline but continue polling for independent outgoing sends.
+            wait_dur = wait_dur.min(Duration::from_secs(1));
+        } else if let Ok(Some(next_at)) = queue.next_pending_run_at().await {
             let until = (next_at - Utc::now())
                 .to_std()
                 .unwrap_or(Duration::from_millis(50))
@@ -1048,6 +1160,12 @@ async fn run_mail_send(
                             continue;
                         }
                     }
+                }
+                completed = followups.join_next(), if !followups.is_empty() => {
+                    if let Some(Err(err)) = completed {
+                        tracing::warn!("Mail send followup task ended: {err}");
+                    }
+                    break;
                 }
                 _ = &mut fallback => break,
             }
@@ -1124,32 +1242,62 @@ async fn execute_mail_send_job(
     if let Some(source) = queue.draft_source_for_mail_job(job.id).await?
         && source.provider_draft_id.is_some()
     {
-        let unchanged = source.grant_ref == send_job.account_id
+        let same_scope = source.grant_ref == send_job.account_id
             && source.app_id == send_job.app_id
-            && source.region == send_job.region
-            && matches!(
-                crate::routes::mail_drafts::draft_send_version_matches(client, settings, &source)
-                    .await,
-                Ok(true)
-            );
-        if !unchanged {
+            && source.region == send_job.region;
+        let checked = if same_scope {
+            crate::routes::mail_drafts::draft_send_version_matches(client, settings, &source).await
+        } else {
+            Ok(false)
+        };
+        let issue = match checked {
+            Ok(true) => None,
+            Ok(false) => Some(("mail_draft_conflict", None)),
+            Err(err) if err.code == "provider_not_found" => Some(("mail_draft_conflict", None)),
+            Err(err) if err.code == "provider_auth" => Some(("provider_auth", None)),
+            Err(err) => Some((
+                "mail_draft_check_unavailable",
+                send_retry_at(err.retry_after.as_deref(), job.attempts),
+            )),
+        };
+        if let Some((code, retry_at)) = issue {
+            queue
+                .finish(job.id, lease_token, "failed", Some(code), retry_at)
+                .await?;
+            return Ok(());
+        }
+    }
+    let admission = match tokio::time::timeout(
+        Duration::from_secs(8),
+        client.admit_send(settings, &send_job.account_id),
+    )
+    .await
+    {
+        Ok(Ok(admission)) => admission,
+        _ => {
+            // Capacity waits have not touched the provider. Pending/failed is
+            // definite and may be retried safely without evidence read-back.
             queue
                 .finish(
                     job.id,
                     lease_token,
                     "failed",
-                    Some("mail_draft_conflict"),
-                    None,
+                    Some("provider_unavailable"),
+                    send_retry_at(None, job.attempts),
                 )
                 .await?;
             return Ok(());
         }
-    }
+    };
     let mut provider_payload = send_job.payload;
-    if mail_send_recovery::google(mailbox.provider.as_deref()) {
-        if !mail_send_recovery::arm(archive, job.id, lease_token).await? {
-            return Ok(());
-        }
+    let sent_evidence_supported = mail_send_recovery::google(mailbox.provider.as_deref());
+    if !queue
+        .begin_mail_submission(job.id, lease_token, sent_evidence_supported)
+        .await?
+    {
+        return Ok(());
+    }
+    if sent_evidence_supported {
         mail_send_recovery::attach_marker(&mut provider_payload, job.id);
     }
     // An additional attempt is only made after a definitive rejection (429)
@@ -1160,19 +1308,12 @@ async fn execute_mail_send_job(
     } else {
         format!("{}.{}", send_job.request_key, job.attempts)
     };
-    match client
-        .send_message(
-            settings,
-            &send_job.account_id,
-            &provider_payload,
-            &provider_key,
-        )
-        .await
-    {
+    match admission.send(&provider_payload, &provider_key).await {
         Ok(receipt) => {
+            let archive_snapshot = send_job.archive_snapshot;
             let sent_id = receipt.message_id.as_str();
             let sent_thread = receipt.thread_id.as_deref();
-            let followup_payload = (send_job.archive_target.is_some()
+            let followup_payload = (archive_snapshot.is_some()
                 || send_job.restore_inbox_target.is_some())
             .then(|| {
                 serde_json::to_value(MailSendFollowupPayload {
@@ -1183,6 +1324,7 @@ async fn execute_mail_send_job(
                     source_message: send_job.source_message.clone(),
                     archive_target: send_job.archive_target.clone(),
                     restore_inbox_target: send_job.restore_inbox_target.clone(),
+                    archive_snapshot: archive_snapshot.clone(),
                 })
             })
             .transpose()
@@ -1193,10 +1335,13 @@ async fn execute_mail_send_job(
                     lease_token,
                     sent_id,
                     sent_thread,
-                    send_job
-                        .archive_target
-                        .as_ref()
-                        .map(|_| MAIL_SENT_ARCHIVE_PENDING),
+                    send_job.archive_target.as_ref().map(|_| {
+                        if followup_payload.is_some() {
+                            MAIL_SENT_ARCHIVE_PENDING
+                        } else {
+                            MAIL_SENT_ARCHIVE_FAILED
+                        }
+                    }),
                     followup_payload.as_ref(),
                 )
                 .await?
@@ -1330,15 +1475,25 @@ async fn execute_mail_followup_job(
     };
 
     let mut outcome: Result<(), NylasError> = Ok(());
-    if let Some(target) = &followup.archive_target {
-        outcome = archive_verified_reply(
-            client,
-            settings,
-            &followup.account_id,
-            Some(archive),
-            target,
-        )
-        .await;
+    if followup.app_id != settings.application_id || followup.region != settings.region_str() {
+        outcome = Err(NylasError::new("mail_not_connected", None));
+    } else if let Some(target) = &followup.archive_target {
+        outcome = if let Some(snapshot) = &followup.archive_snapshot {
+            apply_verified_archive(
+                client,
+                settings,
+                &followup.account_id,
+                Some(archive),
+                target,
+                &snapshot.inbox,
+                snapshot.destination.as_deref(),
+                Some(&snapshot.members),
+            )
+            .await
+        } else {
+            // An older, unfenced job has no authority to move today’s Inbox members.
+            Err(NylasError::new("mail_archive_snapshot_unavailable", None))
+        };
     } else if let Some(target) = &followup.restore_inbox_target {
         outcome = restore_archived_reply_to_inbox(
             client,
@@ -1367,38 +1522,23 @@ async fn execute_mail_followup_job(
     }
     match outcome {
         Ok(()) => {
-            if followup.archive_target.is_some() {
-                queue
-                    .set_mail_followup_warning(followup.send_job_id, None)
-                    .await?;
-            }
             queue
                 .finish(job.id, lease_token, "succeeded", None, None)
                 .await?;
         }
         Err(err) => {
-            let retryable = matches!(
+            let retry_at = if matches!(
                 err.code,
                 "provider_limit" | "provider_unavailable" | "nylas_timeout" | "storage_error"
-            ) && job.attempts < i32::from(job.max_attempts);
-            if retryable {
-                let retry_at = send_retry_at(err.retry_after.as_deref(), job.attempts);
-                queue
-                    .finish(job.id, lease_token, "failed", Some(err.code), retry_at)
-                    .await?;
+            ) && job.attempts < i32::from(job.max_attempts)
+            {
+                send_retry_at(err.retry_after.as_deref(), job.attempts)
             } else {
-                if followup.archive_target.is_some() {
-                    queue
-                        .set_mail_followup_warning(
-                            followup.send_job_id,
-                            Some(MAIL_SENT_ARCHIVE_FAILED),
-                        )
-                        .await?;
-                }
-                queue
-                    .finish(job.id, lease_token, "failed", Some(err.code), None)
-                    .await?;
-            }
+                None
+            };
+            queue
+                .finish(job.id, lease_token, "failed", Some(err.code), retry_at)
+                .await?;
         }
     }
     Ok(())
@@ -1579,6 +1719,66 @@ mod tests {
             json!({"folders":["archive-folder"]})
         );
         assert!(written.try_recv().is_err());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn send_archive_snapshot_cannot_move_a_later_reply() {
+        use axum::{
+            Json, Router,
+            extract::Path,
+            routing::{get, put},
+        };
+        use getrich_core::contracts::NylasRegion;
+        use serde_json::{Value, json};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = Router::new()
+            .route("/v3/grants/fixture/messages", get(move || {
+                let calls = calls.clone();
+                async move {
+                    let mut data = vec![json!({"id":"during-admission","thread_id":"thread","grant_id":"fixture","folders":["INBOX","CUSTOM"]})];
+                    if calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                        data.push(json!({"id":"later-reply","thread_id":"thread","grant_id":"fixture","folders":["INBOX","CUSTOM"]}));
+                    }
+                    Json(json!({"data":data}))
+                }
+            }))
+            .route("/v3/grants/fixture/messages/{id}", put(|Path(id):Path<String>, Json(body):Json<Value>| async move {
+                assert_eq!(id,"during-admission");
+                assert_eq!(body["folders"], json!(["CUSTOM"]));
+                Json(json!({"data":{"id":id,"thread_id":"thread","grant_id":"fixture","folders":["CUSTOM"]}}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+        let settings = NylasSettings {
+            application_id: "fixture".into(),
+            api_key: "fixture-key".into(),
+            region: NylasRegion::Us,
+            base_url_override: Some(format!("http://{addr}")),
+        };
+        let client = NylasClient::new();
+        let members = client
+            .snapshot_inbox_archive_members(&settings, "fixture", "thread", "INBOX", true)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        let report = client
+            .archive_selected_inbox_messages(
+                &settings,
+                "fixture",
+                "thread",
+                "INBOX",
+                None,
+                Some(&members),
+            )
+            .await;
+        assert!(report.error.is_none());
+        assert_eq!(report.confirmed.len(), 1);
+        assert_eq!(report.confirmed[0].provider_id, "during-admission");
         task.abort();
     }
 

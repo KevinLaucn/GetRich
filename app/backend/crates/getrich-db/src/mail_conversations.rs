@@ -87,6 +87,15 @@ impl MailConversationStore {
                     .map_err(|_| DbError::InvalidInput("Invalid cursor identity".to_string()))
             })
             .transpose()?;
+        if view == "inbox" && search_text.is_none_or(|text| text.trim_matches(' ').is_empty()) {
+            let q = sqlx::query("SELECT facai.list_local_mail_inbox($1,$2,$3,$4,$5) AS value")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .bind(before_at)
+                .bind(before_id);
+            return self.compatible(q).await;
+        }
         let q = sqlx::query(
             "SELECT facai.list_local_mail_conversations($1,$2,$3,$4,$5,$6,$7) AS value",
         )

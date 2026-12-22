@@ -129,18 +129,10 @@ export function inlineKey(src: string): string {
 
 export function mailReaderInlineRefs(html: string, ids: readonly string[], includeHistory: boolean): string[] {
   if (!html || !ids.length) return [];
+  const { visibleInlineIds, historyInlineIds } = prepareMailReaderDocument(html, { collectInlineIds: true });
   const available = new Set(ids);
-  const source = document.createElement('template');
-  source.innerHTML = html;
-  const unique = new Set<string>();
-  for (const image of source.content.querySelectorAll('img[src]')) {
-    const src = image.getAttribute('src')?.trim() ?? '';
-    if (!/^cid:/i.test(src) || (!includeHistory && isQuotedMailImage(image, source.content))) continue;
-    const key = inlineKey(src);
-    if (available.has(key)) unique.add(key);
-    if (unique.size >= 40) break;
-  }
-  return [...unique];
+  const relevant = includeHistory ? [...visibleInlineIds, ...historyInlineIds] : visibleInlineIds;
+  return [...new Set(relevant.filter((id) => available.has(id)))].slice(0, 40);
 }
 
 function safeExternalImage(src: string): string | null {
@@ -311,7 +303,7 @@ function reservedPlaceholder(source: Element): HTMLSpanElement | null {
   return box;
 }
 
-const readerImage = 'img, [data-mail-image-reserved]';
+const readerImage = 'img, [data-mail-image-reserved], [data-mail-image-unavailable]';
 type QuoteKind = 'block' | 'tail';
 
 // Only recognize provider reply scaffolding, never an ordinary editorial blockquote.
@@ -325,18 +317,6 @@ function historyQuoteKind(element: Element): QuoteKind | null {
   }
   if (element.matches('div#divRplyFwdMsg')) return 'tail';
   return null;
-}
-
-function isQuotedMailImage(image: Element, root: Node | null = image.ownerDocument.body): boolean {
-  for (let parent: Element | null = image; parent && parent !== root; parent = parent.parentElement) {
-    if (historyQuoteKind(parent) === 'block') return true;
-    if (parent.parentNode === root) {
-      for (let sibling: Element | null = parent; sibling; sibling = sibling.previousElementSibling) {
-        if (historyQuoteKind(sibling) === 'tail') return true;
-      }
-    }
-  }
-  return false;
 }
 
 function extractHistoryQuotes(
@@ -438,6 +418,7 @@ export interface PrepareMailReaderOptions {
   inlineImages?: Record<string, string | null | undefined>;
   blockTrackers?: boolean;
   pendingInlineIds?: readonly string[];
+  collectInlineIds?: boolean;
 }
 
 export interface PreparedMailReaderDocument {
@@ -445,15 +426,18 @@ export interface PreparedMailReaderDocument {
   history: HTMLElement | null;
   css: string;
   withheldExternalImages: boolean;
+  visibleInlineIds: string[];
+  historyInlineIds: string[];
 }
 
 export function prepareMailReaderDocument(
   body: string | null | undefined,
-  { remoteImages = false, remoteHistoryImages = false, inlineImages, blockTrackers = true, pendingInlineIds = [] }: PrepareMailReaderOptions = {},
+  { remoteImages = false, remoteHistoryImages = false, inlineImages, blockTrackers = true, pendingInlineIds = [], collectInlineIds = false }: PrepareMailReaderOptions = {},
 ): PreparedMailReaderDocument {
   const candidates: Array<[HTMLElement, QuoteKind]> = [];
   let withheldExternalImages = false;
-  const allowsExternal = (element: Element) => isQuotedMailImage(element) ? remoteHistoryImages : remoteImages;
+  const inlineSlots = new Map<HTMLElement, string>();
+  const externalSlots = new Map<HTMLElement, { source: Element; url: string; reserved: boolean }>();
   const { clean, source, sourceDocument } = cleanMailHtml(body || '', {
     blockTrackers,
     fullDocument: true,
@@ -462,7 +446,7 @@ export function prepareMailReaderDocument(
       const kind = historyQuoteKind(sourceElement);
       if (kind) candidates.push([target, kind]);
     },
-    imageSource: (value, element) => {
+    imageSource: (value) => {
       const src = value.trim();
       if (/^cid:/i.test(src)) {
         const key = inlineKey(src);
@@ -470,23 +454,54 @@ export function prepareMailReaderDocument(
         return typeof data === 'string' && isInlineMailImage(data) ? data : null;
       }
       if (isInlineMailImage(src)) return src;
-      const external = safeExternalImage(src);
-      const allowed = allowsExternal(element);
-      if (external && !allowed) withheldExternalImages = true;
-      return allowed ? external : null;
+      // External URLs wait until the sanitized quote partition is known.
+      return null;
     },
     unavailableImage: (element) => {
       const src = (element.getAttribute('src') ?? '').trim();
       if (/^cid:/i.test(src)) {
         const key = inlineKey(src);
         const box = reservedPlaceholder(element);
-        if (pendingInlineIds.includes(key) && !Object.hasOwn(inlineImages ?? {}, key)) return box;
+        if (collectInlineIds || (pendingInlineIds.includes(key) && !Object.hasOwn(inlineImages ?? {}, key))) {
+          const slot = box ?? element.ownerDocument.createElement('span');
+          slot.setAttribute('data-mail-image-reserved', '');
+          slot.setAttribute('aria-hidden', 'true');
+          if (collectInlineIds) inlineSlots.set(slot, key);
+          return slot;
+        }
         return mailImageUnavailable(element, box ?? element);
       }
-      // Privacy-blocked and invalid sources are not failed network requests.
-      return !allowsExternal(element) && safeExternalImage(src) ? reservedPlaceholder(element) : null;
+      const url = safeExternalImage(src);
+      if (!url) return null;
+      const box = reservedPlaceholder(element);
+      const slot = box ?? element.ownerDocument.createElement('span');
+      // A valid image is meaningful content even when its dimensions are unknown.
+      slot.setAttribute('data-mail-image-reserved', '');
+      externalSlots.set(slot, { source: element, url, reserved: Boolean(box) });
+      return slot;
     },
   });
+  const history = extractHistoryQuotes(clean.body, candidates);
+  const visibleInlineIds: string[] = [];
+  const historyInlineIds: string[] = [];
+  for (const [slot, id] of inlineSlots) {
+    (history?.contains(slot) ? historyInlineIds : visibleInlineIds).push(id);
+  }
+  for (const [slot, { source, url, reserved }] of externalSlots) {
+    const allowed = history?.contains(slot) ? remoteHistoryImages : remoteImages;
+    if (!allowed) {
+      withheldExternalImages = true;
+      if (!reserved) slot.remove();
+      continue;
+    }
+    const image = clean.createElement('img');
+    image.alt = (source.getAttribute('alt') ?? '').slice(0, 300);
+    decorate(source, image, url);
+    slot.replaceWith(image);
+  }
+  if (collectInlineIds) {
+    return { content: clean.body, history, css: '', withheldExternalImages, visibleInlineIds, historyInlineIds };
+  }
   let authoredCss = '';
   const styleNodes = sourceDocument
     ? sourceDocument.querySelectorAll('style')
@@ -496,7 +511,6 @@ export function prepareMailReaderDocument(
     if (authoredCss.length >= cssBudget) break;
   }
   const safeCss = safeRules(authoredCss);
-  const history = extractHistoryQuotes(clean.body, candidates);
   if (!clean.body.childElementCount && !safeCss && (clean.body.textContent ?? '').trim()) {
     wrapPlainTextBody(clean.body);
   }
@@ -505,5 +519,7 @@ export function prepareMailReaderDocument(
     history,
     css: safeCss,
     withheldExternalImages,
+    visibleInlineIds,
+    historyInlineIds,
   };
 }

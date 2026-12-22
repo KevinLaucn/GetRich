@@ -922,7 +922,7 @@ async fn desktop_refresh_requires_same_origin_and_a_device_cookie() {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
-async fn desktop_device_restores_after_restart_and_logout_revokes_access_and_device() {
+async fn web_and_desktop_sessions_recover_independently_after_restart() {
     let pool =
         sqlx::PgPool::connect(&std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").unwrap())
             .await
@@ -934,7 +934,7 @@ async fn desktop_device_restores_after_restart_and_logout_revokes_access_and_dev
         let mut state = test_state(std::env::temp_dir().join("getrich-device-postgres"));
         Arc::get_mut(&mut state).unwrap().sessions = Some(Arc::new(
             AccountSessionStore::new(Some(verifier.into()), Some(email.into()), true, 4180)
-                .with_desktop_sessions(Some(pool.clone())),
+                .with_account_database(Some(pool.clone()), "http://127.0.0.1:4180"),
         ));
         build_router(state)
     };
@@ -964,6 +964,7 @@ async fn desktop_device_restores_after_restart_and_logout_revokes_access_and_dev
     );
     let browser_cookie = browser.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(browser_cookie.contains("Max-Age=28800"));
+    let browser_cookie = browser_cookie.split(';').next().unwrap();
 
     let desktop = initial
         .oneshot(
@@ -989,6 +990,17 @@ async fn desktop_device_restores_after_restart_and_logout_revokes_access_and_dev
     };
     let (expired_access, device) = (pair("getrich_session_"), pair("getrich_desktop_device_"));
     let restarted = fresh_app();
+    let surviving_browser = restarted
+        .clone()
+        .oneshot(
+            request("GET", "/api/account/session")
+                .header(header::COOKIE, browser_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(surviving_browser.status(), StatusCode::OK);
     let expired = restarted
         .clone()
         .oneshot(
@@ -1056,6 +1068,16 @@ async fn desktop_device_restores_after_restart_and_logout_revokes_access_and_dev
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
+    let independent = restarted
+        .oneshot(
+            request("GET", "/api/account/session")
+                .header(header::COOKIE, browser_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(independent.status(), StatusCode::OK);
 }
 
 #[tokio::test]

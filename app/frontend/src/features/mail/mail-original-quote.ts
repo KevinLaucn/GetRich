@@ -34,12 +34,15 @@ export function buildMailOriginalQuote(
   const forwarded = mode === 'forward';
   const inlineCids = new Set<string>();
   const unavailableCids = new Set<string>();
+  let unsupportedEmbeddedImage = false;
   const { clean } = cleanMailHtml(original.body || '', {
     // Never forward a remote resource or replay an old tracking pixel. CID
     // resources are kept only for forwards, where the bytes also travel.
     imageSource: (source) => {
-      if (!forwarded || !/^cid:/i.test(source)) return null;
-      const cid = inlineKey(source);
+      if (!forwarded) return null;
+      if (/^data:image\//i.test(source.trim())) unsupportedEmbeddedImage = true;
+      if (!/^cid:/i.test(source.trim())) return null;
+      const cid = inlineKey(source.trim());
       if (!cid || !original.inlineIds?.includes(cid)) {
         unavailableCids.add(cid || source.slice(4).replace(/^<|>$/g, ''));
         return null;
@@ -99,5 +102,5 @@ export function buildMailOriginalQuote(
   }
 
   clean.body.replaceChildren(container);
-  return { body: clean.body, inlineCids: [...inlineCids], unavailableCids: [...unavailableCids] };
+  return { body: clean.body, inlineCids: [...inlineCids], unavailableCids: [...unavailableCids], unsupportedEmbeddedImage };
 }

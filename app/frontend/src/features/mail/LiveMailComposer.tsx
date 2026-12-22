@@ -390,6 +390,9 @@ export function LiveMailComposer({
           )),
         ];
         if (kind === 'forward' && original && thread && originalQuote) {
+          if (originalQuote.unsupportedEmbeddedImage) {
+            throw new Error('原邮件包含无法完整保留的内嵌图片，未发送。请从原邮箱转发，或将邮件原文下载后作为附件发送。');
+          }
           if (originalQuote.unavailableCids.length) {
             throw new Error('原邮件有无法读取的内嵌图片，邮件未发送。请重新打开原邮件再试。');
           }
@@ -580,6 +583,9 @@ export function LiveMailComposer({
         quotedPreview={kind === 'forward' && original ? (
           <>
             {originalQuote && <ProviderMailBody body={originalQuote.body.innerHTML} />}
+            {originalQuote?.unsupportedEmbeddedImage && (
+              <p role="status">这封原邮件含无法完整保留的内嵌图片。请用原邮箱转发，或下载原文后作为附件发送。</p>
+            )}
             <MailFiles files={original.files} providerAttachments={original.attachments} readOnly />
             {!originalQuote && <p role="status">无法读取完整原文，暂不能转发。</p>}
           </>

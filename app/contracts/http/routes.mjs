@@ -418,7 +418,7 @@ export const routes = Object.freeze({
   mailInlineImage: mailRead(
     'inline-image',
     z.strictObject({ url: s }),
-    messageQuery.extend({ cid: s.regex(/^[\w.@+-]{1,256}$/) }),
+    messageQuery.extend({ cid: s.regex(/^[\w.@+-]{1,256}$/), purpose: z.literal('forward').optional() }),
   ),
   mailRawMessage: n('GET', '/mail/raw-message', { query: messageQuery, transport: 'binary' }),
   mailAttachment: n('GET', '/mail/attachment', {
@@ -462,6 +462,14 @@ export const routes = Object.freeze({
       sendSucceeded7d: count,
       sendUnconfirmed: count,
       sendFailed7d: count,
+      notifications: z.strictObject({
+        queued: count,
+        oldestDueAt: nullableText,
+        failedJobs7d: count,
+        processedWithoutDelivery7d: count,
+        foregroundAcknowledged7d: count,
+        pushServiceAccepted7d: count,
+      }).optional(),
       accounts: z.array(
         z.strictObject({
           accountId: s,

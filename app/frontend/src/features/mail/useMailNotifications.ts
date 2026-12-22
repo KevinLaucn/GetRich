@@ -52,9 +52,14 @@ export interface MailNotificationProfile {
   quietHoursEnd?: string;
 }
 
+const mailSendFailedPath = '/app/mail?tab=sent';
+
 function resolveNotificationPath(event: WorkspaceNotificationPayload): string {
   if (event.path === '/app/settings/mail') {
     return '/app/settings/mail';
+  }
+  if (event.kind === 'mail_new' && event.path === mailSendFailedPath) {
+    return mailSendFailedPath;
   }
   const target = event.target;
   if (target.type === 'mail_thread' && isMailThreadId(target.threadId)) {
@@ -318,7 +323,8 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
     };
     const onNotification = async (event: WorkspaceNotificationPayload) => {
       if (signal.aborted || !isMailForeground()) return;
-      if (event.kind === 'mail_new') {
+      const isSendFailure = event.kind === 'mail_new' && event.path === mailSendFailedPath;
+      if (event.kind === 'mail_new' && !isSendFailure) {
         invalidateAccountMail(event.sourceAccountId);
       } else if (event.kind === 'chat_message') {
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
@@ -327,7 +333,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
         broadcastQueryInvalidation(queryKeys.tasks.all);
       }
-      const isHealthAlert = event.path === '/app/settings/mail';
+      const isHealthAlert = event.path === '/app/settings/mail' || isSendFailure;
       const allowed =
         !quietHoursActive(latest.current) &&
         (isHealthAlert
@@ -351,7 +357,8 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (claimed) {
         const previewAllowed = latest.current.mailNotificationPreview !== false && !event.previewRedacted;
         const path = resolveNotificationPath(event);
-        const title = previewAllowed
+        // Terminal alerts contain no mail preview at all, only status.
+        const title = previewAllowed || isSendFailure
           ? event.title
           : event.kind === 'chat_message'
             ? '收到新私信'
@@ -359,17 +366,22 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
               ? '任务提醒'
               : '收到新邮件';
         const subtitle = previewAllowed ? event.subtitle ?? undefined : undefined;
-        const description = previewAllowed
+        const description = previewAllowed || isSendFailure
           ? event.description
           : event.kind === 'chat_message'
             ? '您有一条新私信。'
             : event.kind === 'task_reminder'
               ? '您有一条新的任务提醒。'
               : '您有一封新邮件。';
+        const jobId = isSendFailure
+          ? event.id.replace(/^([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})$/, '$1-$2-$3-$4-$5')
+          : null;
         notify.show({
-          id: `${event.kind}:${event.id}`,
+          id: jobId ? `mail-outbox:${jobId}` : `${event.kind}:${event.id}`,
           event:
-            path === '/app/settings/mail'
+            isSendFailure
+              ? 'mailSendFailed'
+              : path === '/app/settings/mail'
               ? 'systemCriticalError'
               : event.kind === 'chat_message'
                 ? 'chatReceived'
@@ -384,14 +396,16 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
                 : event.kind === 'mail_new'
                   ? 'mail'
                   : 'system',
-          tone: path === '/app/settings/mail' ? 'error' : 'info',
+          tone: isHealthAlert ? 'error' : 'info',
           title,
           subtitle,
           description,
           channel: event.channel ?? undefined,
           href: path,
           linkLabel:
-            path === '/app/settings/mail'
+            isSendFailure
+              ? '查看已发送'
+              : path === '/app/settings/mail'
               ? '查看健康摘要'
               : event.kind === 'chat_message'
                 ? '打开会话'

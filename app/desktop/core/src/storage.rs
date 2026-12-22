@@ -8,7 +8,9 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 7;
+pub const CURRENT_SCHEMA_VERSION: i64 = 8;
+const NATIVE_THREAD_PAGE_SIZE: usize = 15;
+const NATIVE_THREAD_PAGE_BYTES: usize = 384 * 1024;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -185,22 +187,22 @@ fn read_projected_mail_messages(
     conn: &Connection,
     account_id: &str,
     logical_id: &str,
-    metadata_only: bool,
+    stored_metadata: bool,
 ) -> Result<Vec<DesktopMailSyncItemPayload>, StorageError> {
-    let mut stmt = conn.prepare(
-        "SELECT CASE WHEN ?3 AND json_valid(payload_json)
-                  THEN json_remove(payload_json, '$.body') ELSE payload_json END
-          FROM (
-            SELECT payload_json FROM mail_messages_cache
-              WHERE account_id = ?1 AND conversation_id = ?2
-            UNION ALL
-            SELECT payload_json FROM mail_messages_cache
-              WHERE account_id = ?1 AND thread_id = ?2 AND conversation_id IS NULL
-          )",
-    )?;
-    let rows = stmt.query_map(params![account_id, logical_id, metadata_only], |r| {
-        r.get::<_, String>(0)
-    })?;
+    // v6/v7 upgrade projections run before v8 creates the metadata column.
+    let projection = if stored_metadata {
+        "metadata_json"
+    } else {
+        "CASE WHEN json_valid(payload_json) THEN json_remove(payload_json, '$.body') ELSE payload_json END"
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {projection} FROM mail_messages_cache
+            WHERE account_id = ?1 AND conversation_id = ?2
+         UNION ALL
+         SELECT {projection} FROM mail_messages_cache
+            WHERE account_id = ?1 AND thread_id = ?2 AND conversation_id IS NULL"
+    ))?;
+    let rows = stmt.query_map(params![account_id, logical_id], |r| r.get::<_, String>(0))?;
     let mut messages = Vec::new();
     for row in rows {
         let raw = row?;
@@ -624,7 +626,7 @@ impl LocalDatabase {
                 tx.execute("DELETE FROM mail_threads_cache WHERE folder = 'all'", [])?;
                 let now = Utc::now().to_rfc3339();
                 for (account, id) in threads {
-                    let msgs = read_projected_mail_messages(&tx, &account, &id, true)?;
+                    let msgs = read_projected_mail_messages(&tx, &account, &id, false)?;
                     let all: Vec<_> = msgs.iter().filter(|m| included_in_all_mail(m)).collect();
                     if let Some(projection) = project_mail_thread(&id, &all) {
                         write_mail_thread_view(&tx, &account, "all", &id, &projection, &now)?;
@@ -669,7 +671,7 @@ impl LocalDatabase {
                 tx.execute("DELETE FROM mail_threads_cache WHERE folder = 'all'", [])?;
                 let now = Utc::now().to_rfc3339();
                 for (account, id) in threads {
-                    let msgs = read_projected_mail_messages(&tx, &account, &id, true)?;
+                    let msgs = read_projected_mail_messages(&tx, &account, &id, false)?;
                     let all: Vec<_> = msgs.iter().filter(|m| included_in_all_mail(m)).collect();
                     if let Some(projection) = project_mail_thread(&id, &all) {
                         write_mail_thread_view(&tx, &account, "all", &id, &projection, &now)?;
@@ -687,6 +689,53 @@ impl LocalDatabase {
                 tx.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
                     [&now],
+                )?;
+            }
+            tx.commit()?;
+        }
+
+        if current < 8 {
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let migrated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 8)",
+                [],
+                |row| row.get(0),
+            )?;
+            if !migrated {
+                tx.execute_batch(
+                    "ALTER TABLE mail_messages_cache ADD COLUMN sort_ts INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE mail_messages_cache ADD COLUMN body_present INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE mail_messages_cache ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
+                     UPDATE mail_messages_cache SET
+                       sort_ts = coalesce(json_extract(payload_json, '$.timestamp'), 0),
+                       body_present = coalesce(json_extract(payload_json, '$.bodyMissing') = 0, 0),
+                       metadata_json = json_remove(payload_json, '$.body')
+                     WHERE json_valid(payload_json);
+                     CREATE INDEX IF NOT EXISTS idx_mail_thread_page
+                       ON mail_messages_cache(account_id, thread_id, sort_ts DESC, cache_message_id DESC);
+                     CREATE INDEX IF NOT EXISTS idx_mail_conversation_page
+                       ON mail_messages_cache(account_id, conversation_id, sort_ts DESC, cache_message_id DESC);
+                     CREATE INDEX IF NOT EXISTS idx_mail_cached_body_count
+                       ON mail_messages_cache(account_id) WHERE body_present = 1;
+                     CREATE VIRTUAL TABLE IF NOT EXISTS mail_message_fts USING fts5(
+                        title, body, participants, tokenize = 'unicode61'
+                     );
+                     DELETE FROM mail_message_fts;
+                     INSERT INTO mail_message_fts(rowid, title, body, participants)
+                     SELECT rowid, coalesce(json_extract(payload_json, '$.subject'), ''),
+                            coalesce(nullif(json_extract(payload_json, '$.body'), ''),
+                                     json_extract(payload_json, '$.snippet'), ''), trim(
+                        coalesce(json_extract(payload_json, '$.from'), '') || ' ' ||
+                        coalesce(json_extract(payload_json, '$.to'), '') || ' ' ||
+                        coalesce(json_extract(payload_json, '$.cc'), ''))
+                     FROM mail_messages_cache WHERE json_valid(payload_json);
+                     DELETE FROM fts_items WHERE kind = 'mail';",
+                )?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?1)",
+                    [Utc::now().to_rfc3339()],
                 )?;
             }
             tx.commit()?;
@@ -855,6 +904,7 @@ impl LocalDatabase {
         tx.execute_batch(
             "DELETE FROM kv_cache;
              DELETE FROM mail_threads_cache;
+             DELETE FROM mail_message_fts;
              DELETE FROM mail_messages_cache;
              DELETE FROM attachments_index WHERE resource_kind = 'mail_message';
              DELETE FROM sync_cursors WHERE scope_kind = 'mail_sync';
@@ -875,7 +925,7 @@ impl LocalDatabase {
             kv_entries: count("kv_cache")?,
             mail_threads: count("mail_threads_cache")?,
             chat_conversations: count("chat_conversations_cache")?,
-            fts_entries: count("fts_items")?,
+            fts_entries: count("fts_items")? + count("mail_message_fts")?,
             pending_operations: count("pending_operations")?,
         })
     }
@@ -949,6 +999,12 @@ impl LocalDatabase {
                 }
                 invalidate_list_snapshots = true;
                 tx.execute(
+                    "DELETE FROM mail_message_fts WHERE rowid IN (
+                        SELECT rowid FROM mail_messages_cache WHERE account_id = ?1 AND cache_message_id = ?2
+                     )",
+                    params![mail_account_id, stable_id],
+                )?;
+                tx.execute(
                     "DELETE FROM mail_messages_cache
                      WHERE account_id = ?1 AND cache_message_id = ?2",
                     params![mail_account_id, stable_id],
@@ -957,15 +1013,19 @@ impl LocalDatabase {
             }
 
             let payload_json = serde_json::to_string(item).unwrap_or_else(|_| "{}".to_string());
-            tx.execute(
-                "INSERT INTO mail_messages_cache (account_id, cache_message_id, thread_id, message_handle, conversation_id, payload_json, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            let row_id: i64 = tx.query_row(
+                "INSERT INTO mail_messages_cache (account_id, cache_message_id, thread_id, message_handle, conversation_id, payload_json, updated_at, sort_ts, body_present, metadata_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, json_remove(?6, '$.body'))
                  ON CONFLICT(account_id, cache_message_id) DO UPDATE SET
                    thread_id = excluded.thread_id,
                    message_handle = excluded.message_handle,
                    conversation_id = excluded.conversation_id,
                    payload_json = excluded.payload_json,
-                   updated_at = excluded.updated_at",
+                   updated_at = excluded.updated_at,
+                   sort_ts = excluded.sort_ts,
+                   body_present = excluded.body_present,
+                   metadata_json = excluded.metadata_json
+                 RETURNING rowid",
                 params![
                     mail_account_id,
                     stable_id,
@@ -973,9 +1033,37 @@ impl LocalDatabase {
                     item.message_id,
                     item.conversation_id,
                     payload_json,
-                    now
+                    now,
+                    item.timestamp.and_then(|ts| i64::try_from(ts).ok()).unwrap_or(0),
+                    !item.body_missing,
                 ],
+                |row| row.get(0),
             )?;
+            let participants = format!(
+                "{} {} {}",
+                serde_json::to_string(&item.from).unwrap_or_default(),
+                serde_json::to_string(&item.to).unwrap_or_default(),
+                serde_json::to_string(&item.cc).unwrap_or_default(),
+            );
+            let body = item
+                .body
+                .as_deref()
+                .filter(|body| !body.is_empty())
+                .unwrap_or(&item.snippet);
+            // Label/read-only changes must not re-tokenize an unchanged body.
+            let indexed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_message_fts
+                   WHERE rowid = ?1 AND title = ?2 AND body = ?3 AND participants = ?4)",
+                params![row_id, item.subject, body, participants],
+                |row| row.get(0),
+            )?;
+            if !indexed {
+                tx.execute("DELETE FROM mail_message_fts WHERE rowid = ?1", [row_id])?;
+                tx.execute(
+                    "INSERT INTO mail_message_fts(rowid, title, body, participants) VALUES (?1, ?2, ?3, ?4)",
+                    params![row_id, item.subject, body, participants],
+                )?;
+            }
 
             for att in &item.attachments {
                 let att_key = format!("{attachment_resource_id}:{}", att.id);
@@ -1038,17 +1126,13 @@ impl LocalDatabase {
                 "DELETE FROM mail_threads_cache WHERE account_id = ?1 AND thread_id = ?2",
                 params![mail_account_id, stale_id],
             )?;
-            tx.execute(
-                "DELETE FROM fts_items WHERE item_id = ?1 AND kind = 'mail' AND account_id = ?2",
-                params![stale_id, mail_account_id],
-            )?;
         }
 
         for thread_id in touched_logical_ids {
-            let msgs = read_projected_mail_messages(&tx, mail_account_id, &thread_id, false)?;
-            let Some(latest) = msgs.last() else {
+            let msgs = read_projected_mail_messages(&tx, mail_account_id, &thread_id, true)?;
+            if msgs.is_empty() {
                 continue;
-            };
+            }
             let mut views: HashSet<String> = HashSet::new();
             if msgs.iter().any(|m| m.starred) {
                 views.insert("starred".to_owned());
@@ -1081,29 +1165,6 @@ impl LocalDatabase {
             for folder in views {
                 write_mail_thread_view(&tx, mail_account_id, &folder, &thread_id, &full, &now)?;
             }
-
-            // FTS still indexes the full thread; All Mail filters its own list.
-            let combined_body = msgs
-                .iter()
-                .filter_map(|m| m.body.as_deref())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let search_body = if combined_body.is_empty() {
-                latest.snippet.clone()
-            } else {
-                combined_body.chars().take(16_000).collect()
-            };
-            tx.execute(
-                "INSERT INTO fts_items (item_id, kind, account_id, title, body, participants)
-                 VALUES (?1, 'mail', ?2, ?3, ?4, ?5)",
-                params![
-                    thread_id,
-                    mail_account_id,
-                    full.subject,
-                    search_body,
-                    full.sender_label
-                ],
-            )?;
         }
 
         if let Some(cp) = checkpoint {
@@ -1159,14 +1220,14 @@ impl LocalDatabase {
         let synced_bodies: i64 = if let Some(acc) = mail_account_id {
             self.conn.query_row(
                 "SELECT COUNT(*) FROM mail_messages_cache
-                 WHERE account_id = ?1 AND json_extract(payload_json, '$.bodyMissing') = 0",
+                 WHERE account_id = ?1 AND body_present = 1",
                 params![acc],
                 |r| r.get(0),
             )?
         } else {
             self.conn.query_row(
                 "SELECT COUNT(*) FROM mail_messages_cache
-                 WHERE json_extract(payload_json, '$.bodyMissing') = 0",
+                 WHERE body_present = 1",
                 [],
                 |r| r.get(0),
             )?
@@ -1291,36 +1352,77 @@ impl LocalDatabase {
         mail_account_id: &str,
         thread_id: &str,
     ) -> Result<Option<Value>, StorageError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT payload_json, updated_at FROM mail_messages_cache
-             WHERE account_id = ?1 AND (thread_id = ?2 OR conversation_id = ?2)",
-        )?;
-        let rows = stmt.query_map(params![mail_account_id, thread_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
-        let mut msgs: Vec<DesktopMailSyncItemPayload> = Vec::new();
-        let mut native_updated_at = None::<String>;
-        for row in rows {
-            if let Ok((raw, updated_at)) = row
-                && let Ok(parsed) = serde_json::from_str::<DesktopMailSyncItemPayload>(&raw)
-            {
-                if native_updated_at
-                    .as_ref()
-                    .is_none_or(|previous| previous < &updated_at)
-                {
-                    native_updated_at = Some(updated_at);
-                }
-                msgs.push(parsed);
+        self.read_mail_thread_page_local(mail_account_id, thread_id, None, false)
+    }
+
+    pub fn read_mail_thread_page_local(
+        &self,
+        mail_account_id: &str,
+        thread_id: &str,
+        cursor: Option<&str>,
+        original_only: bool,
+    ) -> Result<Option<Value>, StorageError> {
+        let (before_ts, before_id) = match cursor {
+            None => (i64::MAX, ""),
+            Some(cursor) => {
+                let parsed = cursor
+                    .strip_prefix("sqlite-thread:")
+                    .and_then(|tail| tail.split_once(':'))
+                    .and_then(|(ts, id)| Some((ts.parse::<i64>().ok()?, id)))
+                    .filter(|(_, id)| uuid::Uuid::parse_str(id).is_ok());
+                let Some(key) = parsed else { return Ok(None) };
+                key
             }
-        }
-        if msgs.is_empty() {
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "WITH raw AS (
+                SELECT metadata_json, updated_at, sort_ts, cache_message_id
+                FROM mail_messages_cache
+                WHERE account_id = ?1 AND thread_id = ?2
+                    AND (sort_ts, cache_message_id) < (?3, ?4)
+                ORDER BY sort_ts DESC, cache_message_id DESC LIMIT ?5
+             ), merged AS (
+                SELECT metadata_json, updated_at, sort_ts, cache_message_id
+                FROM mail_messages_cache
+                WHERE NOT ?6 AND account_id = ?1 AND conversation_id = ?2 AND thread_id <> ?2
+                    AND (sort_ts, cache_message_id) < (?3, ?4)
+                ORDER BY sort_ts DESC, cache_message_id DESC LIMIT ?5
+             )
+             SELECT * FROM raw UNION ALL SELECT * FROM merged
+             ORDER BY sort_ts DESC, cache_message_id DESC LIMIT ?5",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![
+                    mail_account_id,
+                    thread_id,
+                    before_ts,
+                    before_id,
+                    NATIVE_THREAD_PAGE_SIZE + 1,
+                    original_only
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        if rows.is_empty() && cursor.is_none() {
             return Ok(None);
         }
-        msgs.sort_by_key(|m| m.timestamp.unwrap_or(0));
-        let projected: Vec<Value> = msgs
-            .into_iter()
-            .map(|m| {
-                json!({
+        let mut projected = Vec::new();
+        let mut byte_count = 1024; // response/cursor overhead
+        let mut consumed = 0;
+        for (raw, _, _, _) in rows.iter().take(NATIVE_THREAD_PAGE_SIZE) {
+            let Ok(m) = serde_json::from_str::<DesktopMailSyncItemPayload>(raw) else {
+                consumed += 1;
+                continue;
+            };
+            let mut row = json!({
                     "id": m.message_id,
                     "from": m.from,
                     "to": m.to,
@@ -1329,8 +1431,8 @@ impl LocalDatabase {
                     "subject": m.subject,
                     "timestamp": m.timestamp,
                     "snippet": m.snippet,
-                    "body": m.body.unwrap_or_default(),
-                    "bodyMissing": m.body_missing,
+                    "body": "",
+                    "bodyMissing": true,
                     "unread": m.unread,
                     "sent": m.folders.iter().any(|folder| canonical_mail_folder(folder) == "sent"),
                     "truncated": m.truncated,
@@ -1339,12 +1441,41 @@ impl LocalDatabase {
                     "files": m.files,
                     "originalThreadId": m.thread_id,
                     "conversationId": m.conversation_id,
-                })
-            })
-            .collect();
+            });
+            let mut size = row.to_string().len() + 1;
+            if size > NATIVE_THREAD_PAGE_BYTES - 1024 {
+                // Keep the entry navigable when its contact/attachment header
+                // alone is enormous. The single-message request keeps the
+                // original attachment and recipient metadata.
+                for field in ["to", "cc", "replyTo", "inlineIds", "attachments", "files"] {
+                    row[field] = json!([]);
+                }
+                if let Some(from) = row["from"].as_array_mut() {
+                    from.truncate(1);
+                }
+                size = row.to_string().len() + 1;
+            }
+            if byte_count + size > NATIVE_THREAD_PAGE_BYTES {
+                break;
+            }
+            byte_count += size;
+            projected.push(row);
+            consumed += 1;
+        }
+        let next_cursor = if rows.len() > consumed && consumed > 0 {
+            let (_, _, ts, id) = &rows[consumed - 1];
+            Some(format!("sqlite-thread:{ts}:{id}"))
+        } else {
+            None
+        };
+        let native_updated_at = rows[..consumed]
+            .iter()
+            .map(|(_, updated_at, _, _)| updated_at)
+            .max();
+        projected.reverse();
         Ok(Some(json!({
             "messages": projected,
-            "nextCursor": Value::Null,
+            "nextCursor": next_cursor,
             "nativeUpdatedAt": native_updated_at,
             "source": "sqlite"
         })))
@@ -1371,9 +1502,6 @@ impl LocalDatabase {
         let Ok(m) = serde_json::from_str::<DesktopMailSyncItemPayload>(&raw) else {
             return Ok(None);
         };
-        if m.body_missing {
-            return Ok(None);
-        }
         Ok(Some(json!({
             "nativeUpdatedAt": native_updated_at,
             "message": {
@@ -2003,6 +2131,13 @@ mod tests {
             .unwrap();
         db.conn.execute_batch(
             "DELETE FROM schema_migrations WHERE version >= 6;
+             DROP INDEX idx_mail_thread_page;
+             DROP INDEX idx_mail_conversation_page;
+             DROP INDEX idx_mail_cached_body_count;
+             ALTER TABLE mail_messages_cache DROP COLUMN sort_ts;
+             ALTER TABLE mail_messages_cache DROP COLUMN body_present;
+             ALTER TABLE mail_messages_cache DROP COLUMN metadata_json;
+             DROP TABLE mail_message_fts;
              INSERT OR REPLACE INTO mail_threads_cache
                SELECT account_id, 'all', thread_id, subject, snippet, sender_label, unread,
                       sort_ts, payload_json, updated_at FROM mail_threads_cache WHERE folder = 'trash';"
@@ -2035,6 +2170,130 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(normal["message"]["body"], "<p>Body</p>");
+    }
+
+    #[test]
+    fn oversized_attachment_metadata_defers_to_the_single_message_reader() {
+        let temp = tempdir().unwrap();
+        let mut db = LocalDatabase::open(&temp.path().join("large-metadata.db")).unwrap();
+        let mut item = base_msg(1, "msg", "thread", None, 100, "Fixture subject");
+        item.body = None;
+        item.body_missing = true;
+        item.attachments = (0..1600)
+            .map(|i| DesktopMailSyncAttachment {
+                id: format!("attachment-{i}"),
+                filename: "f".repeat(255),
+                content_type: "application/pdf".into(),
+                byte_size: Some(100),
+            })
+            .collect();
+        db.apply_mail_sync_batch("acc", &[item], "acc:all", None)
+            .unwrap();
+        let thread = db.read_mail_thread_local("acc", "thread").unwrap().unwrap();
+        assert!(thread.to_string().len() < NATIVE_THREAD_PAGE_BYTES);
+        assert_eq!(thread["messages"][0]["attachments"], json!([]));
+        let detail = db
+            .read_mail_message_local("acc", "thread", "msg")
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail["message"]["bodyMissing"], true);
+        assert_eq!(
+            detail["message"]["attachments"].as_array().unwrap().len(),
+            1600
+        );
+    }
+
+    #[test]
+    fn giant_thread_pages_are_bodyless_stable_and_search_recent_bodies_per_message() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("long-thread.db");
+        let mut db = LocalDatabase::open(&path).unwrap();
+        let mut entries = (1..=31)
+            .map(|n| {
+                let mut message = base_msg(
+                    n,
+                    &format!("msg-{n}"),
+                    if n % 2 == 0 { "thread-a" } else { "thread-b" },
+                    Some("conversation"),
+                    100,
+                    "Fixture subject",
+                );
+                let term = if n >= 30 {
+                    "latestneedle"
+                } else {
+                    "earlierneedle"
+                };
+                message.body = Some(format!("{term} {}", "body ".repeat(10_000)));
+                message
+            })
+            .collect::<Vec<_>>();
+        for chunk in entries.chunks(25) {
+            db.apply_mail_sync_batch("acc", chunk, "acc:all", None)
+                .unwrap();
+        }
+        assert_eq!(db.summary().unwrap().fts_entries, 31);
+        let mut cursor = None::<String>;
+        let mut seen = HashSet::new();
+        for (index, size) in [15, 15, 1].into_iter().enumerate() {
+            if index == 1 {
+                drop(db);
+                db = LocalDatabase::open(&path).unwrap();
+            }
+            let page = db
+                .read_mail_thread_page_local("acc", "conversation", cursor.as_deref(), false)
+                .unwrap()
+                .unwrap();
+            assert!(page.to_string().len() < 32_000);
+            let messages = page["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), size);
+            for row in messages {
+                assert_eq!(row["body"], "");
+                assert_eq!(row["bodyMissing"], true);
+                assert!(seen.insert(row["id"].as_str().unwrap().to_owned()));
+            }
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+        }
+        assert!(cursor.is_none());
+        assert_eq!(seen.len(), 31);
+        assert!(
+            db.read_mail_thread_page_local("acc", "conversation", Some("server-cursor"), false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            db.read_mail_thread_page_local("acc", "thread-a", None, true)
+                .unwrap()
+                .unwrap()["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            15,
+        );
+        let message = db
+            .read_mail_message_local("acc", "thread-b", "msg-31")
+            .unwrap()
+            .unwrap();
+        assert!(
+            message["message"]["body"]
+                .as_str()
+                .unwrap()
+                .starts_with("latestneedle")
+        );
+        let hits = crate::search::search_local(&db, "latestneedle", Some("mail"), 20).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].item_id, "conversation");
+
+        for message in &mut entries[29..] {
+            message.deleted_at = Some("2026-12-22T00:00:00Z".into());
+        }
+        db.apply_mail_sync_batch("acc", &entries[29..], "acc:all", None)
+            .unwrap();
+        assert_eq!(db.summary().unwrap().fts_entries, 29);
+        assert!(
+            crate::search::search_local(&db, "latestneedle", Some("mail"), 20)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

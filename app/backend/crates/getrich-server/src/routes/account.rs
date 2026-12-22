@@ -45,6 +45,26 @@ pub(crate) async fn require_auth_and_origin(
     require_auth_and_origin_inner(state, headers, method, Some(uri)).await
 }
 
+/// A missing, expired or non-admin session is not the same as a temporarily
+/// unavailable session store. Callers of required-admin routes stay closed
+/// in both cases but only the former needs the user to sign in again.
+pub(crate) async fn require_admin_access_session(
+    state: &AppState,
+    token: Option<&str>,
+) -> Result<SessionEntry, Response> {
+    let invalid = || json_error(StatusCode::UNAUTHORIZED, "login_required");
+    let sessions = state.sessions.as_ref().ok_or_else(invalid)?;
+    let token = token.ok_or_else(invalid)?;
+    match sessions.lookup_session(token).await {
+        Ok(Some(session)) if sessions.is_super_admin(&session.email) => Ok(session),
+        Ok(_) => Err(invalid()),
+        Err(_) => Err(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account_api_unavailable",
+        )),
+    }
+}
+
 /// Only for routes that have already extracted their declared, typed query.
 pub(crate) async fn require_auth_and_origin_with_query<T>(
     state: &AppState,
@@ -90,8 +110,15 @@ async fn require_auth_and_origin_inner(
     let Some(ref tok) = token else {
         return Err(json_error(StatusCode::UNAUTHORIZED, "login_required"));
     };
-    let Some(session) = sessions.get_session(tok).await else {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "login_required"));
+    let session = match sessions.lookup_session(tok).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return Err(json_error(StatusCode::UNAUTHORIZED, "login_required")),
+        Err(_) => {
+            return Err(json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "account_api_unavailable",
+            ));
+        }
     };
     Ok((origin, session, token, device))
 }
@@ -149,7 +176,8 @@ pub async fn get_system_capabilities(State(state): State<Arc<AppState>>) -> Resp
     operation_id = "accountSession",
     responses(
         (status = 200, description = "accountSession", body = SessionResponse),
-        (status = 401, description = "Unauthorized", body = ApiErrorResponse)
+        (status = 401, description = "Unauthorized", body = ApiErrorResponse),
+        (status = 503, description = "Session service temporarily unavailable", body = ApiErrorResponse)
     )
 )]
 pub async fn get_session(
@@ -183,7 +211,8 @@ pub async fn get_session(
     params(("x-getrich-desktop-session" = Option<String>, Header, description = "Set to 1 to remember a native desktop device")),
     responses(
         (status = 200, description = "accountLogin", body = SessionResponse),
-        (status = 401, description = "Unauthorized", body = ApiErrorResponse)
+        (status = 401, description = "Unauthorized", body = ApiErrorResponse),
+        (status = 503, description = "Session service temporarily unavailable", body = ApiErrorResponse)
     )
 )]
 pub async fn post_login(
@@ -214,19 +243,19 @@ pub async fn post_login(
         return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
     };
     let old_token = sessions.read_session_cookie(&headers);
+    let desktop_login = headers
+        .get("x-getrich-desktop-session")
+        .is_some_and(|value| value == "1");
     match sessions
-        .authenticate(&email, password, old_token.as_deref())
+        .authenticate_for(&email, password, old_token.as_deref(), desktop_login)
         .await
     {
         Ok((token, _entry)) => {
-            let desktop_token = if headers
-                .get("x-getrich-desktop-session")
-                .is_some_and(|value| value == "1")
-            {
+            let desktop_token = if desktop_login {
                 if let Some(old) = sessions.read_desktop_cookie(&headers)
                     && sessions.revoke_desktop(&old).await.is_err()
                 {
-                    sessions.delete_session(&token).await;
+                    let _ = sessions.delete_session(&token).await;
                     return json_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "desktop_session_unavailable",
@@ -235,7 +264,7 @@ pub async fn post_login(
                 match sessions.enroll_desktop(&email, &token).await {
                     Ok(token) => token,
                     Err(_) => {
-                        sessions.delete_session(&token).await;
+                        let _ = sessions.delete_session(&token).await;
                         return json_error(
                             StatusCode::SERVICE_UNAVAILABLE,
                             "desktop_session_unavailable",
@@ -338,7 +367,10 @@ pub async fn post_desktop_session_refresh(
     path = "/api/account/logout",
     operation_id = "accountLogout",
     request_body = EmptyObject,
-    responses((status = 200, description = "accountLogout", body = EmptyObject))
+    responses(
+        (status = 200, description = "accountLogout", body = EmptyObject),
+        (status = 503, description = "Session service temporarily unavailable", body = ApiErrorResponse)
+    )
 )]
 pub async fn post_logout(
     State(state): State<Arc<AppState>>,
@@ -377,7 +409,9 @@ pub async fn post_logout(
                 push.foreground.unregister(dev).await;
             }
         }
-        sessions.delete_session(tok).await;
+        if sessions.delete_session(tok).await.is_err() {
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "account_api_unavailable");
+        }
     }
 
     if let Some(device) = sessions.read_desktop_cookie(&headers)

@@ -23,7 +23,7 @@ use getrich_core::contracts::{
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
 use getrich_core::validation::{is_inline_only_mail_part, is_valid_content_id};
-use getrich_db::nylas_bindings::StoredNylasAccount;
+use getrich_db::{mail_archive::MailArchiveBodyFill, nylas_bindings::StoredNylasAccount};
 use getrich_integrations::nylas::{NylasError, NylasSettings};
 use hmac::{Hmac, Mac};
 use regex::Regex;
@@ -85,22 +85,36 @@ pub(super) async fn guard_mail_request(
     method: &str,
     uri: &Uri,
 ) -> Result<(Arc<NylasRuntime>, LoadedNylasConfig), Response> {
+    guard_mail_request_with_session(state, headers, method, uri)
+        .await
+        .map(|(nylas, cfg, _)| (nylas, cfg))
+}
+
+pub(super) async fn guard_mail_request_with_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &str,
+    uri: &Uri,
+) -> Result<
+    (
+        Arc<NylasRuntime>,
+        LoadedNylasConfig,
+        Option<crate::auth::SessionEntry>,
+    ),
+    Response,
+> {
     let Some(origin) = resolve_allowed_origin(headers, &state.config) else {
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     };
-    if method != "GET" || state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
+    let session = if method != "GET" || state.sessions.as_ref().is_some_and(|s| s.is_configured()) {
         let tok = state
             .sessions
             .as_ref()
             .and_then(|s| s.read_session_cookie(headers));
-        let valid = match (state.sessions.as_ref(), tok.as_deref()) {
-            (Some(s), Some(t)) => s.is_admin_session(t).await,
-            _ => false,
-        };
-        if !valid {
-            return Err(json_error(StatusCode::UNAUTHORIZED, "login_required"));
-        }
-    }
+        Some(super::account::require_admin_access_session(state, tok.as_deref()).await?)
+    } else {
+        None
+    };
     if !check_same_origin(headers, method, &origin) {
         return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
     }
@@ -130,7 +144,7 @@ pub(super) async fn guard_mail_request(
             ));
         }
     };
-    Ok((nylas.clone(), cfg))
+    Ok((nylas.clone(), cfg, session))
 }
 
 async fn load_accounts_full(cfg: &LoadedNylasConfig) -> Result<Vec<StoredNylasAccount>, Response> {
@@ -2113,7 +2127,6 @@ pub(super) async fn load_scoped_message(
     provider_id: &str,
     provider_thread: &str,
 ) -> Result<Value, NylasError> {
-    let mut pre_existing = false;
     if let Some(ref archive) = nylas.archive
         && let Ok(Some(cached)) = archive
             .read_message(
@@ -2124,11 +2137,9 @@ pub(super) async fn load_scoped_message(
                 provider_id,
             )
             .await
+        && cached.get("body").and_then(Value::as_str).is_some()
     {
-        if cached.get("body").and_then(|v| v.as_str()).is_some() {
-            return Ok(cached);
-        }
-        pre_existing = true;
+        return Ok(cached);
     }
     if !cfg.enabled {
         return Err(NylasError::new("integration_disabled", None));
@@ -2149,25 +2160,29 @@ pub(super) async fn load_scoped_message(
     }
     if let Some(ref archive) = nylas.archive
         && let Some(body) = data.get("body").and_then(|v| v.as_str())
+        // The inner-join body reader cannot distinguish missing metadata
+        // from missing body. The scoped fill determines that safely.
+        && let Ok(MailArchiveBodyFill::NotArchived) = archive
+            .write_message_body_only(
+                (&cfg.settings.application_id, cfg.settings.region_str(), &acc.id),
+                provider_thread,
+                provider_id,
+                observed_before,
+                body,
+            )
+            .await
     {
-        if pre_existing {
-            // 只补写正文，不覆盖请求期间同步到的删除/已读/文件夹状态
-            let _ = archive
-                .write_message_body_only(&acc.id, provider_thread, provider_id, body)
-                .await;
-        } else {
-            let _ = archive
-                .write_message(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                    acc.email.as_deref(),
-                    &data,
-                    observed_before,
-                    None,
-                )
-                .await;
-        }
+        let _ = archive
+            .write_message(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+                acc.email.as_deref(),
+                &data,
+                observed_before,
+                None,
+            )
+            .await;
     }
     Ok(data)
 }
@@ -2293,7 +2308,13 @@ pub async fn get_inline_image(
     ) {
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     }
-    let limit = 768 * 1024;
+    // A thumbnail limit is not a limit on a forward-staged original.
+    // The draft/send routes still enforce the aggregate outgoing byte budget.
+    let limit = if q.purpose.is_some() {
+        2_100_000
+    } else {
+        768 * 1024
+    };
     if att.byte_size.unwrap_or(0) > limit as u64 {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
     }
@@ -2422,7 +2443,10 @@ pub async fn get_attachment(
         return json_error(StatusCode::NOT_FOUND, "provider_not_found");
     };
     let preview = q.preview.as_deref() == Some("pdf");
-    if preview && file.content_type != "application/pdf" {
+    let generic_pdf = (file.content_type.is_empty()
+        || file.content_type == "application/octet-stream")
+        && file.filename().to_ascii_lowercase().ends_with(".pdf");
+    if preview && file.content_type != "application/pdf" && !generic_pdf {
         return json_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "attachment_preview_unavailable",
@@ -2845,20 +2869,13 @@ async fn sync_status_response(
                     .get("lastManualCompletedAt")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string),
-                last_synced_at: [
-                    "lastSyncedAt",
-                    "lastManualCompletedAt",
-                    "lastRepairAt",
-                    "lastFullAt",
-                    "lastCompletedAt",
-                ]
-                .into_iter()
-                .filter_map(|key| {
-                    let raw = val.get(key)?.as_str()?;
-                    Some((chrono::DateTime::parse_from_rfc3339(raw).ok()?, raw))
-                })
-                .max_by_key(|(parsed, _)| *parsed)
-                .map(|(_, raw)| raw.to_owned()),
+                // The worker only advances this marker after successful sync.
+                // A completed scan/repair pass can still have unresolved mail.
+                last_synced_at: val
+                    .get("lastSyncedAt")
+                    .and_then(Value::as_str)
+                    .filter(|raw| chrono::DateTime::parse_from_rfc3339(raw).is_ok())
+                    .map(str::to_owned),
                 error: val
                     .get("error")
                     .and_then(|v| v.as_str())
@@ -3152,10 +3169,11 @@ pub async fn get_health_summary(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
+    let (nylas, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "GET", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
     let Some(ref archive) = nylas.archive else {
         return json_ok(
             StatusCode::OK,
@@ -3170,6 +3188,7 @@ pub async fn get_health_summary(
                 send_unconfirmed: 0,
                 send_failed_7d: 0,
                 accounts: Vec::new(),
+                notifications: None,
             },
         );
     };
@@ -3198,11 +3217,44 @@ pub async fn get_health_summary(
     let send_succeeded_7d = raw["sendSucceeded7d"].as_i64().unwrap_or(0);
     let send_unconfirmed = raw["sendUnconfirmed"].as_i64().unwrap_or(0);
     let send_failed_7d = raw["sendFailed7d"].as_i64().unwrap_or(0);
+    let notification_health = if headers
+        .get("x-getrich-mail-health")
+        .is_some_and(|version| version == "2")
+        && let (Some(runtime), Some(session)) = (&state.notifications, session.as_ref())
+    {
+        let workspace = crate::state::push_encryption_workspace(&state.config);
+        let subject = crate::state::notification_subject(&state.config, &session.email);
+        match runtime.store.mail_health(workspace, &subject).await {
+            Ok(health) => Some(health),
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+        }
+    } else {
+        None
+    };
+    let notification_delayed = notification_health.as_ref().is_some_and(|health| {
+        health.failed_jobs_7d > 0
+            || health
+                .oldest_due_at
+                .is_some_and(|due| Utc::now() - due >= chrono::Duration::minutes(2))
+    });
+    let webhook_overdue = if cfg.sync_enabled && webhook_pending > 0 {
+        match archive
+            .has_overdue_webhooks(&cfg.settings.application_id, cfg.settings.region_str())
+            .await
+        {
+            Ok(overdue) => overdue,
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+        }
+    } else {
+        false
+    };
     let has_error = send_failed_7d > 0
         || accounts
             .iter()
             .any(|a| !a.connected || a.sync_state == "failed");
     let has_degraded = !cfg.sync_enabled
+        || notification_delayed
+        || webhook_overdue
         || send_unconfirmed > 0
         || webhook_errors_7d > 0
         || accounts
@@ -3232,6 +3284,16 @@ pub async fn get_health_summary(
             send_unconfirmed,
             send_failed_7d,
             accounts,
+            notifications: notification_health.map(|health| {
+                getrich_core::contracts::MailNotificationHealthSummary {
+                    queued: health.queued,
+                    oldest_due_at: health.oldest_due_at.map(|due| due.to_rfc3339()),
+                    failed_jobs_7d: health.failed_jobs_7d,
+                    processed_without_delivery_7d: health.processed_without_delivery_7d,
+                    foreground_acknowledged_7d: health.foreground_acknowledged_7d,
+                    push_service_accepted_7d: health.push_service_accepted_7d,
+                }
+            }),
         },
     )
 }
@@ -3385,6 +3447,13 @@ pub async fn post_unread(
         {
             tracing::error!("Could not mirror provider-confirmed message read state");
         }
+        state
+            .invalidate_mail_scope(
+                &cfg.settings.application_id,
+                cfg.settings.region_str(),
+                &acc.id,
+            )
+            .await;
         return json_ok(StatusCode::OK, &MailUnreadResponse { unread: req.unread });
     }
     let provider_threads =
@@ -3669,12 +3738,14 @@ pub async fn post_send(
     Query(q): Query<AccountQuery>,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
-        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    let (nylas, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
+        Err(response) => return response,
     };
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
@@ -4014,6 +4085,18 @@ pub async fn post_send(
     } else {
         None
     };
+    let archive_snapshot = if let Some(target) = archive_target.as_ref() {
+        crate::mail_worker::capture_reply_archive(
+            &nylas.client,
+            &cfg.settings,
+            &acc.id,
+            archive,
+            target,
+        )
+        .await
+    } else {
+        None
+    };
     let _draft_guard = if let Some((scope, source)) = &source {
         let guard = super::mail_drafts::draft_lock(scope, &source.local_draft_id.to_string())
             .lock()
@@ -4108,6 +4191,7 @@ pub async fn post_send(
         payload: payload_val,
         prepared_digest,
         archive_target,
+        archive_snapshot,
         restore_inbox_target,
         source_thread: reply_source.as_ref().map(|(t, _)| t.clone()),
         source_message: reply_source.as_ref().map(|(_, m)| m.clone()),
@@ -4215,18 +4299,17 @@ pub(super) fn mail_send_queue(
     .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "mail_send_queue_failed"))
 }
 
-pub(super) async fn mail_send_owner_scope(state: &AppState, headers: &HeaderMap) -> Option<String> {
-    let sessions = state
-        .sessions
-        .as_ref()
-        .filter(|sessions| sessions.is_configured())?;
-    let token = sessions.read_session_cookie(headers)?;
-    let session = sessions.get_session(&token).await?;
+pub(super) fn mail_send_owner_scope(
+    state: &AppState,
+    session: Option<&crate::auth::SessionEntry>,
+) -> Result<String, Response> {
+    let session = session.ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "login_required"))?;
     let email = session.email.trim().to_ascii_lowercase();
-    let crypto = state.crypto.as_ref()?;
-    sessions
-        .is_super_admin(&email)
-        .then(|| crypto.stable_id("mail-send-owner-v1", &[&email]))
+    let crypto = state
+        .crypto
+        .as_ref()
+        .ok_or_else(|| json_error(StatusCode::SERVICE_UNAVAILABLE, "account_api_unavailable"))?;
+    Ok(crate::notifications::mail_send_owner_scope(crypto, &email))
 }
 
 fn mail_send_belongs_to(
@@ -4269,7 +4352,7 @@ async fn build_mail_send_accepted(
     job: &getrich_db::jobs::BackgroundJob,
     headers: &HeaderMap,
 ) -> Response {
-    let state = effective_send_state(&job.status, job.lease_until);
+    let state = effective_send_state(&job.status, job.lease_until, job.mail_submission_started);
     let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed") {
         queue.latest_error_code(job.id).await.ok().flatten()
     } else {
@@ -4301,9 +4384,14 @@ fn map_mail_send_state(status: &str) -> getrich_core::contracts::MailSendState {
 fn effective_send_state(
     status: &str,
     lease_until: Option<chrono::DateTime<Utc>>,
+    submission_started: Option<bool>,
 ) -> getrich_core::contracts::MailSendState {
     if status == "running" && lease_until.is_none_or(|deadline| deadline <= Utc::now()) {
-        return getrich_core::contracts::MailSendState::Unconfirmed;
+        return if submission_started == Some(false) {
+            getrich_core::contracts::MailSendState::Pending
+        } else {
+            getrich_core::contracts::MailSendState::Unconfirmed
+        };
     }
     map_mail_send_state(status)
 }
@@ -4324,12 +4412,14 @@ pub async fn get_send_history(
     use getrich_core::contracts::{
         MailSendDeliveryFailure, MailSendHistoryEntry, MailSendHistoryResponse,
     };
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
+    let (nylas, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "GET", &uri).await {
+            Ok(v) => v,
+            Err(response) => return response,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
         Err(response) => return response,
-    };
-    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
-        return json_error(StatusCode::UNAUTHORIZED, "login_required");
     };
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
@@ -4371,7 +4461,7 @@ pub async fn get_send_history(
         .into_iter()
         .map(|row| MailSendHistoryEntry {
             job_id: row.id.to_string(),
-            state: effective_send_state(&row.status, row.lease_until),
+            state: effective_send_state(&row.status, row.lease_until, row.mail_submission_started),
             submitted_at: row.created_at.to_rfc3339(),
             updated_at: row.updated_at.to_rfc3339(),
             error_code: row.error_code.filter(|code| {
@@ -4430,12 +4520,14 @@ pub async fn get_send_status(
     if state.sessions.as_ref().is_none_or(|s| !s.is_configured()) {
         return json_error(StatusCode::UNAUTHORIZED, "login_required");
     }
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
-        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    let (nylas, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "GET", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
+        Err(response) => return response,
     };
     let id = uuid::Uuid::parse_str(&job_id).ok();
     let intent = REQUEST_KEY_RE.is_match(&job_id).then_some(job_id.as_str());
@@ -4454,7 +4546,8 @@ pub async fn get_send_status(
         Ok(_) => return json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
     };
-    let send_state = effective_send_state(&job.status, job.lease_until);
+    let send_state =
+        effective_send_state(&job.status, job.lease_until, job.mail_submission_started);
     let error_code = if matches!(
         send_state,
         getrich_core::contracts::MailSendState::Sent
@@ -4522,12 +4615,14 @@ pub async fn post_send_cancel(
     uri: Uri,
     axum::extract::Path(job_id): axum::extract::Path<String>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
-        return json_error(StatusCode::UNAUTHORIZED, "login_required");
+    let (nylas, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
+        Err(response) => return response,
     };
     let Ok(id) = uuid::Uuid::parse_str(&job_id) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
@@ -4591,12 +4686,14 @@ pub async fn post_send_release(
     body: Bytes,
 ) -> Response {
     use getrich_core::contracts::{MailSendReleaseRequest, MailSendReleaseResponse};
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
-        Ok(v) => v,
+    let (nylas, cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "POST", &uri).await {
+            Ok(v) => v,
+            Err(response) => return response,
+        };
+    let owner_scope = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(scope) => scope,
         Err(response) => return response,
-    };
-    let Some(owner_scope) = mail_send_owner_scope(&state, &headers).await else {
-        return json_error(StatusCode::UNAUTHORIZED, "login_required");
     };
     let input: MailSendReleaseRequest =
         match parse_mail_body(&headers, &body, 2048, "invalid_input") {

@@ -285,12 +285,26 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             "/v3/grants/fixture-grant/attachments/{id}/download",
             get(|Path(id): Path<String>, Query(query): Query<HashMap<String, String>>| async move {
                 if query.get("message_id").map(String::as_str) != Some("msg-local-1") {
-                    return (StatusCode::BAD_REQUEST, "");
+                    return (StatusCode::BAD_REQUEST, Vec::new());
                 }
                 match id.as_str() {
-                    "proof" => (StatusCode::OK, "%PDF-1.7\n%%EOF"),
-                    "fake-pdf" => (StatusCode::OK, "<html>Not a PDF</html>"),
-                    _ => (StatusCode::NOT_FOUND, ""),
+                    "proof" => (StatusCode::OK, b"%PDF-1.7\n%%EOF".to_vec()),
+                    "fake-pdf" => (StatusCode::OK, b"<html>Not a PDF</html>".to_vec()),
+                    "inline-proof" => {
+                        // A normal 1px GIF with a large comment extension,
+                        // sized between the reader and forward limits.
+                        let mut gif = STANDARD.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7").unwrap();
+                        assert_eq!(gif.pop(), Some(0x3b));
+                        gif.extend_from_slice(&[0x21, 0xfe]);
+                        let block = [b'a'; 255];
+                        for _ in 0..3600 {
+                            gif.push(255);
+                            gif.extend_from_slice(&block);
+                        }
+                        gif.extend_from_slice(&[0, 0x3b]);
+                        (StatusCode::OK, gif)
+                    }
+                    _ => (StatusCode::NOT_FOUND, Vec::new()),
                 }
             }),
         )
@@ -1156,7 +1170,8 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                 "starred": false,
                 "folders": ["INBOX"],
                 "attachments": [
-                    {"id":"proof","filename":"proof.pdf","content_type":"application/pdf","size":14},
+                    {"id":"proof","filename":"proof.pdf","content_type":"application/octet-stream","size":14},
+                    {"id":"inline-proof","filename":"proof.gif","content_type":"image/gif","content_id":"large-proof@fixture.test","is_inline":true,"size":921644},
                     {"id":"fake-pdf","filename":"fake.pdf","content_type":"application/pdf","size":22},
                     {"id":"notes","filename":"notes.txt","content_type":"text/plain","size":4}
                 ],
@@ -1704,6 +1719,42 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             b"%PDF-1.7\n%%EOF"
         );
     }
+    let inline_path = format!(
+        "/api/integrations/nylas/mail/inline-image?account={account_id}&thread={local_thread_id}&message={}&cid=large-proof@fixture.test",
+        original_message["id"].as_str().unwrap()
+    );
+    let (status, _) = request(&app, "GET", &inline_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let forwarded = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{inline_path}&purpose=forward"))
+                .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::COOKIE, session_cookie)
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forwarded.status(), StatusCode::OK);
+    assert_eq!(forwarded.headers()[header::CACHE_CONTROL], "no-store");
+    // Only this response carries an original-sized, base64-encoded image.
+    let encoded = to_bytes(forwarded.into_body(), 3 * 1024 * 1024)
+        .await
+        .unwrap();
+    let inline: Value = serde_json::from_slice(&encoded).unwrap();
+    let data = inline["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("data:image/gif;base64,")
+        .unwrap();
+    let original = STANDARD.decode(data).unwrap();
+    assert!(original.len() > 768 * 1024 && original.len() < 2_100_000);
+    assert!(original.starts_with(b"GIF89a"));
+
     for name in ["fake.pdf", "notes.txt"] {
         let result = request(
             &app,

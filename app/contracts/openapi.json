@@ -4461,6 +4461,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Session service temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -4485,6 +4495,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EmptyObject"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session service temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -5008,6 +5028,16 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session service temporarily unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -6692,6 +6722,21 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/MailInlineImagePurpose"
+                }
+              ]
             }
           }
         ],
@@ -12913,6 +12958,17 @@
               "null"
             ]
           },
+          "notifications": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailNotificationHealthSummary",
+                "description": "Added only when the client opts in to mail health response version 2."
+              }
+            ]
+          },
           "overallStatus": {
             "type": "string"
           },
@@ -13003,6 +13059,12 @@
         },
         "additionalProperties": false
       },
+      "MailInlineImagePurpose": {
+        "type": "string",
+        "enum": [
+          "forward"
+        ]
+      },
       "MailInlineImageQuery": {
         "type": "object",
         "required": [
@@ -13020,6 +13082,16 @@
           },
           "message": {
             "type": "string"
+          },
+          "purpose": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailInlineImagePurpose"
+              }
+            ]
           },
           "thread": {
             "type": "string"
@@ -13204,6 +13276,45 @@
         "properties": {
           "message": {
             "$ref": "#/components/schemas/MailMessageDetail"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailNotificationHealthSummary": {
+        "type": "object",
+        "required": [
+          "queued",
+          "failedJobs7d",
+          "processedWithoutDelivery7d",
+          "foregroundAcknowledged7d",
+          "pushServiceAccepted7d"
+        ],
+        "properties": {
+          "failedJobs7d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "foregroundAcknowledged7d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "oldestDueAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "processedWithoutDelivery7d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pushServiceAccepted7d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int64"
           }
         },
         "additionalProperties": false

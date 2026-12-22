@@ -11,6 +11,13 @@ pub struct MailArchiveStore {
     pool: PgPool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MailArchiveBodyFill {
+    Available,
+    NotArchived,
+    Protected,
+}
+
 impl MailArchiveStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -349,6 +356,16 @@ impl MailArchiveStore {
             .unwrap_or_else(|| Value::Object(Map::new())))
     }
 
+    pub async fn has_overdue_webhooks(&self, app_id: &str, region: &str) -> Result<bool, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT facai.has_overdue_nylas_webhooks($1,$2)")
+                .bind(app_id)
+                .bind(region)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
     pub async fn claim(
         &self,
         app_id: &str,
@@ -383,6 +400,26 @@ impl MailArchiveStore {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row.and_then(|r| r.try_get::<Option<bool>, _>("value").ok().flatten()) == Some(true))
+    }
+
+    pub async fn claim_with_network_resume(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        token: &str,
+        read_ok_at: Option<DateTime<Utc>>,
+    ) -> Result<Option<Value>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT facai.claim_local_mail_archive_network_resume($1,$2,$3,$4,$5)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(token)
+        .bind(read_ok_at)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn retry(&self, app_id: &str, region: &str, grant_id: &str) -> Result<(), DbError> {
@@ -452,6 +489,25 @@ impl MailArchiveStore {
             .into_iter()
             .filter_map(|r| r.try_get::<String, _>("ref").ok())
             .collect())
+    }
+
+    pub async fn confirmed_absences(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        message_refs: &[String],
+    ) -> Result<HashMap<String, DateTime<Utc>>, DbError> {
+        let rows = sqlx::query_as::<_, (String, DateTime<Utc>)>(
+            "SELECT message_ref, confirmed_at FROM facai.local_mail_confirmed_absences($1,$2,$3,$4)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(message_refs)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -546,58 +602,64 @@ impl MailArchiveStore {
         raw_message: &Value,
         observed: DateTime<Utc>,
         sweep: Option<&str>,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let row_json = sanitize_archive_message_row(raw_message, account_email)?;
-        sqlx::query("SELECT facai.write_local_mail_archive($1,$2,$3,$4,$5,$6::text::timestamptz)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .bind(row_json)
-            .bind(observed)
-            .bind(sweep)
-            .execute(&self.pool)
-            .await?;
-        let _ = sqlx::query("SELECT facai.reconcile_pending_mail_links($1,$2,$3)")
-            .bind(app_id)
-            .bind(region)
-            .bind(grant_id)
-            .execute(&self.pool)
-            .await;
-        Ok(())
+        let archive_changed: bool = sqlx::query_scalar(
+            "SELECT facai.write_local_mail_archive_with_change($1,$2,$3,$4,$5,$6::text::timestamptz)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(row_json)
+        .bind(observed)
+        .bind(sweep)
+        .fetch_one(&self.pool)
+        .await?;
+        let linked =
+            sqlx::query_scalar::<_, i32>("SELECT facai.reconcile_pending_mail_links($1,$2,$3)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .fetch_one(&self.pool)
+                .await;
+        // Preserve existing role separation; non-permission errors are unknown
+        // and retain conservative invalidation.
+        let links_changed = match linked {
+            Ok(changed) => changed > 0,
+            Err(sqlx::Error::Database(err)) if err.code().as_deref() == Some("42501") => false,
+            Err(_) => true,
+        };
+        Ok(archive_changed || links_changed)
     }
 
     /// 仅补齐已存在且未删除邮件的正文，不覆盖 folders、unread、starred 或 deleted_at。
     pub async fn write_message_body_only(
         &self,
-        grant_id: &str,
+        scope: (&str, &str, &str),
         thread_id: &str,
         msg_id: &str,
+        observed: DateTime<Utc>,
         body_html: &str,
-    ) -> Result<(), DbError> {
-        sqlx::query(
-            "UPDATE facai.mail_messages AS m
-             SET body_html = $4,
-                 body_missing = false
-             FROM facai.mail_accounts AS a,
-                  facai.mail_threads AS t
-             WHERE a.workspace_id = m.workspace_id
-               AND a.id = m.account_id
-               AND t.workspace_id = m.workspace_id
-               AND t.account_id = m.account_id
-               AND t.id = m.thread_id
-               AND a.disconnected_at IS NULL
-               AND a.external_id = $1
-               AND t.external_id = $2
-               AND m.external_id = $3
-               AND m.deleted_at IS NULL",
-        )
-        .bind(grant_id)
-        .bind(thread_id)
-        .bind(msg_id)
-        .bind(body_html)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+    ) -> Result<MailArchiveBodyFill, DbError> {
+        let outcome: String =
+            sqlx::query_scalar("SELECT facai.fill_local_mail_archive_body($1,$2,$3,$4,$5,$6,$7)")
+                .bind(scope.0)
+                .bind(scope.1)
+                .bind(scope.2)
+                .bind(thread_id)
+                .bind(msg_id)
+                .bind(observed)
+                .bind(body_html.replace('\0', ""))
+                .fetch_one(&self.pool)
+                .await?;
+        match outcome.as_str() {
+            "available" => Ok(MailArchiveBodyFill::Available),
+            "not_archived" => Ok(MailArchiveBodyFill::NotArchived),
+            "protected" => Ok(MailArchiveBodyFill::Protected),
+            _ => Err(DbError::InvalidInput(
+                "Unknown mail body fill outcome".into(),
+            )),
+        }
     }
 
     // Tracking & Pixel methods

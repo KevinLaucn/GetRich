@@ -308,6 +308,38 @@ regression: try {
     await check(select('img[alt=Logo]') + '?.naturalWidth===1');
   };
 
+  if (process.argv.includes('--quote-only-inline')) {
+    await openPath('/');
+    await check("location.origin===" + JSON.stringify(origin.origin));
+    const result = await evaluate(`(async()=>{
+      const {prepareMailReaderDocument,mailReaderInlineRefs}=await import('/src/features/mail/mail-reader-document.ts');
+      const {buildMailOriginalQuote}=await import('/src/features/mail/mail-original-quote.ts');
+      const image='<img src="cid:proof@example.test" alt="proof"><img alt="external" src="https://cdn.getrich-check.com/quote-only-proof.png">';
+      const cid=['proof@example.test'];
+      const original={from:[],to:[],cc:[],subject:'Proof',timestamp:1720000000,inlineIds:cid,body:'<p>Text</p><img src="data:image/png;base64,AAAA">'};
+      const simplified=(body)=> {
+        const prepared=prepareMailReaderDocument(body,{remoteImages:true,remoteHistoryImages:false});
+        return [!!prepared.history,mailReaderInlineRefs(body,cid,false),mailReaderInlineRefs(body,cid,true),!!prepared.content.querySelector('img[alt="external"]')];
+      };
+      const quote='<blockquote type="cite">See proof '+image+'</blockquote>';
+      const outlook='<div id="divRplyFwdMsg">From: Customer</div><div>'+image+'</div>';
+      return {
+        primary:simplified(quote), collapsed:simplified('<p>Reply</p>'+quote),
+        outlook:simplified(outlook), outlookCollapsed:simplified('<p>Reply</p>'+outlook),
+        embeddedForward:buildMailOriginalQuote(original,'forward').unsupportedEmbeddedImage,
+        embeddedReply:buildMailOriginalQuote(original,'reply').unsupportedEmbeddedImage,
+      };
+    })()`);
+    assert.deepEqual(result, {
+      primary:[false,['proof@example.test'],['proof@example.test'],true],
+      collapsed:[true,[],['proof@example.test'],false],
+      outlook:[false,['proof@example.test'],['proof@example.test'],true],
+      outlookCollapsed:[true,[],['proof@example.test'],false],
+      embeddedForward:true,embeddedReply:false,
+    });
+    console.log('Quote-only Apple/Outlook media remains visible; real quotes defer; embedded-forward limitation is explicit.');
+    break regression;
+  }
   if (process.argv.includes('--translation-only')) {
     const settings = '#mail-translation';
     const translationSwitch = '[role="switch"][aria-label="开启邮件翻译"]';

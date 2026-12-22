@@ -920,11 +920,18 @@ async fn desktop_mail_thread_local(
     state: State<'_, Arc<DesktopRuntime>>,
     account_id: String,
     thread_id: String,
+    cursor: Option<String>,
+    original_only: Option<bool>,
 ) -> Result<Option<serde_json::Value>, String> {
     let res = state
         .with_scoped_db(move |db| {
-            db.read_mail_thread_local(&account_id, &thread_id)
-                .map_err(|e| e.to_string())
+            db.read_mail_thread_page_local(
+                &account_id,
+                &thread_id,
+                cursor.as_deref(),
+                original_only.unwrap_or(false),
+            )
+            .map_err(|e| e.to_string())
         })
         .await?;
     Ok(res.flatten())

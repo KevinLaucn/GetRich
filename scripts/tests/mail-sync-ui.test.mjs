@@ -5,6 +5,7 @@ import {
   lastSyncTimestamp,
   normalizeMailSyncStatus,
   syncCountLabel,
+  syncFreshnessAdvanced,
   syncNotification,
   syncProgress,
   syncProgressLabel,
@@ -14,11 +15,36 @@ const dates = ['2026-01-01T12:00:00Z', '2026-01-01T12:01:00Z'];
 const status = (state, overrides) =>
   normalizeMailSyncStatus({ state, syncedCount: 12, ...overrides });
 
-test('last sync time uses the latest successful completion, never a failed attempt', () => {
-  assert.equal(lastSyncTimestamp(status('complete', { lastCompletedAt: dates[0], lastSyncedAt: dates[1] })), dates[1]);
-  assert.equal(lastSyncTimestamp(status('complete', { lastCompletedAt: dates[0], lastManualCompletedAt: dates[1] })), dates[1]);
-  assert.equal(lastSyncTimestamp(status('failed', { lastCompletedAt: dates[0], finishedAt: dates[1] })), dates[0]);
+test('last sync time only uses the authoritative success marker, not scan or repair progress', () => {
+  assert.equal(
+    lastSyncTimestamp(status('complete', { lastCompletedAt: dates[0], lastSyncedAt: dates[1] })),
+    dates[1],
+  );
+  assert.equal(
+    lastSyncTimestamp(status('retrying', { lastSyncedAt: dates[0], lastCompletedAt: dates[1] })),
+    dates[0],
+  );
+  assert.equal(lastSyncTimestamp(status('retrying', { lastCompletedAt: dates[1] })), null);
   assert.equal(lastSyncTimestamp(status('idle', { lastSyncedAt: 'invalid' })), null);
+});
+
+test('desktop refresh follows a forward successful marker, not scan progress or regression', () => {
+  const previous = status('complete', { lastSyncedAt: dates[0] });
+  assert.equal(
+    syncFreshnessAdvanced(null, status('retrying', { lastCompletedAt: dates[1] })),
+    false,
+  );
+  assert.equal(
+    syncFreshnessAdvanced(
+      previous,
+      status('retrying', { lastSyncedAt: dates[0], lastCompletedAt: dates[1] }),
+    ),
+    false,
+  );
+  const updated = status('complete', { lastSyncedAt: dates[1] });
+  assert.equal(syncFreshnessAdvanced(previous, updated), true);
+  assert.equal(syncFreshnessAdvanced(updated, previous), false);
+  assert.equal(syncFreshnessAdvanced(previous, status('complete')), false);
 });
 
 test('mail sync uses only known comparable counts for determinate progress', () => {
@@ -30,7 +56,10 @@ test('mail sync uses only known comparable counts for determinate progress', () 
   assert.equal(syncProgressLabel(status('running')), '已同步 12 封邮件');
   assert.equal(syncProgressLabel(status('running', { totalCount: 11 })), '已同步 12 封邮件');
   assert.equal(syncProgressLabel(status('running', { totalCount: 20 })), '12 / 20 封');
-  assert.equal(syncProgressLabel(status('complete', { syncedCount: 0, totalCount: 0 })), '0 / 0 封');
+  assert.equal(
+    syncProgressLabel(status('complete', { syncedCount: 0, totalCount: 0 })),
+    '0 / 0 封',
+  );
   assert.deepEqual(syncProgress(status('running', { totalCount: 20 })), { value: 12, max: 20 });
   assert.equal(syncProgress(status('running', { syncedCount: -1, totalCount: 20 })), null);
   assert.deepEqual(normalizeMailSyncStatus({ state: 'idle', enabled: false }), { enabled: false });

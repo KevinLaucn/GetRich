@@ -2,6 +2,8 @@ use crate::config::AppConfig;
 use axum::http::HeaderMap;
 use getrich_core::crypto::{is_valid_verifier, verify_scrypt_password};
 use getrich_db::desktop_sessions::DesktopSessionStore;
+use getrich_db::web_sessions::WebSessionStore;
+use hmac::{Hmac, Mac};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -35,6 +37,7 @@ pub struct AccountSessionStore {
     attempts: RwLock<Vec<i64>>,
     in_flight_scrypt: AtomicUsize,
     desktop: Option<DesktopSessionStore>,
+    web: Option<WebSessionStore>,
     desktop_gate: Mutex<()>,
 }
 
@@ -60,13 +63,39 @@ impl AccountSessionStore {
             attempts: RwLock::new(Vec::new()),
             in_flight_scrypt: AtomicUsize::new(0),
             desktop: None,
+            web: None,
             desktop_gate: Mutex::new(()),
         }
+    }
+
+    pub fn with_account_database(mut self, pool: Option<PgPool>, public_origin: &str) -> Self {
+        let scope = format!(
+            "{}:{}:{public_origin}",
+            self.session_cookie_name, self.administrator_only
+        );
+        self.web = pool.clone().map(|p| WebSessionStore::new(p, scope));
+        self.with_desktop_sessions(pool)
     }
 
     pub fn with_desktop_sessions(mut self, pool: Option<PgPool>) -> Self {
         self.desktop = pool.map(DesktopSessionStore::new);
         self
+    }
+
+    fn web_digest(&self, token: &str) -> Option<String> {
+        let verifier = self.verifier.as_deref()?;
+        let store = self.web.as_ref()?;
+        if token.len() != 64 {
+            return None;
+        }
+        let token: [u8; 32] = hex::decode(token).ok()?.try_into().ok()?;
+        // Tie persisted sessions to the current credentials and public login scope.
+        let mut mac = Hmac::<Sha256>::new_from_slice(verifier.as_bytes()).ok()?;
+        mac.update(b"getrich-web-session-v1\0");
+        mac.update(store.scope().as_bytes());
+        mac.update(b"\0");
+        mac.update(&token);
+        Some(hex::encode(mac.finalize().into_bytes()))
     }
 
     fn desktop_cookie_name(&self) -> String {
@@ -141,9 +170,10 @@ impl AccountSessionStore {
         if self.administrator_only && !self.is_super_admin(&email) {
             return Ok(None);
         }
-        Ok(Some(
-            self.issue_session(&email, old_access, Some(digest)).await,
-        ))
+        if let Some(token) = old_access {
+            self.delete_session(token).await?;
+        }
+        Ok(Some(self.issue_memory_session(&email, Some(digest)).await))
     }
 
     pub async fn revoke_desktop(&self, token: &str) -> Result<(), sqlx::Error> {
@@ -195,22 +225,33 @@ impl AccountSessionStore {
     }
 
     pub async fn get_session(&self, token: &str) -> Option<SessionEntry> {
+        // Optional auth paths treat an unavailable session service as unauthenticated.
+        self.lookup_session(token).await.ok().flatten()
+    }
+
+    pub async fn lookup_session(&self, token: &str) -> Result<Option<SessionEntry>, sqlx::Error> {
+        if let Some(session) = self.get_memory_session(token).await {
+            return Ok(Some(session));
+        }
+        let (Some(store), Some(digest)) = (&self.web, self.web_digest(token)) else {
+            return Ok(None);
+        };
+        Ok(store.read(&digest).await?.and_then(|(email, expires_at)| {
+            (!self.administrator_only || self.is_super_admin(&email)).then(|| SessionEntry {
+                email,
+                expiry_ms: expires_at.timestamp_millis(),
+                device_digest: None,
+            })
+        }))
+    }
+
+    async fn get_memory_session(&self, token: &str) -> Option<SessionEntry> {
         let now = chrono::Utc::now().timestamp_millis();
         let sessions = self.sessions.read().await;
-        if let Some(entry) = sessions.get(token)
-            && entry.expiry_ms > now
-        {
-            return Some(entry.clone());
-        }
-        drop(sessions);
-        // Clean expired if present
-        let mut sessions_w = self.sessions.write().await;
-        if let Some(entry) = sessions_w.get(token)
-            && entry.expiry_ms <= now
-        {
-            sessions_w.remove(token);
-        }
-        None
+        sessions
+            .get(token)
+            .filter(|entry| entry.expiry_ms > now)
+            .cloned()
     }
 
     pub async fn is_admin_session(&self, token: &str) -> bool {
@@ -221,8 +262,13 @@ impl AccountSessionStore {
         }
     }
 
-    pub async fn delete_session(&self, token: &str) {
-        self.sessions.write().await.remove(token);
+    pub async fn delete_session(&self, token: &str) -> Result<(), sqlx::Error> {
+        if self.sessions.write().await.remove(token).is_none()
+            && let (Some(store), Some(digest)) = (&self.web, self.web_digest(token))
+        {
+            store.revoke(&digest).await?;
+        }
+        Ok(())
     }
 
     pub async fn authenticate(
@@ -230,6 +276,17 @@ impl AccountSessionStore {
         email: &str,
         password: &str,
         old_token: Option<&str>,
+    ) -> Result<(String, SessionEntry), AuthFailure> {
+        self.authenticate_for(email, password, old_token, false)
+            .await
+    }
+
+    pub async fn authenticate_for(
+        &self,
+        email: &str,
+        password: &str,
+        old_token: Option<&str>,
+        desktop_login: bool,
     ) -> Result<(String, SessionEntry), AuthFailure> {
         let Some(ref verifier) = self.verifier else {
             return Err(AuthFailure::Unavailable);
@@ -270,13 +327,44 @@ impl AccountSessionStore {
             return Err(AuthFailure::InvalidCredentials);
         }
 
-        Ok(self.issue_session(email, old_token, None).await)
+        if !desktop_login && let Some(store) = &self.web {
+            let token = random_session_token();
+            let digest = self.web_digest(&token).ok_or(AuthFailure::Unavailable)?;
+            let old_digest = old_token.and_then(|old| self.web_digest(old));
+            let expires_at = chrono::Utc::now() + chrono::Duration::seconds(SESSION_TTL_SECS);
+            store
+                .replace(
+                    old_digest.as_deref(),
+                    &digest,
+                    email,
+                    expires_at,
+                    MAX_SESSIONS as i64,
+                )
+                .await
+                .map_err(|_| AuthFailure::Unavailable)?;
+            if let Some(old) = old_token {
+                self.sessions.write().await.remove(old);
+            }
+            return Ok((
+                token,
+                SessionEntry {
+                    email: email.to_owned(),
+                    expiry_ms: expires_at.timestamp_millis(),
+                    device_digest: None,
+                },
+            ));
+        }
+        if let Some(old) = old_token {
+            self.delete_session(old)
+                .await
+                .map_err(|_| AuthFailure::Unavailable)?;
+        }
+        Ok(self.issue_memory_session(email, None).await)
     }
 
-    async fn issue_session(
+    async fn issue_memory_session(
         &self,
         email: &str,
-        old_token: Option<&str>,
         device_digest: Option<String>,
     ) -> (String, SessionEntry) {
         let now = chrono::Utc::now().timestamp_millis();
@@ -289,9 +377,6 @@ impl AccountSessionStore {
 
         let mut sessions = self.sessions.write().await;
         let mut order = self.session_order.write().await;
-        if let Some(old) = old_token {
-            sessions.remove(old);
-        }
         sessions.retain(|_, v| v.expiry_ms > now);
         order.retain(|key| sessions.contains_key(key));
         while sessions.len() >= MAX_SESSIONS {

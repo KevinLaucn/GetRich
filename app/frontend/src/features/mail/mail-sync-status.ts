@@ -68,12 +68,17 @@ export const syncFailureHint = ({ error }: { error?: string | null } = {}): stri
   (error ? errorHints[error] : undefined) ?? '可在邮件设置中重试。';
 
 export function lastSyncTimestamp(status: MailSyncStatusInput | null | undefined): string | null {
-  if (!status || typeof status !== 'object') return null;
-  return (
-    [status.lastSyncedAt, status.lastManualCompletedAt, status.lastCompletedAt]
-      .filter((value): value is string => Boolean(timestamp(value)))
-      .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null
-  );
+  return timestamp(status?.lastSyncedAt);
+}
+
+export function syncFreshnessAdvanced(
+  previous: NormalizedMailSyncStatus | null | undefined,
+  current: NormalizedMailSyncStatus,
+): boolean {
+  if (!current.enabled) return false;
+  const next = lastSyncTimestamp(current);
+  const before = lastSyncTimestamp(previous);
+  return next !== null && (before === null || Date.parse(next) > Date.parse(before));
 }
 
 export function syncCountLabel({ syncedCount }: { syncedCount?: number | null } = {}): string {

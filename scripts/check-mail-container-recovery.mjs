@@ -136,6 +136,15 @@ const status = async (id, expect) => {
     expect,
   );
 };
+const untilValue = async (message, timeoutMs, check) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await check();
+    if (value) return value;
+    await sleep(300);
+  }
+  assert.fail(message);
+};
 try {
   const base = readFileSync('docker-compose.example.yml', 'utf8')
     .replace(
@@ -157,10 +166,15 @@ try {
     `
 import http from 'node:http';
 const counts=new Map();
+let bodyAvailable=false;
+const inbound={id:'repair-inbound',thread_id:'repair-thread',grant_id:'${grant}',
+  date:Math.floor(Date.now()/1000),subject:'Synthetic repair only',
+  from:[{email:'outside@example.test'}],to:[{email:'sender@example.test'}],folders:['INBOX'],unread:true};
 http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://mock:9033');
   let body={data:[]}, code=200;
   if(u.pathname==='/count'){res.writeHead(200);res.end(String(counts.get(u.searchParams.get('subject'))||0));return;}
+  if(u.pathname==='/enable-body'&&req.method==='POST'){bodyAvailable=true;res.writeHead(204);res.end();return;}
   if(u.pathname==='/v3/applications'){body={data:{application_id:'${app}',region:'us',environment:'sandbox'}};}
   else if(u.pathname==='/v3/applications/redirect-uris'){body={data:[{url:'${origin}/api/integrations/nylas/callback'}]};}
   else if(u.pathname==='/v3/grants/${grant}/messages/send'&&req.method==='POST'){
@@ -172,6 +186,12 @@ http.createServer(async(req,res)=>{
     }
   }
   else if(u.pathname==='/v3/grants/${grant}') {body={data:{id:'${grant}',provider:'google',email:'sender@example.test'}};}
+  else if(u.pathname==='/v3/grants/${grant}/folders') {body={data:[{id:'INBOX',name:'Inbox'}]};}
+  else if(u.pathname==='/v3/grants/${grant}/messages') {body={data:[inbound]};}
+  else if(u.pathname==='/v3/grants/${grant}/messages/repair-inbound'){
+    if(bodyAvailable){body={data:{...inbound,body:'<p>Synthetic body now available</p>'}};}
+    else{code=503;body={request_id:'fixture-body-unavailable',error:{type:'api.service_unavailable_error',message:'Try again'}};}
+  }
   res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(body));
 }).listen(9033,'0.0.0.0');
 `,
@@ -213,7 +233,7 @@ http.createServer(async(req,res)=>{
   console.log('Starting throwaway app + PG + Redis + mock', project);
   compose('up', '-d', '--wait', '--wait-timeout', '85', 'app', 'redis', 'mock');
   await login();
-  await json('PUT', admin, {
+  const { data: setup } = await json('PUT', admin, {
     revision: null,
     applicationId: app,
     region: 'us',
@@ -284,6 +304,94 @@ http.createServer(async(req,res)=>{
     'PASS',
     'App SIGKILL + replace with Redis stopped',
     'pending:0 → succeeded:1, mock 0 → 1; cancelled jobs stayed at zero',
+  );
+
+  // Seed only PostgreSQL while Redis is offline. A future deadline makes the
+  // Redis index observable independently of the normal PostgreSQL send scan.
+  const rebuildId = randomUUID();
+  const dueMs = pg(
+    `INSERT INTO facai.background_jobs
+       (workspace_id, id, queue, job_type, dedupe_key, status, next_run_at)
+     SELECT workspace_id, '${rebuildId}', queue, job_type, 'fixture-redis-rebuild',
+            'pending', now() + interval '4 minutes'
+       FROM facai.background_jobs WHERE id = '${item.data.jobId}'
+     RETURNING floor(extract(epoch FROM next_run_at) * 1000)::bigint`,
+  ).split('\n')[0];
+  assert.match(dueMs, /^\d+$/);
+  const recoveringApp = appId();
+  compose('up', '-d', '--wait', '--wait-timeout', '30', 'redis');
+  const redis = (...args) => compose('exec', '-T', 'redis', 'redis-cli', '--raw', ...args);
+  let restoredScore = '';
+  const until = Date.now() + 70_000;
+  while (Date.now() < until) {
+    const key = redis('--scan', '--pattern', 'getrich:v1:*:queue:delayed:zset');
+    if (key) restoredScore = redis('ZSCORE', key, rebuildId);
+    if (restoredScore) break;
+    await sleep(1000);
+  }
+  assert.equal(restoredScore, dueMs, 'Redis must recover the exact PostgreSQL deadline');
+  assert.equal(appId(), recoveringApp, 'Redis recovery should not require an app restart');
+  await status(rebuildId, 'pending:0');
+  assert.doesNotMatch(
+    compose('logs', '--no-color', 'postgres'),
+    /column "(run_at|kind)" does not exist/,
+  );
+  console.log('PASS', 'Redis reconnect rebuilt a PostgreSQL-only pending deadline');
+
+  // A scan advanced the pagination/repair markers, but one body is still
+  // pending. The user-facing successful-sync time must not advance yet.
+  const baseline = new Date(Date.now() - 90 * 60_000).toISOString();
+  pg(`INSERT INTO facai.mail_sync_state(workspace_id,account_id,sync_scope,checkpoint)
+      SELECT workspace_id,id,'nylas-archive-v1',jsonb_build_object(
+        'state','complete','lastFullAt','${baseline}','lastRepairAt','${baseline}',
+        'lastSyncedAt','${baseline}','lastRunAt','${baseline}')
+      FROM facai.mail_accounts WHERE grant_id='${grant}'`);
+  await json('PUT', admin, {
+    revision: setup.revision,
+    applicationId: app,
+    region: 'us',
+    webhookEnabled: false,
+    syncEnabled: true,
+  });
+  const readCheckpoint = () =>
+    JSON.parse(
+      pg("SELECT checkpoint FROM facai.mail_sync_state WHERE sync_scope='nylas-archive-v1'"),
+    );
+  await untilValue('repair should finish listing and leave one pending body', 25_000, () => {
+    const cp = readCheckpoint();
+    return (
+      cp.state === 'retrying' &&
+      Date.parse(cp.lastRepairAt) > Date.parse(baseline) &&
+      cp.deferredMessages?.['repair-inbound']?.attempts === 1 &&
+      !cp.lease
+    );
+  });
+  const sync = async () => (await json('GET', ep + '/sync-status?account=' + account)).data;
+  const partial = await sync();
+  assert.equal(partial.state, 'retrying');
+  assert.equal(Date.parse(partial.lastSyncedAt), Date.parse(baseline));
+  compose(
+    'exec',
+    '-T',
+    'mock',
+    'node',
+    '-e',
+    "fetch('http://127.0.0.1:9033/enable-body',{method:'POST'}).then(r=>{if(!r.ok)process.exit(1)})",
+  );
+  const repaired = await untilValue(
+    'sync freshness should advance after body recovery',
+    45_000,
+    async () => {
+      const data = await sync();
+      return (
+        data.state === 'complete' && Date.parse(data.lastSyncedAt) > Date.parse(baseline) && data
+      );
+    },
+  );
+  assert.equal(repaired.syncedCount, 1);
+  console.log(
+    'PASS',
+    'partial repair retained the old successful-sync time; body recovery advanced it once',
   );
 } catch (e) {
   console.error(e);

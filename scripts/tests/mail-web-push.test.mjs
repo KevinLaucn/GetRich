@@ -34,4 +34,19 @@ test('worker delivery works without a page and notification clicks stay on same-
   events.notificationclick({ notification:{close(){}, data:shown[0][1].data},waitUntil }); await pending;
   events.notificationclick({ notification:{close(){}, data:{path:'//outside.example.test/'}},waitUntil }); await pending;
   assert.deepEqual(opened,['http://localhost:4178'+path,'http://localhost:4178/app/mail']);
+
+  tabs = [];
+  self.registration.showNotification = async (...args) => { shown.push(args); };
+  const sent = '/app/mail?tab=sent';
+  events.push({
+    data: {json: () => ({kind:'mail', title:'邮件未发送', body:'请在邮件的发送记录中查看。', path:sent})},
+    waitUntil,
+  });
+  await pending;
+  const [failureTitle, failureNotice] = shown.at(-1);
+  assert.equal(failureTitle, '邮件未发送');
+  assert.equal(failureNotice.body, '请在邮件的发送记录中查看。');
+  assert.equal(failureNotice.data.path, sent);
+  events.notificationclick({ notification:{close(){}, data:failureNotice.data},waitUntil }); await pending;
+  assert.equal(opened.at(-1), 'http://localhost:4178'+sent);
 });

@@ -89,8 +89,7 @@ export const desktopPlatform = {
     headers: Record<string, string>;
     body: string;
     bodyBase64?: string;
-  }> =>
-    invokeDesktop('desktop_http_request', { serverUrl, request }),
+  }> => invokeDesktop('desktop_http_request', { serverUrl, request }),
 
   putLocalCache: (namespace: string, cacheKey: string, payload: unknown): Promise<void> =>
     invokeDesktop<void>('desktop_cache_put', {
@@ -138,7 +137,9 @@ export const desktopPlatform = {
       participants: string;
     }>,
   ): Promise<void> =>
-    items.length ? invokeDesktop<void>('desktop_search_index_upsert_batch', { items }) : Promise.resolve(),
+    items.length
+      ? invokeDesktop<void>('desktop_search_index_upsert_batch', { items })
+      : Promise.resolve(),
 
   readMailInboxLocal: (
     accountId: string,
@@ -153,8 +154,18 @@ export const desktopPlatform = {
       limit,
     }),
 
-  readMailThreadLocal: (accountId: string, threadId: string): Promise<unknown | null> =>
-    invokeDesktop<unknown | null>('desktop_mail_thread_local', { accountId, threadId }),
+  readMailThreadLocal: (
+    accountId: string,
+    threadId: string,
+    cursor: string | null = null,
+    originalOnly = false,
+  ): Promise<unknown | null> =>
+    invokeDesktop<unknown | null>('desktop_mail_thread_local', {
+      accountId,
+      threadId,
+      cursor,
+      originalOnly,
+    }),
 
   readMailMessageLocal: (
     accountId: string,
@@ -173,11 +184,9 @@ export const desktopPlatform = {
       force,
     }),
 
-  storageStats: (): Promise<StorageStats> =>
-    invokeDesktop<StorageStats>('desktop_storage_stats'),
+  storageStats: (): Promise<StorageStats> => invokeDesktop<StorageStats>('desktop_storage_stats'),
 
-  clearAttachments: (): Promise<number> =>
-    invokeDesktop<number>('desktop_clear_attachments'),
+  clearAttachments: (): Promise<number> => invokeDesktop<number>('desktop_clear_attachments'),
 
   clearRebuildableCache: (): Promise<void> =>
     invokeDesktop<void>('desktop_clear_rebuildable_cache'),

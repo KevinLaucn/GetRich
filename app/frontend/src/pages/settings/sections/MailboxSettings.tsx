@@ -1,6 +1,20 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { notify } from '@/components/common/notifications';
-import { Activity, CircleAlert, CircleCheck, ExternalLink, Mail, MailPlus, Plus, RefreshCw, Send, Server, Shield, UserRound, type LucideIcon } from 'lucide-react';
+import {
+  Activity,
+  CircleAlert,
+  CircleCheck,
+  ExternalLink,
+  Mail,
+  MailPlus,
+  Plus,
+  RefreshCw,
+  Send,
+  Server,
+  Shield,
+  UserRound,
+  type LucideIcon,
+} from 'lucide-react';
 import type { AccountMailPreferencesState, LocalProfile } from '@/app/App';
 import gmailLogo from '@/assets/brands/mail/gmail.png?inline';
 import outlookLogo from '@/assets/brands/mail/outlook.png?inline';
@@ -33,13 +47,13 @@ import {
   useCachedNylasMailAccounts,
 } from '@/features/mail/useAccountMailPreferences';
 import { MailSyncStatus } from '@/features/mail/MailSyncStatus';
-import { nextSampleMailbox, sampleMailboxSettingsAccounts } from '@/features/mail/data/mailbox-settings-fixtures';
+import {
+  nextSampleMailbox,
+  sampleMailboxSettingsAccounts,
+} from '@/features/mail/data/mailbox-settings-fixtures';
 import { MailboxConnectionDetails, type MailboxAccount } from './MailboxConnectionDetails';
 import { MailTranslationSettings } from './MailTranslationSettings';
-import {
-  clearNylasAuthOutcome,
-  readNylasAuthOutcome,
-} from '@/features/mail/mailbox-auth-outcome';
+import { clearNylasAuthOutcome, readNylasAuthOutcome } from '@/features/mail/mailbox-auth-outcome';
 import {
   authorizeNylasMailbox,
   canUseNylasEndpoint,
@@ -173,7 +187,11 @@ function toAccountRow({ email, provider }: { email?: string; provider: string })
   };
 }
 
-export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: MailboxSettingsProps) {
+export function MailboxSettings({
+  mailPreferences,
+  dataSource,
+  isSuperAdmin,
+}: MailboxSettingsProps) {
   const live = dataSource === 'live';
   const sample = dataSource === 'sample';
   const [examplePreferences, setExamplePreferences] = useState<Partial<LocalProfile>>({});
@@ -198,7 +216,9 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         },
       };
   const [local] = useState<boolean>(() => live && canUseNylasEndpoint());
-  const [outcome] = useState<string | false>(() => live && (readNylasAuthOutcome(window.location.search) as string | false));
+  const [outcome] = useState<string | false>(
+    () => live && (readNylasAuthOutcome(window.location.search) as string | false),
+  );
   const connectionQuery = useCachedNylasConnection<{
     configured: MailboxConfigured | null;
     trackingAvailable?: boolean;
@@ -221,13 +241,12 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         trackingAvailable: connectionQuery.data?.trackingAvailable,
         mailAccounts: accountsQuery.accounts,
         error: '',
-        loadFailed: (!connectionQuery.data && Boolean(connectionQuery.error)) || Boolean(accountsQuery.error),
+        loadFailed:
+          (!connectionQuery.data && Boolean(connectionQuery.error)) || Boolean(accountsQuery.error),
       }
     : sampleState;
   const setState = (
-    updater:
-      | MailboxSettingsState
-      | ((current: MailboxSettingsState) => MailboxSettingsState),
+    updater: MailboxSettingsState | ((current: MailboxSettingsState) => MailboxSettingsState),
   ): void => {
     if (!local) {
       setSampleState(updater);
@@ -282,9 +301,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
       await authorizeNylasMailbox(
         state.configured.region ?? 'us',
         'mail',
-        provider === 'auto'
-          ? undefined
-          : (provider as Parameters<typeof authorizeNylasMailbox>[2]),
+        provider === 'auto' ? undefined : (provider as Parameters<typeof authorizeNylasMailbox>[2]),
         reauthorizeEmail ?? '',
       );
     } catch (reason: unknown) {
@@ -293,13 +310,16 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
     }
   }
 
-  const missingCallback = live && ['missing', 'not_registered'].includes(state.configured?.callback ?? '');
+  const missingCallback =
+    live && ['missing', 'not_registered'].includes(state.configured?.callback ?? '');
   const needsNylas = live && local && !state.loading && !state.loadFailed && !state.configured;
   const accounts = state.mailAccounts ?? state.configured?.accounts ?? [];
   const defaultAccountOptions = [
     { value: 'primary', label: '主邮箱' },
     ...accounts
-      .filter((account): account is MailboxAccount & { email: string } => Boolean(account?.id && account?.email))
+      .filter((account): account is MailboxAccount & { email: string } =>
+        Boolean(account?.id && account?.email),
+      )
       .map((account) => ({ value: account.id, label: account.email })),
   ];
   const defaultAccountValue =
@@ -365,7 +385,8 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
   const blockedSenders: readonly BlockedSender[] = Array.isArray(preferences.mailBlockedSenders)
     ? (preferences.mailBlockedSenders as BlockedSender[])
     : [];
-  const showSuccess = !notice && outcome === 'connected' && accounts.length > 0 && !successDismissed;
+  const showSuccess =
+    !notice && outcome === 'connected' && accounts.length > 0 && !successDismissed;
   useEffect(() => {
     if (!showSuccess) return;
     const timer = window.setTimeout(() => setSuccessDismissed(true), authorizationSuccessDuration);
@@ -408,7 +429,11 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         }
       >
         {state.loading ? (
-          <ItemGroup aria-busy="true" aria-label="正在读取已授权邮箱" className="gap-0 has-data-[size=sm]:gap-0">
+          <ItemGroup
+            aria-busy="true"
+            aria-label="正在读取已授权邮箱"
+            className="gap-0 has-data-[size=sm]:gap-0"
+          >
             <AccountRow loading />
           </ItemGroup>
         ) : accounts.length ? (
@@ -424,51 +449,79 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
                       ? { status: { label: '需重新授权', variant: 'warning-light' } }
                       : {}),
                   }}
-                  statusDetails={live && state.mailAccounts && <MailSyncStatus account={account} showProgress />}
-                  actions={account.id && (
-                    <MailboxConnectionDetails
-                      account={{ ...account, providerLabel: toAccountRow(account).description || account.provider, media: toAccountRow(account).media, region: state.configured?.region }}
-                      sample={sample}
-                      reconnecting={Boolean(busyProvider)}
-                      onChecked={(value: string) => setConnectionState((current) => ({ ...current, [account.id]: value }))}
-                      onRemoved={(id: string) => setState((current) => ({
-                        ...current, mailAccounts: current.mailAccounts?.filter((mailbox) => mailbox.id !== id) ?? [],
-                      }))}
-                      onUpdated={updateAccount}
-                      onReconnect={state.configured && reconnectProviders.has(account.provider)
-                        ? () => connect(account.provider, account.email) : undefined}
-                    />
-                  )}
+                  statusDetails={
+                    live && state.mailAccounts && <MailSyncStatus account={account} showProgress />
+                  }
+                  actions={
+                    account.id && (
+                      <MailboxConnectionDetails
+                        account={{
+                          ...account,
+                          providerLabel: toAccountRow(account).description || account.provider,
+                          media: toAccountRow(account).media,
+                          region: state.configured?.region,
+                        }}
+                        sample={sample}
+                        reconnecting={Boolean(busyProvider)}
+                        onChecked={(value: string) =>
+                          setConnectionState((current) => ({ ...current, [account.id]: value }))
+                        }
+                        onRemoved={(id: string) =>
+                          setState((current) => ({
+                            ...current,
+                            mailAccounts:
+                              current.mailAccounts?.filter((mailbox) => mailbox.id !== id) ?? [],
+                          }))
+                        }
+                        onUpdated={updateAccount}
+                        onReconnect={
+                          state.configured && reconnectProviders.has(account.provider)
+                            ? () => connect(account.provider, account.email)
+                            : undefined
+                        }
+                      />
+                    )
+                  }
                 />
               </Fragment>
             ))}
           </ItemGroup>
         ) : state.loadFailed ? (
           <Empty>
-            <EmptyHeader><EmptyTitle>邮箱暂不可用</EmptyTitle></EmptyHeader>
-            <Button size="sm" variant="outline" onClick={() => {
-              if (local) {
-                void connectionQuery.refetch();
-                void accountsQuery.refetch();
-              } else {
-                setSampleState({ loading: false, configured: null });
-              }
-            }}>重试</Button>
+            <EmptyHeader>
+              <EmptyTitle>邮箱暂不可用</EmptyTitle>
+            </EmptyHeader>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                if (local) {
+                  void connectionQuery.refetch();
+                  void accountsQuery.refetch();
+                } else {
+                  setSampleState({ loading: false, configured: null });
+                }
+              }}
+            >
+              重试
+            </Button>
           </Empty>
         ) : (
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>{needsNylas ? '先连接 Nylas' : state.configured ? '还没有授权邮箱' : '邮箱暂不可用'}</EmptyTitle>
+              <EmptyTitle>
+                {needsNylas ? '先连接 Nylas' : state.configured ? '还没有授权邮箱' : '邮箱暂不可用'}
+              </EmptyTitle>
               <EmptyDescription>
                 {!live && !sample
                   ? '当前没有邮箱。'
                   : !local && !sample
-                  ? '当前入口不支持邮箱授权。'
-                  : needsNylas
-                    ? isSuperAdmin
-                      ? '配置 Nylas 后，即可授权添加邮箱。'
-                      : '请联系管理员配置 Nylas。'
-                    : '选择邮箱服务商，完成授权后自动添加。'}
+                    ? '当前入口不支持邮箱授权。'
+                    : needsNylas
+                      ? isSuperAdmin
+                        ? '配置 Nylas 后，即可授权添加邮箱。'
+                        : '请联系管理员配置 Nylas。'
+                      : '选择邮箱服务商，完成授权后自动添加。'}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -483,41 +536,63 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         ) : null}
         {needsNylas && isSuperAdmin ? (
           <Empty>
-            <Button variant="outline" size="sm" nativeButton={false}
-              render={<a href={integrationSettingsPath('nylas')} onClick={(event) => {
-                event.preventDefault();
-                navigateTo(integrationSettingsPath('nylas'));
-              }} />}>配置 Nylas</Button>
+            <Button
+              variant="outline"
+              size="sm"
+              nativeButton={false}
+              render={
+                <a
+                  href={integrationSettingsPath('nylas')}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    navigateTo(integrationSettingsPath('nylas'));
+                  }}
+                />
+              }
+            >
+              配置 Nylas
+            </Button>
           </Empty>
         ) : null}
         {state.configured && !needsNylas ? <Separator /> : null}
-        {state.configured && !needsNylas ? <ItemGroup aria-label="添加邮箱"  className="gap-0 has-data-[size=sm]:gap-0">
-          <AccountRow
-            account={{
-              label: '添加邮箱账户',
-              description: '连接 Gmail、Outlook 或其他 IMAP 邮箱。',
-              media: <MailPlus className="size-6 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />,
-            }}
-            actions={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="cursor-pointer"
-                disabled={!state.configured || !!busyProvider}
-                aria-label="添加邮箱账户"
-                onClick={() => connect('auto')}
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-                {busyProvider === 'auto' ? '正在打开…' : '添加账户'}
-              </Button>
-            }
-          />
-        </ItemGroup> : null}
+        {state.configured && !needsNylas ? (
+          <ItemGroup aria-label="添加邮箱" className="gap-0 has-data-[size=sm]:gap-0">
+            <AccountRow
+              account={{
+                label: '添加邮箱账户',
+                description: '连接 Gmail、Outlook 或其他 IMAP 邮箱。',
+                media: (
+                  <MailPlus
+                    className="size-6 text-muted-foreground"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                ),
+              }}
+              actions={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="cursor-pointer"
+                  disabled={!state.configured || !!busyProvider}
+                  aria-label="添加邮箱账户"
+                  onClick={() => connect('auto')}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  {busyProvider === 'auto' ? '正在打开…' : '添加账户'}
+                </Button>
+              }
+            />
+          </ItemGroup>
+        ) : null}
       </SettingsSection>
       <SettingsGroup id="mail-send-preferences" title="发送设置" icon={Send}>
-        <SettingsRow title="默认发件账户" loading={preferencesLoading}
-          description="新建邮件时默认选用的发件邮箱。">
+        <SettingsRow
+          title="默认发件账户"
+          loading={preferencesLoading}
+          description="新建邮件时默认选用的发件邮箱。"
+        >
           <AccountChoice
             label="默认发件账户"
             options={defaultAccountOptions}
@@ -526,8 +601,11 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
             onChange={(mailDefaultSendAccount) => savePreference({ mailDefaultSendAccount })}
           />
         </SettingsRow>
-        <SettingsRow title="默认回复方式" loading={preferencesLoading}
-          description="点击回复时仅回复发件人，或默认回复全部收件人。">
+        <SettingsRow
+          title="默认回复方式"
+          loading={preferencesLoading}
+          description="点击回复时仅回复发件人，或默认回复全部收件人。"
+        >
           <AccountChoice
             label="默认回复方式"
             options={replyModeOptions}
@@ -536,8 +614,11 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
             onChange={(mailDefaultReplyMode) => savePreference({ mailDefaultReplyMode })}
           />
         </SettingsRow>
-        <SettingsRow title="撤销发送" loading={preferencesLoading}
-          description="发送后在倒计时内可随时撤销；关闭则立即发出。">
+        <SettingsRow
+          title="撤销发送"
+          loading={preferencesLoading}
+          description="发送后在倒计时内可随时撤销；关闭则立即发出。"
+        >
           <AccountChoice
             label="撤销发送"
             options={undoSendOptions}
@@ -552,20 +633,35 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
             options={sendActionOptions}
             value={preferences.mailAutoArchiveOnSend !== false ? 'send-archive' : 'send'}
             disabled={!ready || pending}
-            onChange={(value: string) => savePreference({ mailAutoArchiveOnSend: value === 'send-archive' })}
+            onChange={(value: string) =>
+              savePreference({ mailAutoArchiveOnSend: value === 'send-archive' })
+            }
           />
         </SettingsRow>
       </SettingsGroup>
       <SettingsGroup id="mail-privacy" title="图片与跟踪" icon={Shield}>
-        <SettingsRow title="阻止邮件追踪" labelFor="mail-block-trackers" loading={preferencesLoading}
-          description="自动识别并拦截收到邮件中的已知追踪域名与 1×1 隐藏追踪像素。">
-          <Switch id="mail-block-trackers" aria-label="阻止邮件追踪"
+        <SettingsRow
+          title="阻止邮件追踪"
+          labelFor="mail-block-trackers"
+          loading={preferencesLoading}
+          description="自动识别并拦截收到邮件中的已知追踪域名与 1×1 隐藏追踪像素。"
+        >
+          <Switch
+            id="mail-block-trackers"
+            aria-label="阻止邮件追踪"
             checked={preferences.mailBlockTrackersEnabled !== false}
-            disabled={!ready} aria-busy={pending}
-            onCheckedChange={(mailBlockTrackersEnabled: boolean) => savePreference({ mailBlockTrackersEnabled })} />
+            disabled={!ready}
+            aria-busy={pending}
+            onCheckedChange={(mailBlockTrackersEnabled: boolean) =>
+              savePreference({ mailBlockTrackersEnabled })
+            }
+          />
         </SettingsRow>
-        <SettingsRow title="加载外链图片" loading={preferencesLoading}
-          description="控制收到邮件中外部 HTTPS 图片的加载方式。">
+        <SettingsRow
+          title="加载外链图片"
+          loading={preferencesLoading}
+          description="控制收到邮件中外部 HTTPS 图片的加载方式。"
+        >
           <AccountChoice
             label="加载外链图片"
             options={remoteImageModeOptions}
@@ -574,15 +670,26 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
             onChange={(mailRemoteImagesMode) => savePreference({ mailRemoteImagesMode })}
           />
         </SettingsRow>
-        <SettingsRow title="邮件打开跟踪" labelFor="mail-open-tracking" loading={preferencesLoading}
-          description={!state.loading && !state.trackingAvailable
-            ? '开启邮件跟踪需要先配置公网 HTTPS 跟踪域名。'
-            : '启用后为新发邮件附带打开跟踪，并在已读时显示彩色对勾；图片加载不代表对方已阅读。'}>
-          <Switch id="mail-open-tracking" aria-label="邮件打开跟踪"
+        <SettingsRow
+          title="邮件打开跟踪"
+          labelFor="mail-open-tracking"
+          loading={preferencesLoading}
+          description={
+            !state.loading && !state.trackingAvailable
+              ? '开启邮件跟踪需要先配置公网 HTTPS 跟踪域名。'
+              : '启用后为新发邮件附带打开跟踪，并在已读时显示彩色对勾；图片加载不代表对方已阅读。'
+          }
+        >
+          <Switch
+            id="mail-open-tracking"
+            aria-label="邮件打开跟踪"
             checked={state.trackingAvailable ? preferences.mailOpenTrackingEnabled === true : false}
             disabled={!ready || pending || (!state.loading && !state.trackingAvailable)}
             aria-busy={pending}
-            onCheckedChange={(mailOpenTrackingEnabled: boolean) => savePreference({ mailOpenTrackingEnabled })} />
+            onCheckedChange={(mailOpenTrackingEnabled: boolean) =>
+              savePreference({ mailOpenTrackingEnabled })
+            }
+          />
         </SettingsRow>
         <SettingsRow
           title="已屏蔽的发件人"
@@ -604,7 +711,9 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         </SettingsRow>
         {preferenceError && (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p role="alert" className="text-sm text-destructive">{preferenceError}</p>
+            <p role="alert" className="text-sm text-destructive">
+              {preferenceError}
+            </p>
             {live && !ready && !preferencesLoading && mailPreferences.reload ? (
               <Button
                 type="button"
@@ -623,7 +732,9 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         <SettingsGroup id="mail-health-summary" title="邮件服务健康摘要" icon={Activity}>
           <SettingsRow
             title="运行状态"
-            description={healthSummary?.windowDescription || '实时同步与 Webhook 队列 + 最近 7 天发件/异常统计'}
+            description={
+              healthSummary?.windowDescription || '实时同步与 Webhook 队列 + 最近 7 天发件/异常统计'
+            }
             loading={healthLoading && !healthSummary}
           >
             <div className="flex items-center gap-2">
@@ -658,7 +769,9 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
           </SettingsRow>
           {healthError && (
             <div className="px-4 py-2.5">
-              <p role="alert" className="text-sm text-destructive">{healthError}</p>
+              <p role="alert" className="text-sm text-destructive">
+                {healthError}
+              </p>
             </div>
           )}
           {healthSummary && (
@@ -676,9 +789,22 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
                 description="统计最近 7 天内已持久化发件任务的最终状态"
               >
                 <span className="text-sm text-muted-foreground tabular-nums">
-                  成功 {healthSummary.sendSucceeded7d} · 待确认 {healthSummary.sendUnconfirmed} · 失败 {healthSummary.sendFailed7d}
+                  成功 {healthSummary.sendSucceeded7d} · 待确认 {healthSummary.sendUnconfirmed} ·
+                  失败 {healthSummary.sendFailed7d}
                 </span>
               </SettingsRow>
+              {healthSummary.notifications && (
+                <SettingsRow
+                  title="邮件通知队列"
+                  description={`最早到期：${formatHealthTime(healthSummary.notifications.oldestDueAt)} · 近 7 天前台已确认 ${healthSummary.notifications.foregroundAcknowledged7d} 次，推送服务已受理 ${healthSummary.notifications.pushServiceAccepted7d} 次（不等于设备已显示）`}
+                >
+                  <span className="text-sm text-muted-foreground tabular-nums">
+                    排队 {healthSummary.notifications.queued} · 无投递凭据{' '}
+                    {healthSummary.notifications.processedWithoutDelivery7d} · 最终失败{' '}
+                    {healthSummary.notifications.failedJobs7d}
+                  </span>
+                </SettingsRow>
+              )}
               {healthSummary.accounts.length > 0 && (
                 <ItemGroup className="gap-2 px-4 py-3">
                   {healthSummary.accounts.map((acc) => (
@@ -686,7 +812,13 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
                       <ItemContent className="min-w-0">
                         <ItemTitle className="flex items-center gap-2 truncate">
                           <span className="truncate">{acc.address || acc.accountId}</span>
-                          <Badge variant={acc.connected && acc.syncState !== 'failed' ? 'outline' : 'destructive'}>
+                          <Badge
+                            variant={
+                              acc.connected && acc.syncState !== 'failed'
+                                ? 'outline'
+                                : 'destructive'
+                            }
+                          >
                             {!acc.connected
                               ? '已断开'
                               : acc.syncState === 'failed'
@@ -697,7 +829,10 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
                           </Badge>
                         </ItemTitle>
                         <ItemDescription className="truncate">
-                          本地归档 {acc.localMessageCount.toLocaleString('zh-CN')} 封 · 最近同步 {formatHealthTime(acc.lastSyncedAt || acc.lastCompletedAt)} · 对账修复 {formatHealthTime(acc.lastRepairAt)} · 全量对账 {formatHealthTime(acc.lastFullAt)}
+                          本地归档 {acc.localMessageCount.toLocaleString('zh-CN')} 封 · 最近同步{' '}
+                          {formatHealthTime(acc.lastSyncedAt || acc.lastCompletedAt)} · 对账修复{' '}
+                          {formatHealthTime(acc.lastRepairAt)} · 全量对账{' '}
+                          {formatHealthTime(acc.lastFullAt)}
                         </ItemDescription>
                         {acc.syncError && (
                           <p className="text-xs text-destructive truncate">{acc.syncError}</p>
@@ -717,7 +852,12 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
                               else notify.info({ title: '同步正在进行中' });
                               await loadHealthSummary();
                             } catch (err) {
-                              notify.error({ title: err instanceof Error && err.message ? err.message : '触发对账失败' });
+                              notify.error({
+                                title:
+                                  err instanceof Error && err.message
+                                    ? err.message
+                                    : '触发对账失败',
+                              });
                             } finally {
                               setResyncingAccountId(null);
                             }
@@ -735,11 +875,7 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
         </SettingsGroup>
       )}
       {blockedModalOpen && (
-        <Modal
-          title="已屏蔽的发件人"
-          close={() => setBlockedModalOpen(false)}
-          width="sm:max-w-lg"
-        >
+        <Modal title="已屏蔽的发件人" close={() => setBlockedModalOpen(false)} width="sm:max-w-lg">
           <div className="flex flex-col gap-3">
             <small className="text-muted-foreground">
               这里只管理屏蔽名单，不会自动移动新邮件。
