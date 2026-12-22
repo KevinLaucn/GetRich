@@ -684,16 +684,15 @@ pub async fn query_ups_rates(
             "Weight": format!("{:.2}", weight_kg.max(0.1))
         }
     });
-    if let (Some(l), Some(w), Some(h)) = (
-        input.dim_cm(input.length),
-        input.dim_cm(input.width),
-        input.dim_cm(input.height),
-    ) {
+    let l = input.dim_cm(input.length);
+    let w = input.dim_cm(input.width);
+    let h = input.dim_cm(input.height);
+    if l.is_some() || w.is_some() || h.is_some() {
         pkg["Dimensions"] = serde_json::json!({
             "UnitOfMeasurement": { "Code": "CM", "Description": "Centimeters" },
-            "Length": format!("{:.1}", l.max(1.0)),
-            "Width": format!("{:.1}", w.max(1.0)),
-            "Height": format!("{:.1}", h.max(1.0))
+            "Length": format!("{:.1}", l.unwrap_or(1.0).max(1.0)),
+            "Width": format!("{:.1}", w.unwrap_or(1.0).max(1.0)),
+            "Height": format!("{:.1}", h.unwrap_or(1.0).max(1.0))
         });
     }
 
@@ -854,22 +853,25 @@ pub async fn query_ups_rates(
                 .unwrap_or_else(|| "UPS 服务".to_owned());
 
             let negotiated = row.pointer("/NegotiatedRateCharges/TotalCharge");
+            let negotiated_amount = negotiated
+                .and_then(|c| parse_money_value(c.get("MonetaryValue")))
+                .and_then(format_money);
             let public = row.get("TotalCharges");
-            let (charge_obj, rate_kind) = if negotiated.is_some() {
-                (negotiated, "negotiated")
-            } else if public.is_some() {
-                (public, "public")
+            let public_amount = public
+                .and_then(|c| parse_money_value(c.get("MonetaryValue")))
+                .and_then(format_money);
+            let (charge_obj, rate_kind, total_amount) = if negotiated_amount.is_some() {
+                (negotiated, "negotiated", negotiated_amount)
+            } else if public_amount.is_some() {
+                (public, "public", public_amount)
             } else {
-                (None, "unknown")
+                (negotiated.or(public), "unknown", None)
             };
 
             let currency = charge_obj
                 .and_then(|c| c.get("CurrencyCode"))
                 .and_then(|v| v.as_str())
                 .and_then(|s| normalize_currency(Some(s)));
-            let total_amount = charge_obj
-                .and_then(|c| parse_money_value(c.get("MonetaryValue")))
-                .and_then(format_money);
 
             let mut surcharges = Vec::new();
             if let Some(base_amt) =

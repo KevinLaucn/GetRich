@@ -1,6 +1,7 @@
 import { formatDateTime } from '@/lib/datetime';
 import type { MailAttachmentMeta, MailContact } from '@/services/http-client';
 import { cleanMailHtml } from './clean-mail-html';
+import { inlineKey } from './mail-reader-document';
 
 export interface LiveMailOriginalMessage {
   id: string;
@@ -38,9 +39,9 @@ export function buildMailOriginalQuote(
     // resources are kept only for forwards, where the bytes also travel.
     imageSource: (source) => {
       if (!forwarded || !/^cid:/i.test(source)) return null;
-      const cid = source.slice(4).replace(/^<|>$/g, '');
-      if (!original.inlineIds?.includes(cid)) {
-        unavailableCids.add(cid);
+      const cid = inlineKey(source);
+      if (!cid || !original.inlineIds?.includes(cid)) {
+        unavailableCids.add(cid || source.slice(4).replace(/^<|>$/g, ''));
         return null;
       }
       inlineCids.add(cid);

@@ -73,13 +73,17 @@ export function replyRecipientNames(message: ReplyRecipientMessage): Record<stri
 export function mailRecipientDirectory(
   messages: ReplyRecipientMessage[],
   ownAddress: string,
+  ownAliases: readonly string[] = [],
 ): Record<string, string> {
   const directory = new Map<string, string>();
+  const ownKeys = new Set(
+    [ownAddress, ...ownAliases].map(addressKey).filter(Boolean),
+  );
   for (const message of messages) {
     if (message.folder && ['草稿', '定时发送', '废纸篓', '垃圾邮件'].includes(message.folder))
       continue;
     for (const [email, name] of Object.entries(replyRecipientNames(message))) {
-      if (!email.includes('@') || email === addressKey(ownAddress)) continue;
+      if (!email.includes('@') || ownKeys.has(email)) continue;
       if (!directory.has(email)) directory.set(email, name);
     }
   }
@@ -89,10 +93,15 @@ export function mailRecipientDirectory(
 export function replyRecipients(
   message: ReplyRecipientMessage,
   ownAddress: string,
-  { replyAll = true }: { replyAll?: boolean } = {},
+  {
+    replyAll = true,
+    ownAliases = [],
+  }: { replyAll?: boolean; ownAliases?: readonly string[] } = {},
 ): { to: string; cc: string } {
   const outgoing = message.direction === 'outgoing' || message.folder === '已发送';
-  const seen = new Set([addressKey(ownAddress)]);
+  const seen = new Set(
+    [ownAddress, ...ownAliases].map(addressKey).filter(Boolean),
+  );
   const unique = (entries: string[]): string[] =>
     entries.filter((entry) => {
       const key = addressKey(entry);

@@ -750,6 +750,7 @@ export function TasksPage({
             <TaskBoard
               scope={scope}
               search={search.trim()}
+              dueToday={todoFilter === 'due_today'}
               summary={summaryQuery.data}
               enabled={liveMode}
               demoTasks={liveMode ? undefined : filteredDemoTasks}

@@ -217,7 +217,7 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
                 webhook_destination_id: None,
                 webhook_enabled: false,
                 sync_enabled: false,
-                tracking_enabled: false,
+                tracking_enabled: true,
                 callback_state: Default::default(),
                 callback_checked_url: None,
             }))

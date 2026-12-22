@@ -74,6 +74,7 @@ export interface LiveMailComposerProps {
   onClose: () => void;
   draftMailbox: string;
   onPersistDraft: (composer: LiveMailComposerSpec, expectedIntent?: string) => Promise<number | undefined>;
+  onDiscardDraft?: (draftId: string, expectedUpdatedAt?: number) => Promise<void>;
   onCheckDraftRevision: (composer: LiveMailComposerSpec) => Promise<MailDraftSendSource>;
   draftFeedback?: { id: string; text: string };
   onScheduleSend: (args: {
@@ -97,6 +98,8 @@ function composeDraft(
   replyMode: 'reply' | 'replyAll' = 'reply',
 ): MailComposeDraft {
   const address = account.email;
+  const aliases = account.aliases ?? [];
+  const ownKeys = new Set([address, ...aliases].map(addressKey).filter(Boolean));
   const from = original?.from ?? [];
   const to = original?.to ?? [];
   const cc = original?.cc ?? [];
@@ -113,12 +116,12 @@ function composeDraft(
             replyTo: addresses(targets),
             to: addresses(to),
             cc: addresses(cc),
-            direction: from.some(({ email }) => addressKey(email) === addressKey(address))
+            direction: from.some(({ email }) => ownKeys.has(addressKey(email)))
               ? 'outgoing'
               : 'incoming',
           },
           address,
-          { replyAll: replyMode === 'replyAll' },
+          { replyAll: replyMode === 'replyAll', ownAliases: aliases },
         )
       : { to: '', cc: '' };
   const originalSubject = original?.subject || '';
@@ -151,6 +154,7 @@ export function LiveMailComposer({
   onClose,
   draftMailbox,
   onPersistDraft,
+  onDiscardDraft,
   onCheckDraftRevision,
   draftFeedback,
   onScheduleSend,
@@ -446,6 +450,21 @@ export function LiveMailComposer({
     }
   }
 
+  async function discardDraft(): Promise<void> {
+    if (inFlight.current || closing.current || uncertain) return;
+    closing.current = true;
+    clearTimeout(saveTimer.current);
+    queuedDraft.current = null;
+    try {
+      if (localDraftId.current && onDiscardDraft) {
+        await onDiscardDraft(localDraftId.current, localDraftUpdatedAt.current);
+      }
+      onClose();
+    } finally {
+      closing.current = false;
+    }
+  }
+
   return (
     <Modal
       title={titles[kind]}
@@ -477,6 +496,8 @@ export function LiveMailComposer({
         sendDisabled={sender?.canWrite !== true || (!uncertain && includeOriginal && !originalQuote)}
         checkSendStatus={uncertain}
         draftStatus={draftFeedback?.id === localDraftId.current ? draftFeedback?.text : undefined}
+        onDiscardDraft={onDiscardDraft ? () => void discardDraft() : undefined}
+        discardDisabled={pending || uncertain}
         accounts={writableAccounts}
         sender={sender ?? account}
         directory={draft.recipientNames ?? {}}

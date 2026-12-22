@@ -990,6 +990,8 @@ fn desktop_clear_attachments(state: State<'_, Arc<DesktopRuntime>>) -> Result<u6
 
 #[tauri::command]
 fn desktop_clear_rebuildable_cache(state: State<'_, Arc<DesktopRuntime>>) -> Result<(), String> {
+    let _commit = state.sync_commit.lock().unwrap();
+    state.cancel_mail_sync_locked();
     let mut guard = state.db.lock().unwrap();
     if let Some((_, ref mut db)) = *guard {
         db.clear_rebuildable_cache().map_err(|e| e.to_string())?;
@@ -1280,6 +1282,7 @@ async fn desktop_download_and_install_update(
         }
 
         // 安全交接：保存设置、停止后台同步并释放 SQLite 文件句柄后再执行覆盖安装
+        let prev_scope = state.active_scope();
         {
             let settings = state.settings.lock().unwrap().clone();
             let _ = state.settings_store.save_settings(&settings);
@@ -1311,6 +1314,12 @@ async fn desktop_download_and_install_update(
                 }
             }
             Err(err) => {
+                // 安装失败时恢复原来的本地数据库与后台同步，避免客户端陷入无缓存状态
+                if let Some(scope) = prev_scope.take() {
+                    if state.open_scoped_db(&scope).is_ok() {
+                        spawn_background_mail_sync(Arc::clone(&*state), None, false);
+                    }
+                }
                 let mut updates = state.updates.lock().unwrap();
                 updates.mark_failed(err.to_string());
                 let snap = updates.snapshot();

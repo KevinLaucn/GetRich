@@ -172,27 +172,31 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     const controller = new AbortController();
     let timer: number | undefined;
     let inFlight = false;
-    let loadedWithMailboxes = false;
+    let lastLoadedAt = 0;
+    let lastSignature = '';
 
-    const loadAccounts = () => {
-      if (inFlight || loadedWithMailboxes || controller.signal.aborted) return;
+    const loadAccounts = (force = false) => {
+      if (inFlight || controller.signal.aborted) return;
+      if (!force && lastLoadedAt > 0 && Date.now() - lastLoadedAt < 15_000) return;
       window.clearTimeout(timer);
       inFlight = true;
       void readNylasMailAccounts(controller.signal)
         .then((res) => {
           if (controller.signal.aborted) return;
+          lastLoadedAt = Date.now();
           const next = (res.accounts ?? []).map((item) => ({ id: item.id, email: item.email }));
-          if (next.length > 0) {
-            loadedWithMailboxes = true;
-            setLiveMailboxes(next);
-          } else {
-            setLiveMailboxes(noLiveMailboxes);
-            timer = window.setTimeout(loadAccounts, 15_000);
+          const signature = next.map((item) => `${item.id}:${item.email}`).join('|');
+          if (signature !== lastSignature) {
+            lastSignature = signature;
+            setLiveMailboxes(next.length > 0 ? next : noLiveMailboxes);
+          }
+          if (next.length === 0) {
+            timer = window.setTimeout(() => loadAccounts(true), 15_000);
           }
         })
         .catch(() => {
           if (!controller.signal.aborted) {
-            timer = window.setTimeout(loadAccounts, 15_000);
+            timer = window.setTimeout(() => loadAccounts(true), 15_000);
           }
         })
         .finally(() => {
@@ -201,13 +205,13 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     };
 
     const resume = () => {
-      if (document.visibilityState === 'visible') loadAccounts();
+      if (document.visibilityState === 'visible') loadAccounts(false);
     };
     const unsubscribeIntegrations = integrationStatuses.subscribe(() => {
-      if (!loadedWithMailboxes && document.visibilityState === 'visible') loadAccounts();
+      if (document.visibilityState === 'visible') loadAccounts(true);
     });
     document.addEventListener('visibilitychange', resume);
-    loadAccounts();
+    loadAccounts(true);
     return () => {
       unsubscribeIntegrations();
       document.removeEventListener('visibilitychange', resume);

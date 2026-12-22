@@ -385,9 +385,20 @@ impl BackgroundJobQueue {
             if kinds == ["mail.send"] {
                 return self.claim_mail_send(lease_ms).await;
             }
+            if kinds == ["mail.send_followup"] {
+                return self.claim_mail_followup(lease_ms).await;
+            }
             return Err(DbError::InvalidInput("mail send queue kind".to_owned()));
         }
         self.claim_inner(kinds, lease_ms, true).await
+    }
+
+    pub async fn claim_mail_followup(&self, lease_ms: i64) -> Result<Option<BackgroundJob>, DbError> {
+        if self.queue != "mail_send" {
+            return Err(DbError::InvalidInput("mail send queue".to_owned()));
+        }
+        self.claim_inner(&["mail.send_followup"], lease_ms, true)
+            .await
     }
 
     /// A claimed send may already have reached the provider. An expired lease is
@@ -554,6 +565,29 @@ impl BackgroundJobQueue {
         thread_id: Option<&str>,
         followup_warning: Option<&str>,
     ) -> Result<bool, DbError> {
+        self.record_mail_accept_with_followup(
+            id,
+            lease_token,
+            message_id,
+            thread_id,
+            followup_warning,
+            None,
+        )
+        .await
+    }
+
+    /// Atomically persist provider send acceptance and (optionally) enqueue a
+    /// decoupled `mail.send_followup` job in the same SQL statement so no crash
+    /// window exists between acceptance and folder archive/restore.
+    pub async fn record_mail_accept_with_followup(
+        &self,
+        id: Uuid,
+        lease_token: Uuid,
+        message_id: &str,
+        thread_id: Option<&str>,
+        followup_warning: Option<&str>,
+        followup_payload: Option<&serde_json::Value>,
+    ) -> Result<bool, DbError> {
         let recorded = sqlx::query_scalar::<_, Uuid>(
             "WITH accepted AS (
                 UPDATE facai.background_jobs SET
@@ -564,12 +598,21 @@ impl BackgroundJobQueue {
                   ), updated_at = clock_timestamp()
                 WHERE workspace_id = $1 AND queue = $2 AND id = $3 AND lease_token = $4
                   AND job_type = 'mail.send' AND status = 'running'
-                RETURNING id, attempts
+                RETURNING id, attempts, subject_ref
               ), finished AS (
                 UPDATE facai.background_job_runs r
                 SET status = 'succeeded', finished_at = clock_timestamp(), error_code = $7
                 FROM accepted WHERE r.workspace_id = $1 AND r.job_id = accepted.id
                   AND r.attempt = accepted.attempts AND r.status = 'running'
+              ), enqueued_followup AS (
+                INSERT INTO facai.background_jobs
+                  (workspace_id, queue, job_type, subject_ref, dedupe_key, status, max_attempts, payload)
+                SELECT
+                  $1, $2, 'mail.send_followup', accepted.subject_ref,
+                  'followup:' || accepted.id::text, 'pending', 5, $8::jsonb
+                FROM accepted
+                WHERE $8::jsonb IS NOT NULL
+                ON CONFLICT (workspace_id, queue, job_type, dedupe_key) DO NOTHING
               ) SELECT id FROM accepted",
         )
         .bind(self.workspace_id)
@@ -579,6 +622,7 @@ impl BackgroundJobQueue {
         .bind(message_id)
         .bind(thread_id)
         .bind(followup_warning)
+        .bind(followup_payload)
         .fetch_optional(&self.pool)
         .await?;
         Ok(recorded.is_some())

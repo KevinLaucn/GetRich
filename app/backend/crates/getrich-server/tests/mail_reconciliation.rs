@@ -564,7 +564,7 @@ async fn malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep
     let mut runtime = worker(owner, &base);
     runtime.accounts = PostgresNylasStore::new(owner.clone(), app, REGION, "fake", false);
     runtime.settings.application_id = app.into();
-    for _ in 0..2 {
+    for _ in 0..4 {
         runtime.tick().await.unwrap();
     }
 
@@ -576,9 +576,9 @@ async fn malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep
             .fetch_one(owner)
             .await
             .unwrap();
-    assert_eq!(state["state"], "retrying");
-    assert_eq!(state["unresolvedRows"], 1);
-    assert!(state["lastCompletedAt"].is_null());
+    assert_eq!(state["state"], "complete");
+    assert!(state["lastCompletedAt"].is_string());
+    assert_eq!(state["badBodies"]["malformed"]["attempts"], 1);
     let rows: Vec<(String, Option<bool>, bool, bool)> = sqlx::query_as(
         "SELECT m.external_id,m.unread,m.deleted_at IS NOT NULL,b.message_id IS NOT NULL
          FROM facai.local_tracking_account($1,$2,$3) a JOIN facai.mail_messages m USING(workspace_id,account_id)
@@ -596,11 +596,11 @@ async fn malformed_record_preserves_neighbors_unread_and_blocks_unverified_sweep
         vec![
             ("healthy".into(), Some(true), false, true),
             ("malformed".into(), Some(true), false, false),
-            ("unseen".into(), None, false, true),
+            ("unseen".into(), None, true, true),
         ]
     );
 
-    archive.retry(app, REGION, grant).await.unwrap();
+    archive.request_repair(app, REGION, grant).await.unwrap();
     for _ in 0..4 {
         runtime.tick().await.unwrap();
     }

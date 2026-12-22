@@ -234,7 +234,7 @@ export function useWorkbenchAssistant(
     }
     try {
       const res = await listAgentMessages(sessionId, 100);
-      if (seq !== sessionSelectSeqRef.current) return;
+      if (seq !== sessionSelectSeqRef.current || controllers.current.has(route)) return;
       const turns = messagesToTurns(res.items);
       patchSession(route, (cur) => ({ ...cur, thread: turns, notice: '' }));
       setHistoryMetaByRoute((prev) => ({
@@ -509,6 +509,7 @@ export function useWorkbenchAssistant(
     if (!effectiveEnabled || controllers.current.has(route)) return false;
     const q = value.trim();
     if (!q && !session.files.length) return false;
+    sessionSelectSeqRef.current += 1;
     stopDictation();
     const turn: AssistantTurnItem = {
       id: crypto.randomUUID(),
@@ -545,6 +546,7 @@ export function useWorkbenchAssistant(
     patchTurn(route, run.id, (value) => ({ ...value, status: 'stopped' }), run);
   }
   function clear() {
+    sessionSelectSeqRef.current += 1;
     stopDictation();
     const active = controllers.current.get(route);
     if (active) {

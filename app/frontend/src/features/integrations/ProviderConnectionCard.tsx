@@ -71,7 +71,6 @@ const webhookStateLabels: Record<IntegrationWebhookState, string> = {
 const mailSwitches = [
   ['webhookEnabled', '接收 Nylas Webhook'],
   ['syncEnabled', '后台增量同步'],
-  ['trackingEnabled', '邮件打开跟踪'],
 ] as const;
 
 export function ProviderConnectionCard({
@@ -221,7 +220,6 @@ function ProviderConnectionDialog({
   const [flags, setFlags] = useState({
     webhookEnabled: false,
     syncEnabled: false,
-    trackingEnabled: false,
   });
   const [busy, setBusy] = useState<'test' | 'save' | 'disable'>();
   const [readError, setReadError] = useState(false);
@@ -270,7 +268,6 @@ function ProviderConnectionDialog({
             setFlags({
               webhookEnabled: value.webhookEnabled === true,
               syncEnabled: value.syncEnabled === true,
-              trackingEnabled: value.trackingEnabled === true,
             });
           }
         },
@@ -319,14 +316,13 @@ function ProviderConnectionDialog({
     ? {
         disableWebhook: nylas.webhookEnabled === true && !flags.webhookEnabled,
         disableSync: nylas.syncEnabled === true && !flags.syncEnabled,
-        disableTracking: nylas.trackingEnabled === true && !flags.trackingEnabled,
       }
     : undefined;
   const hasAnyActiveRuntime = Boolean(
-    nylas?.configured && (nylas.webhookEnabled || nylas.syncEnabled || nylas.trackingEnabled),
+    nylas?.configured && (nylas.webhookEnabled || nylas.syncEnabled),
   );
   const hasPendingTurnOff = Boolean(
-    activeFlags && (activeFlags.disableWebhook || activeFlags.disableSync || activeFlags.disableTracking),
+    activeFlags && (activeFlags.disableWebhook || activeFlags.disableSync),
   );
   const canDisableRuntime = secure && !busy && !conflictStale && Boolean(nylas?.revision) && hasAnyActiveRuntime;
 
@@ -480,7 +476,6 @@ function ProviderConnectionDialog({
           setFlags({
             webhookEnabled: next.webhookEnabled === true,
             syncEnabled: next.syncEnabled === true,
-            trackingEnabled: next.trackingEnabled === true,
           });
         } else {
           const next = await requestAccountOperation('zernioConfigurationUpdate', {
@@ -522,14 +517,12 @@ function ProviderConnectionDialog({
           revision: nylas.revision,
           disableWebhook: hasPendingTurnOff ? activeFlags?.disableWebhook : nylas.webhookEnabled,
           disableSync: hasPendingTurnOff ? activeFlags?.disableSync : nylas.syncEnabled,
-          disableTracking: hasPendingTurnOff ? activeFlags?.disableTracking : nylas.trackingEnabled,
         },
       });
       setConfig(next);
       setFlags({
         webhookEnabled: next.webhookEnabled === true,
         syncEnabled: next.syncEnabled === true,
-        trackingEnabled: next.trackingEnabled === true,
       });
       setResult({ ok: true, message: '已停用对应运行开关（无需连接 Nylas）。' });
       if (generation === integrationStatuses.getGeneration()) {
@@ -711,9 +704,6 @@ function ProviderConnectionDialog({
                         <Switch
                           checked={flags[key]}
                           aria-label={label}
-                          disabled={
-                            key === 'trackingEnabled' && !nylas.trackingAvailable && !flags[key]
-                          }
                           onCheckedChange={(checked: boolean) => {
                             setFlags((previous) => ({ ...previous, [key]: checked }));
                             setResult(undefined);

@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useInfiniteList } from '@/hooks/list';
 
 export interface LiveMailPageResponse<TItem, K extends string> {
@@ -41,6 +42,7 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
     [fetchPage],
   );
 
+  const queryClient = useQueryClient();
   const list = useInfiniteList<PageType, TItem, string | null>({
     queryKey,
     queryFn,
@@ -62,22 +64,33 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
   const refreshing = list.pages[0]?.refreshing === true;
   const source = list.pages[0]?.source ?? null;
 
+  const isCursorExpired = () =>
+    (list.error as { code?: string } | null)?.code === 'mail_cursor_expired';
+
   const load = useCallback(
     async (nextCursor: string | null = null) => {
+      if (isCursorExpired()) {
+        await queryClient.resetQueries({ queryKey, exact: true });
+        await list.refetch();
+        return;
+      }
       if (nextCursor) {
         await list.fetchNextPage();
         return;
       }
       await list.refetch();
     },
-    [list],
+    [list, queryClient, queryKey],
   );
 
   const refresh = useCallback(
     async (_options?: { manual?: boolean }) => {
+      if (isCursorExpired()) {
+        await queryClient.resetQueries({ queryKey, exact: true });
+      }
       await list.invalidate();
     },
-    [list],
+    [list, queryClient, queryKey],
   );
 
   return {

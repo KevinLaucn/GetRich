@@ -3,14 +3,12 @@ import { Popover } from '@base-ui/react/popover';
 import {
   CheckCheck,
   Download,
-  File,
-  FileText,
-  Image,
   Languages,
   Paperclip,
   ScanEye,
   X,
 } from 'lucide-react';
+import { FileType, getFileType } from '@/components/reui/file-type';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { ImageLightbox } from '@/components/common/ImageLightbox';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
@@ -493,14 +491,15 @@ function MailAttachmentTile({
           />
         ) : automaticPreview && !unavailable ? (
           <Skeleton className="absolute inset-0" aria-hidden="true" />
-        ) : previewKind === 'raster' || previewKind === 'svg' || previewKind === 'tiff' ? (
-          <Image aria-hidden="true" />
-        ) : pdfHref || aiPdfBlob || designBadge ? (
-          <FileText aria-hidden="true" />
         ) : (
-          <File aria-hidden="true" />
+          <FileType
+            type={getFileType(filename || previewType || 'file')}
+            variant="outline"
+            size="lg"
+            aria-hidden="true"
+          />
         )}
-        {designBadge ? (
+        {designBadge && thumb ? (
           <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
             {designBadge}
           </span>

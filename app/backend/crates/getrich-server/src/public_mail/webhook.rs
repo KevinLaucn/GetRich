@@ -718,7 +718,7 @@ mod tests {
             webhook_destination_id: None,
             webhook_enabled: true,
             sync_enabled: false,
-            tracking_enabled: false,
+            tracking_enabled: true,
             callback_state: Default::default(),
             callback_checked_url: None,
         };

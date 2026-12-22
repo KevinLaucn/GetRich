@@ -48,8 +48,9 @@ export function providerDraftWrite(row: StoredMailDraft): MailDraftWrite | null 
 
 export function sameProviderDraft(remote: MailDraft, input: MailDraftWrite): boolean {
   const addresses = (rows: { email: string }[]) => rows.map(({ email }) => email.trim().toLowerCase()).join(',');
+  const normalizeText = (value: string) => value.replace(/\r\n/g, '\n').trim();
   return !remote.readOnly && remote.content.subject === input.content.subject &&
-    remote.content.text.replace(/\r\n/g, '\n') === input.content.text.replace(/\r\n/g, '\n') &&
+    normalizeText(remote.content.text) === normalizeText(input.content.text) &&
     (['to', 'cc', 'bcc'] as const).every((field) => addresses(remote.content[field]) === addresses(input.content[field]));
 }
 

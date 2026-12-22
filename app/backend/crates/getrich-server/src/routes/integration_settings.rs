@@ -251,7 +251,6 @@ struct NylasCandidateInput<'a> {
     webhook_destination_id: Option<Option<String>>,
     webhook_enabled: Option<bool>,
     sync_enabled: Option<bool>,
-    tracking_enabled: Option<bool>,
 }
 
 fn make_nylas_candidate(
@@ -296,15 +295,7 @@ fn make_nylas_candidate(
     let sync_enabled = input
         .sync_enabled
         .unwrap_or_else(|| same_scope.is_some_and(|config| config.sync_enabled));
-    let tracking_enabled = input
-        .tracking_enabled
-        .unwrap_or_else(|| same_scope.is_some_and(|config| config.tracking_enabled));
-    if tracking_enabled && !admin.tracking_available {
-        return Err(json_error(
-            StatusCode::CONFLICT,
-            "mail_tracking_unavailable",
-        ));
-    }
+    let tracking_enabled = same_scope.is_none_or(|config| config.tracking_enabled);
     if webhook_enabled && !admin.webhook_available {
         return Err(json_error(StatusCode::CONFLICT, "mail_webhook_unavailable"));
     }
@@ -363,11 +354,9 @@ fn is_nylas_disable_only(
         return false;
     }
     let no_enable = (!candidate.webhook_enabled || prev.webhook_enabled)
-        && (!candidate.sync_enabled || prev.sync_enabled)
-        && (!candidate.tracking_enabled || prev.tracking_enabled);
+        && (!candidate.sync_enabled || prev.sync_enabled);
     let any_disabled = (!candidate.webhook_enabled && prev.webhook_enabled)
-        || (!candidate.sync_enabled && prev.sync_enabled)
-        || (!candidate.tracking_enabled && prev.tracking_enabled);
+        || (!candidate.sync_enabled && prev.sync_enabled);
     no_enable && any_disabled
 }
 
@@ -395,7 +384,9 @@ fn nylas_public(
         ),
         webhook_enabled: saved.is_some_and(|settings| settings.webhook_enabled),
         sync_enabled: saved.is_some_and(|settings| settings.sync_enabled),
-        tracking_enabled: saved.is_some_and(|settings| settings.tracking_enabled),
+        // Compatibility for older clients that still query the former switch.
+        tracking_enabled: admin.tracking_available
+            && saved.is_some_and(|settings| settings.enabled && settings.tracking_enabled),
         tracking_available: admin.tracking_available,
         callback_state: saved.map_or(Callback::Unknown, |settings| {
             settings.callback_at(&callback_url)
@@ -491,7 +482,6 @@ async fn nylas_test_candidate(
             webhook_destination_id: draft.webhook_destination_id,
             webhook_enabled: draft.webhook_enabled,
             sync_enabled: draft.sync_enabled,
-            tracking_enabled: draft.tracking_enabled,
         },
         row.as_ref().map(|(_, settings)| settings),
         admin,
@@ -585,7 +575,6 @@ pub async fn put_nylas(
             webhook_destination_id: req.webhook_destination_id.clone(),
             webhook_enabled: req.webhook_enabled,
             sync_enabled: req.sync_enabled,
-            tracking_enabled: req.tracking_enabled,
         },
         previous.as_ref(),
         admin,

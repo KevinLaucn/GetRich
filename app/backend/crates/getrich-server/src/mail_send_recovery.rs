@@ -273,7 +273,7 @@ mod tests {
             webhook_destination_id: None,
             webhook_enabled: false,
             sync_enabled: false,
-            tracking_enabled: false,
+            tracking_enabled: true,
             callback_state: IntegrationCallbackState::Unknown,
             callback_checked_url: None,
         };

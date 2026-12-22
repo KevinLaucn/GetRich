@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
-import { Archive, CalendarClock, ChevronDown, Clock, FileText, Send } from 'lucide-react';
+import { Archive, CalendarClock, ChevronDown, Clock, FileText, Send, Trash2 } from 'lucide-react';
 import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
 import { ComposerTools } from '@/components/common/ComposerTools';
 import { Button } from '@/components/ui/button';
@@ -35,6 +35,8 @@ export interface MailComposeFooterProps {
   busy?: boolean;
   error?: string;
   draftStatus?: string;
+  onDiscardDraft?: () => void;
+  discardDisabled?: boolean;
   onDraft?: () => void;
   onSchedule?: (at?: number) => void;
   onFiles: (files: File[]) => void;
@@ -53,6 +55,8 @@ export function MailComposeFooter({
   busy = false,
   error,
   draftStatus,
+  onDiscardDraft,
+  discardDisabled = false,
   onDraft,
   onSchedule,
   onFiles,
@@ -212,6 +216,25 @@ export function MailComposeFooter({
           onFormatting={onFormatting}
         />
         {draftStatus && <span role="status" className="text-muted-foreground">{draftStatus}</span>}
+        {onDiscardDraft && (
+          <ActionTooltip
+            label="删除草稿"
+            side="top"
+            trigger={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="ml-auto text-muted-foreground hover:text-destructive"
+                aria-label="删除草稿"
+                disabled={busy || discardDisabled}
+                onClick={onDiscardDraft}
+              >
+                <Trash2 className="size-4" aria-hidden="true" />
+              </Button>
+            }
+          />
+        )}
       </div>
     </>
   );

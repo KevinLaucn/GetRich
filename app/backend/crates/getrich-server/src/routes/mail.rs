@@ -179,6 +179,70 @@ pub(super) async fn resolve_scoped_account(
     Err(json_error(StatusCode::CONFLICT, "mail_not_connected"))
 }
 
+pub(super) async fn resolve_crm_mail_account_id(
+    state: &AppState,
+    account_id: &str,
+) -> Option<String> {
+    let nylas = state.nylas.as_ref()?;
+    let cfg = load_current_nylas_config(nylas).await.ok().flatten()?;
+    if !cfg.enabled {
+        return None;
+    }
+    if let Ok((acc, _)) = resolve_scoped_account(state, nylas, &cfg, account_id).await {
+        return Some(acc.id);
+    }
+    let accounts = load_accounts_full(&cfg).await.ok()?;
+    accounts
+        .into_iter()
+        .find(|acc| acc.id == account_id)
+        .map(|acc| acc.id)
+}
+
+pub(super) async fn rewrite_crm_mail_files(
+    state: &AppState,
+    files: &mut [getrich_core::crm_contracts::CrmFileDto],
+) {
+    let Some(nylas) = state.nylas.as_ref() else {
+        return;
+    };
+    let Ok(Some(cfg)) = load_current_nylas_config(nylas).await else {
+        return;
+    };
+    let app_id = &cfg.settings.application_id;
+    let encode = |raw: &str| url::form_urlencoded::byte_serialize(raw.as_bytes()).collect::<String>();
+    for file in files {
+        if file.source_channel != "email" {
+            continue;
+        }
+        let (Some(raw_account), Some(raw_thread), Some(raw_msg)) = (
+            file.account_id.as_deref(),
+            file.source_ref.as_deref(),
+            file.message_id.as_deref(),
+        ) else {
+            continue;
+        };
+        let Some(raw_att) = file
+            .id
+            .strip_prefix("mail:")
+            .and_then(|rest| rest.strip_prefix(raw_msg))
+            .and_then(|rest| rest.strip_prefix(':'))
+        else {
+            continue;
+        };
+        let opaque_account = account_opaque_id(state.crypto.as_ref(), nylas, app_id, raw_account);
+        let scope = nylas.opaque_handle(&["scope", app_id, raw_account]);
+        let opaque_msg = nylas.opaque_handle(&["message", &scope, raw_msg]);
+        let opaque_att = nylas.opaque_handle(&["attachment", &scope, raw_msg, raw_att]);
+        file.download_url = format!(
+            "/api/integrations/nylas/mail/attachment?account={}&thread={}&message={}&attachment={}",
+            encode(&opaque_account),
+            encode(raw_thread),
+            encode(&opaque_msg),
+            encode(&opaque_att),
+        );
+    }
+}
+
 pub(super) fn parse_mail_body<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: &Bytes,
@@ -833,18 +897,74 @@ fn attachment_content_ids_do_not_override_mime_disposition() {
     );
 }
 
+pub(crate) async fn resolve_cached_folder_roles(
+    client: &getrich_integrations::nylas::NylasClient,
+    archive: Option<&getrich_db::mail_archive::MailArchiveStore>,
+    settings: &NylasSettings,
+    grant_id: &str,
+    allow_cooldown_refresh: bool,
+) -> Result<Vec<getrich_integrations::nylas::FolderRoleEntry>, NylasError> {
+    if !client.has_fresh_folder_cache(settings, grant_id)
+        && let Some(store) = archive
+        && let Ok(Some(Value::Array(raw))) = store
+            .read_folder_roles(&settings.application_id, settings.region_str(), grant_id)
+            .await
+    {
+        let entries = getrich_integrations::nylas::NylasClient::parse_folder_role_entries(&raw);
+        if !entries.is_empty() {
+            client.seed_folder_roles_if_empty(settings, grant_id, entries);
+        }
+    }
+
+    let entries = client
+        .cached_folder_roles(settings, grant_id, allow_cooldown_refresh)
+        .await?;
+    if let Some(store) = archive
+        && !entries.is_empty()
+        && let Ok(roles_json) = serde_json::to_value(&entries)
+    {
+        let _ = store
+            .save_folder_roles(
+                &settings.application_id,
+                settings.region_str(),
+                grant_id,
+                &roles_json,
+            )
+            .await;
+    }
+    Ok(entries)
+}
+
 pub(crate) async fn find_folder_id(
     nylas: &NylasRuntime,
     settings: &NylasSettings,
     grant_id: &str,
     attribute: &str,
 ) -> Result<String, NylasError> {
-    find_folder(nylas, settings, grant_id, attribute)
-        .await?
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| NylasError::new("invalid_response", None))
+    let entries = resolve_cached_folder_roles(
+        &nylas.client,
+        nylas.archive.as_ref(),
+        settings,
+        grant_id,
+        false,
+    )
+    .await?;
+    if let Some(id) =
+        getrich_integrations::nylas::NylasClient::find_folder_id_in_entries(&entries, attribute)
+    {
+        return Ok(id);
+    }
+
+    let refreshed = resolve_cached_folder_roles(
+        &nylas.client,
+        nylas.archive.as_ref(),
+        settings,
+        grant_id,
+        true,
+    )
+    .await?;
+    getrich_integrations::nylas::NylasClient::find_folder_id_in_entries(&refreshed, attribute)
+        .ok_or_else(|| NylasError::new("mail_folder_unavailable", None))
 }
 
 async fn find_folder(
@@ -987,7 +1107,7 @@ pub async fn get_accounts(
                 default_new_signature: a.default_new_signature,
                 default_reply_signature: a.default_reply_signature,
                 can_set_sender_defaults: Some(has_pg && can_write),
-                can_track: Some(cfg.tracking_enabled && can_write),
+                can_track: Some(cfg.tracking_available && can_write),
             }
         })
         .collect();
@@ -1898,6 +2018,7 @@ pub(super) async fn load_scoped_message(
     provider_id: &str,
     provider_thread: &str,
 ) -> Result<Value, NylasError> {
+    let mut pre_existing = false;
     if let Some(ref archive) = nylas.archive
         && let Ok(Some(cached)) = archive
             .read_message(
@@ -1908,13 +2029,16 @@ pub(super) async fn load_scoped_message(
                 provider_id,
             )
             .await
-        && cached.get("body").and_then(|v| v.as_str()).is_some()
     {
-        return Ok(cached);
+        if cached.get("body").and_then(|v| v.as_str()).is_some() {
+            return Ok(cached);
+        }
+        pre_existing = true;
     }
     if !cfg.enabled {
         return Err(NylasError::new("integration_disabled", None));
     }
+    let observed_before = Utc::now();
     let res = nylas
         .client
         .message(&cfg.settings, &acc.id, provider_id)
@@ -1929,19 +2053,26 @@ pub(super) async fn load_scoped_message(
         return Err(NylasError::new("provider_not_found", None));
     }
     if let Some(ref archive) = nylas.archive
-        && data.get("body").and_then(|v| v.as_str()).is_some()
+        && let Some(body) = data.get("body").and_then(|v| v.as_str())
     {
-        let _ = archive
-            .write_message(
-                &cfg.settings.application_id,
-                cfg.settings.region_str(),
-                &acc.id,
-                acc.email.as_deref(),
-                &data,
-                Utc::now(),
-                None,
-            )
-            .await;
+        if pre_existing {
+            // 只补写正文，不覆盖请求期间同步到的删除/已读/文件夹状态
+            let _ = archive
+                .write_message_body_only(&acc.id, provider_thread, provider_id, body)
+                .await;
+        } else {
+            let _ = archive
+                .write_message(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                    acc.email.as_deref(),
+                    &data,
+                    observed_before,
+                    None,
+                )
+                .await;
+        }
     }
     Ok(data)
 }
@@ -2900,11 +3031,19 @@ pub async fn get_health_summary(
         Ok(val) => val,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     };
-    let accounts: Vec<getrich_core::contracts::MailAccountHealthSummary> = raw
+    let mut accounts: Vec<getrich_core::contracts::MailAccountHealthSummary> = raw
         .get("accounts")
         .cloned()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
+    for acc in &mut accounts {
+        acc.account_id = account_opaque_id(
+            state.crypto.as_ref(),
+            &nylas,
+            &cfg.settings.application_id,
+            &acc.account_id,
+        );
+    }
     let webhook_pending = raw["webhookPending"].as_i64().unwrap_or(0);
     let webhook_errors_7d = raw["webhookErrors7d"].as_i64().unwrap_or(0);
     let send_succeeded_7d = raw["sendSucceeded7d"].as_i64().unwrap_or(0);
@@ -3614,7 +3753,7 @@ pub async fn post_send(
     // Tracking pixel if requested
     let mut prepared_digest: Option<String> = None;
     if req.tracking == Some(true) {
-        if !cfg.tracking_enabled {
+        if !cfg.tracking_available {
             return json_error(StatusCode::CONFLICT, "mail_tracking_unavailable");
         }
         let (Some(pixel_origin), Some(archive), Some(crypto)) = (
@@ -4121,7 +4260,13 @@ pub async fn get_send_status(
             | getrich_core::contracts::MailSendState::Failed
             | getrich_core::contracts::MailSendState::Unconfirmed
     ) {
-        queue.latest_error_code(job.id).await.ok().flatten()
+        match queue.latest_error_code(job.id).await {
+            Ok(code) => code,
+            Err(_) if send_state == getrich_core::contracts::MailSendState::Sent => {
+                return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed");
+            }
+            Err(_) => None,
+        }
     } else {
         None
     };
@@ -4534,6 +4679,11 @@ pub async fn post_disconnect(
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error");
     }
     nylas.picture_cache.invalidate_account("nylas", &acc.id);
+    nylas.client.invalidate_folder_cache(
+        &cfg.settings.application_id,
+        cfg.settings.region_str(),
+        &acc.id,
+    );
     json_ok(
         StatusCode::OK,
         &MailDisconnectedResponse { disconnected: true },

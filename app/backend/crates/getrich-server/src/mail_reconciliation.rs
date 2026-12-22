@@ -97,6 +97,68 @@ fn defer_bad_row(cp: &mut Value) {
     cp["unresolvedRows"] = json!(cp["unresolvedRows"].as_u64().unwrap_or(0).saturating_add(1));
 }
 
+fn bad_body_should_skip(cp: &Value, id: &str, now: DateTime<Utc>) -> bool {
+    let Some(entry) = cp.get("badBodies").and_then(|m| m.get(id)) else {
+        return false;
+    };
+    if entry["manual"] == true {
+        return true;
+    }
+    if cp.get("manualRequestedAt").is_some() {
+        return false;
+    }
+    time(entry, "nextRetryAt").is_some_and(|next| now < next)
+}
+
+fn quarantine_bad_body(cp: &mut Value, id: &str, now: DateTime<Utc>) {
+    let mut map = cp
+        .get("badBodies")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let prev = map.get(id);
+    let attempts = prev
+        .and_then(|v| v["attempts"].as_u64())
+        .unwrap_or(0)
+        .saturating_add(1);
+    let first_seen = prev
+        .and_then(|v| v.get("firstSeenAt").cloned())
+        .unwrap_or_else(|| json!(now));
+    let manual = attempts >= 8;
+    let backoff = (15 * (1i64 << (attempts - 1).min(12))).min(86_400);
+    if !map.contains_key(id) && map.len() >= 500 {
+        if let Some(evict) = map
+            .iter()
+            .find(|(_, v)| v["manual"] == true)
+            .or_else(|| map.iter().next())
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&evict);
+        }
+    }
+    map.insert(
+        id.to_owned(),
+        json!({
+            "attempts": attempts,
+            "firstSeenAt": first_seen,
+            "lastError": "invalid_response",
+            "manual": manual,
+            "nextRetryAt": now + Duration::seconds(backoff),
+        }),
+    );
+    cp["badBodies"] = Value::Object(map);
+}
+
+fn clear_bad_body(cp: &mut Value, id: &str) {
+    let Some(map) = cp.get_mut("badBodies").and_then(Value::as_object_mut) else {
+        return;
+    };
+    map.remove(id);
+    if map.is_empty() {
+        clear(cp, &["badBodies"]);
+    }
+}
+
 fn is_invalid_record(error: &ReconcileError) -> bool {
     matches!(error, ReconcileError::Provider(e) if e.code == "invalid_response")
 }
@@ -280,6 +342,7 @@ impl MailReconciliation {
     async fn folders(&self, account: &StoredNylasAccount) -> Result<Vec<Value>, ReconcileError> {
         let mut cursor = None;
         let mut ids = Vec::new();
+        let mut all_entries = Vec::new();
         let mut seen = HashSet::new();
         let mut seen_cursors = HashSet::new();
         for _ in 0..250 {
@@ -309,6 +372,10 @@ impl MailReconciliation {
                     .map(str::to_ascii_lowercase)
                     .collect::<Vec<_>>();
                 if !attrs.is_empty() {
+                    all_entries.push(getrich_integrations::nylas::FolderRoleEntry {
+                        id: id.to_owned(),
+                        attributes: attrs.clone(),
+                    });
                     roles.push(json!({"id": id, "attributes": attrs}));
                 }
             }
@@ -326,7 +393,11 @@ impl MailReconciliation {
             }
             cursor = next_cursor(&page, cursor.as_deref())?;
             match cursor.as_ref() {
-                None => return Ok(ids),
+                None => {
+                    self.client
+                        .seed_folder_roles(&self.settings, &account.id, all_entries);
+                    return Ok(ids);
+                }
                 Some(cursor) if !seen_cursors.insert(cursor.clone()) => return Err(invalid()),
                 Some(_) => {}
             }
@@ -479,12 +550,18 @@ impl MailReconciliation {
                     for (row, id) in identified {
                         let valid_metadata = valid_ref(&row["thread_id"]).is_some();
                         if valid_metadata && existing.contains(&id) {
+                            clear_bad_body(cp, &id);
+                            self.write(account, row, at, sweep.as_deref()).await?;
+                            continue;
+                        }
+                        if valid_metadata && bad_body_should_skip(cp, &id, at) {
                             self.write(account, row, at, sweep.as_deref()).await?;
                             continue;
                         }
                         let observed = Utc::now();
                         match self.full_message(account, &id, false).await {
                             Ok(Some(mut detailed)) => {
+                                clear_bad_body(cp, &id);
                                 let mut merged = row.as_object().cloned().ok_or_else(invalid)?;
                                 merged.append(detailed.as_object_mut().ok_or_else(invalid)?);
                                 self.write(
@@ -497,17 +574,21 @@ impl MailReconciliation {
                                 existing.insert(id);
                             }
                             Ok(None) => {
+                                clear_bad_body(cp, &id);
                                 self.archive
                                     .mark_missing(app, region, grant, &id, observed)
                                     .await?;
                             }
                             Err(error) if is_invalid_record(&error) => {
-                                // Persist trustworthy metadata/unread without inventing a body.
-                                // existing() excludes rows missing a body, so a later sweep retries it.
+                                // Persist trustworthy metadata/unread without inventing a body,
+                                // and quarantine only this message with bounded backoff so healthy
+                                // incremental sync keeps moving forward.
                                 if valid_metadata {
                                     self.write(account, row, at, sweep.as_deref()).await?;
+                                    quarantine_bad_body(cp, &id, at);
+                                } else {
+                                    defer_bad_row(cp);
                                 }
-                                defer_bad_row(cp);
                             }
                             Err(error) => return Err(error),
                         }
@@ -528,17 +609,49 @@ impl MailReconciliation {
                 let existing = self.archive.existing(app, region, grant, &batch).await?;
                 for id in &batch {
                     if existing.contains(id) {
+                        clear_bad_body(cp, id);
+                        continue;
+                    }
+                    if cp
+                        .get("badBodies")
+                        .and_then(|m| m.get(id))
+                        .is_some_and(|entry| {
+                            entry["manual"] == true
+                                || (cp.get("manualRequestedAt").is_none()
+                                    && bad_body_should_skip(cp, id, at))
+                        })
+                    {
                         continue;
                     }
                     let observed = Utc::now();
                     match self.full_message(account, id, false).await {
-                        Ok(Some(row)) => self.write(account, &row, observed, None).await?,
+                        Ok(Some(row)) => {
+                            let was_quarantined = cp
+                                .get("badBodies")
+                                .and_then(|m| m.get(id))
+                                .is_some();
+                            clear_bad_body(cp, id);
+                            if was_quarantined
+                                && let Some(thread_id) = valid_ref(&row["thread_id"])
+                                && let Some(body) = row["body"].as_str()
+                            {
+                                let _ = self
+                                    .archive
+                                    .write_message_body_only(&account.id, thread_id, id, body)
+                                    .await;
+                            } else {
+                                self.write(account, &row, observed, None).await?;
+                            }
+                        }
                         Ok(None) => {
+                            clear_bad_body(cp, id);
                             self.archive
                                 .mark_missing(app, region, grant, id, observed)
                                 .await?
                         }
-                        Err(error) if is_invalid_record(&error) => defer_bad_row(cp),
+                        Err(error) if is_invalid_record(&error) => {
+                            quarantine_bad_body(cp, id, at);
+                        }
                         Err(error) => return Err(error),
                     }
                 }
@@ -738,5 +851,26 @@ mod tests {
         assert!(next_cursor(&json!({"next_cursor":42}), None).is_err());
         assert!(rows(&json!({"data":null})).is_err());
         assert_eq!(next_cursor(&json!({"next_cursor":""}), None).unwrap(), None);
+    }
+
+    #[test]
+    fn bad_body_quarantines_with_bounded_backoff_without_blocking_sync() {
+        let now = Utc::now();
+        let mut cp = json!({});
+        begin(&mut cp, now);
+        quarantine_bad_body(&mut cp, "msg-bad", now);
+        assert!(bad_body_should_skip(&cp, "msg-bad", now + Duration::seconds(5)));
+        assert!(!bad_body_should_skip(&cp, "msg-bad", now + Duration::seconds(20)));
+        finish(&mut cp, now + Duration::seconds(1), Duration::seconds(30));
+        assert_eq!(cp["state"], "complete");
+        assert!(cp.get("requireFullRetry").is_none());
+        assert_eq!(cp["badBodies"]["msg-bad"]["attempts"], 1);
+        for step in 2..=8 {
+            quarantine_bad_body(&mut cp, "msg-bad", now + Duration::hours(step));
+        }
+        assert_eq!(cp["badBodies"]["msg-bad"]["manual"], true);
+        assert!(bad_body_should_skip(&cp, "msg-bad", now + Duration::days(30)));
+        clear_bad_body(&mut cp, "msg-bad");
+        assert!(cp.get("badBodies").is_none());
     }
 }

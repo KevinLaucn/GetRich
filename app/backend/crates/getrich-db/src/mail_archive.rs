@@ -206,6 +206,20 @@ impl MailArchiveStore {
         Ok(())
     }
 
+    pub async fn read_folder_roles(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+    ) -> Result<Option<Value>, DbError> {
+        let q = sqlx::query("SELECT facai.read_local_mail_folder_roles($1,$2,$3) AS value")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id);
+        let row = self.compatible(q).await?;
+        Ok(row)
+    }
+
     pub async fn patch_thread_unread(
         &self,
         app_id: &str,
@@ -549,6 +563,40 @@ impl MailArchiveStore {
             .bind(grant_id)
             .execute(&self.pool)
             .await;
+        Ok(())
+    }
+
+    /// 仅补齐已存在且未删除邮件的正文，不覆盖 folders、unread、starred 或 deleted_at。
+    pub async fn write_message_body_only(
+        &self,
+        grant_id: &str,
+        thread_id: &str,
+        msg_id: &str,
+        body_html: &str,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE facai.mail_messages AS m
+             SET body_html = $4,
+                 body_missing = false
+             FROM facai.mail_accounts AS a,
+                  facai.mail_threads AS t
+             WHERE a.workspace_id = m.workspace_id
+               AND a.id = m.account_id
+               AND t.workspace_id = m.workspace_id
+               AND t.account_id = m.account_id
+               AND t.id = m.thread_id
+               AND a.disconnected_at IS NULL
+               AND a.external_id = $1
+               AND t.external_id = $2
+               AND m.external_id = $3
+               AND m.deleted_at IS NULL",
+        )
+        .bind(grant_id)
+        .bind(thread_id)
+        .bind(msg_id)
+        .bind(body_html)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

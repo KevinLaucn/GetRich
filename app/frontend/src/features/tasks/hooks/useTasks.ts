@@ -78,8 +78,9 @@ export function useTaskBoardColumn(
   status: TaskStatus,
   search: string,
   enabled: boolean,
+  dueToday = false,
 ) {
-  const paramsKey = JSON.stringify({ status, search });
+  const paramsKey = JSON.stringify({ status, search, dueToday });
   return useInfiniteQuery({
     queryKey: queryKeys.tasks.board(scope, paramsKey),
     initialPageParam: undefined as string | undefined,
@@ -87,6 +88,7 @@ export function useTaskBoardColumn(
       listTasks({
         status,
         search: search || undefined,
+        dueToday: dueToday ? true : undefined,
         cursor: pageParam,
         limit: 20,
       }),

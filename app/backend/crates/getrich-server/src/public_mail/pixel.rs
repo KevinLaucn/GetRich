@@ -1,4 +1,3 @@
-use crate::integration_settings::SavedNylasSettings;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -13,7 +12,6 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
-use tokio::sync::watch;
 use url::{Host, Url};
 
 static PIXEL_PATH_RE: LazyLock<Regex> =
@@ -31,7 +29,6 @@ const PIXEL_PNG: &[u8] = &[
 struct PixelState {
     archive: MailArchiveStore,
     allowed_hosts: Option<Vec<String>>,
-    settings: Option<watch::Receiver<Option<SavedNylasSettings>>>,
 }
 
 fn not_found() -> Response {
@@ -49,14 +46,6 @@ async fn handle_pixel(
     headers: HeaderMap,
 ) -> Response {
     if !super::host_allowed(&headers, state.allowed_hosts.as_deref()) {
-        return not_found();
-    }
-    if state.settings.as_ref().is_some_and(|settings| {
-        !settings
-            .borrow()
-            .as_ref()
-            .is_some_and(|settings| settings.enabled && settings.tracking_enabled)
-    }) {
         return not_found();
     }
     let path = uri.path();
@@ -130,7 +119,6 @@ async fn configured_router(allowed_hosts: Option<Vec<String>>) -> Result<Router,
     Ok(router(PixelState {
         archive: MailArchiveStore::new(pool),
         allowed_hosts,
-        settings: None,
     }))
 }
 
@@ -140,15 +128,10 @@ fn router(state: PixelState) -> Router {
         .with_state(Arc::new(state))
 }
 
-pub fn router_from_settings(
-    host: String,
-    pool: PgPool,
-    settings: watch::Receiver<Option<SavedNylasSettings>>,
-) -> Router {
+pub fn router_for_host(host: String, pool: PgPool) -> Router {
     router(PixelState {
         archive: MailArchiveStore::new(pool),
         allowed_hosts: Some(vec![host]),
-        settings: Some(settings),
     })
 }
 
@@ -209,27 +192,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_origin_pixel_host_tracks_only_when_enabled_and_valid() {
+    async fn same_origin_pixel_host_tracks_without_provider_settings() {
         let app_host = "desk.example.test";
         let resolved = dedicated_host("https://desk.example.test", &[app_host.into()]).unwrap();
         assert_eq!(resolved, app_host);
         let pool = PgPoolOptions::new()
             .connect_lazy("postgres://unused@127.0.0.1/unused")
             .unwrap();
-        let (tx, rx) = watch::channel(Some(SavedNylasSettings {
-            enabled: true,
-            application_id: "app".into(),
-            region: getrich_core::contracts::NylasRegion::Us,
-            api_key: "key".into(),
-            webhook_secret: None,
-            webhook_destination_id: None,
-            webhook_enabled: false,
-            sync_enabled: false,
-            tracking_enabled: true,
-            callback_state: Default::default(),
-            callback_checked_url: None,
-        }));
-        let app = router_from_settings(resolved, pool, rx);
+        let app = router_for_host(resolved, pool);
         let path = format!("/mail-open/{}.png", "B".repeat(43));
 
         for (method, req_host, uri, status, length) in [
@@ -281,25 +251,6 @@ mod tests {
                 length
             );
         }
-
-        // Disabling tracking immediately rejects pixel requests with 404.
-        tx.send_modify(|cfg| {
-            if let Some(c) = cfg {
-                c.tracking_enabled = false;
-            }
-        });
-        let disabled = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(path)
-                    .header("host", app_host)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -311,7 +262,6 @@ mod tests {
         let app = router(PixelState {
             archive: MailArchiveStore::new(pool),
             allowed_hosts: Some(vec![host.into()]),
-            settings: None,
         });
         // A syntactically shaped but non-canonical base64url token does not
         // match any stored digest and skips the database.

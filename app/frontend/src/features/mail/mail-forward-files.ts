@@ -47,7 +47,7 @@ export async function prepareMailForwardFiles(
   const originals: MailSendFile[] = [];
   // One source download at a time with an aggregate budget. Prepare the
   // immutable bytes before recording a send request; retry it verbatim.
-  for (const { id, filename, contentType } of attachments) {
+  for (const { id, filename, contentType, byteSize } of attachments) {
     let file: Blob;
     const remaining = mailSendRawFileLimit - total;
     try {
@@ -56,6 +56,9 @@ export async function prepareMailForwardFiles(
       signal?.throwIfAborted();
       const reason = cause instanceof Error ? cause.message : '下载失败';
       throw new Error(`无法附加原邮件文件「${filename}」：${reason}。邮件未发送。`);
+    }
+    if (typeof byteSize === 'number' && byteSize > 0 && file.size !== byteSize) {
+      throw new Error(`原邮件附件「${filename}」下载不完整，邮件未发送。请重新打开原邮件后重试。`);
     }
     if (file.size > remaining) throw new Error(attachmentSizeError);
     total += file.size;

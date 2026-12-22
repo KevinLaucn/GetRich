@@ -359,11 +359,7 @@ async fn main() {
             ));
         }
         if let (Some(host), Some(pool)) = (pixel_host, pixel_pool) {
-            app = app.merge(public_mail::pixel::router_from_settings(
-                host,
-                pool,
-                admin.nylas.subscribe(),
-            ));
+            app = app.merge(public_mail::pixel::router_for_host(host, pool));
         }
         let sync_worker = worker_pool.clone().map(|pool| {
             tokio::spawn(mail_worker::supervise_persisted(

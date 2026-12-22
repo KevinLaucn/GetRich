@@ -42,6 +42,7 @@ export interface MailComposeDraft {
 }
 
 export interface MailComposeSenderOption extends MailAccountMenuOption {
+  aliases?: string[] | null;
   signatureHtml?: string | null;
   canWrite?: boolean;
   canTrack?: boolean;
@@ -180,6 +181,8 @@ export interface MailComposeFormProps {
   sendDisabled?: boolean;
   checkSendStatus?: boolean;
   draftStatus?: string;
+  onDiscardDraft?: () => void;
+  discardDisabled?: boolean;
 }
 
 export function MailComposeForm({
@@ -198,6 +201,8 @@ export function MailComposeForm({
   sendDisabled = false,
   checkSendStatus = false,
   draftStatus,
+  onDiscardDraft,
+  discardDisabled = false,
 }: MailComposeFormProps) {
   const [ccOpen, setCcOpen] = useState(() => Boolean(draft.cc));
   const [bccOpen, setBccOpen] = useState(() => Boolean(draft.bcc));
@@ -396,6 +401,8 @@ export function MailComposeForm({
         busy={busy}
         error={draft.saveError || attachmentError}
         draftStatus={draftStatus}
+        onDiscardDraft={onDiscardDraft}
+        discardDisabled={discardDisabled}
         onDraft={!live ? () => deliver('draft') : undefined}
         onSchedule={(at) => deliver('schedule', at)}
         onFiles={pickFiles}

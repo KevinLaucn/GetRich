@@ -56,6 +56,7 @@ export interface MailSidebarProps {
   status?: ReactNode;
   showInboxClassification?: boolean;
   inboxUnreadCount?: number | null;
+  draftCount?: number | null;
   junkUnreadCount?: number | null;
   trashUnreadCount?: number | null;
   totalCount?: number | null;
@@ -84,6 +85,7 @@ export function MailSidebar({
   status,
   showInboxClassification = true,
   inboxUnreadCount = null,
+  draftCount = null,
   junkUnreadCount = null,
   trashUnreadCount = null,
   totalCount = null,
@@ -162,12 +164,14 @@ export function MailSidebar({
           title: isPlannedMailFolder(slug)
             ? '暂未开放'
             : slug === 'inbox' && inboxUnreadCount !== null && inboxUnreadCount > 0 ? '收件箱未读邮件数'
+              : slug === 'drafts' && draftCount !== null && draftCount > 0 ? '草稿数量'
               : slug === 'junk' && junkUnreadCount !== null && junkUnreadCount > 0 ? '垃圾邮件未读会话数'
               : slug === 'trash' && trashUnreadCount !== null && trashUnreadCount > 0 ? '废纸篓未读会话数'
               : undefined,
           before: name === '所有邮件' ? <small className="mx-nav-section">资料库</small> : null,
           trailing:
             slug === 'inbox' ? renderCount(inboxUnreadCount !== null && inboxUnreadCount > 0 ? inboxUnreadCount : null, '收件箱未读邮件数')
+              : slug === 'drafts' ? renderCount(draftCount !== null && draftCount > 0 ? draftCount : null, '草稿数量')
               : slug === 'junk' ? renderCount(junkUnreadCount !== null && junkUnreadCount > 0 ? junkUnreadCount : null, '垃圾邮件未读会话数')
               : slug === 'trash' ? renderCount(trashUnreadCount !== null && trashUnreadCount > 0 ? trashUnreadCount : null, '废纸篓未读会话数')
               : slug === 'sent' && (sendFailureCount > 0 || hasSendFailure) ? (

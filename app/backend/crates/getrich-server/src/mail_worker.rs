@@ -483,10 +483,25 @@ pub struct ReplyArchiveTarget {
 pub(crate) const MAIL_SENT_ARCHIVE_FAILED: &str = "mail_sent_archive_failed";
 pub(crate) const MAIL_SENT_ARCHIVE_PENDING: &str = "mail_sent_archive_pending";
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct MailSendFollowupPayload {
+    send_job_id: Uuid,
+    app_id: String,
+    region: String,
+    account_id: String,
+    #[serde(default)]
+    source_message: Option<String>,
+    #[serde(default)]
+    archive_target: Option<ReplyArchiveTarget>,
+    #[serde(default)]
+    restore_inbox_target: Option<ReplyArchiveTarget>,
+}
+
 async fn resolve_reply_archive_folders(
     client: &NylasClient,
     settings: &NylasSettings,
     grant: &str,
+    archive_store: Option<&MailArchiveStore>,
     target: &ReplyArchiveTarget,
 ) -> Result<(String, Option<String>), NylasError> {
     let mut inbox = target
@@ -497,48 +512,51 @@ async fn resolve_reply_archive_folders(
     if target.gmail {
         return Ok((inbox.unwrap_or_else(|| "INBOX".to_owned()), None));
     }
-    let mut archive = None;
-    let mut cursor = None;
-    let mut seen = std::collections::HashSet::new();
-    for _ in 0..10 {
-        let page = client.folders(settings, grant, cursor.as_deref()).await?;
-        let folders = page["data"]
-            .as_array()
-            .ok_or_else(|| NylasError::new("invalid_response", None))?;
-        for folder in folders {
-            let Some(id) = folder["id"].as_str().filter(|id| !id.is_empty()) else {
-                continue;
-            };
-            let attribute = |name: &str| {
-                folder["attributes"].as_array().is_some_and(|values| {
-                    values.iter().any(|v| {
-                        v.as_str()
-                            .is_some_and(|attr| attr.eq_ignore_ascii_case(name))
-                    })
-                })
-            };
-            if inbox.is_none() && (id.eq_ignore_ascii_case("INBOX") || attribute("\\Inbox")) {
-                inbox = Some(id.to_owned());
-            }
-            if archive.is_none() && attribute("\\Archive") {
-                archive = Some(id.to_owned());
-            }
-        }
-        if let (Some(inbox), Some(archive)) = (&inbox, &archive)
-            && inbox != archive
-        {
-            return Ok((inbox.clone(), Some(archive.clone())));
-        }
-        match page.get("next_cursor") {
-            None | Some(serde_json::Value::Null) => break,
-            Some(serde_json::Value::String(next)) if next.is_empty() => break,
-            Some(serde_json::Value::String(next))
-                if next.len() <= 8192 && seen.insert(next.clone()) =>
+    let find_pair = |entries: &[getrich_integrations::nylas::FolderRoleEntry],
+                     initial_inbox: Option<String>| {
+        let mut inbox_id = initial_inbox;
+        let mut archive_id = None;
+        for entry in entries {
+            if inbox_id.is_none()
+                && (entry.id.eq_ignore_ascii_case("INBOX")
+                    || entry.attributes.iter().any(|a| a == "\\inbox"))
             {
-                cursor = Some(next.clone());
+                inbox_id = Some(entry.id.clone());
             }
-            _ => return Err(NylasError::new("invalid_response", None)),
+            if archive_id.is_none() && entry.attributes.iter().any(|a| a == "\\archive") {
+                archive_id = Some(entry.id.clone());
+            }
+            if let (Some(i), Some(a)) = (&inbox_id, &archive_id)
+                && i != a
+            {
+                return Some((i.clone(), Some(a.clone())));
+            }
         }
+        None
+    };
+
+    let entries = crate::routes::mail::resolve_cached_folder_roles(
+        client,
+        archive_store,
+        settings,
+        grant,
+        false,
+    )
+    .await?;
+    if let Some(pair) = find_pair(&entries, inbox.clone()) {
+        return Ok(pair);
+    }
+
+    let refreshed = crate::routes::mail::resolve_cached_folder_roles(
+        client,
+        archive_store,
+        settings,
+        grant,
+        true,
+    )
+    .await?;
+    if let Some(pair) = find_pair(&refreshed, inbox.take()) {
+        return Ok(pair);
     }
     Err(NylasError::new("provider_not_found", None))
 }
@@ -552,7 +570,7 @@ pub(crate) async fn archive_verified_reply(
 ) -> Result<(), NylasError> {
     let (inbox, destination) = tokio::time::timeout(
         Duration::from_secs(10),
-        resolve_reply_archive_folders(client, settings, grant, target),
+        resolve_reply_archive_folders(client, settings, grant, archive, target),
     )
     .await
     .map_err(|_| NylasError::new("provider_unavailable", None))??;
@@ -595,6 +613,7 @@ pub(crate) async fn archive_verified_reply(
     report.error.map_or(Ok(()), Err)
 }
 
+#[cfg(test)]
 pub(crate) async fn archive_sent_reply(
     client: &NylasClient,
     settings: &NylasSettings,
@@ -615,21 +634,27 @@ pub(crate) async fn restore_archived_reply_to_inbox(
     target: &ReplyArchiveTarget,
     preferred_message_id: Option<&str>,
 ) -> Result<bool, NylasError> {
-    let inbox = if target.gmail {
-        target
-            .inbox_folder
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .unwrap_or("INBOX")
-            .to_owned()
+    let (inbox, archive_folder) = if target.gmail {
+        (
+            target
+                .inbox_folder
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .unwrap_or("INBOX")
+                .to_owned(),
+            None,
+        )
     } else {
-        tokio::time::timeout(
+        let (inbox, archive_opt) = tokio::time::timeout(
             Duration::from_secs(10),
-            resolve_reply_archive_folders(client, settings, grant, target),
+            resolve_reply_archive_folders(client, settings, grant, archive, target),
         )
         .await
-        .map_err(|_| NylasError::new("provider_unavailable", None))??
-        .0
+        .map_err(|_| NylasError::new("provider_unavailable", None))??;
+        let Some(arch) = archive_opt.filter(|id| !id.is_empty()) else {
+            return Ok(false);
+        };
+        (inbox, Some(arch))
     };
     let Some((data, observed_at)) = client
         .restore_archived_thread_to_inbox(
@@ -638,6 +663,7 @@ pub(crate) async fn restore_archived_reply_to_inbox(
             &target.thread,
             preferred_message_id,
             &inbox,
+            archive_folder.as_deref(),
             target.gmail,
         )
         .await?
@@ -831,19 +857,51 @@ async fn run_mail_send(
             if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
                 return Ok(());
             }
-            let Some(job) = queue.claim_mail_send(120_000).await? else {
+            let mut progressed = false;
+            while let Some(job) = queue.claim_mail_send(120_000).await? {
+                progressed = true;
+                if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
+                    return Ok(());
+                }
+                if let Err(err) = execute_mail_send_job(
+                    &queue,
+                    &archive,
+                    &accounts,
+                    &client,
+                    &settings,
+                    &live_settings,
+                    job,
+                )
+                .await
+                {
+                    tracing::error!("Mail send job execution failed without stopping worker: {err}");
+                }
+            }
+            if let Some(followup) = queue.claim_mail_followup(120_000).await? {
+                progressed = true;
+                let f_queue = queue.clone();
+                let f_archive = archive.clone();
+                let f_client = client.clone();
+                let f_settings = settings.clone();
+                let f_live = live_settings.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = execute_mail_followup_job(
+                        &f_queue,
+                        &f_archive,
+                        &f_client,
+                        &f_settings,
+                        &f_live,
+                        followup,
+                    )
+                    .await
+                    {
+                        tracing::warn!("Mail send followup job failed: {err}");
+                    }
+                });
+            }
+            if !progressed {
                 break;
-            };
-            execute_mail_send_job(
-                &queue,
-                &archive,
-                &accounts,
-                &client,
-                &settings,
-                &live_settings,
-                job,
-            )
-            .await?;
+            }
         }
 
         let fallback = tokio::time::sleep(Duration::from_secs(1));
@@ -985,8 +1043,23 @@ async fn execute_mail_send_job(
         Ok(receipt) => {
             let sent_id = receipt.message_id.as_str();
             let sent_thread = receipt.thread_id.as_deref();
+            let followup_payload = (send_job.archive_target.is_some()
+                || send_job.restore_inbox_target.is_some())
+            .then(|| {
+                serde_json::to_value(MailSendFollowupPayload {
+                    send_job_id: job.id,
+                    app_id: send_job.app_id.clone(),
+                    region: send_job.region.clone(),
+                    account_id: send_job.account_id.clone(),
+                    source_message: send_job.source_message.clone(),
+                    archive_target: send_job.archive_target.clone(),
+                    restore_inbox_target: send_job.restore_inbox_target.clone(),
+                })
+            })
+            .transpose()
+            .unwrap_or(None);
             if !queue
-                .record_mail_accept(
+                .record_mail_accept_with_followup(
                     job.id,
                     lease_token,
                     sent_id,
@@ -995,6 +1068,7 @@ async fn execute_mail_send_job(
                         .archive_target
                         .as_ref()
                         .map(|_| MAIL_SENT_ARCHIVE_PENDING),
+                    followup_payload.as_ref(),
                 )
                 .await?
             {
@@ -1048,36 +1122,8 @@ async fn execute_mail_send_job(
                     );
                 }
             }
-            if let Some(target) = &send_job.archive_target {
-                let archive_warning = (!archive_sent_reply(
-                    client,
-                    settings,
-                    &send_job.account_id,
-                    Some(archive),
-                    target,
-                )
-                .await)
-                    .then_some(MAIL_SENT_ARCHIVE_FAILED);
-                queue
-                    .set_mail_followup_warning(job.id, archive_warning)
-                    .await?;
-            } else if let Some(target) = &send_job.restore_inbox_target
-                && let Err(err) = restore_archived_reply_to_inbox(
-                    client,
-                    settings,
-                    &send_job.account_id,
-                    Some(archive),
-                    target,
-                    send_job.source_message.as_deref(),
-                )
-                .await
-            {
-                tracing::warn!(
-                    job_id = %job.id,
-                    code = err.code,
-                    "Reply sent, but restoring archived thread to Inbox failed"
-                );
-            }
+            // 归档与恢复收件箱已由 record_mail_accept_with_followup 原子入队，
+            // 交由独立 mail.send_followup 任务异步执行，不阻塞后续发信队列。
         }
         Err(err) => match classify_send_error(err.code) {
             SendFailureDisposition::RetryRateLimit
@@ -1105,6 +1151,93 @@ async fn execute_mail_send_job(
                     .await?;
             }
         },
+    }
+    Ok(())
+}
+
+async fn execute_mail_followup_job(
+    queue: &BackgroundJobQueue,
+    archive: &MailArchiveStore,
+    client: &NylasClient,
+    settings: &NylasSettings,
+    live_settings: &watch::Receiver<Option<SavedNylasSettings>>,
+    job: BackgroundJob,
+) -> Result<(), DbError> {
+    let Some(lease_token) = job.lease_token else {
+        return Ok(());
+    };
+    if !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
+        let retry_at = Utc::now() + ChronoDuration::seconds(60);
+        queue
+            .finish(
+                job.id,
+                lease_token,
+                "failed",
+                Some("integration_disabled"),
+                Some(retry_at),
+            )
+            .await?;
+        return Ok(());
+    }
+    let Some(followup) = job
+        .payload
+        .as_ref()
+        .and_then(|v| serde_json::from_value::<MailSendFollowupPayload>(v.clone()).ok())
+    else {
+        queue
+            .finish(job.id, lease_token, "failed", Some("invalid_payload"), None)
+            .await?;
+        return Ok(());
+    };
+
+    let mut outcome: Result<(), NylasError> = Ok(());
+    if let Some(target) = &followup.archive_target {
+        outcome = archive_verified_reply(client, settings, &followup.account_id, Some(archive), target).await;
+    } else if let Some(target) = &followup.restore_inbox_target {
+        outcome = restore_archived_reply_to_inbox(
+            client,
+            settings,
+            &followup.account_id,
+            Some(archive),
+            target,
+            followup.source_message.as_deref(),
+        )
+        .await
+        .map(|_| ());
+    }
+
+    match outcome {
+        Ok(()) => {
+            if followup.archive_target.is_some() {
+                queue
+                    .set_mail_followup_warning(followup.send_job_id, None)
+                    .await?;
+            }
+            queue
+                .finish(job.id, lease_token, "succeeded", None, None)
+                .await?;
+        }
+        Err(err) => {
+            let retryable = matches!(
+                err.code,
+                "provider_limit" | "provider_unavailable" | "nylas_timeout" | "storage_error"
+            ) && job.attempts < i32::from(job.max_attempts);
+            if retryable {
+                let retry_at = send_retry_at(err.retry_after.as_deref(), job.attempts);
+                queue
+                    .finish(job.id, lease_token, "failed", Some(err.code), retry_at)
+                    .await?;
+            } else {
+                if followup.archive_target.is_some() {
+                    queue
+                        .set_mail_followup_warning(followup.send_job_id, Some(MAIL_SENT_ARCHIVE_FAILED))
+                        .await?;
+                }
+                queue
+                    .finish(job.id, lease_token, "failed", Some(err.code), None)
+                    .await?;
+            }
+        }
     }
     Ok(())
 }

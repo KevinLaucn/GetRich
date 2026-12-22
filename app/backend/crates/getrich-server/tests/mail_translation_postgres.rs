@@ -157,7 +157,7 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
         webhook_destination_id: None,
         webhook_enabled: false,
         sync_enabled: false,
-        tracking_enabled: false,
+        tracking_enabled: true,
         callback_state: IntegrationCallbackState::Unknown,
         callback_checked_url: None,
     };

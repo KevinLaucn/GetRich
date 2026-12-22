@@ -368,12 +368,33 @@ pub async fn crm_list_contact_mail(
         Ok(s) => s,
         Err(res) => return res,
     };
+    let resolved_account = match query
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match super::mail::resolve_crm_mail_account_id(&state, raw).await {
+            Some(id) => Some(id),
+            None => {
+                return json_ok(
+                    StatusCode::OK,
+                    &getrich_core::crm_contracts::CrmMailListResponse {
+                        threads: Vec::new(),
+                        next_cursor: None,
+                        total_count: 0,
+                    },
+                );
+            }
+        },
+        None => None,
+    };
     match store
         .list_contact_mail(
             &session.email,
             &kind,
             &id,
-            query.account_id.as_deref(),
+            resolved_account.as_deref(),
             query.search.as_deref(),
             query.cursor.as_deref(),
             query.limit.unwrap_or(25),
@@ -427,7 +448,10 @@ pub async fn crm_list_files(
         )
         .await
     {
-        Ok(resp) => json_ok(StatusCode::OK, &resp),
+        Ok(mut resp) => {
+            super::mail::rewrite_crm_mail_files(&state, &mut resp.files).await;
+            json_ok(StatusCode::OK, &resp)
+        }
         Err(err) => map_crm_error(err),
     }
 }

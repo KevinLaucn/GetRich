@@ -72,7 +72,7 @@ pub struct LoadedNylasConfig {
     pub webhook_destination_id: Option<String>,
     pub webhook_state: IntegrationWebhookState,
     pub sync_enabled: bool,
-    pub tracking_enabled: bool,
+    pub tracking_available: bool,
     pub callback_checked_url: Option<String>,
 }
 
@@ -109,7 +109,7 @@ pub async fn load_current_nylas_config(
             webhook_state: stored.webhook_state(),
             webhook_destination_id: stored.webhook_destination_id,
             sync_enabled: stored.enabled && nylas.sync_available && stored.sync_enabled,
-            tracking_enabled: stored.enabled && nylas.tracking_available && stored.tracking_enabled,
+            tracking_available: stored.enabled && nylas.tracking_available && stored.tracking_enabled,
             callback_checked_url: stored.callback_checked_url,
         }));
     }
@@ -141,7 +141,7 @@ pub async fn load_current_nylas_config(
                 webhook_destination_id: None,
                 webhook_state: IntegrationWebhookState::Disabled,
                 sync_enabled: nylas.archive.is_some(),
-                tracking_enabled: false,
+                tracking_available: false,
                 callback_checked_url: None,
             }))
         }
@@ -264,7 +264,7 @@ pub async fn get_status(
             StatusCode::OK,
             &NylasStatusResponse {
                 managed: if nylas.managed { Some(true) } else { None },
-                tracking_available: cfg.as_ref().is_some_and(|cfg| cfg.tracking_enabled),
+                tracking_available: nylas.tracking_available,
                 configured: cfg
                     .as_ref()
                     .map(|config| to_public_config(config, &callback_url)),
@@ -731,6 +731,11 @@ pub async fn get_callback(
         {
             return redirect_oauth("failed", true, return_to, secure);
         }
+        nylas.client.invalidate_folder_cache(
+            &current.settings.application_id,
+            current.settings.region_str(),
+            &account.id,
+        );
     } else if let Ok(raw) = tokio::fs::read_to_string(&nylas.local_json_path).await
         && let Ok(mut json_cfg) = serde_json::from_str::<LocalNylasJsonConfig>(&raw)
     {

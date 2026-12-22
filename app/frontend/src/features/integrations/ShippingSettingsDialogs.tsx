@@ -126,6 +126,24 @@ export function ShippingRateTrialButton({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [outcomes, setOutcomes] = useState<ShippingCarrierQuoteOutcome[] | null>(null);
+  const quoteSeqRef = useRef(0);
+
+  useEffect(() => {
+    quoteSeqRef.current += 1;
+    setOutcomes(null);
+    setError('');
+  }, [
+    originCountry,
+    originPostalCode,
+    destinationCountry,
+    destinationPostalCode,
+    weight,
+    weightUnit,
+    length,
+    width,
+    height,
+    dimensionUnit,
+  ]);
 
   async function handleQuote() {
     const parsedWeight = Number(weight);
@@ -137,6 +155,7 @@ export function ShippingRateTrialButton({
       setError('请输入 2 位 ISO 目的国代码（例如 US、GB、DE）。');
       return;
     }
+    const seq = ++quoteSeqRef.current;
     setBusy(true);
     setError('');
     setOutcomes(null);
@@ -158,8 +177,10 @@ export function ShippingRateTrialButton({
         dimensionUnit,
         providers: providerId ? [providerId] : undefined,
       });
+      if (seq !== quoteSeqRef.current) return;
       setOutcomes(res.carriers);
     } catch (err) {
+      if (seq !== quoteSeqRef.current) return;
       const code = (err as ApiContractError)?.code ?? '';
       setError(
         code === 'invalid_request'
@@ -167,7 +188,7 @@ export function ShippingRateTrialButton({
           : '运费试算请求失败，请稍后重试。',
       );
     } finally {
-      setBusy(false);
+      if (seq === quoteSeqRef.current) setBusy(false);
     }
   }
 

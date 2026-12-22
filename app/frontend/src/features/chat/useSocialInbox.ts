@@ -256,6 +256,7 @@ interface MessagePageState {
   messages: SocialInboxMessage[];
   loaded: boolean;
   cursor?: string | null;
+  failedCursor?: string | null;
   error?: string;
   loadedOlder?: boolean;
 }
@@ -292,6 +293,7 @@ export function useSocialInboxMessages(
             messages: Array.from(messages.values()).sort((a, b) => (a.sentAt ?? '').localeCompare(b.sentAt ?? '')),
             loaded: true,
             cursor: !cursor && current?.loadedOlder ? current.cursor : result.nextCursor,
+            failedCursor: undefined,
             loadedOlder: Boolean(cursor || current?.loadedOlder),
           };
         });
@@ -300,6 +302,7 @@ export function useSocialInboxMessages(
         if (controller.signal.aborted) return;
         setPage((previous) => ({
           ...(previous?.key === key ? previous : { key, messages: [], loaded: false }),
+          failedCursor: cursor ?? null,
           error: socialInboxError(error),
         }));
       },
@@ -331,6 +334,6 @@ export function useSocialInboxMessages(
     error: current?.error,
     more: Boolean(current?.cursor),
     loadMore: () => { if (current?.cursor) load(current.cursor); },
-    retry: () => load(current?.cursor ?? undefined),
+    retry: () => load(current?.failedCursor ?? undefined),
   };
 }

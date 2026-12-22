@@ -27,6 +27,7 @@ import { TaskPriorityBadge, TaskStatusIcon, TaskStatusPicker } from './TaskStatu
 export interface TaskBoardProps {
   scope: string;
   search: string;
+  dueToday?: boolean;
   summary?: TaskSummaryResponse;
   enabled: boolean;
   demoTasks?: TaskRecord[];
@@ -136,6 +137,7 @@ function BoardColumn({
   scope,
   status,
   search,
+  dueToday = false,
   summary,
   enabled,
   demoTasks,
@@ -148,6 +150,7 @@ function BoardColumn({
   scope: string;
   status: TaskStatus;
   search: string;
+  dueToday?: boolean;
   summary?: TaskSummaryResponse;
   enabled: boolean;
   demoTasks?: TaskRecord[];
@@ -158,7 +161,7 @@ function BoardColumn({
   onStatusChange: (task: TaskRecord, nextStatus: TaskStatus) => Promise<void>;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: status });
-  const query = useTaskBoardColumn(scope, status, search, enabled && !demoTasks);
+  const query = useTaskBoardColumn(scope, status, search, enabled && !demoTasks, dueToday);
 
   const serverItems = demoTasks
     ? demoTasks.filter((t) => t.status === status)
@@ -179,9 +182,10 @@ function BoardColumn({
     }
   }
 
-  const count = demoTasks
-    ? mergedItems.length
-    : columnSummaryCount(status, summary, mergedItems.length);
+  const count =
+    demoTasks || dueToday || search.trim()
+      ? mergedItems.length
+      : columnSummaryCount(status, summary, mergedItems.length);
 
   return (
     <div
@@ -257,6 +261,7 @@ function BoardColumn({
 export function TaskBoard({
   scope,
   search,
+  dueToday = false,
   summary,
   enabled,
   demoTasks,
@@ -315,6 +320,7 @@ export function TaskBoard({
               scope={scope}
               status={status}
               search={search}
+              dueToday={dueToday}
               summary={summary}
               enabled={enabled}
               demoTasks={demoTasks}

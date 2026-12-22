@@ -11,9 +11,9 @@ use reqwest::Method;
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
 
@@ -320,9 +320,85 @@ pub struct NylasProfileHint {
     pub capture_status: String,
 }
 
+const FOLDER_CACHE_TTL: Duration = Duration::from_secs(300);
+const FOLDER_MISS_REFRESH_COOLDOWN: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRoleEntry {
+    pub id: String,
+    pub attributes: Vec<String>,
+}
+
+#[derive(Clone)]
+struct FolderRoleSnapshot {
+    entries: Vec<FolderRoleEntry>,
+    fetched_at: Instant,
+}
+
+#[derive(Default)]
+struct FolderCacheSlot {
+    refresh_lock: tokio::sync::Mutex<()>,
+    snapshot: std::sync::Mutex<Option<FolderRoleSnapshot>>,
+}
+
+type FolderCacheKey = (String, String, String);
+
+#[derive(Default)]
+struct FolderRoleCache {
+    slots: std::sync::Mutex<HashMap<FolderCacheKey, Arc<FolderCacheSlot>>>,
+}
+
+impl FolderRoleCache {
+    fn key(app_id: &str, region: &str, grant: &str) -> FolderCacheKey {
+        (app_id.to_owned(), region.to_owned(), grant.to_owned())
+    }
+
+    fn slot(&self, key: &FolderCacheKey) -> Arc<FolderCacheSlot> {
+        let mut map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(key.clone())
+            .or_insert_with(|| Arc::new(FolderCacheSlot::default()))
+            .clone()
+    }
+
+    fn get_fresh(&self, key: &FolderCacheKey, ttl: Duration) -> Option<Vec<FolderRoleEntry>> {
+        let slot = self.slot(key);
+        let guard = slot.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().and_then(|snap| {
+            (snap.fetched_at.elapsed() < ttl).then(|| snap.entries.clone())
+        })
+    }
+
+    fn set(&self, key: &FolderCacheKey, entries: Vec<FolderRoleEntry>) {
+        let slot = self.slot(key);
+        let mut guard = slot.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(FolderRoleSnapshot {
+            entries,
+            fetched_at: Instant::now(),
+        });
+    }
+
+    fn set_if_empty(&self, key: &FolderCacheKey, entries: Vec<FolderRoleEntry>) {
+        let slot = self.slot(key);
+        let mut guard = slot.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(FolderRoleSnapshot {
+                entries,
+                fetched_at: Instant::now(),
+            });
+        }
+    }
+
+    fn invalidate(&self, key: &FolderCacheKey) {
+        let slot = self.slot(key);
+        let mut guard = slot.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+}
+
 #[derive(Clone)]
 pub struct NylasClient {
     http: reqwest::Client,
+    folder_cache: Arc<FolderRoleCache>,
 }
 
 /// A validated immediate-send acknowledgement; this is not recipient delivery.
@@ -403,7 +479,127 @@ impl NylasClient {
             .timeout(Duration::from_secs(8))
             .build()
             .expect("reqwest client");
-        Self { http }
+        Self {
+            http,
+            folder_cache: Arc::new(FolderRoleCache::default()),
+        }
+    }
+
+    pub fn parse_folder_role_entries(data: &[Value]) -> Vec<FolderRoleEntry> {
+        let mut entries = Vec::new();
+        for folder in data {
+            let fid = folder.get("id").and_then(Value::as_str).unwrap_or("");
+            if fid.is_empty() {
+                continue;
+            }
+            let attrs = folder
+                .get("attributes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_ascii_lowercase))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !attrs.is_empty() {
+                entries.push(FolderRoleEntry {
+                    id: fid.to_owned(),
+                    attributes: attrs,
+                });
+            }
+        }
+        entries
+    }
+
+    pub fn find_folder_id_in_entries(entries: &[FolderRoleEntry], attribute: &str) -> Option<String> {
+        let target_attr = format!("\\{}", attribute.to_ascii_lowercase());
+        entries
+            .iter()
+            .find(|entry| {
+                entry.attributes.iter().any(|a| a == &target_attr)
+                    || entry.id.eq_ignore_ascii_case(attribute)
+            })
+            .map(|entry| entry.id.clone())
+    }
+
+    pub fn has_fresh_folder_cache(&self, settings: &NylasSettings, grant: &str) -> bool {
+        let key = FolderRoleCache::key(&settings.application_id, settings.region_str(), grant);
+        self.folder_cache
+            .get_fresh(&key, FOLDER_CACHE_TTL)
+            .is_some()
+    }
+
+    pub fn seed_folder_roles(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        entries: Vec<FolderRoleEntry>,
+    ) {
+        let key = FolderRoleCache::key(&settings.application_id, settings.region_str(), grant);
+        self.folder_cache.set(&key, entries);
+    }
+
+    pub fn seed_folder_roles_if_empty(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        entries: Vec<FolderRoleEntry>,
+    ) {
+        let key = FolderRoleCache::key(&settings.application_id, settings.region_str(), grant);
+        self.folder_cache.set_if_empty(&key, entries);
+    }
+
+    pub fn invalidate_folder_cache(&self, app_id: &str, region: &str, grant: &str) {
+        let key = FolderRoleCache::key(app_id, region, grant);
+        self.folder_cache.invalidate(&key);
+    }
+
+    pub async fn cached_folder_roles(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        allow_cooldown_refresh: bool,
+    ) -> Result<Vec<FolderRoleEntry>, NylasError> {
+        let key = FolderRoleCache::key(&settings.application_id, settings.region_str(), grant);
+        let ttl = if allow_cooldown_refresh {
+            FOLDER_MISS_REFRESH_COOLDOWN
+        } else {
+            FOLDER_CACHE_TTL
+        };
+        if let Some(entries) = self.folder_cache.get_fresh(&key, ttl) {
+            return Ok(entries);
+        }
+
+        let slot = self.folder_cache.slot(&key);
+        let _guard = slot.refresh_lock.lock().await;
+        if let Some(entries) = self.folder_cache.get_fresh(&key, ttl) {
+            return Ok(entries);
+        }
+
+        let mut page_token: Option<String> = None;
+        let mut all_entries = Vec::new();
+        for _ in 0..10 {
+            let page = self
+                .folders(settings, grant, page_token.as_deref())
+                .await?;
+            let data = page
+                .get("data")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| NylasError::new("invalid_response", None))?;
+            all_entries.extend(Self::parse_folder_role_entries(data));
+            let next = page
+                .get("next_cursor")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if next.is_none() || next == page_token {
+                break;
+            }
+            page_token = next;
+        }
+
+        self.folder_cache.set(&key, all_entries.clone());
+        Ok(all_entries)
     }
 
     async fn request_raw(
@@ -1529,8 +1725,13 @@ impl NylasClient {
         thread_id: &str,
         preferred_message_id: Option<&str>,
         inbox: &str,
+        archive_folder: Option<&str>,
         gmail: bool,
     ) -> Result<Option<(Value, DateTime<Utc>)>, NylasError> {
+        let archive_folder = archive_folder.map(str::trim).filter(|s| !s.is_empty());
+        if !gmail && archive_folder.is_none() {
+            return Ok(None);
+        }
         let invalid = || NylasError::new("invalid_response", None);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let mut messages: Vec<(String, Vec<String>)> = Vec::new();
@@ -1614,6 +1815,12 @@ impl NylasClient {
         {
             return Ok(None);
         }
+        let is_archived_non_gmail = |labels: &[String]| {
+            archive_folder.is_some_and(|arch| labels.iter().any(|l| l == arch))
+        };
+        if !gmail && !messages.iter().any(|(_, labels)| is_archived_non_gmail(labels)) {
+            return Ok(None);
+        }
         let is_sent_or_draft = |labels: &[String]| {
             labels.iter().any(|l| {
                 l.eq_ignore_ascii_case("SENT")
@@ -1626,26 +1833,54 @@ impl NylasClient {
                 .iter()
                 .any(|l| l.eq_ignore_ascii_case("DRAFT") || l.eq_ignore_ascii_case("DRAFTS"))
         };
-        let candidate = preferred_message_id
-            .and_then(|pref| {
-                messages
-                    .iter()
-                    .find(|(id, labels)| id == pref && !is_sent_or_draft(labels))
-            })
-            .or_else(|| {
-                messages
-                    .iter()
-                    .rev()
-                    .find(|(_, labels)| !is_sent_or_draft(labels))
-            })
-            .or_else(|| {
-                preferred_message_id.and_then(|pref| {
+        let candidate = if gmail {
+            preferred_message_id
+                .and_then(|pref| {
                     messages
                         .iter()
-                        .find(|(id, labels)| id == pref && !is_draft(labels))
+                        .find(|(id, labels)| id == pref && !is_sent_or_draft(labels))
                 })
-            })
-            .or_else(|| messages.iter().rev().find(|(_, labels)| !is_draft(labels)));
+                .or_else(|| {
+                    messages
+                        .iter()
+                        .rev()
+                        .find(|(_, labels)| !is_sent_or_draft(labels))
+                })
+                .or_else(|| {
+                    preferred_message_id.and_then(|pref| {
+                        messages
+                            .iter()
+                            .find(|(id, labels)| id == pref && !is_draft(labels))
+                    })
+                })
+                .or_else(|| messages.iter().rev().find(|(_, labels)| !is_draft(labels)))
+        } else {
+            preferred_message_id
+                .and_then(|pref| {
+                    messages.iter().find(|(id, labels)| {
+                        id == pref && !is_sent_or_draft(labels) && is_archived_non_gmail(labels)
+                    })
+                })
+                .or_else(|| {
+                    messages
+                        .iter()
+                        .rev()
+                        .find(|(_, labels)| !is_sent_or_draft(labels) && is_archived_non_gmail(labels))
+                })
+                .or_else(|| {
+                    preferred_message_id.and_then(|pref| {
+                        messages.iter().find(|(id, labels)| {
+                            id == pref && !is_draft(labels) && is_archived_non_gmail(labels)
+                        })
+                    })
+                })
+                .or_else(|| {
+                    messages
+                        .iter()
+                        .rev()
+                        .find(|(_, labels)| !is_draft(labels) && is_archived_non_gmail(labels))
+                })
+        };
         let Some((target_id, current_labels)) = candidate else {
             return Ok(None);
         };
@@ -1656,7 +1891,12 @@ impl NylasClient {
                 .filter(|l| !l.eq_ignore_ascii_case("SENT") && !is_inbox(l))
                 .collect()
         } else {
-            Vec::new()
+            let arch = archive_folder.unwrap_or_default();
+            current_labels
+                .iter()
+                .map(String::as_str)
+                .filter(|l| *l != arch && !is_inbox(l))
+                .collect()
         };
         next_folders.push(inbox);
         let encoded: String = url::form_urlencoded::byte_serialize(target_id.as_bytes()).collect();
@@ -2142,5 +2382,121 @@ mod tests {
         let rendered = format!("{settings:?}");
         assert!(!rendered.contains("secret-api-key-value"));
         assert!(rendered.contains("[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn folder_role_cache_coalesces_concurrent_misses_isolates_mailboxes_and_handles_429() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let return_429 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let calls_srv = calls.clone();
+        let flag_429 = return_429.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let calls_srv = calls_srv.clone();
+                let flag_429 = flag_429.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let count = calls_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                    let (status, body) = if flag_429.load(Ordering::SeqCst) {
+                        (
+                            "429 Too Many Requests",
+                            serde_json::json!({"error":{"type":"rate_limit","message":"slow down"}}).to_string(),
+                        )
+                    } else if req.contains("grant-b") {
+                        (
+                            "200 OK",
+                            serde_json::json!({"data":[{"id":"b-inbox","attributes":["\\Inbox"]},{"id":"b-archive","attributes":["\\Archive"]}]}).to_string(),
+                        )
+                    } else {
+                        // Small delay to ensure concurrent callers overlap in flight.
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        (
+                            "200 OK",
+                            serde_json::json!({"data":[{"id":format!("a-inbox-{count}"),"attributes":["\\Inbox"]},{"id":"a-archive","attributes":["\\Archive"]}]}).to_string(),
+                        )
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = NylasClient::new();
+        let settings = NylasSettings {
+            application_id: "app-folder-test".into(),
+            region: NylasRegion::Us,
+            api_key: "secret-key".into(),
+            base_url_override: Some(format!("http://{addr}")),
+        };
+
+        // 1. 10 concurrent misses for grant-a must coalesce into 1 HTTP call.
+        let futs = (0..10).map(|_| client.cached_folder_roles(&settings, "grant-a", false));
+        let results = futures::future::join_all(futs).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        for res in results {
+            let entries = res.unwrap();
+            assert_eq!(
+                NylasClient::find_folder_id_in_entries(&entries, "inbox").as_deref(),
+                Some("a-inbox-1")
+            );
+        }
+
+        // 2. Repeated hot reads for grant-a make 0 additional HTTP calls.
+        for _ in 0..5 {
+            let entries = client
+                .cached_folder_roles(&settings, "grant-a", false)
+                .await
+                .unwrap();
+            assert_eq!(
+                NylasClient::find_folder_id_in_entries(&entries, "archive").as_deref(),
+                Some("a-archive")
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 3. Second mailbox grant-b does not cross-contaminate grant-a.
+        let b_entries = client
+            .cached_folder_roles(&settings, "grant-b", false)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            NylasClient::find_folder_id_in_entries(&b_entries, "inbox").as_deref(),
+            Some("b-inbox")
+        );
+
+        // 4. Invalidation (rename / re-auth) forces fresh fetch without touching grant-b.
+        client.invalidate_folder_cache(&settings.application_id, settings.region_str(), "grant-a");
+        let refreshed = client
+            .cached_folder_roles(&settings, "grant-a", false)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            NylasClient::find_folder_id_in_entries(&refreshed, "inbox").as_deref(),
+            Some("a-inbox-3")
+        );
+
+        // 5. 429 on uncached mailbox returns error instead of guessing.
+        return_429.store(true, Ordering::SeqCst);
+        let err = client
+            .cached_folder_roles(&settings, "grant-429", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "provider_limit");
     }
 }

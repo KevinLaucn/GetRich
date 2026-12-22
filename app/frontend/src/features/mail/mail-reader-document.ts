@@ -119,7 +119,7 @@ function safeRules(source: string): string {
   return rules(sheet.cssRules, 0);
 }
 
-function inlineKey(src: string): string {
+export function inlineKey(src: string): string {
   try {
     return decodeURIComponent(src.slice(4).trim()).replace(/^<|>$/g, '');
   } catch {

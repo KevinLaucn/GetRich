@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Mail, Paperclip, PenSquare } from 'lucide-react';
 import { Frame, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -38,8 +38,10 @@ export function ContactMailTab({
   const [search, setSearch] = useState('');
   const [accountFilter, setAccountFilter] = useState('all');
   const [extraPages, setExtraPages] = useState<CrmMailThreadItem[]>([]);
-  const [cursorOverride, setCursorOverride] = useState<string | undefined>(undefined);
+  const [cursorOverride, setCursorOverride] = useState<string | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
+  const filterEpochRef = useRef(0);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
 
   const scope = crmScopeKey();
   const isLive = resolveCrmMode(profile) === 'live';
@@ -76,12 +78,29 @@ export function ContactMailTab({
     gcTime: cachePolicies.mailList.gcTime,
   });
 
+  useEffect(() => {
+    filterEpochRef.current += 1;
+    loadMoreAbortRef.current?.abort();
+    loadMoreAbortRef.current = null;
+    setExtraPages([]);
+    setCursorOverride(undefined);
+    setLoadingMore(false);
+    return () => {
+      loadMoreAbortRef.current?.abort();
+      loadMoreAbortRef.current = null;
+    };
+  }, [accountFilter, kind, recordId, search]);
+
   const baseThreads = mailQuery.data?.threads ?? [];
   const allThreads = [...baseThreads, ...extraPages];
-  const nextCursor = cursorOverride ?? mailQuery.data?.nextCursor;
+  const nextCursor = cursorOverride !== undefined ? cursorOverride : (mailQuery.data?.nextCursor ?? null);
 
   async function loadMore() {
     if (!nextCursor || loadingMore) return;
+    const epoch = filterEpochRef.current;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
     setLoadingMore(true);
     try {
       const page = await fetchCrmMailApi(
@@ -94,11 +113,13 @@ export function ContactMailTab({
           limit: 25,
         },
         profile,
+        controller.signal,
       );
+      if (controller.signal.aborted || epoch !== filterEpochRef.current) return;
       setExtraPages((prev) => [...prev, ...page.threads]);
-      setCursorOverride(page.nextCursor ?? undefined);
+      setCursorOverride(page.nextCursor ?? null);
     } finally {
-      setLoadingMore(false);
+      if (epoch === filterEpochRef.current) setLoadingMore(false);
     }
   }
 

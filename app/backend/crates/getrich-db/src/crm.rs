@@ -1174,61 +1174,115 @@ impl CrmStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| format!("%{}%", s.to_lowercase()));
-        let cursor_ts = cursor
-            .and_then(|c| DateTime::parse_from_rfc3339(c).ok())
-            .map(|dt| dt.with_timezone(&Utc));
+        let (cursor_ts, cursor_id) = match cursor.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                if let Some((ts_part, id_part)) = raw.split_once('|') {
+                    let ts = DateTime::parse_from_rfc3339(ts_part)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc));
+                    let cid = Uuid::parse_str(id_part).ok();
+                    (ts, cid)
+                } else {
+                    let ts = DateTime::parse_from_rfc3339(raw)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc));
+                    (ts, None)
+                }
+            }
+            None => (None, None),
+        };
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '5000ms'")
+            .execute(&mut *tx)
+            .await?;
 
         let total_row = sqlx::query(
-            "SELECT COUNT(DISTINCT (t.account_id, t.id)) AS cnt \
+            "SELECT COUNT(*) AS cnt \
              FROM facai.mail_threads t \
              JOIN facai.mail_accounts a ON a.workspace_id = t.workspace_id AND a.id = t.account_id \
-             JOIN facai.mail_messages m ON m.workspace_id = t.workspace_id AND m.account_id = t.account_id AND m.thread_id = t.id \
-             JOIN facai.mail_message_participants p ON p.workspace_id = m.workspace_id AND p.account_id = m.account_id AND p.message_id = m.id \
-             WHERE a.disconnected_at IS NULL \
-               AND m.deleted_at IS NULL \
-               AND p.normalized_address = ANY($1) \
-               AND ($2::text IS NULL OR a.external_id = $2) \
-               AND ($3::text IS NULL OR lower(COALESCE(t.subject, '')) LIKE $3 OR lower(COALESCE(m.snippet, '')) LIKE $3)",
+             WHERE t.workspace_id = $1 \
+               AND a.disconnected_at IS NULL \
+               AND ($3::text IS NULL OR a.grant_id = $3) \
+               AND EXISTS ( \
+                 SELECT 1 \
+                 FROM facai.mail_messages m \
+                 JOIN facai.mail_message_participants p ON p.workspace_id = m.workspace_id AND p.account_id = m.account_id AND p.message_id = m.id \
+                 WHERE m.workspace_id = t.workspace_id \
+                   AND m.account_id = t.account_id \
+                   AND m.thread_id = t.id \
+                   AND m.deleted_at IS NULL \
+                   AND p.normalized_address = ANY($2) \
+                   AND ($4::text IS NULL OR lower(COALESCE(t.subject, '')) LIKE $4 OR lower(COALESCE(m.snippet, '')) LIKE $4) \
+               )",
         )
+        .bind(workspace_id)
         .bind(&emails)
         .bind(account_id_filter.filter(|s| !s.trim().is_empty()))
         .bind(search_pat.as_deref())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         let total_count: i64 = total_row.get("cnt");
 
         let rows = sqlx::query(
-            "WITH matched_threads AS ( \
-               SELECT DISTINCT t.workspace_id, t.account_id, a.external_id AS account_ext_id, \
-                      t.id, t.external_id, t.subject, t.last_message_at, \
-                      COALESCE(MAX(m.snippet), '') AS snippet, \
-                      BOOL_OR(m.unread) AS unread, \
-                      BOOL_OR(m.starred) AS starred, \
-                      BOOL_OR(m.has_attachments) AS has_attachments, \
-                      COUNT(m.id)::int AS message_count \
+            "WITH page_threads AS ( \
+               SELECT t.workspace_id, t.account_id, a.grant_id AS account_ext_id, \
+                      t.id, t.external_id, t.subject, t.last_activity_at \
                FROM facai.mail_threads t \
                JOIN facai.mail_accounts a ON a.workspace_id = t.workspace_id AND a.id = t.account_id \
-               JOIN facai.mail_messages m ON m.workspace_id = t.workspace_id AND m.account_id = t.account_id AND m.thread_id = t.id \
-               JOIN facai.mail_message_participants p ON p.workspace_id = m.workspace_id AND p.account_id = m.account_id AND p.message_id = m.id \
-               WHERE a.disconnected_at IS NULL \
-                 AND m.deleted_at IS NULL \
-                 AND p.normalized_address = ANY($1) \
-                 AND ($2::text IS NULL OR a.external_id = $2) \
-                 AND ($3::text IS NULL OR lower(COALESCE(t.subject, '')) LIKE $3 OR lower(COALESCE(m.snippet, '')) LIKE $3) \
-               GROUP BY t.workspace_id, t.account_id, a.external_id, t.id, t.external_id, t.subject, t.last_message_at \
+               WHERE t.workspace_id = $1 \
+                 AND a.disconnected_at IS NULL \
+                 AND ($3::text IS NULL OR a.grant_id = $3) \
+                 AND ($5::timestamptz IS NULL OR t.last_activity_at < $5 OR ($6::uuid IS NOT NULL AND t.last_activity_at = $5 AND t.id < $6)) \
+                 AND EXISTS ( \
+                   SELECT 1 \
+                   FROM facai.mail_messages m \
+                   JOIN facai.mail_message_participants p ON p.workspace_id = m.workspace_id AND p.account_id = m.account_id AND p.message_id = m.id \
+                   WHERE m.workspace_id = t.workspace_id \
+                     AND m.account_id = t.account_id \
+                     AND m.thread_id = t.id \
+                     AND m.deleted_at IS NULL \
+                     AND p.normalized_address = ANY($2) \
+                     AND ($4::text IS NULL OR lower(COALESCE(t.subject, '')) LIKE $4 OR lower(COALESCE(m.snippet, '')) LIKE $4) \
+                 ) \
+               ORDER BY t.last_activity_at DESC NULLS LAST, t.id DESC \
+               LIMIT $7 \
              ) \
-             SELECT * FROM matched_threads \
-             WHERE ($4::timestamptz IS NULL OR last_message_at < $4) \
-             ORDER BY last_message_at DESC NULLS LAST, id DESC \
-             LIMIT $5",
+             SELECT pt.workspace_id, pt.account_id, pt.account_ext_id, \
+                    pt.id, pt.external_id, pt.subject, pt.last_activity_at, \
+                    COALESCE(agg.snippet, '') AS snippet, \
+                    COALESCE(agg.unread, false) AS unread, \
+                    COALESCE(agg.starred, false) AS starred, \
+                    COALESCE(agg.has_attachments, false) AS has_attachments, \
+                    COALESCE(agg.message_count, 0) AS message_count \
+             FROM page_threads pt \
+             LEFT JOIN LATERAL ( \
+               SELECT MAX(m.snippet) AS snippet, \
+                      BOOL_OR(m.unread) AS unread, \
+                      BOOL_OR(m.starred) AS starred, \
+                      BOOL_OR(EXISTS ( \
+                        SELECT 1 FROM facai.mail_attachments att \
+                        WHERE att.workspace_id = m.workspace_id AND att.message_id = m.id \
+                      )) AS has_attachments, \
+                      COUNT(m.id)::int AS message_count \
+               FROM facai.mail_messages m \
+               WHERE m.workspace_id = pt.workspace_id \
+                 AND m.account_id = pt.account_id \
+                 AND m.thread_id = pt.id \
+                 AND m.deleted_at IS NULL \
+             ) agg ON true \
+             ORDER BY pt.last_activity_at DESC NULLS LAST, pt.id DESC",
         )
+        .bind(workspace_id)
         .bind(&emails)
         .bind(account_id_filter.filter(|s| !s.trim().is_empty()))
         .bind(search_pat.as_deref())
         .bind(cursor_ts)
+        .bind(cursor_id)
         .bind(limit.clamp(1, 50) + 1)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let has_more = rows.len() as i64 > limit.clamp(1, 50);
         let take_len = rows.len().min(limit.clamp(1, 50) as usize);
@@ -1237,9 +1291,10 @@ impl CrmStore {
             .into_iter()
             .take(take_len)
             .map(|r| {
-                let last_at: Option<DateTime<Utc>> = r.get("last_message_at");
+                let row_id: Uuid = r.get("id");
+                let last_at: Option<DateTime<Utc>> = r.get("last_activity_at");
                 if has_more {
-                    next_cursor = last_at.map(|d| d.to_rfc3339());
+                    next_cursor = last_at.map(|d| format!("{}|{}", d.to_rfc3339(), row_id));
                 }
                 let acct_ext: String = r.get("account_ext_id");
                 let ext_id: String = r.get("external_id");
@@ -1625,24 +1680,31 @@ impl CrmStore {
         }
 
         if !emails.is_empty() {
+            let mut file_tx = self.pool.begin().await?;
+            sqlx::query("SET LOCAL statement_timeout = '5000ms'")
+                .execute(&mut *file_tx)
+                .await?;
             let mail_att_rows = sqlx::query(
                 "SELECT DISTINCT ON (a.external_id, m.external_id) \
                         a.external_id AS att_id, a.filename, a.mime_type, a.byte_size, \
-                        m.external_id AS msg_id, t.external_id AS thread_id, acc.external_id AS account_id, \
+                        m.external_id AS msg_id, t.external_id AS thread_id, acc.grant_id AS account_id, \
                         m.message_at \
                  FROM facai.mail_attachments a \
                  JOIN facai.mail_messages m ON m.workspace_id = a.workspace_id AND m.id = a.message_id \
                  JOIN facai.mail_threads t ON t.workspace_id = m.workspace_id AND t.account_id = m.account_id AND t.id = m.thread_id \
                  JOIN facai.mail_accounts acc ON acc.workspace_id = m.workspace_id AND acc.id = m.account_id \
                  JOIN facai.mail_message_participants p ON p.workspace_id = m.workspace_id AND p.account_id = m.account_id AND p.message_id = m.id \
-                 WHERE acc.disconnected_at IS NULL AND m.deleted_at IS NULL \
+                 WHERE m.workspace_id = $1 \
+                   AND acc.disconnected_at IS NULL AND m.deleted_at IS NULL \
                    AND COALESCE(a.is_inline, false) = false \
-                   AND p.normalized_address = ANY($1) \
+                   AND p.normalized_address = ANY($2) \
                  ORDER BY a.external_id, m.external_id, m.message_at DESC",
             )
+            .bind(workspace_id)
             .bind(&emails)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *file_tx)
             .await?;
+            file_tx.commit().await?;
 
             for row in mail_att_rows {
                 let att_id: String = row.get("att_id");
@@ -1653,8 +1715,9 @@ impl CrmStore {
                 let filename: String = row.get("filename");
                 let dt: DateTime<Utc> = row.get("message_at");
                 let download_url = format!(
-                    "/api/integrations/nylas/mail/attachment?accountId={}&messageId={}&attachmentId={}&filename={}",
+                    "/api/integrations/nylas/mail/attachment?account={}&thread={}&message={}&attachment={}&filename={}",
                     encode_query_param(&account_id),
+                    encode_query_param(&thread_id),
                     encode_query_param(&msg_id),
                     encode_query_param(&att_id),
                     encode_query_param(&filename)

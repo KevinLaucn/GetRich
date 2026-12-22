@@ -271,13 +271,18 @@ export function ChatWorkspace({
     navigateTo(chatLocation(null));
   }, []);
 
-  // Safely return to list if URL references an unavailable/mismatched conversation after load.
+  // Safely return to list if URL references an unavailable/mismatched conversation after all pages load.
   useEffect(() => {
-    if (!openedId || loadingConversations) return;
-    if (!current) {
-      navigateTo(chatLocation(null), { replace: true });
+    if (!openedId || loadingConversations || current) return;
+    if (!example && inbox?.hasNextPage) {
+      if (!inbox.isFetchingNextPage) {
+        void inbox.fetchNextPage();
+      }
+      return;
     }
-  }, [current, loadingConversations, openedId]);
+    if (!example && inbox?.isFetchingNextPage) return;
+    navigateTo(chatLocation(null), { replace: true });
+  }, [current, example, inbox, loadingConversations, openedId]);
 
   // Esc returns from conversation detail to list.
   useEffect(() => {
@@ -413,14 +418,38 @@ export function ChatWorkspace({
     const id = current.id;
     if (!example) {
       if (!liveRow || liveRow.archived || !value || !globalThis.isSecureContext) return;
+      const attemptStorageKey = `getrich:chat-reply-attempt:${liveRow.accountId}:${liveRow.id}`;
       const attempts = replyAttempts.current.get(id) ?? new Map<string, string>();
-      const existingKey = attempts.get(value);
+      let existingKey = attempts.get(value);
+      if (!existingKey) {
+        try {
+          const raw = sessionStorage.getItem(attemptStorageKey);
+          if (raw) {
+            const parsed = JSON.parse(raw) as { text?: string; key?: string };
+            if (parsed.text === value && typeof parsed.key === 'string' && parsed.key) {
+              existingKey = parsed.key;
+            }
+          }
+        } catch {
+          /* ignore storage read errors */
+        }
+      }
       const key = existingKey ?? crypto.randomUUID();
       attempts.set(value, key);
       replyAttempts.current.set(id, attempts);
+      try {
+        sessionStorage.setItem(attemptStorageKey, JSON.stringify({ text: value, key }));
+      } catch {
+        /* ignore storage write errors */
+      }
       function settle() {
         attempts.delete(value);
         if (!attempts.size) replyAttempts.current.delete(id);
+        try {
+          sessionStorage.removeItem(attemptStorageKey);
+        } catch {
+          /* ignore storage remove errors */
+        }
       }
       sending.current = true;
       setBusy(true);

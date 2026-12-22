@@ -126,6 +126,8 @@ export function TaskEditor({
   const [orderRef, setOrderRef] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [dueTime, setDueTime] = useState('');
+  const [initialDueDate, setInitialDueDate] = useState('');
+  const [initialDueTime, setInitialDueTime] = useState('');
   const [reminder, setReminder] = useState<TaskReminderValue>({
     preset: 'none',
     customLocal: '',
@@ -144,8 +146,12 @@ export function TaskEditor({
       setAssignee(task.assignee ?? '');
       setCustomerLabel(task.customerLabel ?? '');
       setOrderRef(task.orderRef ?? '');
-      setDueDate(toLocalDateInput(task.dueAt));
-      setDueTime(toLocalTimeInput(task.dueAt, task.dueHasTime));
+      const nextDueDate = toLocalDateInput(task.dueAt);
+      const nextDueTime = toLocalTimeInput(task.dueAt, task.dueHasTime);
+      setDueDate(nextDueDate);
+      setDueTime(nextDueTime);
+      setInitialDueDate(nextDueDate);
+      setInitialDueTime(nextDueTime);
       if (task.reminder && task.reminder.status === 'scheduled') {
         setReminder({
           preset: task.reminder.preset,
@@ -170,6 +176,8 @@ export function TaskEditor({
     setOrderRef(initialDraft?.orderRef ?? '');
     setDueDate('');
     setDueTime('');
+    setInitialDueDate('');
+    setInitialDueTime('');
     setReminder({ preset: 'none', customLocal: '' });
   }, [open, task, initialDraft, defaultAssignee]);
 
@@ -182,7 +190,14 @@ export function TaskEditor({
       return;
     }
 
-    const { dueAt, dueHasTime } = buildDueIso(dueDate, dueTime);
+    const dueUnchanged =
+      isEditing &&
+      task &&
+      dueDate === initialDueDate &&
+      dueTime === initialDueTime;
+    const { dueAt, dueHasTime } = dueUnchanged
+      ? { dueAt: task.dueAt ?? null, dueHasTime: task.dueHasTime }
+      : buildDueIso(dueDate, dueTime);
     if (
       reminder.preset !== 'none' &&
       reminder.preset !== 'custom' &&

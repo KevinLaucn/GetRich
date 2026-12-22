@@ -104,6 +104,10 @@ export function useIntegrationHealthAlerts({
       ];
       for (const [id, name, entry] of entries) {
         if (!entry || entry.pending || entry.error) continue;
+        if (entry.status !== 'auth_expired' && entry.status !== 'error') {
+          notify.dismiss(`integration-alert:${id}`);
+          continue;
+        }
         const data = entry.data as { reconnectCount?: number } | null | undefined;
         const reconnectCount =
           data && typeof data.reconnectCount === 'number' ? data.reconnectCount : 0;

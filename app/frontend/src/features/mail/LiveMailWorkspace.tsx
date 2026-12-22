@@ -11,7 +11,7 @@ import {
   type SetStateAction,
 } from 'react';
 import type { InfiniteData } from '@tanstack/react-query';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
@@ -89,9 +89,6 @@ import {
   nylasPdfPreviewHref,
   readNylasPdfPreview,
   cancelNylasSend,
-  discardProviderMailDraft,
-  listProviderMailDrafts,
-  readProviderMailDraftVersion,
   mergeNylasMailConversations,
   readNylasMailConversationMeta,
   readNylasRawMessage,
@@ -99,7 +96,6 @@ import {
   releaseNylasSend,
   renameNylasMailConversation,
   sendNylasMessage,
-  saveProviderMailDraft,
   spamNylasThread,
   splitNylasMailConversation,
   trashNylasThread,
@@ -143,6 +139,7 @@ import {
 } from './LiveMailComposer';
 import { MailListRow } from './MailListRow';
 import { mailListCorrespondent } from './mail-list-correspondent';
+import { mailRecipients, recipientIdentity } from './mail-recipients';
 import { dateGroup, dayKey, mailClock } from './mail-time';
 import {
   useLiveMailPage,
@@ -155,8 +152,6 @@ import { useLiveContactPictures } from './useLiveContactPictures';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
 import type { BaseThread, BlockedSender, MailAttachmentMeta, MailMessageDetail, MailSendRequest, MailThread, Mailbox } from '@/services/http-client';
 import { localMailDraftStore, type StoredMailDraft } from './local-mail-drafts';
-import { providerDraftWrite, resumeProviderDraft, sameProviderDraft } from './mail-provider-drafts';
-import type { MailDraft as MailProviderDraft } from '@/generated/api/types.gen';
 import {
   useCachedNylasMailAccounts,
   type MailPreferences,
@@ -166,13 +161,7 @@ import type { MailComposeDraft } from './MailComposeForm';
 import './mail-workspace.css';
 
 type LiveThreadItem = MailThread;
-type MailDraft = MailProviderDraft & { sendState?: 'pending' | 'running' | 'sent' | 'cancelled' | 'failed' | 'unconfirmed' | null };
 type LiveMessageDetail = MailMessageDetail;
-
-const draftSendLabel = (state: MailDraft['sendState']) =>
-  state === 'sent' ? '原版本已由邮箱服务受理'
-    : state === 'pending' || state === 'running' ? '原版本正在发送，请勿重复发送'
-      : state === 'unconfirmed' ? '原版本发送结果待核对，请勿重复发送' : null;
 type LiveMailbox = Mailbox;
 type BlockedSenderEntry = BlockedSender;
 
@@ -483,8 +472,8 @@ interface LiveThreadProps {
   onContactChange?: (contact: MailContactSelection | null) => void;
   canWrite: boolean;
   setUnread: (thread: BaseThread, unread: boolean) => Promise<boolean>;
-  onTrash?: (thread: BaseThread) => Promise<void>;
-  onArchive?: (thread: BaseThread) => Promise<void>;
+  onTrash?: (thread: BaseThread) => Promise<void> | void;
+  onArchive?: (thread: BaseThread) => Promise<void> | void;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   blockTrackers?: boolean;
@@ -692,6 +681,9 @@ function LiveThread({
     // Serialize an explicit action after any in-flight view acknowledgment:
     // a late automatic request must not undo a manual mark-unread.
     preserveManualUnread.current = true;
+    for (const message of messages) {
+      page.updateEntry(message.id, (item) => ({ ...item, unread: desired }));
+    }
     const previous = readQueue.current;
     const action = previous.then(() =>
       getMemoryCacheScope() === scope
@@ -699,9 +691,9 @@ function LiveThread({
         : false,
     );
     readQueue.current = action;
-    if (await action) {
+    if (!(await action) && getMemoryCacheScope() === scope) {
       for (const message of messages) {
-        page.updateEntry(message.id, (item) => ({ ...item, unread: desired }));
+        page.updateEntry(message.id, (item) => ({ ...item, unread: message.unread }));
       }
     }
   }
@@ -1156,7 +1148,6 @@ interface LiveInboxProps {
   refreshTotal: () => void;
   canWrite: boolean;
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
-  sentNotice: boolean;
   sendFailures: ReturnType<typeof projectMailSendFailures>;
   onOpenFailedAttempt: (jobId: string) => void;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
@@ -1181,7 +1172,6 @@ function LiveInbox({
   refreshTotal,
   canWrite,
   onCompose,
-  sentNotice,
   sendFailures,
   onOpenFailedAttempt,
   remoteImages,
@@ -1279,9 +1269,95 @@ function LiveInbox({
     account, view, syncMarker, syncStatus, syncInProgress,
     page.pending, page.pages, page.refresh, refreshTotal,
   ]);
+  function adjustSidebarUnreadOptimistically(
+    deltas: { inbox?: number; junk?: number; trash?: number },
+  ) {
+    if (deltas.inbox) {
+      const delta = deltas.inbox;
+      appQueryClient.setQueryData<number | null>(
+        queryKeys.mail.unreadCount(account),
+        (current) => (typeof current === 'number' ? Math.max(0, current + delta) : current),
+      );
+    }
+    if (deltas.junk || deltas.trash) {
+      appQueryClient.setQueryData<{
+        count: number | null;
+        importantCount: number | null;
+        junkUnreadCount: number | null;
+        trashUnreadCount: number | null;
+      } | null>(
+        [...queryKeys.mail.totalCount(account), 'sidebar-v2'],
+        (current) => {
+          if (!current) return current;
+          return {
+            ...current,
+            junkUnreadCount:
+              deltas.junk && typeof current.junkUnreadCount === 'number'
+                ? Math.max(0, current.junkUnreadCount + deltas.junk)
+                : current.junkUnreadCount,
+            trashUnreadCount:
+              deltas.trash && typeof current.trashUnreadCount === 'number'
+                ? Math.max(0, current.trashUnreadCount + deltas.trash)
+                : current.trashUnreadCount,
+          };
+        },
+      );
+    }
+  }
+
+  function patchCachedListsOptimistically(
+    thread: BaseThread,
+    kind: 'trash' | 'restore' | 'spam' | 'archive',
+  ) {
+    const removeFromViews = new Set<string>(
+      kind === 'archive'
+        ? ['inbox']
+        : kind === 'restore'
+          ? ['trash']
+          : ['inbox', 'all', 'sent', 'starred', 'archive'],
+    );
+    const addToView =
+      kind === 'trash'
+        ? 'trash'
+        : kind === 'spam'
+          ? 'junk'
+          : kind === 'restore'
+            ? 'inbox'
+            : null;
+    const queries = appQueryClient.getQueriesData<InfiniteData<{ threads: LiveThreadItem[] }>>({
+      queryKey: queryKeys.mail.lists(account),
+    });
+    for (const [key, data] of queries) {
+      if (!data || !Array.isArray(key) || typeof key[3] !== 'string') continue;
+      const targetView = key[3];
+      if (targetView === view) continue;
+      if (removeFromViews.has(targetView)) {
+        appQueryClient.setQueryData<InfiniteData<{ threads: LiveThreadItem[] }>>(key, {
+          ...data,
+          pages: data.pages.map((p) => ({
+            ...p,
+            threads: p.threads.filter((item) => item.id !== thread.id),
+          })),
+        });
+      } else if (addToView && targetView === addToView && data.pages.length > 0) {
+        const exists = data.pages.some((p) => p.threads.some((item) => item.id === thread.id));
+        if (!exists) {
+          const entry = { ...(thread as LiveThreadItem), id: thread.id };
+          appQueryClient.setQueryData<InfiniteData<{ threads: LiveThreadItem[] }>>(key, {
+            ...data,
+            pages: data.pages.map((p, idx) =>
+              idx === 0 ? { ...p, threads: [entry, ...p.threads] } : p,
+            ),
+          });
+        }
+      }
+    }
+  }
+
   async function moveThread(
     thread: BaseThread,
     kind: 'trash' | 'restore' | 'spam' | 'archive',
+    options?: { silent?: boolean },
   ): Promise<boolean> {
     if (!canWrite || updating.current.has(thread.id)) return false;
     updating.current.add(thread.id);
@@ -1291,11 +1367,31 @@ function LiveInbox({
     const snapshotItem = snapshotIndex >= 0 ? page.entries[snapshotIndex] : null;
     const wasOpened = opened?.id === thread.id;
     setMutationError('');
-    // Spam remains in All Mail; Trash can hide only the deleted members.
-    const requiresReadback = kind === 'archive' ? !isInboxMailFolder(folder) : folder === defaultMailFolder;
-    if (!requiresReadback) page.updateEntry(thread.id, () => null);
+    // 只有非收件箱内执行归档时保留当前列表条目；删除、恢复、移入垃圾邮件及收件箱归档均立即从当前列表移除。
+    const removeOptimistically = kind === 'archive' ? isInboxMailFolder(folder) : true;
+    if (removeOptimistically) page.updateEntry(thread.id, () => null);
     if (wasOpened) closeThread();
+    patchCachedListsOptimistically(thread, kind);
+    if (thread.unread) {
+      if (kind === 'trash') {
+        adjustSidebarUnreadOptimistically({
+          inbox: isInboxMailFolder(folder) || folder === defaultMailFolder ? -1 : 0,
+          junk: folder === '垃圾邮件' ? -1 : 0,
+          trash: 1,
+        });
+      } else if (kind === 'restore') {
+        adjustSidebarUnreadOptimistically({ inbox: 1, trash: -1 });
+      } else if (kind === 'archive' && isInboxMailFolder(folder)) {
+        adjustSidebarUnreadOptimistically({ inbox: -1 });
+      } else if (kind === 'spam') {
+        adjustSidebarUnreadOptimistically({
+          inbox: isInboxMailFolder(folder) ? -1 : 0,
+          junk: 1,
+        });
+      }
+    }
     try {
+      await appQueryClient.cancelQueries({ queryKey: queryKeys.mail.lists(account) });
       if (kind === 'trash' || kind === 'restore') {
         await trashNylasThread(account, thread.id, kind === 'restore');
       } else if (kind === 'archive') {
@@ -1307,21 +1403,35 @@ function LiveInbox({
         refreshTotal();
         void appQueryClient.invalidateQueries({
           queryKey: queryKeys.mail.lists(account),
-          refetchType: requiresReadback ? 'active' : 'none',
+          refetchType: removeOptimistically ? 'none' : 'active',
         });
+        if (!options?.silent) {
+          if (kind === 'trash') notify.success({ title: '已移至废纸篓' });
+          else if (kind === 'restore') notify.success({ title: '已恢复到收件箱' });
+          else if (kind === 'archive') notify.success({ title: '已完成并归档' });
+        }
       }
       return true;
     } catch (error: unknown) {
       if (threadOpSeq.current.get(thread.id) === seq) {
-        if (requiresReadback) {
-          // A partial response can still move confirmed messages; keep the
-          // logical row until the server tells us whether any Inbox mail remains.
-          refreshTotal();
-          void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account) });
-        } else if (snapshotItem && snapshotIndex >= 0) {
+        if (removeOptimistically && snapshotItem && snapshotIndex >= 0) {
           page.restoreEntry(snapshotItem, snapshotIndex);
         }
-        setMutationError(getErrorInfo(error).message);
+        refreshTotal();
+        void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account) });
+        const message = getErrorInfo(error).message;
+        setMutationError(message);
+        if (!options?.silent) {
+          const actionLabel =
+            kind === 'trash'
+              ? '移至废纸篓'
+              : kind === 'restore'
+                ? '恢复邮件'
+                : kind === 'archive'
+                  ? '归档'
+                  : '移入垃圾邮件';
+          notify.error({ title: `${actionLabel}失败`, description: message });
+        }
       }
       return false;
     } finally {
@@ -1352,8 +1462,8 @@ function LiveInbox({
       return;
     }
     if (moveToSpam && thread) {
-      const moved = await moveThread(thread, 'spam');
-      notify.success({ title: moved ? '已屏蔽该发件人并将当前邮件移入垃圾邮件' : '已屏蔽该发件人' });
+      notify.success({ title: '已屏蔽该发件人并将当前邮件移入垃圾邮件' });
+      void moveThread(thread, 'spam', { silent: true });
     } else {
       notify.success({ title: '已屏蔽该发件人' });
     }
@@ -1369,7 +1479,11 @@ function LiveInbox({
     else notify.error({ title: '取消屏蔽失败，请重试' });
   }
 
-  async function setUnread(thread: BaseThread, desiredUnread: boolean): Promise<boolean> {
+  async function setUnread(
+    thread: BaseThread,
+    desiredUnread: boolean,
+    options?: { silent?: boolean },
+  ): Promise<boolean> {
     if (!canWrite || updating.current.has(thread.id) || thread.unread === desiredUnread) return false;
     updating.current.add(thread.id);
     const session = getCacheSessionGeneration();
@@ -1389,11 +1503,18 @@ function LiveInbox({
         current?.id === thread.id && current.account === account ? { ...current, unread } : current,
       );
     };
+    const unreadDelta = desiredUnread ? 1 : -1;
+    const adjustCount = (delta: number) => {
+      if (folder === '垃圾邮件') adjustSidebarUnreadOptimistically({ junk: delta });
+      else if (folder === '废纸篓') adjustSidebarUnreadOptimistically({ trash: delta });
+      else adjustSidebarUnreadOptimistically({ inbox: delta });
+    };
+    setMutationError('');
+    patchUnread(desiredUnread);
+    adjustCount(unreadDelta);
     try {
       await appQueryClient.cancelQueries({ queryKey: lists });
       if (getCacheSessionGeneration() !== session) return false;
-      setMutationError('');
-      patchUnread(desiredUnread);
       const { unread } = await updateNylasUnread(account, thread.id, desiredUnread);
       if (getCacheSessionGeneration() !== session) return false;
       patchUnread(unread);
@@ -1408,7 +1529,12 @@ function LiveInbox({
     } catch (error: unknown) {
       if (getCacheSessionGeneration() !== session) return false;
       patchUnread(thread.unread);
-      setMutationError(getErrorInfo(error).message);
+      adjustCount(-unreadDelta);
+      const message = getErrorInfo(error).message;
+      setMutationError(message);
+      if (!options?.silent) {
+        notify.error({ title: '更新已读状态失败', description: message });
+      }
       return false;
     } finally {
       updating.current.delete(thread.id);
@@ -1507,20 +1633,37 @@ function LiveInbox({
   }, [canWrite, opened, page.entries, selecting, clearSelection, navigation.list]);
   async function applyBatch(actionId: MailBatchAction, label: string) {
     if (!canWrite || selectedThreads.length === 0) return;
-    const targets = [...selectedThreads];
+    const targets = selectedThreads.filter((item) => {
+      if (actionId === 'read') return item.unread;
+      if (actionId === 'unread') return !item.unread;
+      return true;
+    });
     clearSelection();
-    let changed = 0;
-    for (const item of targets) {
-      let ok = false;
-      if (actionId === 'read') ok = item.unread ? await setUnread(item, false) : false;
-      else if (actionId === 'unread') ok = !item.unread ? await setUnread(item, true) : false;
-      else if (actionId === 'archive') ok = await moveThread(item, 'archive');
-      else if (actionId === 'trash') ok = await moveThread(item, 'trash');
-      else if (actionId === 'restoreTrash') ok = await moveThread(item, 'restore');
-      if (ok) changed += 1;
-    }
-    if (changed > 0) {
-      notify.success({ title: `已对 ${changed} 个会话执行「${label}」` });
+    if (!targets.length) return;
+    const results = await Promise.all(
+      targets.map((item) => {
+        if (actionId === 'read') return setUnread(item, false, { silent: true });
+        if (actionId === 'unread') return setUnread(item, true, { silent: true });
+        if (actionId === 'archive') return moveThread(item, 'archive', { silent: true });
+        if (actionId === 'trash') return moveThread(item, 'trash', { silent: true });
+        if (actionId === 'restoreTrash') return moveThread(item, 'restore', { silent: true });
+        return Promise.resolve(false);
+      }),
+    );
+    const succeededCount = results.filter(Boolean).length;
+    const failedCount = results.length - succeededCount;
+    if (failedCount === 0 && succeededCount > 0) {
+      notify.success({ title: `已对 ${succeededCount} 个会话执行「${label}」` });
+    } else if (succeededCount > 0 && failedCount > 0) {
+      notify.warning({
+        title: `部分会话「${label}」未同步`,
+        description: `成功 ${succeededCount} 个，${failedCount} 个失败已恢复原状态`,
+      });
+    } else if (failedCount > 0) {
+      notify.error({
+        title: `「${label}」失败`,
+        description: `${failedCount} 个会话未能同步到服务器，已恢复原状态`,
+      });
     }
   }
   const groups = useMemo(
@@ -1629,9 +1772,9 @@ function LiveInbox({
           )}
         </div>
       </header>
-      {(notice || sentNotice) && (
+      {notice && (
         <p role="status" className="mx-notice">
-          {notice || '邮箱服务已受理'}
+          {notice}
         </p>
       )}
       {mutationError && (
@@ -1650,13 +1793,12 @@ function LiveInbox({
             folder={folder}
             canWrite={canWrite}
             setUnread={setUnread}
-            onArchive={isInboxMailFolder(folder) && canWrite ? async (item) => {
-              if (await moveThread(item, 'archive')) notify.success({ title: '已完成并归档' });
+            onArchive={isInboxMailFolder(folder) && canWrite ? (item) => {
+              void moveThread(item, 'archive');
             } : undefined}
-            onTrash={async (item) => {
+            onTrash={(item) => {
               const restoring = folder === '废纸篓';
-              const ok = await moveThread(item, restoring ? 'restore' : 'trash');
-              if (ok) notify.success({ title: restoring ? '已恢复到收件箱' : '已移至废纸篓' });
+              void moveThread(item, restoring ? 'restore' : 'trash');
             }}
             onCompose={onCompose}
             remoteImages={remoteImages}
@@ -1799,14 +1941,11 @@ function LiveInbox({
                     if (action === 'popout') {
                       if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
                     }
-                    if (action === 'unread') await setUnread(item, !item.unread);
-                    if (action === 'archive') {
-                      if (await moveThread(item, 'archive')) notify.success({ title: '已完成并归档' });
-                    }
+                    if (action === 'unread') void setUnread(item, !item.unread);
+                    if (action === 'archive') void moveThread(item, 'archive');
                     if (action === 'trash') {
                       const restoring = folder === '废纸篓';
-                      const ok = await moveThread(item, restoring ? 'restore' : 'trash');
-                      if (ok) notify.success({ title: restoring ? '已恢复到收件箱' : '已移至废纸篓' });
+                      void moveThread(item, restoring ? 'restore' : 'trash');
                     }
                     if (
                       action === 'copySubject' ||
@@ -1920,7 +2059,6 @@ function LocalInbox({
       ? openRecord
       : null;
   const [composer, setComposer] = useState<LiveMailComposerSpec | null>(null);
-  const [sentNotice, setSentNotice] = useState(false);
   const sendQueue = useMailSendQueue();
   const restoredDrafts = useSyncExternalStore(sendQueue.subscribe, sendQueue.snapshot);
   const previousView = useRef(view);
@@ -2034,73 +2172,35 @@ function LocalInbox({
     mailbox: string; owner: string; rows?: StoredMailDraft[]; error?: boolean;
   } | null>(null);
   const [draftRevision, setDraftRevision] = useState(0);
-  const [readOnlyDraft, setReadOnlyDraft] = useState<MailDraft | null>(null);
   const [draftFeedback, setDraftFeedback] = useState<{ id: string; text: string }>();
-  const draftWork = useRef(new Map<string, Promise<void>>());
-  const draftTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const openDraftAttempt = useRef<AbortController | null>(null);
   const inDrafts = folder === '草稿' && !workflow && !opened && !routeId;
   const currentDraftOwner = useRef(accountEmail);
   currentDraftOwner.current = accountEmail;
   const activeDraftMailbox = useRef(mailboxId);
   activeDraftMailbox.current = mailboxId;
-  const writableDraftMailboxes = useRef(new Set<string>());
   const connectedDraftMailboxes = useRef<string[]>([]);
-  writableDraftMailboxes.current = new Set(accounts.filter(({ canWrite }) => canWrite).map(({ id }) => id));
   connectedDraftMailboxes.current = accounts.map(({ id }) => id);
-  const remoteDraftKey = useCallback(
-    (mailbox: string) => ['volatile-mail-drafts', getMemoryCacheScope(), accountEmail, mailbox] as const,
-    [accountEmail],
-  );
-  const upstream = useInfiniteQuery({
-    enabled: inDrafts && Boolean(mailboxId && accountEmail) && account?.canWrite === true,
-    queryKey: remoteDraftKey(mailboxId ?? ''),
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) => listProviderMailDrafts(mailboxId!, pageParam, signal),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-    staleTime: 10_000,
-    gcTime: 60_000,
-    retry: false,
-    meta: { persist: false },
-  });
   useEffect(() => {
-    if (!inDrafts || !mailboxId) return;
+    if (!mailboxId) return;
     let active = true;
     localMailDraftStore(accountEmail, mailboxId).list().then(
       (rows) => { if (active) setDraftList({ mailbox: mailboxId, owner: accountEmail, rows }); },
       () => { if (active) setDraftList({ mailbox: mailboxId, owner: accountEmail, error: true }); },
     );
     return () => { active = false; };
-  }, [accountEmail, mailboxId, inDrafts, draftRevision]);
+  }, [accountEmail, mailboxId, draftRevision]);
   useEffect(() => () => {
     openDraftAttempt.current?.abort();
   }, [accountEmail, mailboxId]);
 
   const currentDrafts = draftList?.mailbox === mailboxId && draftList?.owner === accountEmail ? draftList : null;
-  const providerDrafts = new Map((upstream.data?.pages ?? []).flatMap(({ drafts }) => drafts.map((row) => [row.id, row] as const)));
-  const providerDraftsByLocalId = new Map(Array.from(providerDrafts.values()).filter((v) => v.localId).map((v) => [v.localId, v] as const));
-  const draftRows: Array<{ id: string; local?: StoredMailDraft; localBase?: StoredMailDraft; remote?: MailDraft; changed?: boolean }> = [];
-  for (const row of currentDrafts?.rows ?? []) {
-    const remote = (row.remote ? providerDrafts.get(row.remote.id) : undefined) ??
-      providerDraftsByLocalId.get(row.id);
-    if (remote) providerDrafts.delete(remote.id);
-    const localInput = providerDraftWrite(row);
-    const changed = Boolean(remote && (
-      row.composer.remoteDraftConflict ||
-      (row.remote ? remote.revision !== row.remote.revision && row.syncedAt !== row.updatedAt
-        : !localInput || !sameProviderDraft(remote, localInput))
-    ));
-    const useRemote = Boolean(remote && !changed && row.syncedAt === row.updatedAt &&
-      remote.revision !== row.remote?.revision && !row.composer.retryPayload);
-    draftRows.push({ id: row.id, local: useRemote ? undefined : row, localBase: row, remote, changed });
-  }
-  for (const remote of providerDrafts.values()) draftRows.push({ id: 'provider:' + remote.id, remote });
-  draftRows.sort((a, b) =>
-    (b.local?.updatedAt ?? (b.remote?.updatedAt ?? 0) * 1000) - (a.local?.updatedAt ?? (a.remote?.updatedAt ?? 0) * 1000));
+  const draftRows: Array<{ id: string; local: StoredMailDraft }> = (currentDrafts?.rows ?? [])
+    .map((row) => ({ id: row.id, local: row }))
+    .sort((a, b) => b.local.updatedAt - a.local.updatedAt);
   const draftQuery = query.trim().toLowerCase();
-  const visibleDrafts = draftRows.filter(({ local, remote }) =>
-    [local?.composer.draft?.name, local?.composer.draft?.to, local?.composer.draft?.body,
-      remote?.content.subject, remote?.content.text, remote?.content.to.map((p) => p.email).join(' ')]
+  const visibleDrafts = draftRows.filter(({ local }) =>
+    [local.composer.draft?.name, local.composer.draft?.to, local.composer.draft?.body]
       .some((value) => value?.toLowerCase().includes(draftQuery)),
   );
 
@@ -2116,17 +2216,15 @@ function LocalInbox({
       } else if (previous?.composer.retryPayload || previous?.updatedAt !== spec.localDraftUpdatedAt) {
         return undefined;
       }
-      const source = (spec.retryPayload as (MailSendRequest & { draft?: MailDraftSendSource }) | undefined)?.draft;
-      const knownRemote = previous?.remote ?? spec.remoteDraftVersion;
-      if (source && (source.id !== knownRemote?.id || source.revision !== knownRemote?.revision)) return undefined;
       savedVersion = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
       return {
         ...previous, id, updatedAt: savedVersion,
-        remote: knownRemote,
+        remote: undefined,
         composer: {
           ...spec,
           localDraftUpdatedAt: savedVersion,
-          remoteDraftConflict: spec.remoteDraftConflict || previous?.composer.remoteDraftConflict,
+          remoteDraftConflict: false,
+          remoteDraftVersion: undefined,
         },
       };
     });
@@ -2137,57 +2235,6 @@ function LocalInbox({
     if (accountEmail !== currentDraftOwner.current) return;
     setDraftRevision((revision) => revision + 1);
     setDraftFeedback({ id, text: '已保存到本机' });
-    const key = JSON.stringify([accountEmail, mailbox, id]);
-    clearTimeout(draftTimers.current.get(key));
-    draftTimers.current.delete(key);
-    if (spec.retryPayload || spec.remoteDraftConflict || !writableDraftMailboxes.current.has(mailbox)) return savedVersion;
-    const session = getCacheSessionGeneration();
-    const cacheKey = ['volatile-mail-drafts', getMemoryCacheScope(), accountEmail, mailbox] as const;
-    draftTimers.current.set(key, setTimeout(() => {
-      draftTimers.current.delete(key);
-      const task = (draftWork.current.get(key) ?? Promise.resolve()).then(async () => {
-        if (session !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return;
-        const latest = await store.get(id);
-        const input = latest && providerDraftWrite(latest);
-        if (!latest || latest.updatedAt !== savedVersion || !input || !writableDraftMailboxes.current.has(mailbox)) return;
-        try {
-          const remote = await saveProviderMailDraft(mailbox, input);
-          if (session !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return;
-          const synced = sameProviderDraft(remote, input);
-          await store.update(id, (row) => {
-            if (!row || row.composer.retryPayload || row.composer.draftEditorId !== latest.composer.draftEditorId) return undefined;
-            return {
-              ...row,
-              composer: { ...row.composer, remoteDraftConflict: !synced },
-              remote: { id: remote.id, revision: remote.revision },
-              remoteEditorId: latest.composer.draftEditorId,
-              syncedAt: synced ? latest.updatedAt : undefined,
-              syncWarning: !synced,
-            };
-          });
-          // Do not let a slow response replace the newer editor or show success for it.
-          if ((await store.get(id))?.updatedAt === latest.updatedAt) {
-            setDraftFeedback({ id, text: synced ? '草稿已同步' : '邮箱有不同版本，已保留本机草稿' });
-          }
-        } catch (error) {
-          if (session !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return;
-          const code = (error as { code?: string })?.code;
-          await store.update(id, (row) => row?.updatedAt === latest.updatedAt && !row.composer.retryPayload ? {
-            ...row, syncWarning: true,
-            composer: { ...row.composer, remoteDraftConflict: code === 'mail_draft_conflict' },
-          } : undefined);
-          setDraftFeedback({ id, text: code === 'mail_draft_conflict'
-            ? '邮箱草稿已更改，已保留本机草稿' : '已保存到本机，未能同步到邮箱' });
-        } finally {
-          if (session === getCacheSessionGeneration()) {
-            setDraftRevision((revision) => revision + 1);
-            void appQueryClient.invalidateQueries({ queryKey: cacheKey });
-          }
-        }
-      }).catch(() => {});
-      draftWork.current.set(key, task);
-      void task.then(() => { if (draftWork.current.get(key) === task) draftWork.current.delete(key); });
-    }, 500));
     return savedVersion;
   }, [accountEmail]);
 
@@ -2195,13 +2242,6 @@ function LocalInbox({
     if (!spec.localDraftId || !spec.localDraftMailbox) throw new Error('无法确定草稿，邮件未发送。');
     const session = getCacheSessionGeneration();
     const mailbox = spec.localDraftMailbox;
-    const key = JSON.stringify([accountEmail, mailbox, spec.localDraftId]);
-    clearTimeout(draftTimers.current.get(key));
-    draftTimers.current.delete(key);
-    await draftWork.current.get(key);
-    if (session !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) {
-      throw new Error('登录已切换，邮件未发送。请重新打开草稿。');
-    }
     const local = await localMailDraftStore(accountEmail, mailbox).get(spec.localDraftId);
     if (session !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) {
       throw new Error('登录已切换，邮件未发送。请重新打开草稿。');
@@ -2209,69 +2249,43 @@ function LocalInbox({
     if (local?.composer.retryPayload || local?.updatedAt !== spec.localDraftUpdatedAt) {
       throw new Error('本机草稿已在别处更改，请重新打开草稿。');
     }
-    if (spec.remoteDraftConflict || local?.composer.remoteDraftConflict) {
-      throw new Error('邮箱里的草稿已更改，邮件未发送。请先到草稿页查看邮箱版本。');
-    }
-    const source = { localId: spec.localDraftId, mailbox };
-    const remote = local?.remoteEditorId && local.remoteEditorId === spec.draftEditorId
-      ? local.remote : spec.remoteDraftVersion;
-    if (local?.remote && (!remote || local.remote.id !== remote.id || local.remote.revision !== remote.revision)) {
-      throw new Error('邮箱里的草稿已更新，请重新打开草稿。');
-    }
-    if (!remote) return source;
-    if (spec.accountId !== mailbox) throw new Error('已同步的邮箱草稿不能切换发件账号。');
-    let current;
-    try {
-      current = await readProviderMailDraftVersion(mailbox, remote.id);
-    } catch (error) {
-      if ((error as { code?: string })?.code === 'provider_not_found') {
-        throw new Error('邮箱里的草稿已不存在，可能已发送。请先查看「已发送」。');
-      }
-      throw new Error('未能核对邮箱草稿，邮件未发送。请稍后重试。');
-    }
-    if (session !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) {
-      throw new Error('登录已切换，邮件未发送。请重新打开草稿。');
-    }
-    if (current.readOnly || current.revision !== remote.revision) {
-      throw new Error('邮箱里的草稿已更改，邮件未发送。请先到草稿页查看邮箱版本。');
-    }
-    return { ...source, ...remote };
+    return { localId: spec.localDraftId, mailbox };
   }
 
   const removeLocalDraft = useCallback(async (
-    mailbox: string, id: string, remote?: MailDraft, localOnly = false,
+    mailbox: string,
+    id: string,
+    expectedUpdatedAt?: number,
   ) => {
     const session = getCacheSessionGeneration();
-    const key = JSON.stringify([accountEmail, mailbox, id]);
-    clearTimeout(draftTimers.current.get(key));
-    draftTimers.current.delete(key);
     try {
-      await draftWork.current.get(key);
-      if (session !== getCacheSessionGeneration()) return;
       const store = localMailDraftStore(accountEmail, mailbox);
       const local = await store.get(id);
       if (local?.composer.retryPayload) {
         notify.warning({ title: '此草稿的发送结果待确认，请先查看发送状态。' });
         return;
       }
-      const attached = localOnly ? undefined : remote
-        ? { id: remote.id, revision: remote.revision } : local?.remote;
-      if (attached) {
-        try {
-          await discardProviderMailDraft(mailbox, attached);
-        } catch {
-          notify.warning({ title: '未能移除邮箱草稿，已保留本机版本。请先检查邮箱里的草稿。' });
-          return;
+      if (session !== getCacheSessionGeneration()) return;
+      if (local && expectedUpdatedAt !== undefined && local.updatedAt !== expectedUpdatedAt) {
+        notify.warning({ title: '本机草稿已在别处更新，请刷新后再删除。' });
+        setDraftRevision((revision) => revision + 1);
+        return;
+      }
+      if (local) {
+        const expected = expectedUpdatedAt ?? local.updatedAt;
+        const removed = await store.removeIf(
+          id,
+          (current) => current.updatedAt === expected && !current.composer.retryPayload,
+        );
+        if (!removed) {
+          notify.warning({ title: '本机草稿已在别处更新，请刷新后再删除。' });
         }
       }
-      if (session !== getCacheSessionGeneration()) return;
-      if (local) await store.removeIf(id, (current) => current.updatedAt === local.updatedAt && !current.composer.retryPayload);
       setDraftRevision((revision) => revision + 1);
-      void appQueryClient.invalidateQueries({ queryKey: remoteDraftKey(mailbox) });
     } catch {
       notify.error({ title: '未能移除本机草稿，请重试。' });
     }
-  }, [accountEmail, remoteDraftKey]);
+  }, [accountEmail]);
 
   const removeSentDraft = useCallback(async (spec: LiveMailComposerSpec) => {
     const intent = spec.retryPayload?.requestKey;
@@ -2284,12 +2298,11 @@ function LocalInbox({
       if (!await store.removeIf(spec.localDraftId, (current) => current.composer.retryPayload?.requestKey === intent)) return;
       if (accountEmail !== currentDraftOwner.current) return;
       setDraftRevision((revision) => revision + 1);
-      void appQueryClient.invalidateQueries({ queryKey: remoteDraftKey(spec.localDraftMailbox) });
       setComposer((active) => active?.retryPayload?.requestKey === intent ? null : active);
     } catch {
       notify.error({ title: '确认发送后未能移除本机草稿，请刷新后查看。' });
     }
-  }, [accountEmail, remoteDraftKey]);
+  }, [accountEmail]);
 
   const reconcileSentDrafts = useCallback((sender: string, jobs: ReadonlySet<string>, signal: AbortSignal) => {
     const generation = getCacheSessionGeneration();
@@ -2343,98 +2356,36 @@ function LocalInbox({
     const navigateToDraftThread = (thread?: string | null) => {
       if (thread && isMailThreadId(thread)) enterMailThread(thread);
     };
-    if (row.remote && draftSendLabel(row.remote.sendState) && !row.local?.composer.retryPayload) {
-      navigateToDraftThread(row.remote.thread);
-      setReadOnlyDraft(row.remote);
-      return;
-    }
-    if (row.local) {
-      let latest: StoredMailDraft | undefined;
-      try {
-        latest = await localMailDraftStore(accountEmail, mailboxId).get(row.local.id);
-      } catch {
-        if (current()) notify.error({ title: '无法读取本机草稿，请重试。' });
-        return;
-      }
-      if (!current()) return;
-      if (latest?.updatedAt !== row.local.updatedAt) {
-        setDraftRevision((revision) => revision + 1);
-        notify.warning({ title: '本机草稿已在别处更改，请重新打开。' });
-        return;
-      }
-      const item = { ...latest.composer, localDraftUpdatedAt: latest.updatedAt, remoteDraftVersion: latest.remote };
-      if (!accounts.some(({ id }) => id === item.accountId)) {
-        notify.warning({ title: '原发件邮箱未连接，草稿仍保存在本机。' });
-        return;
-      }
-      navigateToDraftThread(item.thread);
-      setDraftFeedback({ id: row.local.id, text: row.changed
-        ? '邮箱里的版本有变动，正在查看本机草稿。'
-        : row.local.syncedAt === row.local.updatedAt ? '草稿已同步' : '已保存到本机' });
-      setComposer({ ...item, remoteDraftConflict: row.changed || item.remoteDraftConflict });
-      return;
-    }
-    const remote = row.remote;
-    if (!remote) return;
-    if (remote.readOnly) {
-      navigateToDraftThread(remote.thread);
-      setReadOnlyDraft(remote);
-      return;
-    }
-    let original: LiveMailOriginalMessage | undefined;
-    if (remote.replyMessage && remote.thread) {
-      try {
-        const { message } = await readNylasComposeOriginal(mailboxId, remote.thread, remote.replyMessage, attempt.signal);
-        original = { ...message, timestamp: message.timestamp ?? null };
-      } catch {
-        if (!current()) return;
-        navigateToDraftThread(remote.thread);
-        setReadOnlyDraft(remote);
-        return;
-      }
-    }
-    if (!current()) return;
-    const item = resumeProviderDraft(remote, mailboxId, original);
-    if (!item || !item.localDraftId) {
-      setReadOnlyDraft(remote);
-      return;
-    }
+    let latest: StoredMailDraft | undefined;
     try {
-      const latestRemote = await readProviderMailDraftVersion(mailboxId, remote.id, attempt.signal);
-      if (!current()) return;
-      if (latestRemote.revision !== remote.revision || latestRemote.readOnly) {
-        void upstream.refetch();
-        notify.warning({ title: '邮箱草稿已更改，请重新打开。' });
-        return;
-      }
-      let accepted = false;
-      await localMailDraftStore(accountEmail, mailboxId).update(item.localDraftId, (previous) => {
-        if (previous?.updatedAt !== row.localBase?.updatedAt ||
-          (previous && (previous.composer.retryPayload || previous.syncedAt !== previous.updatedAt))) return undefined;
-        accepted = true;
-        const now = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
-        item.localDraftUpdatedAt = now;
-        return { id: item.localDraftId!, composer: item, updatedAt: now, syncedAt: now,
-          remote: { id: remote.id, revision: remote.revision } };
-      });
-      if (!accepted) {
-        if (current()) notify.warning({ title: '本机草稿刚刚更新。请在草稿列表比较两个版本。' });
-        return;
-      }
+      latest = await localMailDraftStore(accountEmail, mailboxId).get(row.local.id);
     } catch {
-      if (!current()) return;
-      notify.error({ title: '无法保存本机副本，请重试。邮箱草稿没有改动。' });
+      if (current()) notify.error({ title: '无法读取本机草稿，请重试。' });
       return;
     }
     if (!current()) return;
-    navigateToDraftThread(remote.thread);
-    setDraftFeedback({ id: item.localDraftId, text: '草稿已同步' });
+    if (latest?.updatedAt !== row.local.updatedAt) {
+      setDraftRevision((revision) => revision + 1);
+      notify.warning({ title: '本机草稿已在别处更改，请重新打开。' });
+      return;
+    }
+    const item: LiveMailComposerSpec = {
+      ...latest.composer,
+      localDraftUpdatedAt: latest.updatedAt,
+      remoteDraftConflict: false,
+      remoteDraftVersion: undefined,
+    };
+    if (!accounts.some(({ id }) => id === item.accountId)) {
+      notify.warning({ title: '原发件邮箱未连接，草稿仍保存在本机。' });
+      return;
+    }
+    navigateToDraftThread(item.thread);
+    setDraftFeedback({ id: row.local.id, text: '已保存到本机' });
     setComposer(item);
   }
 
   const finishSent = useCallback(
     ({ accountId, thread, archived }: { accountId: string; thread?: string; archived: boolean }) => {
-      setSentNotice(true);
       void invalidateMailAfterSend(accountId, thread);
       if (archived && thread) {
         setOpened((current) => (current?.id === thread ? null : current));
@@ -2805,7 +2756,6 @@ function LocalInbox({
         onOpenOutbox={() => openOutboxHistory()}
         canCompose={Boolean(account)}
         onCompose={() => {
-          setSentNotice(false);
           setComposer({ kind: 'new', accountId: (preferredSender ?? account).id });
         }}
         folder={workflow ? null : folder}
@@ -2821,8 +2771,6 @@ function LocalInbox({
           setSelectedId(id);
           setOutboxSelection(null);
           setComposer(null);
-          setReadOnlyDraft(null);
-          setSentNotice(false);
           closeThread();
           setQuery('');
           setFolder(defaultMailFolder);
@@ -2838,6 +2786,7 @@ function LocalInbox({
         }}
         onConnect={goSettings}
         inboxUnreadCount={inboxUnread.count}
+        draftCount={currentDrafts?.rows?.length ?? null}
         junkUnreadCount={sidebarCounts.junkUnreadCount}
         trashUnreadCount={sidebarCounts.trashUnreadCount}
       />
@@ -2884,54 +2833,65 @@ function LocalInbox({
         </WorkspaceSplitMain>
       ) : inDrafts ? (
         <WorkspaceSplitMain className="mx-main" aria-label="草稿">
+          <header className="mx-toolbar workspace-split-toolbar">
+            <div className="mx-heading">
+              <h1>草稿</h1>
+            </div>
+          </header>
           <div className="mx-scroll workspace-split-scroll mx-message-list workspace-pane-inset">
             {currentDrafts?.error && <MailState title="无法读取本机草稿" action={
               <Button type="button" variant="outline" onClick={() => {
                 setDraftRevision((revision) => revision + 1);
               }}>重试</Button>
             } />}
-            {upstream.isError && <MailState title="暂时无法读取邮箱草稿" action={
-              <Button type="button" variant="outline" onClick={() => void upstream.refetch()}>重试</Button>
-            } />}
-            {!draftRows.length && (!currentDrafts || upstream.isLoading) && <MailLoading fillList />}
+            {!draftRows.length && !currentDrafts && <MailLoading fillList />}
             {visibleDrafts.map((row) => {
-              const draft = row.local?.composer.draft;
-              const remote = row.remote;
-              const title = (draft?.name ?? remote?.content.subject)?.trim() || '（无主题）';
-              const from = (draft?.to ?? remote?.content.to.map(({ name, email }) => name || email).join('、')) || '无收件人';
-              const time = row.local ? Math.floor(row.local.updatedAt / 1000) : remote?.updatedAt;
-              const body = draftSendLabel(remote?.sendState) ?? (row.changed ? '本机草稿 · 邮箱版本不同'
-                : remote?.readOnly ? '在原邮箱继续编辑'
-                  : row.local?.syncWarning ? '已保存到本机，未能同步到邮箱'
-                    : draft?.body ?? remote?.content.text);
+              const draft = row.local.composer.draft;
+              const title = draft?.name?.trim() || '（无主题）';
+              const senderAccount = accounts.find((item) => item.id === row.local.composer.accountId) ?? account;
+              const toList = mailRecipients(draft?.to ?? '').map((entry) =>
+                recipientIdentity(entry, draft?.recipientNames),
+              );
+              const correspondent = toList.length
+                ? mailListCorrespondent(
+                    {
+                      participants: toList,
+                      representativeFrom: [{ email: senderAccount.email }],
+                      representativeTo: toList,
+                    },
+                    senderAccount.email,
+                    senderAccount.aliases ?? [],
+                  )
+                : {
+                    label: '我 → 无收件人',
+                    title: '我 → 无收件人',
+                    direction: { kind: 'outgoing' as const, counterpart: '无收件人' },
+                  };
+              const time = Math.floor(row.local.updatedAt / 1000);
+              const body = draft?.body ?? '';
               return <div key={row.id} className="flex items-center">
                 <div className="min-w-0 flex-1">
                   <MailListRow
                     readOnly
-                    message={{ id: row.id, name: title, folder, from, body, ...dateFields(time) }}
+                    message={{ id: row.id, name: title, folder, from: correspondent.label, body, ...dateFields(time) }}
+                    fromTitle={correspondent.title}
+                    direction={correspondent.direction}
                     unread={false}
                     count={1}
-                    hasAttachments={Boolean(draft?.files.length || remote?.hasAttachments)}
+                    hasAttachments={Boolean(draft?.files.length || draft?.localAttachments?.length)}
                     onOpen={() => void openMailDraft(row)}
                     onAction={() => {}}
                   />
                 </div>
-                {row.changed && remote && <Button type="button" variant="ghost" aria-label={`查看邮箱版本：${title}`}
-                  onClick={() => setReadOnlyDraft(remote)}>邮箱版本</Button>}
-                {!row.local?.composer.retryPayload && (!remote?.readOnly || row.local) && <Button type="button" variant="ghost"
-                  aria-label={`${row.local && (row.changed || remote?.readOnly) ? '移除本机副本' : '删除草稿'}：${title}`}
-                  onClick={() => void removeLocalDraft(account.id, row.id, remote?.readOnly ? undefined : remote,
-                    Boolean(row.local && (row.changed || remote?.readOnly)))}>
-                  {row.local && (row.changed || remote?.readOnly) ? '移除本机副本' : '删除'}
+                {!row.local.composer.retryPayload && <Button type="button" variant="ghost"
+                  aria-label={`删除草稿：${title}`}
+                  onClick={() => void removeLocalDraft(account.id, row.id, row.local.updatedAt)}>
+                  删除
                 </Button>}
               </div>;
             })}
-            {upstream.hasNextPage && <Button type="button" variant="ghost" disabled={upstream.isFetchingNextPage}
-              onClick={() => void upstream.fetchNextPage()}>
-              {upstream.isFetchingNextPage ? '正在加载' : '加载更多草稿'}
-            </Button>}
             {draftRows.length > 0 && !visibleDrafts.length && <MailState title="没有匹配的草稿" />}
-            {currentDrafts && !currentDrafts.error && !upstream.isError && !upstream.isLoading && !draftRows.length &&
+            {currentDrafts && !currentDrafts.error && !draftRows.length &&
               <MailState centered media={<EmptyTrayIllustration />}
                 title={folderEmptyCopy.草稿.title} description={folderEmptyCopy.草稿.description} />}
           </div>
@@ -2954,10 +2914,8 @@ function LocalInbox({
           onContactChange={onContactChange}
           canWrite={account.canWrite}
           onCompose={(next) => {
-            setSentNotice(false);
             setComposer({ ...next, accountId: account.id });
           }}
-          sentNotice={sentNotice}
           sendFailures={sendFailures}
           onOpenFailedAttempt={openOutboxHistory}
           remoteImages={remoteImages}
@@ -2967,14 +2925,6 @@ function LocalInbox({
           blockedSenders={blockedSenders}
           onUpdateBlockedSenders={onUpdateBlockedSenders}
         />
-      )}
-      {readOnlyDraft && (
-        <Modal title={readOnlyDraft.content.subject || '（无主题）'} close={() => setReadOnlyDraft(null)} width="wide">
-          <p>{draftSendLabel(readOnlyDraft.sendState) ?? '此草稿只能在原邮箱继续编辑。'}</p>
-          <p>{readOnlyDraft.content.to.map(({ name, email }) => name || email).join('、')}</p>
-          {readOnlyDraft.content.text && <p className="whitespace-pre-wrap">{readOnlyDraft.content.text}</p>}
-          {readOnlyDraft.hasAttachments && <p>此草稿包含附件。</p>}
-        </Modal>
       )}
       {composer && composerAccount && (
         <LiveMailComposer
@@ -2989,6 +2939,7 @@ function LocalInbox({
           onClose={() => setComposer(null)}
           draftMailbox={account.id}
           onPersistDraft={persistDraft}
+          onDiscardDraft={(draftId, expectedUpdatedAt) => removeLocalDraft(account.id, draftId, expectedUpdatedAt)}
           onCheckDraftRevision={checkProviderDraftBeforeSend}
           draftFeedback={draftFeedback}
           onScheduleSend={scheduleSend}

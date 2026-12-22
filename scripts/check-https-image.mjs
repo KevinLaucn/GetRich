@@ -257,7 +257,7 @@ try {
   const integrationFixture = [
     'NYLAS_CLIENT_ID=getrich-https-fixture', 'NYLAS_REGION=us', 'NYLAS_API_KEY=fixture-key',
     'NYLAS_WEBHOOK_SECRET=' + webhookSecret,
-    'GETRICH_MAIL_WEBHOOK_ENABLED=1', 'GETRICH_MAIL_SYNC_ENABLED=1', 'GETRICH_MAIL_TRACKING_ENABLED=1',
+    'GETRICH_MAIL_WEBHOOK_ENABLED=1', 'GETRICH_MAIL_SYNC_ENABLED=1',
     'ZERNIO_API_KEY=fixture-zernio-key', 'GETRICH_FRANKFURTER_ENABLED=1',
     'GETRICH_FRANKFURTER_BASE=EUR', 'GETRICH_FRANKFURTER_QUOTES=USD,JPY', '',
   ].join('\n');
@@ -312,7 +312,18 @@ https://${pixelHost} {
   requireStatus(await authorize(undefined), 401, 'Unauthorized OAuth initiation');
   const first = requireStatus(await call(statusPath, { cookie, headers: { 'X-Forwarded-Host': 'other.example.test', 'X-Forwarded-Proto': 'http' } }), 200, 'OAuth status ignores forwarder-supplied public origin');
   assert.equal(JSON.parse(first.body).callbackUrl, callbackUrl);
+  assert.equal(JSON.parse(first.body).trackingAvailable, true, 'Pixel availability is independent of Nylas settings');
   assert.deepEqual(JSON.parse(first.body).configured.accounts, []);
+  const preferencesPath = '/api/account/mail-preferences';
+  const accountRequest = { cookie, headers: { 'Sec-Fetch-Site': 'same-origin' } };
+  const defaults = requireStatus(await call(preferencesPath, accountRequest), 200, 'Account mail preferences');
+  assert.equal(JSON.parse(defaults.body).mailOpenTrackingEnabled, false);
+  const enabledTracking = requireStatus(await call(preferencesPath, {
+    ...accountRequest, method: 'PATCH', browserOrigin: origin, body: { mailOpenTrackingEnabled: true },
+  }), 200, 'Enable tracking from account preferences');
+  assert.equal(JSON.parse(enabledTracking.body).mailOpenTrackingEnabled, true);
+  const persistedTracking = requireStatus(await call(preferencesPath, accountRequest), 200, 'Read saved tracking preference');
+  assert.equal(JSON.parse(persistedTracking.body).mailOpenTrackingEnabled, true);
 
   const flow = await beginOAuth(cookie);
   checkCallback(await call(flow.path), 'expired');

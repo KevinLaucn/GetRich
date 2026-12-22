@@ -34,6 +34,7 @@ pub struct SavedNylasSettings {
     pub webhook_destination_id: Option<String>,
     pub webhook_enabled: bool,
     pub sync_enabled: bool,
+    #[serde(default = "default_true")]
     pub tracking_enabled: bool,
     pub callback_state: IntegrationCallbackState,
     #[serde(default)]
@@ -530,7 +531,7 @@ pub async fn import_legacy_environment(
             webhook_destination_id,
             webhook_enabled: env_flag("GETRICH_MAIL_WEBHOOK_ENABLED")?,
             sync_enabled: env_flag("GETRICH_MAIL_SYNC_ENABLED")?,
-            tracking_enabled: env_flag("GETRICH_MAIL_TRACKING_ENABLED")?,
+            tracking_enabled: true,
             callback_state: IntegrationCallbackState::Unknown,
             callback_checked_url: None,
         };
@@ -636,7 +637,7 @@ mod tests {
             webhook_destination_id: None,
             webhook_enabled: false,
             sync_enabled: false,
-            tracking_enabled: false,
+            tracking_enabled: true,
             callback_state: IntegrationCallbackState::Registered,
             callback_checked_url: Some(
                 "https://desk.example.test/api/integrations/nylas/callback".into(),

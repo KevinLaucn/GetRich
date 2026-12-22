@@ -1914,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-core"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-updates"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "chrono",
  "semver",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "getrich-desktop-windows"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "getrich-desktop-core",
  "getrich-desktop-updates",
