@@ -25,6 +25,7 @@ export function useListScrollRestoration({
   onRestoreFocus,
 }: UseListScrollRestorationOptions) {
   const restoredScope = useRef<string>('');
+  const restoredElement = useRef<HTMLElement | null>(null);
   const latestFocus = useRef(focusedKey);
   latestFocus.current = focusedKey;
 
@@ -44,10 +45,11 @@ export function useListScrollRestoration({
 
   useLayoutEffect(() => {
     if (!ready || !scopeKey) return;
-    if (restoredScope.current === scopeKey) return;
     const el = scrollElementRef.current;
     if (!el) return;
+    if (restoredScope.current === scopeKey && restoredElement.current === el) return;
     restoredScope.current = scopeKey;
+    restoredElement.current = el;
     const saved = globalListScrollStore.get(scopeKey);
     const targetOffset = computeAnchorScrollOffset({
       anchor: saved,

@@ -774,17 +774,19 @@ export function MailWorkspace({
       />
       <WorkspaceSplitMain className="mx-main" ref={navigation.detail} aria-label={listTitle}>
         {read ? (
-          <header className="mx-toolbar workspace-split-toolbar">
-            <div className="mx-heading">
-              <WorkspaceAction
-                className="mx-back"
-                onClick={closeDetail}
-                aria-label="返回列表"
-                aria-keyshortcuts={ariaShortcut(mailNavigationBindings.back)}
-              >
-                <ArrowLeft className="size-4.25" />
-              </WorkspaceAction>
-              <h1>邮件详情</h1>
+          <header className="mx-toolbar workspace-split-toolbar mx-detail-toolbar">
+            <div className="mx-detail-toolbar-inner workspace-content-width" data-content-width="reading">
+              <div className="mx-heading">
+                <WorkspaceAction
+                  className="mx-back"
+                  onClick={closeDetail}
+                  aria-label="返回列表"
+                  aria-keyshortcuts={ariaShortcut(mailNavigationBindings.back)}
+                >
+                  <ArrowLeft className="size-4.25" />
+                </WorkspaceAction>
+                <h1>邮件详情</h1>
+              </div>
             </div>
           </header>
         ) : (
@@ -797,7 +799,7 @@ export function MailWorkspace({
           </div>
         )}
         <div
-          className={`mx-scroll workspace-split-scroll workspace-row-list${!read && !attachments ? ' mx-message-list workspace-pane-inset workspace-scroll-no-gutter' : ''}${selecting ? ' mx-selecting' : ''}`}
+          className={`mx-scroll workspace-split-scroll workspace-row-list${read ? ' workspace-scroll-no-gutter' : ''}${!read && !attachments ? ' mx-message-list workspace-pane-inset workspace-scroll-no-gutter' : ''}${selecting ? ' mx-selecting' : ''}`}
           key={read?.id ?? listTitle}
           ref={(element) => {
             bodyScroll.current = element;
@@ -846,6 +848,7 @@ export function MailWorkspace({
                 messages={thread}
                 focusId={read.id}
                 address={mailAccount(read.accountId)?.email ?? address}
+                showTracking
                 onAction={(action, message, payload) =>
                   runAction(action, message as DemoMailItem, payload)
                 }
@@ -915,6 +918,7 @@ export function MailWorkspace({
                       message={withMailWorkflowLabels(threads, x)}
                       unread={unread}
                       showUnreadDot={showUnreadCount}
+                      showTracking
                       count={threadCount}
                       hasAttachments={(x.files?.length ?? 0) > 0}
                       picked={picked.has(x.id)}

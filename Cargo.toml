@@ -4,6 +4,7 @@ members = [
   "app/backend/crates/getrich-core",
   "app/backend/crates/getrich-agent",
   "app/backend/crates/getrich-db",
+  "app/backend/crates/getrich-infra",
   "app/backend/crates/getrich-integrations",
   "app/backend/crates/getrich-server",
   "app/desktop/core",
@@ -32,6 +33,7 @@ hmac = "0.12"
 http = "1.3"
 mime_guess = "2.0"
 rand = "0.9"
+redis = { version = "1.2", features = ["tokio-comp", "connection-manager", "streams", "script", "aio"] }
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "stream"] }
 scrypt = "0.11"

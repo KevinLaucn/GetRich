@@ -2,14 +2,79 @@ import type { LiveMailComposerSpec } from './LiveMailComposer';
 
 const storeName = 'drafts';
 
+export type MailDraftKind = 'compose' | 'reply' | 'replyAll' | 'forward';
+
 export interface StoredMailDraft {
   id: string;
   updatedAt: number;
   composer: LiveMailComposerSpec;
+  temporary?: boolean;
+  draftKind?: MailDraftKind;
   remote?: { id: string; revision: string };
   remoteEditorId?: string;
   syncedAt?: number;
   syncWarning?: boolean;
+}
+
+export interface ThreadDraftSummary {
+  count: number;
+  latestSnippet: string;
+  latestUpdatedAt: number;
+}
+
+export function resolveDraftKind(composer: Pick<LiveMailComposerSpec, 'kind' | 'replyMode' | 'draftKind'>): MailDraftKind {
+  if (composer.draftKind) return composer.draftKind;
+  if (composer.kind === 'forward') return 'forward';
+  if (composer.kind === 'reply') return composer.replyMode === 'replyAll' ? 'replyAll' : 'reply';
+  return 'compose';
+}
+
+export function isFormalMailDraft(row: StoredMailDraft): boolean {
+  return !row.temporary;
+}
+
+export function filterFormalMailDrafts(rows: readonly StoredMailDraft[]): StoredMailDraft[] {
+  return rows.filter(isFormalMailDraft);
+}
+
+export function draftPreviewSnippet(composer: LiveMailComposerSpec): string {
+  const body = composer.draft?.body?.replace(/\s+/g, ' ').trim();
+  if (body) return body;
+  const subject = composer.draft?.name?.trim();
+  return subject || '';
+}
+
+export function projectThreadDrafts(
+  rows: readonly StoredMailDraft[],
+  threadId: string,
+  activeDraftId?: string | null,
+): StoredMailDraft[] {
+  return rows.filter(
+    (row) =>
+      isFormalMailDraft(row) &&
+      row.composer.thread === threadId &&
+      row.composer.kind !== 'new' &&
+      row.id !== activeDraftId,
+  );
+}
+
+export function projectThreadDraftSummary(
+  rows: readonly StoredMailDraft[],
+  threadId: string,
+): ThreadDraftSummary | null {
+  const matched = rows.filter(
+    (row) =>
+      isFormalMailDraft(row) &&
+      row.composer.thread === threadId &&
+      row.composer.kind !== 'new',
+  );
+  if (!matched.length) return null;
+  const latest = matched.reduce((best, item) => (item.updatedAt > best.updatedAt ? item : best), matched[0]);
+  return {
+    count: matched.length,
+    latestSnippet: draftPreviewSnippet(latest.composer),
+    latestUpdatedAt: latest.updatedAt,
+  };
 }
 
 // Scope keys by both the signed-in workspace account and the connected mailbox.

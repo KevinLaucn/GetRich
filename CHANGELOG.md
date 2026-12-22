@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.37] - 2026-12-22
+
+### 新增
+
+- 引入 `getrich-infra` 全局 Redis 基础设施层，提供异步连接管理、熔断降级、Cache-Aside 缓存、延迟调度 ZSET 与 Pub/Sub 事件唤醒，以及分布式锁与限流能力。
+- 邮件线程底部新增「回复…」快捷入口与统一邮件草稿生命周期管理（支持线程内草稿卡片、自动防抖保存与新建邮件关闭确认弹窗）。
+
+### 改善
+
+- 规范化邮件工作区与公共 UI 布局体系：统一阅读区域对齐基线、单封邮件标题栏浅灰背景与折叠/展开平滑动画、容器级响应式及弹窗焦点/遮罩性能。
+- 收口 Redis 缓存一致性与故障降级：采用毫秒单调 Epoch、失效失败本地绕过屏障（`failed_invalidations`）、无碰撞百分号编码缓存 Key、256KB 单对象上限与 150ms 读写总预算超时。
+
+### 修复
+
+- 移除 `docker-compose.example.yml` 中 `app` 对 `redis` 的阻塞健康依赖，更新真实的 `redis:7-alpine` 多架构 digest 并补充 `320m` 容器内存上限。
+- 修复发件受理路径阻塞等待与重复 `QueueDue` 发布问题，并将 `InfraSignal::QueueDue` 唤醒接入 `run_mail_send` Worker。
+
 ## [0.1.36] - 2026-12-22
 
 ### 修复

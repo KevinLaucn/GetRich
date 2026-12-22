@@ -39,4 +39,10 @@
     line-height: var(--line-height-body);
     overflow-wrap: anywhere;
   }
+
+  .workspace-dialog-footer {
+    margin-inline: calc(-1 * var(--dialog-current-body-inset, 0px));
+    margin-block-end: calc(-1 * var(--dialog-current-body-inset, 0px));
+    padding: var(--space-dialog-header-inline);
+  }
 }

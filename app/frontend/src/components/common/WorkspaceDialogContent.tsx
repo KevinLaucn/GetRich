@@ -14,6 +14,7 @@ interface DialogContentProps extends ComponentPropsWithoutRef<'div'> {
   closeDisabled?: boolean;
   closeLabel?: string;
   bodyLayout?: 'inset' | 'flush';
+  instant?: boolean;
 }
 
 const TypedDialogContent = DialogContent as ComponentType<DialogContentProps>;

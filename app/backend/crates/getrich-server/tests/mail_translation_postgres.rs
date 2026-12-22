@@ -231,6 +231,7 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
         codex_enabled,
         agent_runtime,
         agent_store: None,
+        infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
     });
     let app = build_router(Arc::clone(&state));
     assert_eq!(

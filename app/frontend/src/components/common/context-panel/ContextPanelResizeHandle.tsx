@@ -1,9 +1,10 @@
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { clampContextPanelWidth } from './ContextPanelProvider';
+import { MAX_CONTEXT_PANEL_WIDTH, MIN_CONTEXT_PANEL_WIDTH } from './types';
 
 export interface ContextPanelResizeHandleProps {
   width: number;
-  onWidthChange: (width: number) => void;
+  onWidthChange: (width: number, options?: { persist?: boolean }) => void;
   onDraggingChange: (dragging: boolean) => void;
 }
 
@@ -12,27 +13,55 @@ export function ContextPanelResizeHandle({
   onWidthChange,
   onDraggingChange,
 }: ContextPanelResizeHandleProps) {
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    cleanupRef.current?.();
+  }, []);
+
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
+    cleanupRef.current?.();
     const startX = event.clientX;
     const startWidth = width;
+    let latestWidth = startWidth;
+    let frameId = 0;
     onDraggingChange(true);
+
+    const flushWidth = (persist: boolean) => {
+      if (frameId) {
+        cancelAnimationFrame(frameId);
+        frameId = 0;
+      }
+      onWidthChange(latestWidth, { persist });
+    };
 
     const onMove = (moveEvent: PointerEvent) => {
       const delta = startX - moveEvent.clientX;
-      onWidthChange(clampContextPanelWidth(startWidth + delta));
+      latestWidth = clampContextPanelWidth(startWidth + delta);
+      if (!frameId) {
+        frameId = requestAnimationFrame(() => {
+          frameId = 0;
+          onWidthChange(latestWidth, { persist: false });
+        });
+      }
     };
 
-    const onUp = () => {
-      onDraggingChange(false);
+    const finish = () => {
+      cleanupRef.current = null;
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('blur', finish);
+      flushWidth(true);
+      onDraggingChange(false);
     };
 
+    cleanupRef.current = finish;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur', finish);
   }
 
   return (
@@ -40,15 +69,18 @@ export function ContextPanelResizeHandle({
       role="separator"
       aria-orientation="vertical"
       aria-label="调整上下文面板宽度"
+      aria-valuemin={MIN_CONTEXT_PANEL_WIDTH}
+      aria-valuemax={MAX_CONTEXT_PANEL_WIDTH}
+      aria-valuenow={width}
       tabIndex={0}
       onPointerDown={handlePointerDown}
       onKeyDown={(event) => {
         if (event.key === 'ArrowLeft') {
           event.preventDefault();
-          onWidthChange(clampContextPanelWidth(width + 16));
+          onWidthChange(clampContextPanelWidth(width + 16), { persist: true });
         } else if (event.key === 'ArrowRight') {
           event.preventDefault();
-          onWidthChange(clampContextPanelWidth(width - 16));
+          onWidthChange(clampContextPanelWidth(width - 16), { persist: true });
         }
       }}
       className="group relative -ml-2 flex w-3 shrink-0 cursor-col-resize items-center justify-center select-none"

@@ -22,7 +22,18 @@ pub fn start(state: &Arc<AppState>, stop: watch::Receiver<bool>) -> tokio::task:
         };
         let pool = Some(store.pool().clone());
         let queue = store.reminder_job_queue();
-        run_loop(store, queue, pool, stop).await;
+        let signals = if state.infra.client.mode().queue_enabled() {
+            Some(state.infra.subscribe_signals())
+        } else {
+            None
+        };
+        let poll_interval =
+            if state.infra.client.mode().queue_enabled() && state.infra.client.is_available() {
+                Duration::from_secs(60)
+            } else {
+                POLL_INTERVAL
+            };
+        run_loop(store, queue, pool, poll_interval, signals, stop).await;
     })
 }
 
@@ -30,6 +41,8 @@ async fn run_loop(
     store: TaskStore,
     queue: BackgroundJobQueue,
     pool: Option<sqlx::PgPool>,
+    poll_interval: Duration,
+    mut signals: Option<tokio::sync::broadcast::Receiver<getrich_infra::InfraSignal>>,
     mut stop: watch::Receiver<bool>,
 ) {
     let channel = queue.notify_channel_name();
@@ -45,7 +58,7 @@ async fn run_loop(
         None
     };
 
-    let mut poll = tokio::time::interval(POLL_INTERVAL);
+    let mut poll = tokio::time::interval(poll_interval);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
@@ -61,6 +74,16 @@ async fn run_loop(
                 }
             }
             _ = poll.tick() => {}
+            sig = async {
+                match signals.as_mut() {
+                    Some(rx) => rx.recv().await.ok(),
+                    None => std::future::pending::<Option<getrich_infra::InfraSignal>>().await,
+                }
+            } => {
+                if let Some(getrich_infra::InfraSignal::QueueDue { .. }) = sig {
+                    // Woken immediately by Redis signal
+                }
+            }
             res = async {
                 match listener.as_mut() {
                     Some(l) => l.recv().await.ok(),

@@ -48,8 +48,11 @@ try {
     'config', '--format', 'json'], { encoding: 'utf8', env: composeEnv }));
   const config = readConfig();
 
-  const { app, migrate, postgres } = config.services;
-  assert.deepEqual(Object.keys(config.services).sort(), ['app', 'migrate', 'postgres']);
+  const { app, migrate, postgres, redis } = config.services;
+  assert.deepEqual(Object.keys(config.services).sort(), ['app', 'migrate', 'postgres', 'redis']);
+  assert.ok(redis.image.includes('@sha256:'));
+  assert.equal(redis.ports, undefined);
+  assert.deepEqual(Object.keys(redis.networks), ['database']);
   assert.equal(app.image, image);
   assert.equal(migrate.image, image);
   assert.deepEqual(migrate.command, ['/usr/local/bin/getrich-bootstrap']);
@@ -106,8 +109,9 @@ try {
   assert.deepEqual(withProxy.services.app.networks.edge.aliases, ['getrich-app']);
   assert.equal(withProxy.networks.edge.external, true);
   assert.deepEqual(Object.keys(withProxy.services.postgres.networks), ['database']);
+  assert.deepEqual(Object.keys(withProxy.services.redis.networks), ['database']);
   assert.deepEqual(Object.keys(withProxy.services.migrate.networks), ['database']);
-  console.log('Release Compose: one pinned image, two persistent services, scoped credentials, transient bootstrap and isolated database.');
+  console.log('Release Compose: one pinned image, three persistent services, scoped credentials, transient bootstrap and isolated database.');
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

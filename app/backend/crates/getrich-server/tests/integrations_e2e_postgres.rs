@@ -457,6 +457,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         codex_enabled,
         agent_runtime,
         agent_store: None,
+        infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
     });
     let app = build_router(state);
 

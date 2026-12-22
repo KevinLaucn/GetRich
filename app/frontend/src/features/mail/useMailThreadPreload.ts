@@ -4,8 +4,8 @@ import { mailThreadQuery, mailThreadRevision, type MailThreadRevision } from './
 
 const INTENT_DWELL_MS = 180;
 const IDLE_QUIET_MS = 1000;
-const MAX_ATTEMPTS_PER_MINUTE = 6;
-const MAX_IDLE_PER_MINUTE = 2;
+const MAX_ATTEMPTS_PER_MINUTE = 8;
+const MAX_IDLE_PER_MINUTE = 4;
 const RATE_WINDOW_MS = 60_000;
 
 type Thread = MailThreadRevision & { id: string };
@@ -98,6 +98,8 @@ export function useMailThreadPreload({
     cancelPending();
   }, [cancelIdleTimer, cancelPending]);
 
+  const scheduleIdleRef = useRef<() => void>(() => {});
+
   const begin = useCallback((id: string, priority: Priority) => {
     if (!enabled || !getActiveCacheScopeKey() || scope !== getMemoryCacheScope() ||
         !suitablyOnline() || pending.current) return false;
@@ -111,6 +113,9 @@ export function useMailThreadPreload({
     pending.current = preload;
     void appQueryClient.prefetchInfiniteQuery({ ...options, ...cachePolicies.mailPreload, pages: 1, retry: false }).finally(() => {
       if (pending.current === preload) pending.current = null;
+      if (priority === 'idle' && enabled && !hovered.current && !focused.current && suitablyOnline()) {
+        scheduleIdleRef.current();
+      }
     });
     return true;
   }, [account, enabled, scope]);
@@ -135,6 +140,7 @@ export function useMailThreadPreload({
       });
     }, IDLE_QUIET_MS);
   }, [begin, cancelIdleTimer, enabled, list]);
+  scheduleIdleRef.current = scheduleIdle;
 
   const scheduleIntent = useCallback(() => {
     clearTimeout(intentTimer.current);

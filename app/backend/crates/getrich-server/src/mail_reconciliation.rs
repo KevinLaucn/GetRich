@@ -10,6 +10,7 @@ use getrich_integrations::nylas::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Uses the original archive checkpoint and the same database lease as Node.
@@ -21,6 +22,7 @@ pub struct MailReconciliation {
     pub settings: NylasSettings,
     pub webhook_destination: Option<String>,
     pub webhook_health: Option<(DateTime<Utc>, bool)>,
+    pub infra: Option<Arc<getrich_infra::InfraRuntime>>,
 }
 
 #[derive(Debug)]
@@ -766,6 +768,14 @@ impl MailReconciliation {
             }
             if self.run_account(&account).await.is_err() {
                 eprintln!("Mail archive database operation failed.");
+            } else if let Some(ref infra) = self.infra {
+                crate::state::invalidate_mail_scope_with_infra(
+                    infra,
+                    &self.settings.application_id,
+                    self.settings.region_str(),
+                    &account.id,
+                )
+                .await;
             }
         }
         Ok(())

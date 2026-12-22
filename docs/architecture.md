@@ -12,7 +12,7 @@
 │   ├── frontend/                  React + TypeScript + ReUI
 │   │   └── src/                   app、pages、features、components、services 等分层
 │   ├── backend/
-│   │   ├── crates/                getrich-core、getrich-db、getrich-integrations、getrich-server
+│   │   ├── crates/                getrich-core、getrich-db、getrich-infra、getrich-integrations、getrich-server
 │   │   ├── migrations/            原编号 SQL，内容与校验和不变
 │   │   ├── tests/                 数据库回归与邮件对账测试入口
 │   │   └── config/                可提交的配套文件，无真实凭据
@@ -105,17 +105,18 @@ flowchart LR
 - 服务端采用 Rust + Axum + PostgreSQL（`app/backend/crates/`）：
   - `app/backend/crates/getrich-core`：纯业务规则、稳定 ID（HMAC-SHA256）、AES-256-GCM 加解密、scrypt 校验、路由规范与请求/响应 DTO（不含数据库连接、密钥或桌面 UI）。
   - `app/backend/crates/getrich-db`：PostgreSQL 存储和四个隔离的最小权限角色。迁移沿用已有 SQL 与账本，首次建表和升级都由镜像中的一次性初始化任务处理。
+  - `app/backend/crates/getrich-infra`：公共 Redis 基础设施实现（连接管理与熔断降级、`CacheStore` 版本化缓存与防击穿、Streams/ZSET 延迟调度器、分布式锁、限流与 Pub/Sub 事件总线）；通过 `GETRICH_REDIS_MODE=disabled|cache_only|hybrid` 控制运行模式，故障时自动回退至 PostgreSQL。
   - `app/backend/crates/getrich-integrations`：Nylas v3、Frankfurter、Zernio、Web Push（VAPID）外部适配器。
   - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`），独立的签名 webhook、像素路由和 Tokio 同步任务。各模块继续使用不同数据库角色；部署共用镜像和进程不等于授予共享权限。镜像内一次性数据库入口为 `getrich-bootstrap`，OpenAPI 生成入口为 `getrich-openapi`。
-- **生产部署边界**：长期只运行应用与 PostgreSQL；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，数据库不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
+- **生产部署边界**：长期运行应用、PostgreSQL 与内部 Redis（`app`、`migrate`、`postgres`、`redis`）；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，PostgreSQL 与 Redis 均不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
 - 单一契约链路：`utoipa-axum`（`OpenApiRouter` 同一次注册运行路由与 OpenAPI）→ `app/contracts/openapi.json` → `@hey-api/openapi-ts`（生成 `types.gen.ts`、`sdk.gen.ts` 与 `zod.gen.ts`）→ `app/frontend/src/services/http-client.ts`（禁止手改生成目录）。
 - 集成与头像公共约定：新增第三方集成必须接入统一生命周期契约（`GET /api/account/integrations/lifecycle`、`PATCH /api/account/integrations/{provider}/enabled`）并在后端执行停用门禁；全站联系人头像统一复用 `ContactAvatar`（`app/frontend/src/components/common/ChatAvatar.tsx`）与 `resolveContactAvatar`。
-- 后台任务与异步队列：统一复用 `getrich_core::contracts::job_queue::JobQueueStore` 契约与 `getrich_db::jobs::BackgroundJobQueue`（PostgreSQL 持久化 + `LISTEN / NOTIFY` 唤醒与补偿扫描），禁止自建独立队列或提前引入 Redis，详见 [后台任务](background-jobs.md)。
+- 后台任务与异步队列：统一复用 `getrich_core::contracts::job_queue::JobQueueStore` 契约与 `getrich_db::jobs::BackgroundJobQueue`（PostgreSQL 持久化权威来源），在 `hybrid` 模式下结合 `getrich-infra`（Redis Streams + ZSET 延迟调度与 Pub/Sub 唤醒）降低轮询并提高调度精度，故障时自动回退至 `LISTEN / NOTIFY` 与补偿扫描，禁止业务模块直接引入 `redis` 客户端或自建独立队列，详见 [后台任务](background-jobs.md)。
 - 桌面端隔离边界：未来 Tauri / SQLite 桌面端只复用纯规则或客户端接口，不直连 PostgreSQL，也不持有服务端主密钥或第三方 API 密钥。
 
 ## Rust Crate 依赖方向与前端数据层
 
-- **后端 Crate 依赖方向**：`getrich-core` 不依赖数据库、HTTP 服务或厂商适配器；`getrich-db` 仅依赖 `getrich-core`（不依赖 `server` 或 `integrations`）；`getrich-integrations` 不依赖 `server`、UI 或具体持久化实现；`getrich-server` 负责应用组装、权限校验、路由编排与后台调度。严禁循环依赖与跨层访问内部实现。
+- **后端 Crate 依赖方向**：`getrich-core` 不依赖数据库、Redis、HTTP 服务或厂商适配器；`getrich-db` 仅依赖 `getrich-core`；`getrich-infra` 仅依赖 `getrich-core` 与 `redis`（不依赖 `sqlx`、`axum` 或业务实现）；`getrich-integrations` 不依赖 `server`、UI 或具体持久化实现；`getrich-server` 负责应用组装、权限校验、路由编排与后台调度。严禁循环依赖与跨层访问内部实现。
 - **前端数据层边界**：服务端权威状态逐步统一至 TanStack Query（Phase 2 接入），按账号/工作区隔离 Query Key、精确失效并支持乐观回滚；弹窗开关、表单草稿等纯 UI 状态保留在 React 原生状态；严禁在业务组件直接访问第三方 API 或绕过 `services/http-client.ts`。
 
 ## 全局业务实体与跨平台身份关联

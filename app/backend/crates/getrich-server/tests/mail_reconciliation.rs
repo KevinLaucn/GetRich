@@ -115,6 +115,7 @@ fn worker(pool: &PgPool, base: &str) -> MailReconciliation {
         },
         webhook_destination: None,
         webhook_health: None,
+        infra: None,
     }
 }
 

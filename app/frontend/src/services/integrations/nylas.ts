@@ -5,6 +5,13 @@ import { binaryApiHref } from '../http-client.ts';
 import type { MailSenderDefaults, MailSenderDefaultsPatch } from '../http-client.ts';
 
 import { retryAfterSeconds, retryMailRead } from './nylas-retry.ts';
+import {
+  appQueryClient,
+  broadcastQueryInvalidation,
+  getActiveCacheScopeKey,
+  queryKeys,
+  removePersistentIdbAccountEntries,
+} from '../../lib/query-client.ts';
 
 export interface NylasRequestError extends Error {
   code: string;
@@ -678,15 +685,27 @@ export const readNylasMailboxWebhook = (
 ): Promise<MailWebhookStatusResponse> =>
   request<MailWebhookStatusResponse>('mailWebhookStatus', { account }, null, signal);
 
-export const disconnectNylasMailbox = (
+export const disconnectNylasMailbox = async (
   account: string,
   confirmEmail: string,
-): Promise<MailDisconnectedResponse> =>
-  updateAccountDirectory<MailDisconnectedResponse>(
+): Promise<MailDisconnectedResponse> => {
+  const result = await updateAccountDirectory<MailDisconnectedResponse>(
     'mailDisconnect',
     { account },
     { confirmEmail },
   );
+  if (result.disconnected) {
+    const accountKey = queryKeys.mail.account(account);
+    void appQueryClient.cancelQueries({ queryKey: accountKey });
+    appQueryClient.removeQueries({ queryKey: accountKey });
+    const scopeKey = getActiveCacheScopeKey();
+    if (scopeKey) {
+      void removePersistentIdbAccountEntries(scopeKey, account);
+    }
+    broadcastQueryInvalidation(accountKey);
+  }
+  return result;
+};
 
 export async function authorizeNylasMailbox(
   region: NylasRegion,

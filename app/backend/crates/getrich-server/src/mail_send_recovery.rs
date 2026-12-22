@@ -307,7 +307,13 @@ mod tests {
             .await
             .unwrap()
             .job;
-        let worker = tokio::spawn(supervise_mail_send(sync.clone(), live, Some(base), rx));
+        let worker = tokio::spawn(supervise_mail_send(
+            sync.clone(),
+            live,
+            Some(base),
+            rx,
+            None,
+        ));
         tokio::time::timeout(Duration::from_secs(8), async {
             loop {
                 if queue

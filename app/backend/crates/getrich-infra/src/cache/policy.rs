@@ -1,0 +1,55 @@
+use rand::Rng;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CachePolicyId {
+    MailUnreadCount,
+    MailTotalCount,
+    MailSidebarCounts,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CachePolicy {
+    pub id: CachePolicyId,
+    pub domain: &'static str,
+    pub ttl: Duration,
+    pub jitter_pct: u8,
+}
+
+impl CachePolicy {
+    pub fn resolve(id: CachePolicyId) -> Self {
+        match id {
+            CachePolicyId::MailUnreadCount => Self {
+                id,
+                domain: "mail_counts",
+                ttl: Duration::from_secs(10),
+                jitter_pct: 20,
+            },
+            CachePolicyId::MailTotalCount => Self {
+                id,
+                domain: "mail_counts",
+                ttl: Duration::from_secs(30),
+                jitter_pct: 15,
+            },
+            CachePolicyId::MailSidebarCounts => Self {
+                id,
+                domain: "mail_counts",
+                ttl: Duration::from_secs(20),
+                jitter_pct: 15,
+            },
+        }
+    }
+
+    pub fn ttl_with_jitter(&self) -> Duration {
+        if self.jitter_pct == 0 {
+            return self.ttl;
+        }
+        let base_ms = self.ttl.as_millis() as u64;
+        let span = (base_ms * u64::from(self.jitter_pct)) / 100;
+        if span == 0 {
+            return self.ttl;
+        }
+        let offset = rand::rng().random_range(0..=span);
+        Duration::from_millis(base_ms + offset)
+    }
+}

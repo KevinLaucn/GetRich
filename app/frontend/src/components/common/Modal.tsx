@@ -22,6 +22,8 @@ export interface ModalProps {
   dismissDisabled?: boolean;
   /** Use when the body is already inset by a form, frame, or composer. */
   bodyLayout?: 'inset' | 'flush';
+  /** Skip open/close transition animation for high-frequency actions like reply/compose. */
+  instant?: boolean;
 }
 
 export function Modal({
@@ -33,6 +35,7 @@ export function Modal({
   width,
   dismissDisabled,
   bodyLayout = 'inset',
+  instant = false,
 }: ModalProps) {
   return (
     <TypedDialog
@@ -45,6 +48,7 @@ export function Modal({
         width={width}
         closeDisabled={dismissDisabled}
         bodyLayout={bodyLayout}
+        instant={instant}
         className={cn(
           'flex max-h-[80svh] flex-col overflow-hidden',
           bodyLayout === 'flush' && 'gap-0',

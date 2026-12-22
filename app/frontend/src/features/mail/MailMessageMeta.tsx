@@ -676,7 +676,6 @@ export function MailTranslateButton({
   return (
     <ActionTooltip
       label={label}
-      side="bottom"
       trigger={
         <Button
           type="button"
@@ -732,25 +731,32 @@ export function MailTranslationFeedback({ translation }: { translation: MailTran
 
 export function MailOpenTrackingIndicator({
   tracking,
+  openedAt: _openedAt,
+  showLabel = false,
 }: {
   tracking?: 'opened' | 'pending' | string | null;
+  openedAt?: string | null;
+  showLabel?: boolean;
 }) {
   const gradientId = useId();
   if (tracking !== 'pending' && tracking !== 'opened') return null;
   const opened = tracking === 'opened';
-  const label = opened
+  const tooltipLabel = opened
     ? '检测到图片加载（已打开），不代表对方已阅读'
     : '已发送，尚未检测到图片加载';
+  const statusText = opened ? '已打开' : '未打开';
   return (
     <ActionTooltip
-      label={label}
+      label={tooltipLabel}
       trigger={
         <span
           data-mail-tracking={tracking}
           role="img"
-          aria-label={label}
+          aria-label={tooltipLabel}
           className={
-            opened ? 'inline-flex items-center' : 'inline-flex items-center text-muted-foreground'
+            opened
+              ? 'inline-flex items-center gap-1'
+              : 'inline-flex items-center gap-1 text-muted-foreground'
           }
         >
           {opened && (
@@ -767,10 +773,19 @@ export function MailOpenTrackingIndicator({
             </svg>
           )}
           <CheckCheck
-            className="size-3.5"
+            className="size-3.5 shrink-0"
             style={opened ? { stroke: `url(#${gradientId})` } : undefined}
             aria-hidden="true"
           />
+          {showLabel && (
+            <span
+              className={
+                opened ? 'text-xs leading-none text-primary' : 'text-xs leading-none'
+              }
+            >
+              {statusText}
+            </span>
+          )}
         </span>
       }
     />

@@ -63,6 +63,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         codex_enabled,
         agent_runtime,
         agent_store: None,
+        infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
     })
 }
 
@@ -604,6 +605,7 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         codex_enabled,
         agent_runtime,
         agent_store: None,
+        infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
     }));
 
     let thread_handle =

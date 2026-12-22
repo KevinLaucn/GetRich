@@ -13,6 +13,7 @@ use getrich_integrations::nylas::{
     CORROBORATE_MESSAGE_ABSENCE, NylasClient, NylasError, NylasSettings,
 };
 use sqlx::PgPool;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::{
     sync::watch,
@@ -70,6 +71,7 @@ pub async fn supervise_persisted(
     mut settings: watch::Receiver<Option<SavedNylasSettings>>,
     override_origin: Option<String>,
     mut stopping: watch::Receiver<bool>,
+    infra: Option<Arc<getrich_infra::InfraRuntime>>,
 ) {
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -90,7 +92,7 @@ pub async fn supervise_persisted(
             .webhook_active()
             .then_some(snapshot.webhook_destination_id)
             .flatten();
-        let job = run(pool.clone(), config, destination, worker_rx);
+        let job = run(pool.clone(), config, destination, worker_rx, infra.clone());
         tokio::pin!(job);
         let started = Instant::now();
         tokio::select! {
@@ -133,6 +135,7 @@ pub async fn run(
     settings: NylasSettings,
     webhook_destination: Option<String>,
     shutdown: watch::Receiver<bool>,
+    infra: Option<Arc<getrich_infra::InfraRuntime>>,
 ) -> Result<(), JoinError> {
     let client = NylasClient::new();
     let archive = MailArchiveStore::new(pool.clone());
@@ -149,6 +152,7 @@ pub async fn run(
         settings: settings.clone(),
         webhook_destination,
         webhook_health: None,
+        infra: infra.clone(),
     };
     let clean_accounts = reconciliation.accounts.clone();
     let queue = NylasWebhookQueue::new(pool, &settings.application_id, settings.region_str());
@@ -176,7 +180,7 @@ pub async fn run(
         settings.clone(),
         shutdown.clone(),
     ));
-    tasks.spawn(consume(queue, archive, client, settings, shutdown));
+    tasks.spawn(consume(queue, archive, client, settings, shutdown, infra));
 
     // JoinSet cancels the sibling if one panics. The app supervisor decides
     // whether to restart; none of the failed worker's leases are cleared early.
@@ -334,6 +338,7 @@ async fn consume(
     client: NylasClient,
     settings: NylasSettings,
     mut stopping: watch::Receiver<bool>,
+    infra: Option<Arc<getrich_infra::InfraRuntime>>,
 ) {
     let mut last_prune: Option<Instant> = None;
     let mut last_error: Option<Instant> = None;
@@ -389,6 +394,15 @@ async fn consume(
                                     );
                                 }
                                 let _ = queue.finish(job.id, token, None, None).await;
+                                if let Some(ref infra) = infra {
+                                    crate::state::invalidate_mail_scope_with_infra(
+                                        infra,
+                                        &settings.application_id,
+                                        settings.region_str(),
+                                        &job.grant_ref,
+                                    )
+                                    .await;
+                                }
                             } else {
                                 let retry = if job.attempts < MAX_ATTEMPTS {
                                     Some(retry_delay(None, job.attempts))
@@ -427,6 +441,17 @@ async fn consume(
                                 .then(|| retry_delay(None, job.attempts));
                             let error = stored.is_err().then_some("storage_error");
                             let _ = queue.finish(job.id, token, retry, error).await;
+                            if stored.is_ok()
+                                && let Some(ref infra) = infra
+                            {
+                                crate::state::invalidate_mail_scope_with_infra(
+                                    infra,
+                                    &settings.application_id,
+                                    settings.region_str(),
+                                    &job.grant_ref,
+                                )
+                                .await;
+                            }
                         } else {
                             let retryable = matches!(
                                 e.code,
@@ -743,6 +768,7 @@ pub async fn supervise_mail_send(
     mut settings: watch::Receiver<Option<SavedNylasSettings>>,
     override_origin: Option<String>,
     mut stopping: watch::Receiver<bool>,
+    infra: Option<Arc<getrich_infra::InfraRuntime>>,
 ) {
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -774,7 +800,13 @@ pub async fn supervise_mail_send(
         );
         // Send and read-back have independent network schedules. Ordinary
         // inbound auto-sync can be off while the outbound supervisor runs.
-        let sending = run_mail_send(pool.clone(), config, settings.clone(), worker_rx);
+        let sending = run_mail_send(
+            pool.clone(),
+            config,
+            settings.clone(),
+            worker_rx,
+            infra.clone(),
+        );
         let job = async {
             tokio::pin!(sending, recovery);
             tokio::select! {
@@ -821,6 +853,7 @@ async fn run_mail_send(
     settings: NylasSettings,
     live_settings: watch::Receiver<Option<SavedNylasSettings>>,
     mut shutdown: watch::Receiver<bool>,
+    infra: Option<Arc<getrich_infra::InfraRuntime>>,
 ) -> Result<(), DbError> {
     let queue = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, MAIL_SEND_QUEUE)?;
     let archive = MailArchiveStore::new(pool.clone());
@@ -848,6 +881,7 @@ async fn run_mail_send(
         }
     };
 
+    let mut infra_rx = infra.as_ref().map(|i| i.subscribe_signals());
     loop {
         if *shutdown.borrow() || !live_settings.borrow().as_ref().is_some_and(|c| c.enabled) {
             return Ok(());
@@ -909,24 +943,35 @@ async fn run_mail_send(
 
         let fallback = tokio::time::sleep(Duration::from_secs(1));
         tokio::pin!(fallback);
-        if let Some(ref mut pg_listener) = listener {
-            tokio::select! {
-                biased;
-                _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
-                res = pg_listener.recv() => {
-                    if let Err(err) = res {
-                        tracing::warn!("Mail send worker LISTEN disconnected, falling back to scan: {err}");
-                        listener = None;
-                    }
+        tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+            res = async {
+                match listener.as_mut() {
+                    Some(pg_listener) => pg_listener.recv().await,
+                    None => std::future::pending().await,
                 }
-                _ = &mut fallback => {}
+            } => {
+                if let Err(err) = res {
+                    tracing::warn!("Mail send worker LISTEN disconnected, falling back to scan: {err}");
+                    listener = None;
+                }
             }
-        } else {
-            tokio::select! {
-                biased;
-                _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
-                _ = &mut fallback => {}
+            sig = async {
+                match infra_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match sig {
+                    Ok(getrich_infra::InfraSignal::QueueDue { queue: ref q })
+                        if q == MAIL_SEND_QUEUE || q == "delayed" => {}
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => infra_rx = None,
+                }
             }
+            _ = &mut fallback => {}
         }
     }
 }

@@ -1272,6 +1272,7 @@ export type MailMessageDetail = {
     timestamp?: number | null;
     to: Array<MailContact>;
     tracking?: null | MailTrackingState;
+    trackingOpenedAt?: string | null;
     truncated: boolean;
     /**
      * Mailbox-authoritative per-message state; omitted for legacy/unknown rows.
@@ -1432,6 +1433,7 @@ export type MailSendState = 'pending' | 'running' | 'sent' | 'cancelled' | 'fail
 export type MailSendStatusResponse = {
     errorCode?: string | null;
     jobId: string;
+    messageId?: string | null;
     state: MailSendState;
     undoUntil?: string | null;
 };
@@ -1516,6 +1518,7 @@ export type MailThread = {
     subject: string;
     timestamp?: number | null;
     tracking?: null | MailTrackingState;
+    trackingOpenedAt?: string | null;
     unread: boolean;
 };
 

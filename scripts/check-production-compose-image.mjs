@@ -64,7 +64,7 @@ try {
   compose('up', '-d', '--wait', '--wait-timeout', '90', 'app');
 
   const running = compose('ps', '--status', 'running', '--services').split('\n').sort();
-  assert.deepEqual(running, ['app', 'postgres']);
+  assert.deepEqual(running, ['app', 'postgres', 'redis']);
   const migrateId = compose('ps', '-a', '-q', 'migrate');
   assert.equal(docker('inspect', migrateId, '--format', '{{.State.ExitCode}}'), '0');
   const pgId = compose('ps', '-q', 'postgres');

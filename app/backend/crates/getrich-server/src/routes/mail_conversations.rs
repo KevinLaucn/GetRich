@@ -141,7 +141,16 @@ pub async fn get_conversation_meta(
         )
         .await
     {
-        Ok(Some(val)) => json_ok(StatusCode::OK, &parse_conversation_meta(&val)),
+        Ok(Some(val)) => {
+            state
+                .invalidate_mail_scope(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                )
+                .await;
+            json_ok(StatusCode::OK, &parse_conversation_meta(&val))
+        }
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     }
@@ -303,7 +312,16 @@ pub async fn post_merge_conversations(
         )
         .await
     {
-        Ok(Some(val)) => json_ok(StatusCode::OK, &parse_conversation_meta(&val)),
+        Ok(Some(val)) => {
+            state
+                .invalidate_mail_scope(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                )
+                .await;
+            json_ok(StatusCode::OK, &parse_conversation_meta(&val))
+        }
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(getrich_db::pool::DbError::Sqlx(sqlx::Error::Database(db_err)))
             if db_err.message().contains("not found") || db_err.message().contains("required") =>
@@ -366,21 +384,30 @@ pub async fn post_unlink_thread(
         )
         .await
     {
-        Ok(Some(val)) => json_ok(
-            StatusCode::OK,
-            &MailConversationUnlinkResponse {
-                conversation_id: val
-                    .get("conversationId")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&req.conversation_id)
-                    .to_string(),
-                dissolved: val.get("dissolved").and_then(Value::as_bool) == Some(true),
-                remaining_thread_count: val
-                    .get("remainingThreadCount")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as u32,
-            },
-        ),
+        Ok(Some(val)) => {
+            state
+                .invalidate_mail_scope(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                )
+                .await;
+            json_ok(
+                StatusCode::OK,
+                &MailConversationUnlinkResponse {
+                    conversation_id: val
+                        .get("conversationId")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&req.conversation_id)
+                        .to_string(),
+                    dissolved: val.get("dissolved").and_then(Value::as_bool) == Some(true),
+                    remaining_thread_count: val
+                        .get("remainingThreadCount")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as u32,
+                },
+            )
+        }
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(getrich_db::pool::DbError::Sqlx(sqlx::Error::Database(db_err)))
             if db_err.message().contains("not found") =>
@@ -439,17 +466,26 @@ pub async fn post_split_conversation(
         )
         .await
     {
-        Ok(Some(val)) => json_ok(
-            StatusCode::OK,
-            &MailConversationSplitResponse {
-                conversation_id: val
-                    .get("conversationId")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&req.conversation_id)
-                    .to_string(),
-                dissolved: val.get("dissolved").and_then(Value::as_bool) == Some(true),
-            },
-        ),
+        Ok(Some(val)) => {
+            state
+                .invalidate_mail_scope(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                )
+                .await;
+            json_ok(
+                StatusCode::OK,
+                &MailConversationSplitResponse {
+                    conversation_id: val
+                        .get("conversationId")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&req.conversation_id)
+                        .to_string(),
+                    dissolved: val.get("dissolved").and_then(Value::as_bool) == Some(true),
+                },
+            )
+        }
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     }
@@ -503,7 +539,16 @@ pub async fn patch_conversation_subject(
         )
         .await
     {
-        Ok(Some(val)) => json_ok(StatusCode::OK, &parse_conversation_meta(&val)),
+        Ok(Some(val)) => {
+            state
+                .invalidate_mail_scope(
+                    &cfg.settings.application_id,
+                    cfg.settings.region_str(),
+                    &acc.id,
+                )
+                .await;
+            json_ok(StatusCode::OK, &parse_conversation_meta(&val))
+        }
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(getrich_db::pool::DbError::Sqlx(sqlx::Error::Database(db_err)))
             if db_err.message().contains("not found") =>

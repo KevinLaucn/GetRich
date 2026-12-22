@@ -1,7 +1,53 @@
 import { queryOptions } from '@tanstack/react-query';
-import { appQueryClient, cachePolicies, getMemoryCacheScope, queryKeys } from '@/lib/query-client';
+import {
+  appQueryClient,
+  cachePolicies,
+  getActiveCacheScopeKey,
+  getCacheSessionGeneration,
+  getMemoryCacheScope,
+  queryKeys,
+  readPersistentIdbEntry,
+  removePersistentIdbEntry,
+  writePersistentIdbEntry,
+} from '@/lib/query-client';
 import { readNylasMessage, readNylasThread } from '@/services/integrations/nylas';
 import type { MailThreadResponse, MailThreadScopeMode } from '@/services/http-client';
+
+export function threadIdbKey(
+  account: string,
+  thread: string,
+  revision: string | null,
+  scopeMode: MailThreadScopeMode,
+): string {
+  return JSON.stringify([account, thread, revision, scopeMode]);
+}
+
+export async function hydrateThreadFromIdb(
+  queryKey: readonly unknown[],
+  expectedScope: string,
+  account: string,
+  thread: string,
+  revision: string | null,
+  scopeMode: MailThreadScopeMode = 'conversation',
+): Promise<boolean> {
+  if (appQueryClient.getQueryData(queryKey) !== undefined) return false;
+  const generation = getCacheSessionGeneration();
+  const cached = await readPersistentIdbEntry<MailThreadResponse>(
+    'mailThreads',
+    threadIdbKey(account, thread, revision, scopeMode),
+    Date.now(),
+    generation,
+  );
+  if (!cached || getMemoryCacheScope() !== expectedScope) return false;
+  if (appQueryClient.getQueryData(queryKey) !== undefined) return false;
+  appQueryClient.setQueryData(
+    queryKey,
+    { pages: [{ ...cached.data, isDiskSnapshot: true }], pageParams: [null] },
+    { updatedAt: cached.updatedAt },
+  );
+  void appQueryClient.invalidateQueries({ queryKey, refetchType: 'active' });
+  return true;
+}
 
 export type MailThreadRevision = { timestamp?: number | null; count?: number | null };
 
@@ -28,17 +74,30 @@ export function mailThreadQuery(
     getNextPageParam: (page: MailThreadResponse) => page.nextCursor ?? null,
     queryFn: async ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) => {
       signal.throwIfAborted();
-      const result = await readNylasThread(
-        account,
-        thread,
-        pageParam,
-        signal,
-        archiveOnly,
-        scopeMode,
-      );
-      signal.throwIfAborted();
-      if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
-      return result;
+      const generation = getCacheSessionGeneration();
+      const expectedScopeKey = getActiveCacheScopeKey();
+      const idbKey = threadIdbKey(account, thread, revision, scopeMode);
+      try {
+        const result = await readNylasThread(
+          account,
+          thread,
+          pageParam,
+          signal,
+          archiveOnly,
+          scopeMode,
+        );
+        signal.throwIfAborted();
+        if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
+        if (pageParam === null && !archiveOnly && Array.isArray(result.messages) && result.messages.length > 0) {
+          void writePersistentIdbEntry('mailThreads', idbKey, result, generation, Date.now(), expectedScopeKey, account);
+        }
+        return result;
+      } catch (error) {
+        if (pageParam !== null && (error as { code?: string } | null)?.code === 'mail_cursor_expired') {
+          void removePersistentIdbEntry('mailThreads', idbKey, expectedScopeKey);
+        }
+        throw error;
+      }
     },
   };
 }

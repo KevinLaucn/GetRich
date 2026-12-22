@@ -1797,6 +1797,12 @@ pub struct MailThread {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<MailTrackingState>,
     #[serde(
+        rename = "trackingOpenedAt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tracking_opened_at: Option<String>,
+    #[serde(
         rename = "conversationId",
         default,
         skip_serializing_if = "Option::is_none"
@@ -1863,6 +1869,12 @@ pub struct MailMessageDetail {
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<MailTrackingState>,
+    #[serde(
+        rename = "trackingOpenedAt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tracking_opened_at: Option<String>,
     #[serde(rename = "inlineIds")]
     pub inline_ids: Vec<String>,
     pub attachments: Vec<MailAttachmentMeta>,
@@ -2406,6 +2418,8 @@ pub struct MailSendStatusResponse {
     pub error_code: Option<String>,
     #[serde(rename = "undoUntil", skip_serializing_if = "Option::is_none")]
     pub undo_until: Option<String>,
+    #[serde(rename = "messageId", default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

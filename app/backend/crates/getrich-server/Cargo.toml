@@ -17,6 +17,7 @@ futures.workspace = true
 getrich-agent = { path = "../getrich-agent" }
 getrich-core = { path = "../getrich-core" }
 getrich-db = { path = "../getrich-db" }
+getrich-infra = { path = "../getrich-infra" }
 getrich-integrations = { path = "../getrich-integrations" }
 hex.workspace = true
 hmac.workspace = true

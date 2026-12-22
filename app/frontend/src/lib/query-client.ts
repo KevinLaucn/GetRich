@@ -10,11 +10,12 @@ export interface CacheScopeInput {
 
 export interface PersistentCachePolicy {
   readonly owner: string;
-  readonly storage: 'localStorage';
+  readonly storage: 'localStorage' | 'indexedDB';
   readonly schemaVersion: number;
   readonly staleTimeMs: number;
   readonly gcTimeMs: number;
   readonly diskTtlMs: number;
+  readonly maxEntries?: number;
   readonly allowedFields: readonly string[];
   readonly invalidationTriggers: readonly string[];
 }
@@ -67,6 +68,28 @@ export const PERSISTENT_CACHE_POLICIES = {
     diskTtlMs: 30 * 60_000,
     allowedFields: ['id', 'email', 'provider', 'canWrite', 'canTrack', 'aliases', 'senderName', 'signature'],
     invalidationTriggers: ['signOut', 'accountChange', 'session401', 'mailDisconnect', 'mailAuthCallback'],
+  },
+  mailLists: {
+    owner: 'mail',
+    storage: 'indexedDB',
+    schemaVersion: 2,
+    staleTimeMs: 3 * 60_000,
+    gcTimeMs: 10 * 60_000,
+    diskTtlMs: 12 * 60 * 60_000,
+    maxEntries: 40,
+    allowedFields: ['threads', 'nextCursor', 'refreshing', 'source'],
+    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'mailDisconnect', 'mailSend', 'mailArchive', 'mailTrash', 'mailUnread'],
+  },
+  mailThreads: {
+    owner: 'mail',
+    storage: 'indexedDB',
+    schemaVersion: 2,
+    staleTimeMs: 60_000,
+    gcTimeMs: 15 * 60_000,
+    diskTtlMs: 24 * 60 * 60_000,
+    maxEntries: 200,
+    allowedFields: ['messages', 'nextCursor', 'refreshing', 'source'],
+    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'mailDisconnect', 'mailSend', 'mailArchive', 'mailTrash', 'mailUnread'],
   },
 } as const satisfies Record<string, PersistentCachePolicy>;
 
@@ -125,12 +148,9 @@ export function setActiveCacheScope(input: CacheScopeInput): void {
   const next = normalizeScope(input);
   const prevKey = activeScope ? formatCacheScopeKey(activeScope) : '';
   const nextKey = next ? formatCacheScopeKey(next) : '';
-  const identityChanged =
-    Boolean(activeScope && next) &&
-    (activeScope!.accountEmail !== next!.accountEmail ||
-      activeScope!.serverOrigin !== next!.serverOrigin);
+  const scopeChanged = Boolean(prevKey && prevKey !== nextKey);
   activeScope = next;
-  if (identityChanged || (prevKey && !nextKey)) {
+  if (scopeChanged) {
     cacheSessionGeneration += 1;
     void appQueryClient.cancelQueries();
     appQueryClient.clear();
@@ -234,6 +254,7 @@ export function removePersistentCacheEntry(
 }
 
 export function removePersistentCacheEntries(scopeKey?: string): void {
+  void removePersistentIdbEntries(scopeKey ? `:${scopeKey}:` : undefined);
   try {
     const storage = globalThis.localStorage;
     if (!storage) return;
@@ -273,6 +294,442 @@ export function resetPersistentCacheScopeForTests(): void {
   uiViewStateStore.clear();
 }
 
+const IDB_CACHE_DB = 'fcj-mail-cache';
+const IDB_CACHE_VERSION = 2;
+const IDB_CACHE_STORE = 'entries';
+const IDB_INDEX_SCOPE = 'scopeKey';
+const IDB_INDEX_POLICY_SCOPE_UPDATED = 'policyScopeUpdatedAt';
+const IDB_EVICT_BATCH_LIMIT = 64;
+let idbPromise: Promise<IDBDatabase | null> | null = null;
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function projectMailThreadItem(raw: unknown): Record<string, unknown> | null {
+  if (!isRecordObject(raw) || typeof raw.id !== 'string' || !raw.id) return null;
+  const projected: Record<string, unknown> = {
+    id: raw.id,
+    subject: typeof raw.subject === 'string' ? raw.subject : '',
+    snippet: typeof raw.snippet === 'string' ? raw.snippet : '',
+    unread: Boolean(raw.unread),
+    starred: Boolean(raw.starred),
+    hasAttachments: Boolean(raw.hasAttachments),
+    participants: Array.isArray(raw.participants) ? raw.participants : [],
+  };
+  if (typeof raw.customSubject === 'string' || raw.customSubject === null) projected.customSubject = raw.customSubject;
+  if (typeof raw.timestamp === 'number' || raw.timestamp === null) projected.timestamp = raw.timestamp;
+  if (typeof raw.count === 'number' || raw.count === null) projected.count = raw.count;
+  if (typeof raw.providerThreadCount === 'number' || raw.providerThreadCount === null) {
+    projected.providerThreadCount = raw.providerThreadCount;
+  }
+  if (typeof raw.isMerged === 'boolean' || raw.isMerged === null) projected.isMerged = raw.isMerged;
+  if (typeof raw.conversationId === 'string' || raw.conversationId === null) projected.conversationId = raw.conversationId;
+  if (Array.isArray(raw.representativeFrom) || raw.representativeFrom === null) {
+    projected.representativeFrom = raw.representativeFrom;
+  }
+  if (Array.isArray(raw.representativeTo) || raw.representativeTo === null) {
+    projected.representativeTo = raw.representativeTo;
+  }
+  if (raw.tracking === 'opened' || raw.tracking === 'pending' || raw.tracking === null) {
+    projected.tracking = raw.tracking;
+  }
+  if (typeof raw.trackingOpenedAt === 'string' || raw.trackingOpenedAt === null) {
+    projected.trackingOpenedAt = raw.trackingOpenedAt;
+  }
+  return projected;
+}
+
+function projectMailMessageSummary(raw: unknown): Record<string, unknown> | null {
+  if (!isRecordObject(raw) || typeof raw.id !== 'string' || !raw.id) return null;
+  const projected: Record<string, unknown> = {
+    id: raw.id,
+    from: Array.isArray(raw.from) ? raw.from : [],
+    to: Array.isArray(raw.to) ? raw.to : [],
+    cc: Array.isArray(raw.cc) ? raw.cc : [],
+    replyTo: Array.isArray(raw.replyTo) ? raw.replyTo : [],
+    subject: typeof raw.subject === 'string' ? raw.subject : '',
+    snippet: typeof raw.snippet === 'string' ? raw.snippet : '',
+    body: '',
+    bodyMissing: true,
+    truncated: Boolean(raw.truncated),
+    inlineIds: Array.isArray(raw.inlineIds) ? raw.inlineIds : [],
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+    files: Array.isArray(raw.files) ? raw.files : [],
+  };
+  if (typeof raw.timestamp === 'number' || raw.timestamp === null) projected.timestamp = raw.timestamp;
+  if (typeof raw.sent === 'boolean' || raw.sent === null) projected.sent = raw.sent;
+  if (typeof raw.unread === 'boolean' || raw.unread === null) projected.unread = raw.unread;
+  if (raw.tracking === 'opened' || raw.tracking === 'pending' || raw.tracking === null) {
+    projected.tracking = raw.tracking;
+  }
+  if (typeof raw.trackingOpenedAt === 'string' || raw.trackingOpenedAt === null) {
+    projected.trackingOpenedAt = raw.trackingOpenedAt;
+  }
+  if (typeof raw.originalThreadId === 'string' || raw.originalThreadId === null) {
+    projected.originalThreadId = raw.originalThreadId;
+  }
+  if (typeof raw.conversationId === 'string' || raw.conversationId === null) {
+    projected.conversationId = raw.conversationId;
+  }
+  return projected;
+}
+
+export function projectPersistentIdbPayload(policyId: PersistentCachePolicyId, data: unknown): unknown | undefined {
+  if (!isRecordObject(data)) return undefined;
+  if (policyId === 'mailLists') {
+    if (!Array.isArray(data.threads)) return undefined;
+    const threads: Record<string, unknown>[] = [];
+    for (const item of data.threads) {
+      const projected = projectMailThreadItem(item);
+      if (!projected) return undefined;
+      threads.push(projected);
+    }
+    return {
+      threads,
+      nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null,
+      refreshing: typeof data.refreshing === 'boolean' ? data.refreshing : null,
+      source: typeof data.source === 'string' ? data.source : null,
+    };
+  }
+  if (policyId === 'mailThreads') {
+    if (!Array.isArray(data.messages)) return undefined;
+    const messages: Record<string, unknown>[] = [];
+    for (const item of data.messages) {
+      const projected = projectMailMessageSummary(item);
+      if (!projected) return undefined;
+      messages.push(projected);
+    }
+    return {
+      messages,
+      nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null,
+      refreshing: typeof data.refreshing === 'boolean' ? data.refreshing : null,
+      source: typeof data.source === 'string' ? data.source : null,
+    };
+  }
+  return undefined;
+}
+
+export function validatePersistentIdbPayload(policyId: PersistentCachePolicyId, data: unknown): boolean {
+  if (!isRecordObject(data)) return false;
+  if (policyId === 'mailLists') {
+    if (!Array.isArray(data.threads)) return false;
+    return data.threads.every(
+      (item) =>
+        isRecordObject(item) &&
+        typeof item.id === 'string' &&
+        item.id.length > 0 &&
+        !('body' in item) &&
+        !('html' in item) &&
+        !('messages' in item),
+    );
+  }
+  if (policyId === 'mailThreads') {
+    if (!Array.isArray(data.messages)) return false;
+    return data.messages.every(
+      (item) =>
+        isRecordObject(item) &&
+        typeof item.id === 'string' &&
+        item.id.length > 0 &&
+        item.body === '' &&
+        item.bodyMissing === true,
+    );
+  }
+  return false;
+}
+
+function openPersistentIdb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    try {
+      const request = indexedDB.open(IDB_CACHE_DB, IDB_CACHE_VERSION);
+      request.onupgradeneeded = (event) => {
+        const db = request.result;
+        const tx = request.transaction;
+        const store = db.objectStoreNames.contains(IDB_CACHE_STORE)
+          ? tx?.objectStore(IDB_CACHE_STORE)
+          : db.createObjectStore(IDB_CACHE_STORE, { keyPath: 'key' });
+        if (!store) return;
+        if (event.oldVersion > 0 && event.oldVersion < IDB_CACHE_VERSION) {
+          // Purge v1 untrimmed caches and legacy persisted message bodies; drafts live in a separate store.
+          store.clear();
+        }
+        if (!store.indexNames.contains(IDB_INDEX_SCOPE)) {
+          store.createIndex(IDB_INDEX_SCOPE, 'scopeKey', { unique: false });
+        }
+        if (!store.indexNames.contains(IDB_INDEX_POLICY_SCOPE_UPDATED)) {
+          store.createIndex(IDB_INDEX_POLICY_SCOPE_UPDATED, ['policyId', 'scopeKey', 'updatedAt'], { unique: false });
+        }
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          idbPromise = null;
+        };
+        resolve(db);
+      };
+      request.onerror = () => {
+        idbPromise = null;
+        resolve(null);
+      };
+      request.onblocked = () => resolve(null);
+    } catch {
+      idbPromise = null;
+      resolve(null);
+    }
+  });
+  return idbPromise;
+}
+
+function idbEntryKey(policyId: PersistentCachePolicyId, scopeKey: string, entryId: string): string {
+  return `${policyId}:${scopeKey}:${entryId}`;
+}
+
+export async function readPersistentIdbEntry<T>(
+  policyId: PersistentCachePolicyId,
+  entryId: string,
+  now: number = Date.now(),
+  expectedGeneration: number = cacheSessionGeneration,
+): Promise<{ data: T; updatedAt: number } | undefined> {
+  const scopeKey = getActiveCacheScopeKey();
+  if (!scopeKey || !entryId || expectedGeneration !== cacheSessionGeneration) return undefined;
+  const policy = PERSISTENT_CACHE_POLICIES[policyId];
+  if (policy.storage !== 'indexedDB') return undefined;
+  const db = await openPersistentIdb();
+  if (!db || expectedGeneration !== cacheSessionGeneration || getActiveCacheScopeKey() !== scopeKey) {
+    return undefined;
+  }
+  const key = idbEntryKey(policyId, scopeKey, entryId);
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_CACHE_STORE, 'readonly');
+      const req = tx.objectStore(IDB_CACHE_STORE).get(key);
+      req.onsuccess = () => {
+        if (expectedGeneration !== cacheSessionGeneration || getActiveCacheScopeKey() !== scopeKey) {
+          resolve(undefined);
+          return;
+        }
+        const record = req.result as
+          | { key?: string; policyId?: string; scopeKey?: string; v?: number; updatedAt?: number; data?: T }
+          | undefined;
+        const recordUpdatedAt = record?.updatedAt;
+        const invalid =
+          !record ||
+          record.policyId !== policyId ||
+          record.scopeKey !== scopeKey ||
+          record.v !== policy.schemaVersion ||
+          typeof recordUpdatedAt !== 'number' ||
+          !Number.isFinite(recordUpdatedAt) ||
+          recordUpdatedAt > now + 60_000 ||
+          now - recordUpdatedAt > policy.diskTtlMs ||
+          !validatePersistentIdbPayload(policyId, record.data);
+        if (invalid) {
+          if (record) {
+            try {
+              const delTx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+              delTx.objectStore(IDB_CACHE_STORE).delete(key);
+            } catch {
+              // ignore cleanup failure
+            }
+          }
+          resolve(undefined);
+          return;
+        }
+        resolve({ data: record.data as T, updatedAt: recordUpdatedAt as number });
+      };
+      req.onerror = () => resolve(undefined);
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+export async function trimPersistentIdbPolicy(
+  db: IDBDatabase,
+  policyId: PersistentCachePolicyId,
+  scopeKey: string,
+  maxEntries: number,
+  batchLimit: number = IDB_EVICT_BATCH_LIMIT,
+): Promise<number> {
+  return new Promise<number>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_CACHE_STORE);
+      const index = store.index(IDB_INDEX_POLICY_SCOPE_UPDATED);
+      const range = IDBKeyRange.bound([policyId, scopeKey, -Infinity], [policyId, scopeKey, Infinity]);
+      const countReq = index.count(range);
+      let deleted = 0;
+      countReq.onsuccess = () => {
+        const count = countReq.result;
+        if (count <= maxEntries) {
+          resolve(0);
+          return;
+        }
+        const toDelete = Math.min(count - maxEntries, batchLimit);
+        const keyCursorReq = index.openKeyCursor(range, 'next');
+        keyCursorReq.onsuccess = () => {
+          const cursor = keyCursorReq.result;
+          if (!cursor || deleted >= toDelete) {
+            resolve(deleted);
+            return;
+          }
+          store.delete(cursor.primaryKey);
+          deleted += 1;
+          if (deleted >= toDelete) {
+            resolve(deleted);
+            return;
+          }
+          cursor.continue();
+        };
+        keyCursorReq.onerror = () => resolve(deleted);
+      };
+      countReq.onerror = () => resolve(0);
+    } catch {
+      resolve(0);
+    }
+  });
+}
+
+export async function writePersistentIdbEntry<T>(
+  policyId: PersistentCachePolicyId,
+  entryId: string,
+  data: T,
+  expectedGeneration: number = cacheSessionGeneration,
+  now: number = Date.now(),
+  expectedScopeKey?: string,
+  accountId?: string,
+): Promise<boolean> {
+  const scopeKey = getActiveCacheScopeKey();
+  if (!scopeKey || !entryId) return false;
+  if (expectedScopeKey && scopeKey !== expectedScopeKey) return false;
+  if (expectedGeneration !== cacheSessionGeneration) return false;
+  const policy = PERSISTENT_CACHE_POLICIES[policyId];
+  if (policy.storage !== 'indexedDB') return false;
+  const projected = projectPersistentIdbPayload(policyId, data);
+  if (projected === undefined) return false;
+  const db = await openPersistentIdb();
+  if (
+    !db ||
+    expectedGeneration !== cacheSessionGeneration ||
+    getActiveCacheScopeKey() !== scopeKey
+  ) {
+    return false;
+  }
+  const key = idbEntryKey(policyId, scopeKey, entryId);
+  const ok = await new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+      tx.objectStore(IDB_CACHE_STORE).put({
+        key,
+        policyId,
+        scopeKey,
+        ...(accountId ? { accountId } : {}),
+        v: policy.schemaVersion,
+        updatedAt: now,
+        data: projected,
+      });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+  if (ok && 'maxEntries' in policy && typeof policy.maxEntries === 'number') {
+    void trimPersistentIdbPolicy(db, policyId, scopeKey, policy.maxEntries);
+  }
+  return ok;
+}
+
+export async function removePersistentIdbEntry(
+  policyId: PersistentCachePolicyId,
+  entryId: string,
+  scopeKey: string = getActiveCacheScopeKey(),
+): Promise<void> {
+  if (!scopeKey || !entryId) return;
+  const db = await openPersistentIdb();
+  if (!db) return;
+  const key = idbEntryKey(policyId, scopeKey, entryId);
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+      tx.objectStore(IDB_CACHE_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function removePersistentIdbAccountEntries(
+  scopeKey: string,
+  accountId: string,
+): Promise<void> {
+  if (!scopeKey || !accountId) return;
+  const db = await openPersistentIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_CACHE_STORE);
+      const index = store.index(IDB_INDEX_SCOPE);
+      const keyCursorReq = index.openKeyCursor(IDBKeyRange.only(scopeKey));
+      keyCursorReq.onsuccess = () => {
+        const cursor = keyCursorReq.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const key = String(cursor.primaryKey ?? '');
+        if (
+          key.startsWith(`mailLists:${scopeKey}:${accountId}:`) ||
+          key.startsWith(`mailThreads:${scopeKey}:["${accountId}",`)
+        ) {
+          store.delete(cursor.primaryKey);
+        }
+        cursor.continue();
+      };
+      keyCursorReq.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function removePersistentIdbEntries(matchSubstring?: string): Promise<void> {
+  const db = await openPersistentIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_CACHE_STORE);
+      if (!matchSubstring) {
+        store.clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        return;
+      }
+      const keyCursorReq = store.openKeyCursor();
+      keyCursorReq.onsuccess = () => {
+        const cursor = keyCursorReq.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const key = String(cursor.primaryKey ?? '');
+        if (key.includes(matchSubstring)) store.delete(cursor.primaryKey);
+        cursor.continue();
+      };
+      keyCursorReq.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 const mailDetailStaleTime = 60_000;
 
 export const cachePolicies = {
@@ -282,7 +739,7 @@ export const cachePolicies = {
   mailList: { staleTime: 3 * 60_000, gcTime: 10 * 60_000 },
   mailDetail: { staleTime: mailDetailStaleTime, gcTime: 15 * 60_000 },
   mailPreload: { staleTime: mailDetailStaleTime, gcTime: 2 * 60_000 },
-  mailBody: { staleTime: 60_000, gcTime: 3 * 60_000 },
+  mailBody: { staleTime: 10 * 60_000, gcTime: 30 * 60_000 },
   unreadCount: { staleTime: 15_000, gcTime: 5 * 60_000 },
   contactPicture: { staleTime: 10 * 60_000, gcTime: 30 * 60_000 },
   socialInbox: { staleTime: 2 * 60_000, gcTime: 10 * 60_000 },

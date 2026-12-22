@@ -13,12 +13,15 @@ import {
   getUiViewState,
   invalidateMailAfterSend,
   persistentCacheStorageKey,
+  projectPersistentIdbPayload,
   queryKeys,
   readPersistentCache,
   resetPersistentCacheScopeForTests,
   setActiveCacheScope,
   setUiViewState,
   syncMailThreadUnreadCache,
+  trimPersistentIdbPolicy,
+  validatePersistentIdbPayload,
   writePersistentCache,
 } from '../../app/frontend/src/lib/query-client.ts';
 
@@ -270,4 +273,160 @@ test('persistent cache isolates scopes, expires diskTtl, blocks late writes, and
   // clearSessionQueryCache wipes throwaway caches but preserves CRM local records
   clearSessionQueryCache(false, true);
   assert.ok(globalThis.localStorage.getItem('fcj-crm:alice@example.com'));
+});
+
+test('IDB mail cache policies exclude bodies, trim fields, validate on read, and isolate dataSource changes', () => {
+  assert.equal('mailBodies' in PERSISTENT_CACHE_POLICIES, false);
+
+  const rawList = {
+    threads: [
+      {
+        id: 't1',
+        subject: 'Hello',
+        snippet: 'Summary',
+        unread: true,
+        starred: false,
+        hasAttachments: false,
+        participants: [],
+        body: '<p>SHOULD_BE_STRIPPED</p>',
+        html: '<div>SHOULD_BE_STRIPPED</div>',
+        messages: [{ id: 'm1', body: 'SECRET' }],
+      },
+    ],
+    nextCursor: 'c1',
+    refreshing: false,
+    source: 'archive',
+    extraRawBlob: 'DROP_ME',
+  };
+  const projectedList = projectPersistentIdbPayload('mailLists', rawList);
+  assert.equal(validatePersistentIdbPayload('mailLists', projectedList), true);
+  assert.equal('extraRawBlob' in projectedList, false);
+  assert.equal('body' in projectedList.threads[0], false);
+  assert.equal('html' in projectedList.threads[0], false);
+  assert.equal('messages' in projectedList.threads[0], false);
+
+  // Untrimmed list snapshot fails validation
+  assert.equal(validatePersistentIdbPayload('mailLists', rawList), false);
+
+  const rawThread = {
+    messages: [
+      {
+        id: 'm1',
+        from: [{ email: 'a@example.com', name: 'A' }],
+        to: [{ email: 'b@example.com', name: 'B' }],
+        cc: [],
+        replyTo: [],
+        subject: 'Sub',
+        snippet: 'Snip',
+        body: '<html><body>SECRET BODY HTML</body></html>',
+        bodyMissing: false,
+        truncated: false,
+        inlineIds: [],
+        attachments: [],
+        files: [],
+      },
+    ],
+    nextCursor: null,
+    refreshing: false,
+    source: 'nylas',
+  };
+  const projectedThread = projectPersistentIdbPayload('mailThreads', rawThread);
+  assert.equal(validatePersistentIdbPayload('mailThreads', projectedThread), true);
+  assert.equal(projectedThread.messages[0].body, '');
+  assert.equal(projectedThread.messages[0].bodyMissing, true);
+  assert.equal(validatePersistentIdbPayload('mailThreads', rawThread), false);
+
+  // Switching dataSource bumps generation and clears memory cache
+  resetPersistentCacheScopeForTests();
+  setActiveCacheScope({ serverOrigin: 'https://a.example', accountEmail: 'alice@example.com', dataSource: 'live' });
+  const genLive = getCacheSessionGeneration();
+  setActiveCacheScope({ serverOrigin: 'https://a.example', accountEmail: 'alice@example.com', dataSource: 'sample' });
+  assert.ok(getCacheSessionGeneration() > genLive);
+  resetPersistentCacheScopeForTests();
+});
+
+test('trimPersistentIdbPolicy uses range-indexed openKeyCursor with bounded batch without full-table scan', async () => {
+  const prevKeyRange = globalThis.IDBKeyRange;
+  globalThis.IDBKeyRange = {
+    bound: (lower, upper) => ({ lower, upper }),
+  };
+  try {
+    const records = new Map();
+    for (let i = 0; i < 405; i++) {
+      const key = `mailThreads:scopeA:t-${i}`;
+      records.set(key, { key, policyId: 'mailThreads', scopeKey: 'scopeA', updatedAt: 1000 + i });
+    }
+    // Unrelated scope records that must never be touched
+    records.set('mailThreads:scopeB:t-0', { key: 'mailThreads:scopeB:t-0', policyId: 'mailThreads', scopeKey: 'scopeB', updatedAt: 1 });
+
+    let usedOpenCursor = false;
+    let usedOpenKeyCursor = false;
+    let boundRange = null;
+    const deletedKeys = [];
+
+    const mockDb = {
+      transaction() {
+        const store = {
+          openCursor() {
+            usedOpenCursor = true;
+            throw new Error('openCursor must not be called for eviction');
+          },
+          delete(k) {
+            deletedKeys.push(k);
+            records.delete(k);
+          },
+          index(name) {
+            assert.equal(name, 'policyScopeUpdatedAt');
+            return {
+              count(range) {
+                boundRange = range;
+                const [p, s] = range.lower;
+                const matching = Array.from(records.values()).filter((r) => r.policyId === p && r.scopeKey === s);
+                const req = { result: matching.length, onsuccess: null, onerror: null };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+              openKeyCursor(range) {
+                usedOpenKeyCursor = true;
+                const [p, s] = range.lower;
+                const matching = Array.from(records.values())
+                  .filter((r) => r.policyId === p && r.scopeKey === s)
+                  .sort((a, b) => a.updatedAt - b.updatedAt);
+                let idx = 0;
+                const req = { result: null, onsuccess: null, onerror: null };
+                const step = () => {
+                  if (idx >= matching.length) {
+                    req.result = null;
+                    req.onsuccess?.();
+                    return;
+                  }
+                  req.result = {
+                    primaryKey: matching[idx].key,
+                    continue() {
+                      idx += 1;
+                      queueMicrotask(step);
+                    },
+                  };
+                  req.onsuccess?.();
+                };
+                queueMicrotask(step);
+                return req;
+              },
+            };
+          },
+        };
+        return { objectStore: () => store };
+      },
+    };
+
+    const deleted = await trimPersistentIdbPolicy(mockDb, 'mailThreads', 'scopeA', 200, 64);
+    assert.equal(usedOpenCursor, false);
+    assert.equal(usedOpenKeyCursor, true);
+    assert.deepEqual(boundRange.lower, ['mailThreads', 'scopeA', -Infinity]);
+    assert.equal(deleted, 64);
+    assert.equal(deletedKeys[0], 'mailThreads:scopeA:t-0');
+    assert.ok(records.has('mailThreads:scopeB:t-0'));
+  } finally {
+    globalThis.IDBKeyRange = prevKeyRange;
+  }
 });

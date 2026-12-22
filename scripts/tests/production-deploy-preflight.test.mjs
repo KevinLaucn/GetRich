@@ -4,6 +4,7 @@ import { validateProductionComposeConfig } from '../check-production-deploy.mjs'
 
 const pinnedAppImage = 'ghcr.io/kevinlaucn/getrich@sha256:' + 'a'.repeat(64);
 const pinnedPgImage = 'postgres:16-alpine@sha256:' + 'b'.repeat(64);
+const pinnedRedisImage = 'redis:7-alpine@sha256:' + 'd'.repeat(64);
 
 function makeBaseConfig() {
   return {
@@ -21,6 +22,9 @@ function makeBaseConfig() {
       postgres: {
         image: pinnedPgImage,
         environment: { POSTGRES_DB: 'facai' },
+      },
+      redis: {
+        image: pinnedRedisImage,
       },
     },
     networks: {

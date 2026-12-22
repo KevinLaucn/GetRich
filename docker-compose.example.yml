@@ -18,6 +18,8 @@ services:
       PORT: ${PORT:-4180}
       FACAI_APP_DATA_DIR: /var/lib/getrich/codex
       HOME: /var/lib/getrich/codex
+      GETRICH_REDIS_MODE: ${GETRICH_REDIS_MODE:-hybrid}
+      GETRICH_REDIS_URL: ${GETRICH_REDIS_URL:-redis://redis:6379}
     volumes:
       - 'codex_data:/var/lib/getrich/codex'
     networks:
@@ -29,6 +31,7 @@ services:
     security_opt:
       - no-new-privileges:true
     read_only: true
+    mem_limit: 320m
     restart: unless-stopped
     stop_grace_period: 5m
     healthcheck:
@@ -88,6 +91,36 @@ services:
       interval: 3s
       timeout: 3s
       retries: 25
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command:
+      - redis-server
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - ''
+      - --appendonly
+      - 'no'
+    networks:
+      - database
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 320m
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - redis-cli
+        - ping
+      interval: 3s
+      timeout: 3s
+      retries: 15
 
 networks:
   database:

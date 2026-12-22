@@ -323,6 +323,12 @@ async fn main() {
         let _ = store.mark_interrupted_runs_on_startup().await;
     }
 
+    let redis_cfg = getrich_infra::RedisConfig::from_env().unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(1);
+    });
+    let infra = Arc::new(getrich_infra::InfraRuntime::from_config(redis_cfg).await);
+
     let state = Arc::new(AppState {
         integrations,
         config: config.clone(),
@@ -344,6 +350,7 @@ async fn main() {
         codex_enabled,
         agent_runtime,
         agent_store,
+        infra,
     });
 
     let foreground = Some(foreground_hub);
@@ -367,6 +374,7 @@ async fn main() {
                 admin.nylas.subscribe(),
                 admin.nylas_origin_override.clone(),
                 stop_rx.clone(),
+                Some(Arc::clone(&state.infra)),
             ))
         });
         let send_worker = worker_pool.map(|pool| {
@@ -375,12 +383,14 @@ async fn main() {
                 admin.nylas.subscribe(),
                 admin.nylas_origin_override.clone(),
                 stop_rx.clone(),
+                Some(Arc::clone(&state.infra)),
             ))
         });
         (sync_worker, send_worker)
     } else {
         (None, None)
     };
+    let _infra_jobs = getrich_server::infra_jobs::start(&state, stop_rx.clone());
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
     let translation_worker = getrich_server::mail_translation::start(&state, stop_rx.clone());

@@ -211,6 +211,7 @@ const mailSendStatusResult = z.strictObject({
   state: mailSendState,
   errorCode: s.optional(),
   undoUntil: s.optional(),
+  messageId: s.optional(),
 });
 const mailSendCancelResult = z.strictObject({
   jobId: s,

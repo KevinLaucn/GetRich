@@ -386,7 +386,7 @@ async fn load_tracking_map(
     grant_id: &str,
     refs: &[String],
     by_thread: bool,
-) -> HashMap<String, MailTrackingState> {
+) -> HashMap<String, (MailTrackingState, Option<String>)> {
     let Some(ref archive) = nylas.archive else {
         return HashMap::new();
     };
@@ -394,7 +394,7 @@ async fn load_tracking_map(
         return HashMap::new();
     }
     archive
-        .list_receipts(
+        .list_receipt_details(
             &cfg.settings.application_id,
             cfg.settings.region_str(),
             grant_id,
@@ -404,14 +404,17 @@ async fn load_tracking_map(
         .await
         .unwrap_or_default()
         .into_iter()
-        .map(|(k, opened)| {
+        .map(|(k, (opened, opened_at))| {
             (
                 k,
-                if opened {
-                    MailTrackingState::Opened
-                } else {
-                    MailTrackingState::Pending
-                },
+                (
+                    if opened {
+                        MailTrackingState::Opened
+                    } else {
+                        MailTrackingState::Pending
+                    },
+                    opened_at.map(|ts| ts.to_rfc3339()),
+                ),
             )
         })
         .collect()
@@ -795,6 +798,7 @@ async fn project_message_with_body(
             })
         }),
         tracking,
+        tracking_opened_at: None,
         inline_ids,
         attachments,
         files,
@@ -1390,10 +1394,12 @@ pub async fn get_inbox(
                         } else {
                             parse_contacts(item.get("participants"), 8)
                         };
-                        let tracking = item
+                        let tracking_entry = item
                             .get("providerId")
                             .and_then(|v| v.as_str())
-                            .and_then(|pid| tracking_map.get(pid).copied());
+                            .and_then(|pid| tracking_map.get(pid));
+                        let tracking = tracking_entry.map(|(state, _)| *state);
+                        let tracking_opened_at = tracking_entry.and_then(|(_, at)| at.clone());
                         MailThread {
                             id: item
                                 .get("localId")
@@ -1412,6 +1418,7 @@ pub async fn get_inbox(
                             timestamp: valid_ts(item.get("date")),
                             count: item.get("count").and_then(|v| v.as_u64()),
                             tracking,
+                            tracking_opened_at,
                             conversation_id: item
                                 .get("conversationId")
                                 .and_then(Value::as_str)
@@ -1590,7 +1597,8 @@ pub async fn get_inbox(
                 .get("message_ids")
                 .and_then(|v| v.as_array())
                 .map(|a| a.len() as u64),
-            tracking: tracking_map.get(pid).copied(),
+            tracking: tracking_map.get(pid).map(|(state, _)| *state),
+            tracking_opened_at: tracking_map.get(pid).and_then(|(_, at)| at.clone()),
             conversation_id: None,
             is_merged: None,
             provider_thread_count: None,
@@ -1779,10 +1787,11 @@ pub async fn get_thread(
                         load_tracking_map(&nylas, &cfg, &acc.id, &msg_refs, false).await;
                     let mut messages = Vec::new();
                     for row in items.iter().take(15) {
-                        let tracking = row
+                        let tracking_entry = row
                             .get("id")
                             .and_then(|v| v.as_str())
-                            .and_then(|id| tracking_map.get(id).copied());
+                            .and_then(|id| tracking_map.get(id));
+                        let tracking = tracking_entry.map(|(state, _)| *state);
                         let row_provider_thread = row
                             .get("thread_id")
                             .and_then(Value::as_str)
@@ -1796,6 +1805,7 @@ pub async fn get_thread(
                             is_gmail_account(&acc),
                         )
                         .await;
+                        message.tracking_opened_at = tracking_entry.and_then(|(_, at)| at.clone());
                         if !include_sent {
                             message.sent = None;
                         }
@@ -1894,10 +1904,11 @@ pub async fn get_thread(
 
     let mut messages = Vec::new();
     for row in &items {
-        let tracking = row
+        let tracking_entry = row
             .get("id")
             .and_then(|v| v.as_str())
-            .and_then(|id| tracking_map.get(id).copied());
+            .and_then(|id| tracking_map.get(id));
+        let tracking = tracking_entry.map(|(state, _)| *state);
         let mut message = project_message(
             &nylas,
             &scope,
@@ -1907,6 +1918,7 @@ pub async fn get_thread(
             is_gmail_account(&acc),
         )
         .await;
+        message.tracking_opened_at = tracking_entry.and_then(|(_, at)| at.clone());
         if !include_sent {
             message.sent = None;
         }
@@ -2114,10 +2126,10 @@ pub async fn get_message(
         Ok(d) => d,
         Err(e) => return nylas_error_response(e),
     };
-    let tracking = load_tracking_map(&nylas, &cfg, &acc.id, std::slice::from_ref(&pid), false)
-        .await
-        .get(&pid)
-        .copied();
+    let tracking_map =
+        load_tracking_map(&nylas, &cfg, &acc.id, std::slice::from_ref(&pid), false).await;
+    let tracking_entry = tracking_map.get(&pid);
+    let tracking = tracking_entry.map(|(state, _)| *state);
     let mut msg = if q.purpose.is_some() {
         let body = data
             .get("body")
@@ -2144,6 +2156,7 @@ pub async fn get_message(
         )
         .await
     };
+    msg.tracking_opened_at = tracking_entry.and_then(|(_, at)| at.clone());
     preserve_desktop_message_ref(&mut msg, &q.message, &data);
     if !include_sent {
         msg.sent = None;
@@ -2419,10 +2432,28 @@ pub async fn get_unread_count(
             &MailUnreadCountResponse { unread_count: None },
         );
     }
-    let unread = find_folder(&nylas, &cfg.settings, &acc.id, "inbox")
+    let cache_scope = getrich_infra::CacheKeyBuilder::mail_scope(
+        &cfg.settings.application_id,
+        cfg.settings.region_str(),
+        &acc.id,
+    );
+    let unread = state
+        .infra
+        .cache
+        .get_or_load::<Option<u64>, (), _, _>(
+            getrich_infra::CachePolicyId::MailUnreadCount,
+            &cache_scope,
+            "unread_count",
+            "inbox",
+            || async {
+                let folder = find_folder(&nylas, &cfg.settings, &acc.id, "inbox")
+                    .await
+                    .map_err(|_| ())?;
+                Ok(folder["unread_count"].as_u64())
+            },
+        )
         .await
-        .ok()
-        .and_then(|folder| folder["unread_count"].as_u64());
+        .unwrap_or(None);
 
     json_ok(
         StatusCode::OK,
@@ -2456,20 +2487,38 @@ pub async fn get_total_count(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let total_count = if let Some(ref archive) = nylas.archive {
-        match archive
-            .inbox_conversation_total(
-                &cfg.settings.application_id,
-                cfg.settings.region_str(),
-                &acc.id,
-            )
-            .await
-        {
-            Ok(total) => total,
-            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-        }
-    } else {
-        None
+    let cache_scope = getrich_infra::CacheKeyBuilder::mail_scope(
+        &cfg.settings.application_id,
+        cfg.settings.region_str(),
+        &acc.id,
+    );
+    let total_count = match state
+        .infra
+        .cache
+        .get_or_load(
+            getrich_infra::CachePolicyId::MailTotalCount,
+            &cache_scope,
+            "total_count",
+            "inbox",
+            || async {
+                if let Some(ref archive) = nylas.archive {
+                    archive
+                        .inbox_conversation_total(
+                            &cfg.settings.application_id,
+                            cfg.settings.region_str(),
+                            &acc.id,
+                        )
+                        .await
+                        .map_err(|_| ())
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .await
+    {
+        Ok(total) => total,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     };
     json_ok(StatusCode::OK, &MailTotalCountResponse { total_count })
 }
@@ -2498,22 +2547,39 @@ pub async fn get_sidebar_counts(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let (all_count, important_count, junk_unread_count, trash_unread_count) =
-        if let Some(ref archive) = nylas.archive {
-            match archive
-                .sidebar_conversation_counts(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                )
-                .await
-            {
-                Ok(total) => total,
-                Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-            }
-        } else {
-            (None, None, None, None)
-        };
+    let cache_scope = getrich_infra::CacheKeyBuilder::mail_scope(
+        &cfg.settings.application_id,
+        cfg.settings.region_str(),
+        &acc.id,
+    );
+    let (all_count, important_count, junk_unread_count, trash_unread_count) = match state
+        .infra
+        .cache
+        .get_or_load(
+            getrich_infra::CachePolicyId::MailSidebarCounts,
+            &cache_scope,
+            "sidebar_counts",
+            "default",
+            || async {
+                if let Some(ref archive) = nylas.archive {
+                    archive
+                        .sidebar_conversation_counts(
+                            &cfg.settings.application_id,
+                            cfg.settings.region_str(),
+                            &acc.id,
+                        )
+                        .await
+                        .map_err(|_| ())
+                } else {
+                    Ok((None, None, None, None))
+                }
+            },
+        )
+        .await
+    {
+        Ok(total) => total,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
     json_ok(
         StatusCode::OK,
         &MailSidebarCountsResponse {
@@ -3272,6 +3338,13 @@ pub async fn post_unread(
             tracing::error!("Could not mirror provider-confirmed thread read state");
         }
     }
+    state
+        .invalidate_mail_scope(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await;
     json_ok(StatusCode::OK, &MailUnreadResponse { unread: req.unread })
 }
 
@@ -3337,6 +3410,13 @@ pub async fn post_archive(
             return nylas_error_response(error);
         }
     }
+    state
+        .invalidate_mail_scope(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await;
     json_ok(StatusCode::OK, &MailArchivedResponse { archived: true })
 }
 
@@ -3397,6 +3477,13 @@ pub async fn post_spam(
             return nylas_error_response(e);
         }
     }
+    state
+        .invalidate_mail_scope(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await;
     json_ok(StatusCode::OK, &MailSpammedResponse { spammed: true })
 }
 
@@ -3465,6 +3552,13 @@ pub async fn post_trash(
             return nylas_error_response(e);
         }
     }
+    state
+        .invalidate_mail_scope(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await;
     if req.restore == Some(true) {
         json_ok(
             StatusCode::OK,
@@ -3991,8 +4085,32 @@ pub async fn post_send(
     {
         return json_error(StatusCode::CONFLICT, "mail_send_intent_released");
     }
-    if delay_secs == 0 && outcome.created {
-        let _ = queue.notify_due().await;
+    if outcome.created {
+        if delay_secs == 0 {
+            state
+                .infra
+                .emit_local_signal(getrich_infra::InfraSignal::QueueDue {
+                    queue: outcome.job.queue.clone(),
+                });
+            let _ = queue.notify_due().await;
+        } else if state.infra.dispatcher.is_enabled() {
+            let dispatcher = state.infra.dispatcher.clone();
+            let job_ref = getrich_infra::JobRef {
+                job_id: outcome.job.id,
+                workspace_id: outcome.job.workspace_id,
+                queue: outcome.job.queue.clone(),
+                job_type: outcome.job.kind.clone(),
+                run_at_ms: outcome.job.run_at.timestamp_millis(),
+                version: 1,
+            };
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(150),
+                    dispatcher.dispatch(&job_ref, getrich_infra::QueuePriority::High),
+                )
+                .await;
+            });
+        }
     }
     build_mail_send_accepted(&queue, &outcome.job, &headers).await
 }
@@ -4271,6 +4389,32 @@ pub async fn get_send_status(
     } else {
         None
     };
+    let message_id = if send_state == getrich_core::contracts::MailSendState::Sent {
+        let payload = job.payload.as_ref();
+        let app_id = payload
+            .and_then(|p| p.get("app_id"))
+            .and_then(Value::as_str);
+        let account_id = payload
+            .and_then(|p| p.get("account_id"))
+            .and_then(Value::as_str);
+        let provider_msg = payload
+            .and_then(|p| p.get("provider_message_id"))
+            .and_then(Value::as_str);
+        let provider_thread = payload
+            .and_then(|p| p.get("provider_thread_id"))
+            .and_then(Value::as_str);
+        match (app_id, account_id, provider_msg, provider_thread) {
+            (Some(app_id), Some(account_id), Some(msg_id), Some(thread_id))
+                if !msg_id.is_empty() && !thread_id.is_empty() =>
+            {
+                let scope = nylas.opaque_handle(&["scope", app_id, account_id]);
+                Some(nylas.opaque_handle(&["message", &scope, thread_id, msg_id]))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     json_ok(
         StatusCode::OK,
         &getrich_core::contracts::MailSendStatusResponse {
@@ -4278,6 +4422,7 @@ pub async fn get_send_status(
             state: send_state,
             error_code,
             undo_until: initial_undo_until(&job, &headers),
+            message_id,
         },
     )
 }
@@ -4318,14 +4463,19 @@ pub async fn post_send_cancel(
         Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
     }
     match queue.cancel_unsent_mail(id).await {
-        Ok(Some(job)) => json_ok(
-            StatusCode::OK,
-            &getrich_core::contracts::MailSendCancelResponse {
-                job_id: job.id.to_string(),
-                cancelled: true,
-                state: map_mail_send_state(&job.status),
-            },
-        ),
+        Ok(Some(job)) => {
+            if state.infra.dispatcher.is_enabled() {
+                let _ = state.infra.dispatcher.cancel_delayed(job.id).await;
+            }
+            json_ok(
+                StatusCode::OK,
+                &getrich_core::contracts::MailSendCancelResponse {
+                    job_id: job.id.to_string(),
+                    cancelled: true,
+                    state: map_mail_send_state(&job.status),
+                },
+            )
+        }
         Ok(None) => {
             let Ok(Some(existing)) = queue.find_mail_send(Some(id), None).await else {
                 return json_error(StatusCode::NOT_FOUND, "not_found");
@@ -4419,6 +4569,9 @@ pub async fn post_send_release(
             .as_ref()
             .and_then(|p| p["not_admitted"].as_bool())
             == Some(true);
+    if released && state.infra.dispatcher.is_enabled() {
+        let _ = state.infra.dispatcher.cancel_delayed(job.id).await;
+    }
     json_ok(StatusCode::OK, &MailSendReleaseResponse { released })
 }
 
@@ -4685,6 +4838,13 @@ pub async fn post_disconnect(
         cfg.settings.region_str(),
         &acc.id,
     );
+    state
+        .invalidate_mail_scope(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await;
     json_ok(
         StatusCode::OK,
         &MailDisconnectedResponse { disconnected: true },

@@ -668,6 +668,54 @@ impl MailArchiveStore {
         Ok(out)
     }
 
+    pub async fn list_receipt_details(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        refs: &[String],
+        by_thread: bool,
+    ) -> Result<HashMap<String, (bool, Option<DateTime<Utc>>)>, DbError> {
+        if refs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = match sqlx::query(
+            "SELECT ref, opened, last_opened_at FROM facai.list_local_mail_receipt_details($1,$2,$3,$4,$5)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(refs)
+        .bind(by_thread)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err)
+                if err
+                    .as_database_error()
+                    .is_some_and(|db_err| matches!(db_err.code().as_deref(), Some("42883" | "42703"))) =>
+            {
+                let fallback = self
+                    .list_receipts(app_id, region, grant_id, refs, by_thread)
+                    .await?;
+                return Ok(fallback
+                    .into_iter()
+                    .map(|(key, opened)| (key, (opened, None)))
+                    .collect());
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let mut out = HashMap::with_capacity(rows.len());
+        for r in rows {
+            let key: String = r.get("ref");
+            let opened: bool = r.get("opened");
+            let last_opened_at: Option<DateTime<Utc>> = r.get("last_opened_at");
+            out.insert(key, (opened, last_opened_at));
+        }
+        Ok(out)
+    }
+
     pub async fn record_pixel(&self, digest: &str) -> Result<(), DbError> {
         sqlx::query("SELECT facai.record_mail_pixel($1)")
             .bind(digest)

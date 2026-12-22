@@ -1123,6 +1123,7 @@ export const zMailSendHistoryResponse = z.object({
 export const zMailSendStatusResponse = z.object({
     errorCode: z.string().nullish(),
     jobId: z.string(),
+    messageId: z.string().nullish(),
     state: zMailSendState,
     undoUntil: z.string().nullish()
 });
@@ -1240,6 +1241,7 @@ export const zMailMessageDetail = z.object({
     timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     to: z.array(zMailContact),
     tracking: zMailTrackingState.nullish(),
+    trackingOpenedAt: z.string().nullish(),
     truncated: z.boolean(),
     unread: z.boolean().nullish()
 });
@@ -1264,6 +1266,7 @@ export const zMailThread = z.object({
     subject: z.string(),
     timestamp: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
     tracking: zMailTrackingState.nullish(),
+    trackingOpenedAt: z.string().nullish(),
     unread: z.boolean()
 });
 

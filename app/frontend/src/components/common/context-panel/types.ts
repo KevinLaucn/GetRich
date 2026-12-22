@@ -36,7 +36,7 @@ export interface ContextPanelState {
   setOpen: (open: boolean) => void;
   toggleOpen: () => void;
   selectTool: (toolId: string) => void;
-  setWidth: (width: number) => void;
+  setWidth: (width: number, options?: { persist?: boolean }) => void;
   setDragging: (dragging: boolean) => void;
   registerModuleTools: (moduleId: string, tools: readonly ContextToolDefinition[]) => () => void;
 }

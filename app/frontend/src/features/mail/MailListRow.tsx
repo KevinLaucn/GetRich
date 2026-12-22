@@ -29,6 +29,8 @@ export interface MailListRowProps {
   count: number;
   mergedThreadCount?: number;
   hasAttachments?: boolean;
+  draftCount?: number;
+  draftSnippet?: string | null;
   picked?: boolean;
   selecting?: boolean;
   onToggle?: () => void;
@@ -62,6 +64,8 @@ export function MailListRow({
   count,
   mergedThreadCount,
   hasAttachments,
+  draftCount = 0,
+  draftSnippet,
   picked,
   selecting,
   onToggle,
@@ -121,13 +125,14 @@ export function MailListRow({
           ) : message.from}
         </span>
         <span className="mx-msg">
+          {draftCount > 0 && <span className="mx-list-draft-badge">草稿</span>}
           <strong>{message.name}</strong>
           {count > 1 && (
             <span className="mx-thread-count" aria-hidden="true">
               {count}
             </span>
           )}
-          <span>{message.body}</span>
+          <span>{draftCount > 0 && draftSnippet ? draftSnippet : message.body}</span>
         </span>
         <span className="mx-end">
           {sendFailure && <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />}

@@ -10,8 +10,8 @@ import { cleanMailHtml } from './clean-mail-html';
 import { Download, Ellipsis } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
-  AnimatedCollapsibleContent,
   Collapsible,
+  CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
@@ -52,9 +52,9 @@ export function MailQuote({
         />
         {triggerSuffix}
       </div>
-      <AnimatedCollapsibleContent>
+      <CollapsibleContent>
         {children || <blockquote className="mx-mail-quoted-text">{quote}</blockquote>}
-      </AnimatedCollapsibleContent>
+      </CollapsibleContent>
     </Collapsible>
   ) : null;
 }

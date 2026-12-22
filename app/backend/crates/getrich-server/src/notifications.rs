@@ -527,6 +527,18 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
     let crypto = state.crypto.clone();
     let push = state.push.clone();
 
+    let mut signals = if state.infra.client.mode().queue_enabled() {
+        Some(state.infra.subscribe_signals())
+    } else {
+        None
+    };
+    let poll_interval =
+        if state.infra.client.mode().queue_enabled() && state.infra.client.is_available() {
+            Duration::from_secs(60)
+        } else {
+            POLL_INTERVAL
+        };
+
     Some(tokio::spawn(async move {
         let queue = runtime.store.job_queue();
         let channel = queue.notify_channel_name();
@@ -541,7 +553,7 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
         } else {
             None
         };
-        let mut poll = tokio::time::interval(POLL_INTERVAL);
+        let mut poll = tokio::time::interval(poll_interval);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut pruned_at = Instant::now();
         let mut health_checked_at = Instant::now() - HEALTH_CHECK_INTERVAL;
@@ -638,6 +650,16 @@ pub fn start(state: &AppState, mut stop_rx: watch::Receiver<bool>) -> Option<Joi
                     }
                 }
                 _ = poll.tick() => {}
+                sig = async {
+                    match signals.as_mut() {
+                        Some(rx) => rx.recv().await.ok(),
+                        None => std::future::pending::<Option<getrich_infra::InfraSignal>>().await,
+                    }
+                } => {
+                    if let Some(getrich_infra::InfraSignal::QueueDue { .. }) = sig {
+                        // Woken immediately by Redis signal
+                    }
+                }
                 msg = async {
                     match listener.as_mut() {
                         Some(l) => l.recv().await.ok(),

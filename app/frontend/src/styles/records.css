@@ -96,7 +96,7 @@
   transition: none;
 }
 @media (hover: hover) {
-  .workspace-row-list [data-workspace-row]:hover:not(:disabled, [data-disabled], [aria-disabled='true'], .mx-thread-card[data-open] > .mx-thread-header),
+  .workspace-row-list [data-workspace-row]:hover:not(:disabled, [data-disabled], [aria-disabled='true'], .mx-thread-header),
   .workspace-rail-item:hover:not(:disabled, [aria-disabled='true']) {
     background-color: var(--surface-row-hover);
     background-image: none;

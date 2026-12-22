@@ -569,6 +569,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             codex_enabled,
             agent_runtime,
             agent_store: None,
+            infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
         }))
     };
     let app = fixture_router(config.clone(), sessions, Some(admin), [0; 32]);

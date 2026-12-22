@@ -1317,6 +1317,7 @@ impl CrmStore {
                         timestamp: last_at.map(|d| d.timestamp().max(0) as u64),
                         count: Some(msg_count.max(0) as u64),
                         tracking: None,
+                        tracking_opened_at: None,
                         conversation_id: None,
                         is_merged: None,
                         provider_thread_count: None,

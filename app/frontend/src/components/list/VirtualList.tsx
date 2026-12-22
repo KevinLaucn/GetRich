@@ -41,7 +41,9 @@ export function VirtualList<TItem>({
   const virtualItems = virtualizer.getVirtualItems();
   const activeStickyHeader = (() => {
     if (!stickyHeaders || !virtualItems.length) return null;
-    for (let idx = virtualItems[0].index; idx >= 0; idx--) {
+    const scrollOffset = virtualizer.scrollOffset ?? 0;
+    const firstVisible = virtualItems.find((item) => item.end > scrollOffset) ?? virtualItems[0];
+    for (let idx = firstVisible.index; idx >= 0; idx--) {
       const candidate = rows[idx];
       if (candidate?.kind === 'header') return candidate;
     }

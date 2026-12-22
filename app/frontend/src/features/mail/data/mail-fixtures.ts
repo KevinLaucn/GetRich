@@ -32,6 +32,8 @@ export interface MailSeedMessage {
   star: boolean;
   files: string[];
   labels?: string[];
+  tracking?: 'opened' | 'pending' | null;
+  trackingOpenedAt?: string | null;
   [key: string]: unknown;
 }
 
@@ -89,6 +91,8 @@ const weddingHistory = [
     translationZh: '这是象牙色纸的第一版校样。正式印刷前，请确认场地、日期和版面间距。',
     folder: '已发送',
     direction: 'outgoing',
+    tracking: 'opened' as const,
+    trackingOpenedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
     files: ['Olive-and-Oak-first-proof.pdf'],
   },
   {
@@ -104,6 +108,7 @@ const weddingHistory = [
     translationZh: '我们可以更新场地和日期，纸张和边缘处理不用改。最终设计稿准备好后请发给我们。',
     folder: '已发送',
     direction: 'outgoing',
+    tracking: 'pending' as const,
     files: [],
   },
 ];

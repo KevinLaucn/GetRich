@@ -17,10 +17,10 @@ export function validateProductionComposeConfig(config) {
     throw new Error('Missing services in rendered Docker Compose configuration.');
   }
   const names = Object.keys(services).sort();
-  if (JSON.stringify(names) !== JSON.stringify(['app', 'migrate', 'postgres'])) {
-    throw new Error(`Production Compose must define only app, migrate, and postgres (got: ${names.join(', ')}).`);
+  if (JSON.stringify(names) !== JSON.stringify(['app', 'migrate', 'postgres', 'redis'])) {
+    throw new Error(`Production Compose must define only app, migrate, postgres, and redis (got: ${names.join(', ')}).`);
   }
-  const { app, migrate, postgres } = services;
+  const { app, migrate, postgres, redis } = services;
   if (typeof app.image !== 'string' || !DIGEST_IMAGE_RE.test(app.image)) {
     throw new Error(
       `Production app image must be pinned by immutable @sha256 digest (got: ${String(app.image ?? '')}).`,
@@ -39,6 +39,11 @@ export function validateProductionComposeConfig(config) {
       `Production postgres image must be pinned by immutable @sha256 digest (got: ${String(postgres.image ?? '')}).`,
     );
   }
+  if (typeof redis.image !== 'string' || !DIGEST_IMAGE_RE.test(redis.image)) {
+    throw new Error(
+      `Production redis image must be pinned by immutable @sha256 digest (got: ${String(redis.image ?? '')}).`,
+    );
+  }
   if (app.depends_on?.migrate?.condition !== 'service_completed_successfully') {
     throw new Error('Production app service must wait for migrate service_completed_successfully.');
   }
@@ -47,6 +52,9 @@ export function validateProductionComposeConfig(config) {
   }
   if (postgres.ports && postgres.ports.length > 0) {
     throw new Error('Production postgres service must not publish host ports.');
+  }
+  if (redis.ports && redis.ports.length > 0) {
+    throw new Error('Production redis service must not publish host ports.');
   }
   if (config.networks?.database?.internal !== true) {
     throw new Error('Production database network must remain internal.');

@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { resolveDraftKind, type MailDraftKind } from './local-mail-drafts';
 import {
   MailComposeForm,
   type MailComposeDraft,
@@ -46,6 +55,9 @@ export function isMailSendRejectedBeforeEnqueue(code?: string): boolean {
 
 export interface LiveMailComposerSpec {
   kind: 'new' | 'reply' | 'forward';
+  replyMode?: 'reply' | 'replyAll';
+  draftKind?: MailDraftKind;
+  temporary?: boolean;
   accountId?: string;
   thread?: string;
   original?: LiveMailOriginalMessage;
@@ -185,6 +197,10 @@ export function LiveMailComposer({
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(Boolean(composer.retryPayload));
   const [error, setError] = useState(composer.sendError ?? '');
+  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
+  const isFormalDraftRef = useRef(
+    kind !== 'new' || Boolean(composer.localDraftId && !composer.temporary),
+  );
   const inFlight = useRef(false);
   const preparingSend = useRef<AbortController | null>(null);
   useEffect(() => () => preparingSend.current?.abort(), []);
@@ -239,9 +255,37 @@ export function LiveMailComposer({
     };
   }, [flushDraft]);
 
-  function draftSpec(next: MailComposeDraft, accountId: string): LiveMailComposerSpec {
+  function hasEffectiveChanges(next: MailComposeDraft): boolean {
+    const initial = initialDraft.current;
+    return (
+      Boolean(
+        next.body.trim() ||
+        next.files.length ||
+        next.localAttachments?.length ||
+        next.editorState?.includes('"type":"mail-image"'),
+      ) ||
+      (['name', 'to', 'cc', 'bcc'] as const).some((field) => next[field].trim() !== initial[field].trim()) ||
+      next.signature !== initial.signature ||
+      next.includeOriginalQuote !== initial.includeOriginalQuote
+    );
+  }
+
+  function draftSpec(
+    next: MailComposeDraft,
+    accountId: string,
+    temporaryOverride?: boolean,
+  ): LiveMailComposerSpec {
+    const effectiveReplyMode = composer.replyMode ?? replyMode;
+    const isTemp = temporaryOverride ?? (kind === 'new' && !isFormalDraftRef.current);
     return {
       ...composer,
+      replyMode: effectiveReplyMode,
+      draftKind: resolveDraftKind({
+        kind,
+        replyMode: effectiveReplyMode,
+        draftKind: composer.draftKind,
+      }),
+      temporary: isTemp || undefined,
       accountId,
       localDraftId: localDraftId.current,
       localDraftMailbox: composer.localDraftMailbox ?? draftMailbox,
@@ -252,16 +296,12 @@ export function LiveMailComposer({
   }
 
   function queueDraft(next: MailComposeDraft, accountId: string) {
-    const initial = initialDraft.current;
-    const hasChanges =
-      Boolean(next.body.trim() || next.files.length || next.editorState?.includes('"type":"mail-image"')) ||
-      (['name', 'to', 'cc', 'bcc'] as const).some((field) => next[field].trim() !== initial[field].trim()) ||
-      next.signature !== initial.signature || next.includeOriginalQuote !== initial.includeOriginalQuote;
+    const hasChanges = hasEffectiveChanges(next);
     if (!localDraftId.current && !hasChanges) return;
     localDraftId.current ??= crypto.randomUUID();
     queuedDraft.current = draftSpec(next, accountId);
     clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(flushDraft, 450);
+    saveTimer.current = setTimeout(flushDraft, 500);
   }
 
   function selectSender(id: string): void {
@@ -465,11 +505,40 @@ export function LiveMailComposer({
     }
   }
 
+  async function saveFormalAndClose(): Promise<void> {
+    if (inFlight.current || closing.current) return;
+    closing.current = true;
+    clearTimeout(saveTimer.current);
+    queuedDraft.current = null;
+    isFormalDraftRef.current = true;
+    localDraftId.current ??= crypto.randomUUID();
+    try {
+      await writeDraft(draftSpec(currentDraft.current, currentSender.current, false));
+      setConfirmSaveOpen(false);
+      onClose();
+    } catch (err) {
+      const text = err instanceof Error && 'draftConflict' in err ? err.message : '无法保存草稿，请重试。';
+      setConfirmSaveOpen(false);
+      setError(text);
+    } finally {
+      closing.current = false;
+    }
+  }
+
   return (
+    <>
     <Modal
       title={titles[kind]}
       close={() => {
         if (inFlight.current || closing.current) return;
+        if (kind === 'new' && !isFormalDraftRef.current && !uncertain) {
+          if (!hasEffectiveChanges(currentDraft.current)) {
+            void discardDraft();
+            return;
+          }
+          setConfirmSaveOpen(true);
+          return;
+        }
         closing.current = true;
         void flushDraft().then((saved) => {
           if (saved || warnedBeforeDiscard.current) onClose();
@@ -481,6 +550,7 @@ export function LiveMailComposer({
       }}
       width="wide"
       bodyLayout="flush"
+      instant
       dismissDisabled={pending}
       contentClassName="mx-mail-compose-dialog"
     >
@@ -562,5 +632,44 @@ export function LiveMailComposer({
         ) : null}
       />
     </Modal>
+    <AlertDialog open={confirmSaveOpen} onOpenChange={setConfirmSaveOpen}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>保留这封邮件？</AlertDialogTitle>
+          <AlertDialogDescription>
+            这封新邮件还没有发送。保存后可在草稿箱继续编辑。
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={closing.current}
+            onClick={() => {
+              setConfirmSaveOpen(false);
+              void discardDraft();
+            }}
+          >
+            放弃草稿
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={closing.current}
+            onClick={() => setConfirmSaveOpen(false)}
+          >
+            继续编辑
+          </Button>
+          <Button
+            type="button"
+            disabled={closing.current}
+            onClick={() => void saveFormalAndClose()}
+          >
+            保存草稿
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }

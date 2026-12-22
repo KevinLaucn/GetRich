@@ -580,7 +580,8 @@ export function MailboxSettings({ mailPreferences, dataSource, isSuperAdmin }: M
             : '启用后为新发邮件附带打开跟踪，并在已读时显示彩色对勾；图片加载不代表对方已阅读。'}>
           <Switch id="mail-open-tracking" aria-label="邮件打开跟踪"
             checked={state.trackingAvailable ? preferences.mailOpenTrackingEnabled === true : false}
-            disabled={!ready || pending || (!state.loading && !state.trackingAvailable)} aria-busy={pending}
+            disabled={!ready || pending || (!state.loading && !state.trackingAvailable)}
+            aria-busy={pending}
             onCheckedChange={(mailOpenTrackingEnabled: boolean) => savePreference({ mailOpenTrackingEnabled })} />
         </SettingsRow>
         <SettingsRow

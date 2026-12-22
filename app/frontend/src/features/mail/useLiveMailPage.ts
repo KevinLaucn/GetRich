@@ -36,13 +36,24 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
   );
   const getItemKey = useCallback((item: TItem) => item.id, []);
   const getNextPageParam = useCallback((lastPage: PageType) => lastPage.nextCursor ?? null, []);
-  const queryFn = useCallback(
-    ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) =>
-      fetchPage(pageParam, signal),
-    [fetchPage],
-  );
-
   const queryClient = useQueryClient();
+  const queryFn = useCallback(
+    async ({ pageParam, signal }: { pageParam: string | null; signal: AbortSignal }) => {
+      try {
+        return await fetchPage(pageParam, signal);
+      } catch (error) {
+        if (pageParam !== null && (error as { code?: string } | null)?.code === 'mail_cursor_expired') {
+          queueMicrotask(() => {
+            void queryClient.resetQueries({ queryKey, exact: true }).then(() =>
+              queryClient.refetchQueries({ queryKey, exact: true }),
+            );
+          });
+        }
+        throw error;
+      }
+    },
+    [fetchPage, queryClient, queryKey],
+  );
   const list = useInfiniteList<PageType, TItem, string | null>({
     queryKey,
     queryFn,

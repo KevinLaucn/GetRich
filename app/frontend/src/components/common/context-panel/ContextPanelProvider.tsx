@@ -73,10 +73,13 @@ export function ContextPanelProvider({
   const [dragging, setDragging] = useState(false);
 
   const updatePrefs = useCallback(
-    (updater: (prev: ContextPanelPreferences) => ContextPanelPreferences) => {
+    (
+      updater: (prev: ContextPanelPreferences) => ContextPanelPreferences,
+      persist = true,
+    ) => {
       setPrefs((prev) => {
         const next = updater(prev);
-        writeStoredPreferences(next);
+        if (persist) writeStoredPreferences(next);
         return next;
       });
     },
@@ -168,9 +171,13 @@ export function ContextPanelProvider({
   }, [prefs.open, setOpen, tools.length]);
 
   const setWidth = useCallback(
-    (width: number) => {
+    (width: number, options?: { persist?: boolean }) => {
       const clamped = clampContextPanelWidth(width);
-      updatePrefs((prev) => (prev.width === clamped ? prev : { ...prev, width: clamped }));
+      const persist = options?.persist !== false;
+      updatePrefs(
+        (prev) => (prev.width === clamped ? prev : { ...prev, width: clamped }),
+        persist,
+      );
     },
     [updatePrefs],
   );

@@ -100,7 +100,7 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-@media (max-width: 640px) {
+@container workspace-split (max-width: 40rem) {
   .cx-row {
     gap: calc(var(--spacing) * 2.5);
     padding: calc(var(--spacing) * 2.5) calc(var(--spacing) * 2.5);

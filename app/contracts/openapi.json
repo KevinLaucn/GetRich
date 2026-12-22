@@ -13151,6 +13151,12 @@
               }
             ]
           },
+          "trackingOpenedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "truncated": {
             "type": "boolean"
           },
@@ -13829,6 +13835,12 @@
           "jobId": {
             "type": "string"
           },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "state": {
             "$ref": "#/components/schemas/MailSendState"
           },
@@ -14218,6 +14230,12 @@
               {
                 "$ref": "#/components/schemas/MailTrackingState"
               }
+            ]
+          },
+          "trackingOpenedAt": {
+            "type": [
+              "string",
+              "null"
             ]
           },
           "unread": {

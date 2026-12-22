@@ -14,6 +14,7 @@ use getrich_db::notifications::UnifiedNotificationStore;
 use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_db::push::MailPushStore;
 use getrich_db::tasks::TaskStore;
+use getrich_infra::{CacheKeyBuilder, InfraRuntime, InfraSignal};
 use getrich_integrations::codex::CodexRuntimeManager;
 use getrich_integrations::nylas::{NylasClient, NylasSettings};
 use getrich_integrations::web_push::VapidConfig;
@@ -649,6 +650,40 @@ pub struct AppState {
     pub codex_enabled: Arc<AtomicBool>,
     pub agent_runtime: Arc<AgentRuntime>,
     pub agent_store: Option<AgentStore>,
+    pub infra: Arc<InfraRuntime>,
+}
+
+pub async fn invalidate_mail_scope_with_infra(
+    infra: &getrich_infra::InfraRuntime,
+    app_id: &str,
+    region: &str,
+    account_id: &str,
+) {
+    if !infra.cache.is_enabled() {
+        return;
+    }
+    let scope = CacheKeyBuilder::mail_scope(app_id, region, account_id);
+    for domain in [
+        "mail_counts",
+        "mail_inbox",
+        "mail_thread",
+        "mail_folders",
+        "mail_auth",
+    ] {
+        infra.cache.bump_epoch(domain, &scope).await;
+    }
+    if infra.client.mode().queue_enabled() {
+        let _ = infra
+            .events
+            .publish(&InfraSignal::MailInvalidated { scope })
+            .await;
+    }
+}
+
+impl AppState {
+    pub async fn invalidate_mail_scope(&self, app_id: &str, region: &str, account_id: &str) {
+        invalidate_mail_scope_with_infra(&self.infra, app_id, region, account_id).await;
+    }
 }
 
 pub fn build_agent_subsystems(

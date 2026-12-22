@@ -12,17 +12,23 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  FileText,
   Forward,
   Mail,
+  MoreHorizontal,
+  Paperclip,
   Reply,
   SquareCheckBig,
+  Trash2,
 } from 'lucide-react';
-import { ariaShortcut, mailThreadBindings, shortcutHint } from '@/lib/shortcuts/bindings';
+import { mailThreadBindings } from '@/lib/shortcuts/bindings';
 import { matchShortcut } from '@/lib/shortcuts/events';
-import { useHeightDisclosureMotion } from '@/hooks/use-height-disclosure-motion';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { WorkspaceMenuContent, WorkspaceMenuItem } from '@/components/common/WorkspaceMenu';
+import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { ChatAvatar } from '@/components/common/ChatAvatar';
 import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import {
   AnimatedCollapsibleContent,
   Collapsible,
@@ -40,6 +46,8 @@ import {
   MailTranslateButton,
 } from './MailMessageMeta';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
+import { DateTimeText } from '@/components/common/datetime';
+import { draftPreviewSnippet, type StoredMailDraft } from './local-mail-drafts';
 import { MailMessageBody } from './MailMessageBody';
 import { MailReaderDocument, MailReaderPreparationContext } from './MailReaderDocument';
 import type { PreparedMailReaderDocument } from './mail-reader-document';
@@ -68,6 +76,8 @@ export interface MailThreadReaderMessage extends MailThreadItem {
   avatarUrl?: string | null;
   taskAdded?: boolean | string | null;
   tracking?: 'opened' | 'pending' | null;
+  trackingOpenedAt?: string | null;
+  optimisticStatus?: 'sending' | 'unconfirmed' | 'sent_syncing' | null;
   translationZh?: string | null;
   quotedText?: string | null;
   editorState?: string | null;
@@ -128,6 +138,7 @@ function MailThreadCard({
   const disclosureRef = useRef<HTMLButtonElement | null>(null);
   const [metadataOpen, setMetadataOpen] = useState(false);
   const [open, setOpen] = useState(() => openInitially && (!prepareBody || !!isBodyReady?.(message)));
+  const [everOpened, setEverOpened] = useState(() => openInitially && (!prepareBody || !!isBodyReady?.(message)));
   const [waiting, setWaiting] = useState(false);
   const translation = useMailTranslation({
     identity: translationSource ? {
@@ -143,12 +154,10 @@ function MailThreadCard({
   const translationBody = translation.translatedText
     ? <MailTranslationBody text={translation.translatedText} /> : null;
   const opening = useRef<AbortController | null>(null);
-  const { surfaceRef: cardRef, openLayoutRef: contentRef, closedLayoutRef: headerRef, captureHeight } =
-    useHeightDisclosureMotion(open, metadataOpen);
 
   function requestOpen() {
     if (!prepareBody || isBodyReady?.(message)) {
-      captureHeight();
+      setEverOpened(true);
       setOpen(true);
       onOpened(message);
       return;
@@ -161,8 +170,8 @@ function MailThreadCard({
     const finish = () => {
       if (controller.signal.aborted || opening.current !== controller) return;
       opening.current = null;
-      captureHeight();
       setWaiting(false);
+      setEverOpened(true);
       setOpen(true);
       onOpened(message);
     };
@@ -181,6 +190,7 @@ function MailThreadCard({
     opening.current = null;
     requestedInitialOpen.current = false;
   }, []);
+  const isOptimistic = Boolean(message.optimisticStatus) || message.id.startsWith('optimistic:');
   const isOwn = message.direction === 'outgoing';
   const display = isOwn ? '我' : message.from;
   const toStr = typeof message.to === 'string' ? message.to : '';
@@ -215,16 +225,20 @@ function MailThreadCard({
       disabled: !senderAddress,
       onSelect: () => onAction('contactDraft', message, senderAddress),
     },
-    {
-      id: 'task',
-      label: message.taskAdded ? '已关联任务（再建待办）' : '添加为任务',
-      Icon: SquareCheckBig,
-      onSelect: () => onAction('task', message),
-    },
+    ...(isOptimistic
+      ? []
+      : [
+          {
+            id: 'task',
+            label: message.taskAdded ? '已关联任务（再建待办）' : '添加为任务',
+            Icon: SquareCheckBig,
+            onSelect: () => onAction('task', message),
+          },
+        ]),
   ];
 
   function onMessageKey(event: KeyboardEvent<HTMLElement>): void {
-    if (readOnly && !canRespond) return;
+    if (isOptimistic || (readOnly && !canRespond)) return;
     const action = matchShortcut(event.nativeEvent, mailThreadBindings);
     if (!action) return;
     event.preventDefault();
@@ -236,8 +250,7 @@ function MailThreadCard({
       event.defaultPrevented ||
       !(event.target instanceof Element) ||
       !event.currentTarget.contains(event.target) ||
-      event.target.closest('button, a, [role="button"]') ||
-      !open
+      event.target.closest('button, a, [role="button"], [role="menuitem"], [data-slot="dropdown-menu-content"]')
     ) {
       return;
     }
@@ -246,7 +259,6 @@ function MailThreadCard({
 
   return (
     <Collapsible
-      ref={cardRef}
       className="mx-thread-card"
       open={open}
       onOpenChange={(nextOpen: boolean) => {
@@ -260,14 +272,13 @@ function MailThreadCard({
           requestOpen();
           return;
         }
-        captureHeight();
         setOpen(false);
         setMetadataOpen(false);
       }}
       onKeyDown={onMessageKey}
     >
-      <div ref={contentRef} className="flow-root">
-        <div ref={headerRef} className="mx-thread-header workspace-card-surface" data-workspace-row={message.id} onClick={onHeaderClick}>
+      <div className="flow-root">
+        <div className="mx-thread-header" data-workspace-row={message.id} onClick={onHeaderClick}>
           <div className="mx-thread-heading">
             <CollapsibleTrigger
               ref={disclosureRef}
@@ -303,7 +314,6 @@ function MailThreadCard({
               aria-expanded={metadataOpen}
               aria-controls={metadataId}
               onClick={() => {
-                captureHeight();
                 setMetadataOpen((visible) => !visible);
               }}
             >
@@ -320,58 +330,82 @@ function MailThreadCard({
               triggerClassName="mx-thread-contact-trigger"
             />
           )}
-          <div className="mx-thread-header-meta">
-            <MailTranslateButton translation={translation} controls={translationId} />
-            {replyActions.map(({ action, label, Icon }) => (
-              <ActionTooltip
-                key={action}
-                label={label}
-                shortcut={canRespond ? shortcutHint(mailThreadBindings[action]) : undefined}
-                disabled={!canRespond}
-                side="bottom"
-                trigger={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="mx-detail-action mx-thread-action mx-privacy-trigger"
-                    aria-label={`${label}：${message.name}`}
-                    aria-keyshortcuts={
-                      canRespond ? ariaShortcut(mailThreadBindings[action]) : undefined
+          <div className="mx-thread-header-actions">
+            <div className="mx-thread-header-meta">
+              {!isOptimistic && (
+                <MailTranslateButton translation={translation} controls={translationId} />
+              )}
+              {isOptimistic ? (
+                <RecordStatusBadge
+                  tone={message.optimisticStatus === 'unconfirmed' ? 'amber' : 'neutral'}
+                >
+                  {message.optimisticStatus === 'unconfirmed'
+                    ? '待确认'
+                    : message.optimisticStatus === 'sent_syncing'
+                      ? '已受理，等待同步'
+                      : '发送中'}
+                </RecordStatusBadge>
+              ) : (
+                showTracking && (
+                  <MailOpenTrackingIndicator
+                    tracking={message.tracking}
+                    openedAt={message.trackingOpenedAt}
+                    showLabel
+                  />
+                )
+              )}
+              <span className="mx-thread-date mx-thread-date-expanded">
+                <MailDate message={message} detailed />
+              </span>
+            </div>
+            {!isOptimistic && (canRespond || Boolean(onViewSource)) && (
+              <div className="mx-thread-more">
+                <DropdownMenu>
+                  <ActionTooltip
+                    label="更多操作"
+                    trigger={
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            className="mx-detail-action mx-thread-action mx-privacy-trigger"
+                            aria-label={`更多操作：${message.name}`}
+                          >
+                            <MoreHorizontal className="size-3.5" strokeWidth={1.6} aria-hidden="true" />
+                          </Button>
+                        }
+                      />
                     }
-                    disabled={!canRespond}
-                    onClick={() => onAction(action, message)}
-                  >
-                    <Icon className="size-4" aria-hidden="true" />
-                  </Button>
-                }
-              />
-            ))}
-            {onViewSource && (
-              <ActionTooltip
-                label="查看此封邮件原文"
-                side="bottom"
-                trigger={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="mx-detail-action mx-thread-action mx-privacy-trigger"
-                    aria-label={`查看此封邮件原文：${message.name}`}
-                    onClick={() => onViewSource(message)}
-                  >
-                    <Code2 className="size-4" aria-hidden="true" />
-                  </Button>
-                }
-              />
+                  />
+                  <WorkspaceMenuContent align="end">
+                    {replyActions.map(({ action, label, Icon }) => (
+                      <WorkspaceMenuItem
+                        key={action}
+                        disabled={!canRespond}
+                        onClick={() => onAction(action, message)}
+                      >
+                        <Icon aria-hidden="true" />
+                        <span>{label}</span>
+                      </WorkspaceMenuItem>
+                    ))}
+                    {onViewSource && (
+                      <WorkspaceMenuItem onClick={() => onViewSource(message)}>
+                        <Code2 aria-hidden="true" />
+                        <span>查看此封邮件原文</span>
+                      </WorkspaceMenuItem>
+                    )}
+                  </WorkspaceMenuContent>
+                </DropdownMenu>
+              </div>
             )}
-            {showTracking && <MailOpenTrackingIndicator tracking={message.tracking} />}
-            <span className="mx-thread-date mx-thread-date-expanded">
-              <MailDate message={message} detailed />
+            <span className="mx-thread-collapse-indicator" aria-hidden="true">
+              <ChevronRight className="size-3.5" />
             </span>
           </div>
         </div>
-        <CollapsibleContent>
+        <AnimatedCollapsibleContent keepMounted={everOpened}>
           <div className="mx-thread-content">
             <div id={metadataId} className="mx-thread-meta" hidden={!metadataOpen}>
               <dl className="mx-thread-addresses">
@@ -398,7 +432,7 @@ function MailThreadCard({
               </dl>
               <div className="mx-thread-meta-date">
                 <MailDate message={message} detailed />
-                {!readOnly && <MailTrackingBadge message={message} />}
+                {!readOnly && !isOptimistic && <MailTrackingBadge message={message} />}
               </div>
             </div>
             <div id={translationId}>
@@ -435,7 +469,7 @@ function MailThreadCard({
               />
             )}
           </div>
-        </CollapsibleContent>
+        </AnimatedCollapsibleContent>
       </div>
     </Collapsible>
   );
@@ -518,13 +552,109 @@ export function MailThreadReader({
               <span className="mx-thread-middle-show">显示 {middle.length} 封隐藏邮件</span>
               <span className="mx-thread-middle-hide">收起 {middle.length} 封邮件</span>
             </CollapsibleTrigger>
-            <AnimatedCollapsibleContent>
+            <CollapsibleContent>
               <div className="mx-thread-middle-cards">{middle.map(renderCard)}</div>
-            </AnimatedCollapsibleContent>
+            </CollapsibleContent>
           </Collapsible>
         )}
         {last.map(renderCard)}
       </section>
     </MailReaderPreparationContext.Provider>
+  );
+}
+
+export interface MailThreadDraftCardsProps {
+  drafts: readonly StoredMailDraft[];
+  canReply?: boolean;
+  replying?: boolean;
+  onQuickReply?: () => void;
+  onResume: (draft: StoredMailDraft) => void;
+  onDelete: (draft: StoredMailDraft) => void;
+}
+
+export function MailThreadDraftCards({
+  drafts,
+  canReply = false,
+  replying = false,
+  onQuickReply,
+  onResume,
+  onDelete,
+}: MailThreadDraftCardsProps) {
+  const showQuickReply = drafts.length === 0 && canReply && !replying && Boolean(onQuickReply);
+  if (!drafts.length && !showQuickReply) return null;
+  return (
+    <div className="mx-thread-drafts" aria-label={drafts.length ? '未发送的回复草稿' : '快捷回复'}>
+      {drafts.map((item) => {
+        const snippet = draftPreviewSnippet(item.composer) || '（无正文）';
+        const attachmentCount =
+          (item.composer.draft?.files.length ?? 0) +
+          (item.composer.draft?.localAttachments?.length ?? 0);
+        const timestampSec = Math.floor(item.updatedAt / 1000);
+        return (
+          <div
+            key={item.id}
+            role="button"
+            tabIndex={0}
+            className="mx-thread-draft-card"
+            aria-label={`继续编辑草稿：${snippet}`}
+            onClick={() => onResume(item)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onResume(item);
+              }
+            }}
+          >
+            <div className="mx-thread-draft-main">
+              <span className="mx-thread-draft-badge">
+                <FileText className="size-3.5" aria-hidden="true" />
+                <span>草稿</span>
+              </span>
+              <span className="mx-thread-draft-snippet">{snippet}</span>
+            </div>
+            <div className="mx-thread-draft-meta">
+              {attachmentCount > 0 && (
+                <span className="mx-thread-draft-attach" aria-label={`${attachmentCount} 个附件`}>
+                  <Paperclip className="size-3.25" aria-hidden="true" />
+                  <span>{attachmentCount}</span>
+                </span>
+              )}
+              <span className="mx-thread-draft-time">
+                <DateTimeText value={timestampSec} mode="compact" />
+              </span>
+              <ActionTooltip
+                label="删除草稿"
+                trigger={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="mx-detail-action mx-thread-action"
+                    aria-label="删除草稿"
+                    disabled={Boolean(item.composer.retryPayload)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onDelete(item);
+                    }}
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  </Button>
+                }
+              />
+            </div>
+          </div>
+        );
+      })}
+      {showQuickReply && (
+        <WorkspaceAction
+          type="button"
+          className="mx-thread-reply-prompt"
+          onClick={onQuickReply}
+        >
+          <Reply className="size-4 shrink-0" aria-hidden="true" />
+          <span>回复…</span>
+        </WorkspaceAction>
+      )}
+    </div>
   );
 }

@@ -14,7 +14,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|value| !value.is_empty());
 
     let (stop, stopping) = watch::channel(false);
-    let mut worker = Box::pin(mail_worker::run(pool, settings, destination, stopping));
+    let mut worker = Box::pin(mail_worker::run(
+        pool,
+        settings,
+        destination,
+        stopping,
+        None,
+    ));
     tokio::select! {
         result = &mut worker => result?,
         _ = mail_worker::shutdown_signal() => { let _ = stop.send(true); worker.await?; }
