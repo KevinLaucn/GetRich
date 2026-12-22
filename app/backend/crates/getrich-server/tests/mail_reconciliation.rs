@@ -268,6 +268,7 @@ async fn real_worker_checkpoint_recovers_and_repairs_without_webhooks() {
         .execute(&owner)
         .await
         .unwrap();
+    b.clear_rate_limit_cooldown(GRANT);
     assert_eq!(
         mail_worker::clean_archive_batch(&b.archive, &b.client, &b.settings, GRANT, 10)
             .await

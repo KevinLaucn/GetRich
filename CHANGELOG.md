@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.35] - 2026-12-22
+
+### 修复
+
+- 补全邮件正文清洗测试中模拟限流退避到期后的内存冷却重置。
+
 ## [0.1.34] - 2026-12-22
 
 ### 修复
