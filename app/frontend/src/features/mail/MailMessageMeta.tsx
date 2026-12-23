@@ -682,60 +682,63 @@ export function MailTranslateButton({
   controls: string;
 }) {
   if (!translation.available) return null;
-  const label = translation.shown ? '显示原文' : '显示译文';
-  return (
-    <ActionTooltip
-      label={label}
-      trigger={
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className="mx-detail-action mx-thread-action mx-privacy-trigger"
-          aria-label={label}
-          aria-pressed={translation.shown}
-          aria-controls={controls}
-          onClick={translation.toggle}
-        >
-          <Languages className="size-3" aria-hidden="true" />
-        </Button>
+  const hasError = Boolean(translation.error && !translation.shown);
+  const label = translation.busy
+    ? '正在翻译邮件正文'
+    : hasError
+      ? `${translation.error} 点击重试`
+      : translation.shown
+        ? '显示原文'
+        : '显示译文';
+  const handleClick = () => {
+    if (hasError) {
+      if (translation.canRefresh) {
+        translation.refresh();
+      } else {
+        translation.retry();
       }
-    />
-  );
-}
-
-export function MailTranslationBody({ text }: { text: string }) {
-  // Provider output is text, not executable HTML or a modified original.
+      return;
+    }
+    translation.toggle();
+  };
   return (
-    <div aria-label="邮件译文" className="mx-provider-message" data-plain>
-      {text}
-    </div>
-  );
-}
-
-export function MailTranslationFeedback({ translation }: { translation: MailTranslationView }) {
-  if (!translation.available || !translation.shown) return null;
-  if (!translation.busy && !translation.error && !translation.canRetry) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-      {translation.busy && (
-        <small role="status" className="inline-flex items-center gap-2">
-          {translation.watchPending && <Spinner aria-hidden="true" />}
-          {translation.watchPending ? '正在翻译，原文仍可查看。' : '翻译仍在后台处理。'}
-        </small>
-      )}
-      {translation.error && <small role="alert">{translation.error}</small>}
-      {translation.canRefresh && (
-        <Button type="button" size="xs" variant="ghost" onClick={translation.refresh}>
-          查看翻译进度
-        </Button>
-      )}
-      {translation.canRetry && (
-        <Button type="button" size="xs" variant="ghost" onClick={translation.retry}>
-          {translation.translatedText ? '重新翻译' : '重试翻译'}
-        </Button>
-      )}
-    </div>
+    <span className="mx-translate-control">
+      <ActionTooltip
+        label={label}
+        trigger={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            data-state={hasError ? 'error' : undefined}
+            className={
+              hasError
+                ? 'mx-detail-action mx-thread-action mx-privacy-trigger text-destructive'
+                : 'mx-detail-action mx-thread-action mx-privacy-trigger'
+            }
+            aria-label={label}
+            aria-pressed={translation.shown}
+            aria-busy={translation.busy || undefined}
+            aria-controls={controls}
+            onClick={handleClick}
+          >
+            <Languages className="size-3" aria-hidden="true" />
+          </Button>
+        }
+      />
+      <span
+        className="mx-translate-dots"
+        data-active={translation.busy ? 'true' : 'false'}
+        aria-hidden="true"
+      >
+        <span className="mx-translate-dot" />
+        <span className="mx-translate-dot" />
+        <span className="mx-translate-dot" />
+      </span>
+      <span className="sr-only" role="status" aria-live="polite">
+        {translation.busy ? '正在翻译邮件正文，原文仍可查看' : hasError ? translation.error : ''}
+      </span>
+    </span>
   );
 }
 

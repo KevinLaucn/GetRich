@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import {
   ChevronRight,
@@ -14,6 +15,7 @@ import {
   Copy,
   FileText,
   Forward,
+  Languages,
   Mail,
   MoreHorizontal,
   Paperclip,
@@ -41,8 +43,6 @@ import {
   MailFiles,
   MailOpenTrackingIndicator,
   MailTrackingBadge,
-  MailTranslationBody,
-  MailTranslationFeedback,
   MailTranslateButton,
 } from './MailMessageMeta';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
@@ -96,9 +96,11 @@ interface MailTranslationSource {
   threadId: string;
 }
 
-type RenderMailBody = (message: MailThreadReaderMessage, translation: ReactNode, active: boolean) => ReactNode;
-type PrepareMailBody = (message: MailThreadReaderMessage, signal: AbortSignal) => Promise<void>;
-type IsMailBodyReady = (message: MailThreadReaderMessage) => boolean;
+type RenderMailBody = (
+  message: MailThreadReaderMessage,
+  translationText: string | null,
+  active: boolean,
+) => ReactNode;
 
 interface MailThreadCardProps {
   message: MailThreadReaderMessage;
@@ -113,8 +115,6 @@ interface MailThreadCardProps {
   onViewSource?: (message: MailThreadReaderMessage) => void;
   translationSource?: MailTranslationSource;
   translationPreferences?: MailTranslationPreferences;
-  prepareBody?: PrepareMailBody;
-  isBodyReady?: IsMailBodyReady;
 }
 
 function MailThreadCard({
@@ -130,16 +130,13 @@ function MailThreadCard({
   onViewSource,
   translationSource,
   translationPreferences,
-  prepareBody,
-  isBodyReady,
 }: MailThreadCardProps) {
   const metadataId = useId();
   const translationId = useId();
   const disclosureRef = useRef<HTMLButtonElement | null>(null);
   const [metadataOpen, setMetadataOpen] = useState(false);
-  const [open, setOpen] = useState(() => openInitially && (!prepareBody || !!isBodyReady?.(message)));
-  const [everOpened, setEverOpened] = useState(() => openInitially && (!prepareBody || !!isBodyReady?.(message)));
-  const [waiting, setWaiting] = useState(false);
+  const [open, setOpen] = useState(openInitially);
+  const [everOpened, setEverOpened] = useState(openInitially);
   const translation = useMailTranslation({
     identity: translationSource ? {
       accountId: translationSource.accountId,
@@ -151,45 +148,21 @@ function MailThreadCard({
     demoText: message.translationZh,
     revision: message.bodyRevision,
   });
-  const translationBody = translation.translatedText
-    ? <MailTranslationBody text={translation.translatedText} /> : null;
-  const opening = useRef<AbortController | null>(null);
+  const translationText = translation.translatedText ?? null;
 
   function requestOpen() {
-    if (!prepareBody || isBodyReady?.(message)) {
-      setEverOpened(true);
-      setOpen(true);
-      onOpened(message);
-      return;
-    }
-    const controller = new AbortController();
-    opening.current = controller;
-    setWaiting(true);
-    // An error is an available state too. The shared body reader renders its
-    // actionable error in place instead of leaving a loading indicator stuck.
-    const finish = () => {
-      if (controller.signal.aborted || opening.current !== controller) return;
-      opening.current = null;
-      setWaiting(false);
-      setEverOpened(true);
-      setOpen(true);
-      onOpened(message);
-    };
-    void prepareBody(message, controller.signal).then(finish, finish);
+    setEverOpened(true);
+    setOpen(true);
+    onOpened(message);
   }
 
   const requestedInitialOpen = useRef(false);
   useEffect(() => {
-    if (openInitially && !open && !requestedInitialOpen.current) {
+    if (openInitially && !requestedInitialOpen.current) {
       requestedInitialOpen.current = true;
-      requestOpen();
+      onOpened(message);
     }
-  });
-  useEffect(() => () => {
-    opening.current?.abort();
-    opening.current = null;
-    requestedInitialOpen.current = false;
-  }, []);
+  }, [message, onOpened, openInitially]);
   const isOptimistic = Boolean(message.optimisticStatus) || message.id.startsWith('optimistic:');
   const isOwn = message.direction === 'outgoing';
   const display = isOwn ? '我' : message.from;
@@ -262,12 +235,6 @@ function MailThreadCard({
       className="mx-thread-card"
       open={open}
       onOpenChange={(nextOpen: boolean) => {
-        if (opening.current) {
-          opening.current.abort();
-          opening.current = null;
-          setWaiting(false);
-          return;
-        }
         if (nextOpen) {
           requestOpen();
           return;
@@ -284,7 +251,6 @@ function MailThreadCard({
               ref={disclosureRef}
               className="mx-thread-trigger"
               aria-label={`${display}：${message.name}`}
-              aria-busy={waiting || undefined}
             >
               <span className="mx-thread-sender">
                 {isOwn ? (
@@ -298,18 +264,19 @@ function MailThreadCard({
                   <span className="size-6 shrink-0" aria-hidden="true" />
                 )}
                 <strong>{display}</strong>
-                <span className="mx-thread-direction">发给 {target}</span>
+                <span className="mx-thread-direction" aria-hidden={!open || undefined}>
+                  发给 {target}
+                </span>
               </span>
-              <span className="mx-thread-snippet">
-                {waiting ? <span role="status">正在读取正文…</span> : message.body}
-              </span>
-              <span className="mx-thread-date mx-thread-date-collapsed">
-                <MailDate message={message} detailed />
+              <span className="mx-thread-snippet" aria-hidden={open || undefined}>
+                {message.body}
               </span>
             </CollapsibleTrigger>
             <WorkspaceAction
               type="button"
               className="mx-detail-action mx-thread-action mx-thread-meta-toggle"
+              tabIndex={open ? 0 : -1}
+              aria-hidden={!open || undefined}
               aria-label={metadataOpen ? '收起邮件详情' : '展开邮件详情'}
               aria-expanded={metadataOpen}
               aria-controls={metadataId}
@@ -332,29 +299,31 @@ function MailThreadCard({
           )}
           <div className="mx-thread-header-actions">
             <div className="mx-thread-header-meta">
-              {!isOptimistic && (
-                <MailTranslateButton translation={translation} controls={translationId} />
-              )}
-              {isOptimistic ? (
-                <RecordStatusBadge
-                  tone={message.optimisticStatus === 'unconfirmed' ? 'amber' : 'neutral'}
-                >
-                  {message.optimisticStatus === 'unconfirmed'
-                    ? '待确认'
-                    : message.optimisticStatus === 'sent_syncing'
-                      ? '已受理，等待同步'
-                      : '发送中'}
-                </RecordStatusBadge>
-              ) : (
-                showTracking && (
-                  <MailOpenTrackingIndicator
-                    tracking={message.tracking}
-                    openedAt={message.trackingOpenedAt}
-                    showLabel
-                  />
-                )
-              )}
-              <span className="mx-thread-date mx-thread-date-expanded">
+              <div className="mx-thread-header-extras" aria-hidden={!open || undefined}>
+                {!isOptimistic && (
+                  <MailTranslateButton translation={translation} controls={translationId} />
+                )}
+                {isOptimistic ? (
+                  <RecordStatusBadge
+                    tone={message.optimisticStatus === 'unconfirmed' ? 'amber' : 'neutral'}
+                  >
+                    {message.optimisticStatus === 'unconfirmed'
+                      ? '待确认'
+                      : message.optimisticStatus === 'sent_syncing'
+                        ? '已受理，等待同步'
+                        : '发送中'}
+                  </RecordStatusBadge>
+                ) : (
+                  showTracking && (
+                    <MailOpenTrackingIndicator
+                      tracking={message.tracking}
+                      openedAt={message.trackingOpenedAt}
+                      showLabel
+                    />
+                  )
+                )}
+              </div>
+              <span className="mx-thread-date">
                 <MailDate message={message} detailed />
               </span>
             </div>
@@ -390,6 +359,12 @@ function MailThreadCard({
                         <span>{label}</span>
                       </WorkspaceMenuItem>
                     ))}
+                    {translation.available && translation.canRetry && (
+                      <WorkspaceMenuItem onClick={translation.retry}>
+                        <Languages aria-hidden="true" />
+                        <span>重新翻译</span>
+                      </WorkspaceMenuItem>
+                    )}
                     {onViewSource && (
                       <WorkspaceMenuItem onClick={() => onViewSource(message)}>
                         <Code2 aria-hidden="true" />
@@ -433,31 +408,26 @@ function MailThreadCard({
               </div>
             </div>
             <div id={translationId}>
-              {renderBody ? renderBody(message, translationBody, open) : (
-                <>
-                  {translationBody}
-                  <div hidden={Boolean(translationBody)}>
-                    {readOnly ? (
-                      <MailReaderDocument
-                        body={message.html}
-                        snippet={message.body}
-                        truncated={message.truncated}
-                        mediaEnabled={open && !translationBody}
-                      />
-                    ) : (
-                      <MailMessageBody
-                        message={{
-                          ...message,
-                          to: message.to ?? '',
-                          date: message.date ?? '',
-                          clock: message.clock ?? '',
-                        }}
-                      />
-                    )}
-                  </div>
-                </>
+              {renderBody ? renderBody(message, translationText, open) : (
+                readOnly ? (
+                  <MailReaderDocument
+                    body={message.html}
+                    snippet={message.body}
+                    truncated={message.truncated}
+                    mediaEnabled={open}
+                    translatedText={translationText}
+                  />
+                ) : (
+                  <MailMessageBody
+                    message={{
+                      ...message,
+                      to: message.to ?? '',
+                      date: message.date ?? '',
+                      clock: message.clock ?? '',
+                    }}
+                  />
+                )
               )}
-              <MailTranslationFeedback translation={translation} />
             </div>
             {!renderBody && (
               <MailFiles
@@ -485,8 +455,6 @@ export interface MailThreadReaderProps {
   showTracking?: boolean;
   onViewSource?: (message: MailThreadReaderMessage) => void;
   translationSource?: MailTranslationSource;
-  prepareBody?: PrepareMailBody;
-  isBodyReady?: IsMailBodyReady;
 }
 
 export function MailThreadReader({
@@ -501,8 +469,6 @@ export function MailThreadReader({
   showTracking,
   onViewSource,
   translationSource,
-  prepareBody,
-  isBodyReady,
 }: MailThreadReaderProps) {
   const { query: preferences } = useMailTranslationPreferences(Boolean(translationSource));
   const [openedIds] = useState(() => new Set(messages.map(({ id }) => id)));
@@ -527,8 +493,6 @@ export function MailThreadReader({
       onViewSource={onViewSource}
       translationSource={translationSource}
       translationPreferences={translationSource ? preferences.data : undefined}
-      prepareBody={prepareBody}
-      isBodyReady={isBodyReady}
       onAction={onAction}
       onOpened={(opened) => onOpened?.(opened)}
     />
@@ -653,4 +617,96 @@ export function MailThreadDraftCards({
       )}
     </div>
   );
+}
+
+/** Keep the top visible reading line anchored when the scroll container width changes. */
+export function useMailReadingScrollAnchor(
+  scrollRef: RefObject<HTMLElement | null>,
+  activeKey: string | undefined,
+): void {
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!activeKey || !container || typeof ResizeObserver !== 'function') return;
+
+    let anchor: { element: Element; topOffset: number } | null = null;
+    let lastWidth = container.clientWidth;
+    let widthChangedAt = -Infinity;
+    let adjusting = false;
+
+    const captureAnchor = () => {
+      if (container.scrollTop <= 0) {
+        anchor = null;
+        return;
+      }
+      const containerTop = container.getBoundingClientRect().top;
+      const candidates = container.querySelectorAll(
+        '.mx-thread-card[data-open] p, .mx-thread-card[data-open] li, .mx-thread-card[data-open] blockquote, .mx-thread-card, .mx-letter h1',
+      );
+      for (const el of candidates) {
+        const rect = el.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        if (rect.bottom > containerTop + 8) {
+          anchor = { element: el, topOffset: rect.top - containerTop };
+          return;
+        }
+      }
+      anchor = null;
+    };
+
+    const restoreAnchor = () => {
+      if (!anchor || !anchor.element.isConnected) return;
+      const containerTop = container.getBoundingClientRect().top;
+      const currentOffset = anchor.element.getBoundingClientRect().top - containerTop;
+      const delta = currentOffset - anchor.topOffset;
+      if (Math.abs(delta) >= 0.5) {
+        adjusting = true;
+        container.scrollTop += delta;
+        requestAnimationFrame(() => {
+          adjusting = false;
+        });
+      }
+    };
+
+    const markUserScrollIntent = () => {
+      widthChangedAt = -Infinity;
+      captureAnchor();
+    };
+
+    const onScroll = () => {
+      if (adjusting) return;
+      // Ignore browser scroll clamping triggered by width changes during panel transitions.
+      if (container.clientWidth !== lastWidth || performance.now() - widthChangedAt < 320) {
+        restoreAnchor();
+        return;
+      }
+      captureAnchor();
+    };
+
+    const onResize = () => {
+      const nextWidth = container.clientWidth;
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      widthChangedAt = performance.now();
+      if (!anchor || !anchor.element.isConnected) {
+        captureAnchor();
+        return;
+      }
+      restoreAnchor();
+    };
+
+    captureAnchor();
+    container.addEventListener('scroll', onScroll, { passive: true });
+    container.addEventListener('wheel', markUserScrollIntent, { passive: true });
+    container.addEventListener('touchstart', markUserScrollIntent, { passive: true });
+    container.addEventListener('pointerdown', markUserScrollIntent, { passive: true });
+    const observer = new ResizeObserver(onResize);
+    observer.observe(container);
+    return () => {
+      container.removeEventListener('scroll', onScroll);
+      container.removeEventListener('wheel', markUserScrollIntent);
+      container.removeEventListener('touchstart', markUserScrollIntent);
+      container.removeEventListener('pointerdown', markUserScrollIntent);
+      observer.disconnect();
+    };
+  }, [activeKey, scrollRef]);
 }

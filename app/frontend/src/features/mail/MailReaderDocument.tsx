@@ -19,8 +19,157 @@ export const MailReaderPreparationContext = createContext<MailReaderPreparationC
 const emptyIds: readonly string[] = [];
 const mediaSlotSelector = '[data-mail-media-key]';
 type InlineSlot = { baseline: Element; live: Element; cid: string };
-type MountedReaderState = { source: MailReaderSource; content: HTMLElement; css: string; inline: InlineSlot[] };
+type MountedReaderState = {
+  source: MailReaderSource;
+  content: HTMLElement;
+  css: string;
+  inline: InlineSlot[];
+  originals: WeakMap<Text, string>;
+};
 const mountedReaderState = new WeakMap<ShadowRoot, MountedReaderState>();
+
+interface ParsedMailTranslation {
+  nodes: Array<{ id: string; text: string }> | null;
+  segments: string[] | null;
+  plainText: string;
+}
+
+const SIGNATURE_CONTAINER_SELECTOR =
+  '.gmail_signature, [data-smartmail="gmail_signature"], .signature, #Signature, [id^="Signature"]';
+const NON_TRANSLATABLE_SELECTOR =
+  `${SIGNATURE_CONTAINER_SELECTOR}, [hidden], [aria-hidden="true"], svg, noscript, template, style, script`;
+
+function isSignatureDelimiter(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed === '--' || trimmed === '——' || trimmed === '---';
+}
+
+function parseMailTranslation(raw?: string | null): ParsedMailTranslation | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { v?: unknown; s?: unknown; nodes?: unknown };
+      if (parsed && parsed.v === 2 && Array.isArray(parsed.nodes)) {
+        const nodes = parsed.nodes.filter(
+          (item): item is { id: string; text: string } =>
+            Boolean(
+              item &&
+              typeof item === 'object' &&
+              'id' in item &&
+              'text' in item &&
+              typeof item.id === 'string' &&
+              typeof item.text === 'string',
+            ),
+        );
+        if (nodes.length === parsed.nodes.length) {
+          return { nodes, segments: null, plainText: nodes.map((n) => n.text).join('\n') };
+        }
+        return null;
+      }
+      if (parsed && parsed.v === 1 && Array.isArray(parsed.s)) {
+        const segments = parsed.s.map((item) => (typeof item === 'string' ? item : String(item ?? '')));
+        return { nodes: null, segments, plainText: segments.join('\n') };
+      }
+    } catch {
+      // Fallback to plain text if payload is not structured JSON.
+    }
+  }
+  return { nodes: null, segments: null, plainText: raw };
+}
+
+function collectBodyTextNodes(shadow: ShadowRoot): Text[] {
+  const nodes: Text[] = [];
+  let hitSignature = false;
+  for (const child of Array.from(shadow.childNodes)) {
+    if (hitSignature) break;
+    if (child instanceof HTMLStyleElement) continue;
+    const walker = document.createTreeWalker(child, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        const parent = node.parentElement;
+        if (!parent || parent.closest(NON_TRANSLATABLE_SELECTOR)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let current = walker.nextNode();
+    while (current) {
+      if (current instanceof Text && current.nodeValue && current.nodeValue.trim().length > 0) {
+        if (isSignatureDelimiter(current.nodeValue)) {
+          hitSignature = true;
+          break;
+        }
+        nodes.push(current);
+      }
+      current = walker.nextNode();
+    }
+  }
+  return nodes;
+}
+
+function applyTranslationToShadow(shadow: ShadowRoot | null | undefined, translatedText?: string | null): void {
+  if (!shadow) return;
+  const state = mountedReaderState.get(shadow);
+  if (!state) return;
+  const nodes = collectBodyTextNodes(shadow);
+  const parsed = parseMailTranslation(translatedText);
+  if (!parsed) {
+    for (const node of nodes) {
+      const original = state.originals.get(node);
+      if (original !== undefined && node.nodeValue !== original) {
+        node.nodeValue = original;
+      }
+    }
+    return;
+  }
+
+  for (const node of nodes) {
+    if (!state.originals.has(node)) {
+      state.originals.set(node, node.nodeValue ?? '');
+    }
+  }
+
+  if (parsed.nodes) {
+    if (
+      parsed.nodes.length !== nodes.length ||
+      parsed.nodes.some((entry, idx) => entry.id !== `n${idx}` || !entry.text.trim())
+    ) {
+      // Strict validation failed: preserve original text instead of partial/misaligned translation.
+      for (const node of nodes) {
+        const original = state.originals.get(node);
+        if (original !== undefined && node.nodeValue !== original) {
+          node.nodeValue = original;
+        }
+      }
+      return;
+    }
+    nodes.forEach((node, index) => {
+      const original = state.originals.get(node) ?? node.nodeValue ?? '';
+      const leading = original.match(/^\s*/)?.[0] ?? '';
+      const trailing = original.match(/\s*$/)?.[0] ?? '';
+      node.nodeValue = `${leading}${parsed.nodes![index].text}${trailing}`;
+    });
+    return;
+  }
+
+  const replacements = parsed.segments ?? parsed.plainText.split(/\n+/).filter((line) => line.trim().length > 0);
+  if (!replacements.length) return;
+
+  nodes.forEach((node, index) => {
+    const original = state.originals.get(node) ?? node.nodeValue ?? '';
+    const leading = original.match(/^\s*/)?.[0] ?? '';
+    const trailing = original.match(/\s*$/)?.[0] ?? '';
+    if (parsed.segments && index < replacements.length) {
+      node.nodeValue = `${leading}${replacements[index]}${trailing}`;
+    } else if (!parsed.segments && index === 0) {
+      node.nodeValue = `${leading}${parsed.plainText}${trailing}`;
+    } else if (!parsed.segments) {
+      node.nodeValue = '';
+    }
+  });
+}
 const inlineValueOf = new WeakMap<Element, string | null>();
 const failedMediaFallbacks = new WeakMap<Element, Element>();
 
@@ -97,7 +246,13 @@ function renderReader(element: HTMLDivElement, source: MailReaderSource, content
   const previous = mountedReaderState.get(shadow);
   if (previous?.content === content && previous.css === css) return;
   if (previous?.source === source && previous.css === css && patchMedia(shadow, previous.content, content)) {
-    mountedReaderState.set(shadow, { source, content, css, inline: indexInlineSlots(shadow, content) });
+    mountedReaderState.set(shadow, {
+      source,
+      content,
+      css,
+      inline: indexInlineSlots(shadow, content),
+      originals: previous.originals,
+    });
     return;
   }
   const layout = document.createElement('style');
@@ -108,7 +263,13 @@ function renderReader(element: HTMLDivElement, source: MailReaderSource, content
   const preparedImages = content.querySelectorAll('img');
   rendered.querySelectorAll('img').forEach((img, index) => observeImage(img, preparedImages[index]));
   shadow.replaceChildren(layout, senderFormatting, rendered);
-  mountedReaderState.set(shadow, { source, content, css, inline: indexInlineSlots(shadow, content) });
+  mountedReaderState.set(shadow, {
+    source,
+    content,
+    css,
+    inline: indexInlineSlots(shadow, content),
+    originals: new WeakMap<Text, string>(),
+  });
 }
 
 export interface MailReaderDocumentProps {
@@ -122,6 +283,7 @@ export interface MailReaderDocumentProps {
   inlineIds?: readonly string[];
   mediaEnabled?: boolean;
   onInlineDemand?: (ids: readonly string[]) => void;
+  translatedText?: string | null;
 }
 
 export function MailReaderDocument({
@@ -135,6 +297,7 @@ export function MailReaderDocument({
   inlineIds = emptyIds,
   mediaEnabled = true,
   onInlineDemand,
+  translatedText,
 }: MailReaderDocumentProps) {
   const [manualLoaded, setManualLoaded] = useState(false);
   const [historyOpened, setHistoryOpened] = useState(false);
@@ -202,8 +365,11 @@ export function MailReaderDocument({
   const historyHost = useRef<HTMLDivElement | null>(null);
   const mountBody = useCallback((element: HTMLDivElement | null) => {
     bodyHost.current = element;
-    if (element && source && visible) renderReader(element, source, visible.content, visible.css);
-  }, [source, visible]);
+    if (element && source && visible) {
+      renderReader(element, source, visible.content, visible.css);
+      applyTranslationToShadow(element.shadowRoot, translatedText);
+    }
+  }, [source, translatedText, visible]);
   const mountHistory = useCallback((element: HTMLDivElement | null) => {
     historyHost.current = element;
     if (element && source && history) renderReader(element, source, history.content, history.css);
@@ -213,6 +379,10 @@ export function MailReaderDocument({
     updateInlineReader(bodyHost.current, data);
     updateInlineReader(historyHost.current, data);
   }, [history, inlineImages, mediaReady, visible]);
+  useLayoutEffect(() => {
+    applyTranslationToShadow(bodyHost.current?.shadowRoot, translatedText);
+  }, [translatedText, visible]);
+  const parsedPlainTranslation = useMemo(() => parseMailTranslation(translatedText), [translatedText]);
 
   return (
     <>
@@ -234,7 +404,7 @@ export function MailReaderDocument({
         <div className="mx-provider-message" ref={mountBody} />
       ) : (
         <p className="mx-message-text mx-provider-message" data-plain>
-          {visible?.content.textContent || snippet || (!visible && '此邮件的正文格式无法显示。')}
+          {parsedPlainTranslation?.plainText || visible?.content.textContent || snippet || (!visible && '此邮件的正文格式无法显示。')}
         </p>
       )}
       {source?.hasHistory && (

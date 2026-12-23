@@ -21,7 +21,6 @@ export function ContextMenuContent({ className, ...props }) {
           )}
           {...props}
           initialFocus={false}
-          finalFocus={false}
         />
       </MenuPrimitive.Positioner>
     </MenuPrimitive.Portal>

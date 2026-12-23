@@ -26,7 +26,7 @@ RUN cargo build --locked --release --bin getrich-app --bin getrich-bootstrap
 
 # Fetch the pinned native Codex CLI binary for the target platform without shipping Node.js in production
 FROM --platform=$TARGETPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS codex-fetch
-RUN npm install -g @openai/codex@0.142.5 \
+RUN npm install -g @openai/codex@0.179.0 \
   && CODEX_BIN="$(find /usr/local/lib/node_modules/@openai/codex -type f -name codex | head -n 1)" \
   && test -n "$CODEX_BIN" \
   && install -Dm755 "$CODEX_BIN" /tmp/codex-bin/codex

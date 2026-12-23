@@ -1234,7 +1234,10 @@ export type MailHealthSummaryResponse = {
     sendSucceeded7d: number;
     sendUnconfirmed: number;
     webhookErrors7d: number;
+    webhookExhausted7d: number;
     webhookPending: number;
+    webhookRecentFailures: Array<MailWebhookFailureSummary>;
+    webhookRetrying: number;
     windowDescription: string;
 };
 
@@ -1307,6 +1310,7 @@ export type MailMessageResponse = {
 };
 
 export type MailNotificationHealthSummary = {
+    activeSubscriptions: number;
     failedJobs7d: number;
     foregroundAcknowledged7d: number;
     oldestDueAt?: string | null;
@@ -1638,6 +1642,15 @@ export type MailUnreadResponse = {
 };
 
 export type MailView = 'inbox' | 'important' | 'other' | 'unread' | 'starred' | 'sent' | 'all' | 'archive' | 'junk' | 'trash';
+
+export type MailWebhookFailureSummary = {
+    address: string;
+    attempts: number;
+    errorCode: string;
+    lastAttemptAt: string;
+    reconciled: boolean;
+    status: string;
+};
 
 export type MailWebhookStatusResponse = {
     messageEvents: Array<string>;

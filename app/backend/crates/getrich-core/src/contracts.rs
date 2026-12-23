@@ -2139,11 +2139,25 @@ pub struct MailAccountHealthSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailWebhookFailureSummary {
+    pub address: String,
+    pub error_code: String,
+    pub attempts: i64,
+    pub status: String,
+    pub last_attempt_at: String,
+    pub reconciled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailHealthSummaryResponse {
     pub overall_status: String,
     pub window_description: String,
     pub webhook_pending: i64,
+    pub webhook_retrying: i64,
+    pub webhook_exhausted_7d: i64,
     pub webhook_errors_7d: i64,
+    pub webhook_recent_failures: Vec<MailWebhookFailureSummary>,
     pub latest_webhook_received_at: Option<String>,
     pub latest_webhook_finished_at: Option<String>,
     pub send_succeeded_7d: i64,
@@ -2164,6 +2178,7 @@ pub struct MailNotificationHealthSummary {
     pub processed_without_delivery_7d: i64,
     pub foreground_acknowledged_7d: i64,
     pub push_service_accepted_7d: i64,
+    pub active_subscriptions: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

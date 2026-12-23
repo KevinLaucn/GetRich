@@ -18,6 +18,7 @@ import {
 } from '@/components/common/WorkspaceTabs';
 import { Frame, FramePanel } from '@/components/reui/frame';
 import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
+import { appQueryClient, queryKeys } from '@/lib/query-client';
 import { integrationCategories, integrationCategoryFromLocation, listIntegrationCatalog } from '@/config/integrations';
 import {
   getLifecycleSummary,
@@ -492,10 +493,16 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                           !live
                             ? '示例模式'
                             : app.enabled === false
-                              ? '已停用 · 保留授权'
-                              : app.configured
-                                ? 'Codex 运行时可用'
-                                : '未检测到 Codex 或尚未连接'
+                              ? app.configured
+                                ? '已停用 · 保留授权'
+                                : '已停用'
+                              : app.connectionStatus === 'healthy'
+                                ? '已连接 · 运行时可用'
+                                : app.connectionStatus === 'auth_expired'
+                                  ? 'ChatGPT 授权已过期'
+                                  : app.connectionStatus === 'error'
+                                    ? '运行时或额度异常'
+                                    : '尚未连接 ChatGPT 账号'
                         }
                         connectionControls={
                           <>
@@ -512,7 +519,15 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
                                   setCodexBusy(true);
                                   try {
                                     await setCodexIntegrationEnabled(checked);
-                                    await refreshIntegrationAfterWrite('lifecycle');
+                                    await Promise.all([
+                                      refreshIntegrationAfterWrite('lifecycle'),
+                                      appQueryClient.invalidateQueries({
+                                        queryKey: queryKeys.integrations.codexStatus(dataSource),
+                                      }),
+                                      appQueryClient.invalidateQueries({
+                                        queryKey: queryKeys.integrations.codexUsage(dataSource),
+                                      }),
+                                    ]);
                                   } catch {
                                     notify.error({ title: '未能更新服务启用状态，请重试。' });
                                   } finally {

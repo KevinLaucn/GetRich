@@ -18,6 +18,8 @@ npm run serve
 
 若 4178 已占用，请用不同临时端口做隔离预览，不重启正在使用的容器。前端可直接从 `app/frontend/` 运行 `../../node_modules/.bin/vite --host 127.0.0.1 --port 4380 --strictPort`；根目录 `preview.mjs` 仍保留已有启动兼容。
 
+本机 Compose 使用只读应用数据目录时，先以运行应用的用户创建 `${FACAI_RUST_APPDATA}/ai/codex`（权限 `0700`），再将该子目录单独以读写方式挂载到 `/data/app/ai/codex`。Codex 在该目录保存各账号的授权状态和工作目录，重建容器后继续使用原授权。
+
 `npm run format` 统一前端、脚本和文档格式；编辑器遵循根目录 `.editorconfig` 与 `.prettierrc.json`。
 
 `npm run build` 仍输出根目录 `dist/`。根目录 `preview.mjs` 保留兼容路径，由 Cargo 启动 `getrich-app` 读取根目录 `dist/`。默认仅回环；不加载 `dev/` 的配置和数据库。旧 Node HTTP 服务已移除。

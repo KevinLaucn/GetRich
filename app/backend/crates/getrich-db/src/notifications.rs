@@ -15,6 +15,7 @@ pub struct MailNotificationQueueHealth {
     pub processed_without_delivery_7d: i64,
     pub foreground_acknowledged_7d: i64,
     pub push_service_accepted_7d: i64,
+    pub active_subscriptions: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -366,6 +367,12 @@ impl UnifiedNotificationStore {
             .bind(recipient_subject)
             .fetch_one(&self.pool)
             .await?;
+        let active_subscriptions =
+            sqlx::query_scalar::<_, i64>("SELECT facai.count_local_mail_push_subscriptions($1)")
+                .bind(recipient_subject)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap_or(0);
         Ok(MailNotificationQueueHealth {
             queued,
             oldest_due_at,
@@ -373,6 +380,7 @@ impl UnifiedNotificationStore {
             processed_without_delivery_7d,
             foreground_acknowledged_7d,
             push_service_accepted_7d,
+            active_subscriptions,
         })
     }
 

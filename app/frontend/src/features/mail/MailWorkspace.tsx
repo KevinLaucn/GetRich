@@ -16,7 +16,7 @@ import type { MailSeedMessage } from './data/mail-fixtures.ts';
 import { exampleMailLabels } from './data/mail-labels.ts';
 import { defaultMailAccount, demoMailAccounts, inboxMailAccounts } from './data/mail-accounts.ts';
 import { MailDate } from './MailMessageMeta';
-import { MailThreadReader } from './MailThreadReader';
+import { MailThreadReader, useMailReadingScrollAnchor } from './MailThreadReader';
 import { MailComposeForm, type MailComposeDraft } from './MailComposeForm';
 import type { MailAccountMenuOption } from './MailAccountMenu';
 import {
@@ -322,6 +322,7 @@ export function MailWorkspace({
   }, [threadRouteId, activeMessage, items, folder]);
   const navigation = useMailNavigationKeys(threadRouteId ?? active, closeDetail);
   useScrollTopFade(bodyScroll, read?.id ?? listTitle);
+  useMailReadingScrollAnchor(bodyScroll, read?.id);
   const threads = indexMailThreads(items);
   const thread = read ? (readMailThread(threads, read) as DemoMailItem[]) : [];
   useEffect(() => {
@@ -774,19 +775,17 @@ export function MailWorkspace({
       />
       <WorkspaceSplitMain className="mx-main" ref={navigation.detail} aria-label={listTitle}>
         {read ? (
-          <header className="mx-toolbar workspace-split-toolbar mx-detail-toolbar">
-            <div className="mx-detail-toolbar-inner workspace-content-width" data-content-width="reading">
-              <div className="mx-heading">
-                <WorkspaceAction
-                  className="mx-back"
-                  onClick={closeDetail}
-                  aria-label="返回列表"
-                  aria-keyshortcuts={ariaShortcut(mailNavigationBindings.back)}
-                >
-                  <ArrowLeft className="size-4.25" />
-                </WorkspaceAction>
-                <h1>邮件详情</h1>
-              </div>
+          <header className="mx-toolbar workspace-split-toolbar">
+            <div className="mx-heading">
+              <WorkspaceAction
+                className="mx-back"
+                onClick={closeDetail}
+                aria-label="返回列表"
+                aria-keyshortcuts={ariaShortcut(mailNavigationBindings.back)}
+              >
+                <ArrowLeft className="size-4.25" />
+              </WorkspaceAction>
+              <h1>邮件详情</h1>
             </div>
           </header>
         ) : (

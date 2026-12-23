@@ -132,7 +132,12 @@ import {
 } from './mail-location';
 import { defaultMailView } from '@/config/mail-views';
 import { MailSidebar } from './MailSidebar';
-import { MailThreadDraftCards, MailThreadReader, type MailThreadReaderMessage } from './MailThreadReader';
+import {
+  MailThreadDraftCards,
+  MailThreadReader,
+  useMailReadingScrollAnchor,
+  type MailThreadReaderMessage,
+} from './MailThreadReader';
 import { isMailHeaderVisible } from './mail-visible-read';
 import { useMailSource } from './use-mail-source';
 import { resolveMailBlockSender, type ResolvedBlockSender } from './mail-block-sender';
@@ -162,7 +167,7 @@ import {
   mailBodyQuery,
   mailThreadQuery,
   mailThreadRevision,
-  waitForMailBody,
+  prefetchThreadMessageBodies,
   type MailThreadRevision,
 } from './mail-read-queries';
 import {
@@ -381,7 +386,7 @@ function LiveProviderBody({
   message,
   remoteImages,
   blockTrackers,
-  translation,
+  translationText,
   active,
 }: {
   scope: string;
@@ -390,7 +395,7 @@ function LiveProviderBody({
   message: LiveReaderMessageExtra;
   remoteImages?: boolean | 'manual' | 'always' | 'never';
   blockTrackers?: boolean;
-  translation?: ReactNode;
+  translationText?: string | null;
   active: boolean;
 }) {
   const isOptimistic = message.id.startsWith('optimistic:');
@@ -409,7 +414,7 @@ function LiveProviderBody({
       ? previous : ids);
   }, []);
   const html = loaded?.body ?? message.html ?? '';
-  const mediaEnabled = active && !translation;
+  const mediaEnabled = active;
   useEffect(() => () => {
     for (const job of inlineJobs.current.values()) job.abort();
     inlineJobs.current.clear();
@@ -469,23 +474,19 @@ function LiveProviderBody({
     );
   } else {
     body = (
-      <>
-        {translation}
-        <div hidden={Boolean(translation)}>
-          <MailReaderDocument
-            body={html}
-            inlineImages={inline}
-            snippet={loaded?.snippet || message.body}
-            truncated={loaded?.truncated ?? message.truncated}
-            remoteImages={remoteImages}
-            sent={(loaded?.sent ?? message.sent) === true}
-            inlineIds={loaded?.inlineIds ?? message.inlineIds}
-            mediaEnabled={mediaEnabled}
-            onInlineDemand={updateInlineDemand}
-            blockTrackers={blockTrackers}
-          />
-        </div>
-      </>
+      <MailReaderDocument
+        body={html}
+        inlineImages={inline}
+        snippet={loaded?.snippet || message.body}
+        truncated={loaded?.truncated ?? message.truncated}
+        remoteImages={remoteImages}
+        sent={(loaded?.sent ?? message.sent) === true}
+        inlineIds={loaded?.inlineIds ?? message.inlineIds}
+        mediaEnabled={mediaEnabled}
+        onInlineDemand={updateInlineDemand}
+        blockTrackers={blockTrackers}
+        translatedText={translationText}
+      />
     );
   }
   return <>{body}{attachments}</>;
@@ -695,14 +696,17 @@ function LiveThread({
     [account, convMetaQuery.data?.conversationId, invalidateConversationQueries],
   );
 
-  const bodyOptions = (message: MailThreadReaderMessage) =>
-    mailBodyQuery(
-      scope,
-      account,
-      (message as LiveReaderMessageExtra).originalThreadId ?? thread.id,
-      message.id,
-      (message as LiveReaderMessageExtra).bodyRevision ?? null,
-    );
+  const bodyOptions = useCallback(
+    (message: MailThreadReaderMessage) =>
+      mailBodyQuery(
+        scope,
+        account,
+        (message as LiveReaderMessageExtra).originalThreadId ?? thread.id,
+        message.id,
+        (message as LiveReaderMessageExtra).bodyRevision ?? null,
+      ),
+    [account, scope, thread.id],
+  );
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
   const { status: syncStatus } = useMailSyncStatus(account);
@@ -752,6 +756,43 @@ function LiveThread({
     () => [...messages].reverse().find((item) => !item.id.startsWith('optimistic:')),
     [messages],
   );
+  useEffect(() => {
+    if (messages.length <= 1) return;
+    const latestId = latest?.id;
+    const missing = messages.filter(
+      (message) =>
+        message.bodyMissing === true &&
+        !message.id.startsWith('optimistic:') &&
+        message.id !== latestId,
+    );
+    if (!missing.length) return;
+    // Visible collapsed messages first (first message + recent tail), then older middle messages.
+    const visibleFirst = missing[0];
+    const recentTail = missing.slice(1).slice(-3).reverse();
+    const visibleSet = new Set([visibleFirst.id, ...recentTail.map((item) => item.id)]);
+    const middle = missing.filter((item) => !visibleSet.has(item.id)).reverse();
+    const prioritized = [visibleFirst, ...recentTail, ...middle].slice(0, 12);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      prefetchThreadMessageBodies(
+        prioritized.map((message) =>
+          mailBodyQuery(
+            scope,
+            account,
+            message.originalThreadId ?? thread.id,
+            message.id,
+            JSON.stringify([revision, message.timestamp ?? null, message.truncated]),
+          ),
+        ),
+        controller.signal,
+        2,
+      );
+    }, 80);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [account, latest?.id, messages, revision, scope, thread.id]);
   const isDiskSnapshot =
     page.pages === 1 &&
     (appQueryClient.getQueryData<{ pages?: Array<{ isDiskSnapshot?: boolean }> }>(
@@ -1131,15 +1172,6 @@ function LiveThread({
       {messages.length > 0 && (
         <MailThreadReader
           readOnly
-          isBodyReady={(message) => {
-            if (!(message as LiveReaderMessageExtra).bodyMissing) return true;
-            return appQueryClient.getQueryData(bodyOptions(message).queryKey) !== undefined;
-          }}
-          prepareBody={async (message, signal) => {
-            if ((message as LiveReaderMessageExtra).bodyMissing) {
-              await waitForMailBody(bodyOptions(message), signal);
-            }
-          }}
           translationSource={{
             scope: JSON.stringify([scope, account, thread.id, revision]),
             accountId: account,
@@ -1171,14 +1203,14 @@ function LiveThread({
             );
           }}
           showTracking={showTracking}
-          renderBody={(message, translation, active) => (
+          renderBody={(message, translationText, active) => (
             <LiveProviderBody
               key={JSON.stringify(bodyOptions(message).queryKey)}
               scope={scope}
               account={account}
               thread={(message as LiveReaderMessageExtra).originalThreadId ?? thread.id}
               message={message as LiveReaderMessageExtra}
-              translation={translation}
+              translationText={translationText}
               active={active}
               remoteImages={remoteImages}
               blockTrackers={blockTrackers}
@@ -1351,6 +1383,7 @@ function LiveInbox({
   const readerScroll = useRef<HTMLDivElement>(null);
   useScrollTopFade(navigation.list, opened?.id);
   useScrollTopFade(readerScroll, opened?.id);
+  useMailReadingScrollAnchor(readerScroll, opened?.id);
   const view = liveViews.get(folder) ?? 'all';
   const deferredQuery = useDeferredValue(query);
   const filterQuery = query.trim() ? deferredQuery.trim() : '';
@@ -1986,10 +2019,10 @@ function LiveInbox({
       ref={navigation.detail}
       aria-label={opened ? '邮件详情' : folder}
     >
-      <header className={opened ? 'mx-toolbar workspace-split-toolbar mx-detail-toolbar' : 'mx-toolbar workspace-split-toolbar'}>
-        <div className={opened ? 'mx-detail-toolbar-inner workspace-content-width' : 'mx-heading'} data-content-width={opened ? 'reading' : undefined}>
+      <header className="mx-toolbar workspace-split-toolbar">
+        <div className="mx-heading">
           {opened ? (
-            <div className="mx-heading">
+            <>
               <WorkspaceAction
                 type="button"
                 className="mx-back"
@@ -2000,7 +2033,7 @@ function LiveInbox({
                 <ArrowLeft className="size-4.25" />
               </WorkspaceAction>
               <h1>邮件详情</h1>
-            </div>
+            </>
           ) : (
             <>
               <h1>{folder}</h1>
@@ -2398,7 +2431,8 @@ function LocalInbox({
     ) => ({
       id,
       provider,
-      avatarUrl: mailboxPictures[id],
+      avatarUrl: mailboxPictures[id]?.url ?? null,
+      avatarPending: mailboxPictures[id]?.pending ?? false,
       email: email || `已授权邮箱 ${i + 1}`,
       name: senderName || '',
       aliases,

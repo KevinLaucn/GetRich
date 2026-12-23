@@ -13023,7 +13023,10 @@
           "overallStatus",
           "windowDescription",
           "webhookPending",
+          "webhookRetrying",
+          "webhookExhausted7d",
           "webhookErrors7d",
+          "webhookRecentFailures",
           "sendSucceeded7d",
           "sendUnconfirmed",
           "sendFailed7d",
@@ -13078,7 +13081,21 @@
             "type": "integer",
             "format": "int64"
           },
+          "webhookExhausted7d": {
+            "type": "integer",
+            "format": "int64"
+          },
           "webhookPending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "webhookRecentFailures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailWebhookFailureSummary"
+            }
+          },
+          "webhookRetrying": {
             "type": "integer",
             "format": "int64"
           },
@@ -13377,9 +13394,14 @@
           "failedJobs7d",
           "processedWithoutDelivery7d",
           "foregroundAcknowledged7d",
-          "pushServiceAccepted7d"
+          "pushServiceAccepted7d",
+          "activeSubscriptions"
         ],
         "properties": {
+          "activeSubscriptions": {
+            "type": "integer",
+            "format": "int64"
+          },
           "failedJobs7d": {
             "type": "integer",
             "format": "int64"
@@ -14819,6 +14841,39 @@
           "junk",
           "trash"
         ]
+      },
+      "MailWebhookFailureSummary": {
+        "type": "object",
+        "required": [
+          "address",
+          "errorCode",
+          "attempts",
+          "status",
+          "lastAttemptAt",
+          "reconciled"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "errorCode": {
+            "type": "string"
+          },
+          "lastAttemptAt": {
+            "type": "string"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "MailWebhookStatusResponse": {
         "type": "object",

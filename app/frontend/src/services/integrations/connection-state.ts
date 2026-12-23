@@ -436,7 +436,7 @@ export function summarizeIntegration<
   }
   let status: IntegrationConnectionStatus =
     entry?.status ??
-    (['zernio', 'nylas', 'frankfurter'].includes(app.id) ? 'unverified' : 'unimplemented');
+    (['zernio', 'nylas', 'frankfurter'].includes(app.id) ? 'unverified' : 'not_connected');
   const result = entry?.data;
   let connected = false;
   if (app.id === 'nylas' && result && typeof result === 'object' && 'configured' in result) {

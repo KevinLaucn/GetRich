@@ -133,23 +133,15 @@ export function MailTranslationSettings({
     }));
   }, [aiModelsQuery.data?.items, connectedProviderIds, connectedProviders]);
 
-  const selectedAiModelValue =
-    data?.aiProviderId && data?.aiModelId
-      ? `${data.aiProviderId}::${data.aiModelId}`
-      : '__auto__';
-  const aiModelOptions = useMemo(() => {
-    const base = [{ value: '__auto__', label: '自动跟随系统已连接模型' }, ...availableModels];
-    if (
-      selectedAiModelValue !== '__auto__' &&
-      !base.some((item) => item.value === selectedAiModelValue)
-    ) {
-      base.push({
-        value: selectedAiModelValue,
-        label: `${data?.aiProviderId ?? ''} · ${data?.aiModelId ?? ''}`,
-      });
+  const selectedAiModelValue = useMemo(() => {
+    const current =
+      data?.aiProviderId && data?.aiModelId ? `${data.aiProviderId}::${data.aiModelId}` : '';
+    if (current && availableModels.some((item) => item.value === current)) {
+      return current;
     }
-    return base;
-  }, [availableModels, data?.aiModelId, data?.aiProviderId, selectedAiModelValue]);
+    return availableModels[0]?.value ?? '';
+  }, [availableModels, data?.aiModelId, data?.aiProviderId]);
+  const aiModelOptions = useMemo(() => availableModels, [availableModels]);
 
   const integrationId = provider === 'ai' ? 'openai-codex' : 'google-translate';
   const link =
@@ -190,7 +182,7 @@ export function MailTranslationSettings({
         loading={loading}
         description={
           canManageIntegration
-            ? '打开邮件时始终先显示原文，点击翻译图标才显示译文。'
+            ? '打开邮件时始终先显示原文，点击翻译图标才请求译文。'
             : '邮箱管理员可修改翻译设置。打开邮件时始终先显示原文。'
         }
       >
@@ -203,70 +195,85 @@ export function MailTranslationSettings({
           onCheckedChange={(enabled: boolean) => void update({ enabled })}
         />
       </SettingsRow>
-      <SettingsRow
-        title="翻译方式"
-        loading={loading}
-        description={
-          mode === 'automatic'
-            ? '仅在后台翻译开启后收到的新邮件；旧邮件仍可手动翻译。'
-            : '仅点击翻译图标后提交；历史邮件不会批量翻译。'
-        }
-      >
-        <AccountChoice
-          label="翻译方式"
-          options={modes}
-          value={mode}
-          disabled={disabled}
-          onChange={(value) => {
-            if (value === 'manual' || value === 'automatic') void update({ mode: value });
-          }}
-        />
-      </SettingsRow>
-      <SettingsRow
-        title="翻译服务"
-        loading={loading}
-        description={
-          provider === 'ai'
-            ? '仅发送待翻译的邮件正文，不发送附件。自动复用当前系统已连接的 AI 服务（如 Codex、Gemini 等）。'
-            : `启用后，待翻译的邮件正文会发送至 ${providerLabel}，不发送附件。`
-        }
-      >
-        <AccountChoice
-          label="翻译服务"
-          options={providers}
-          value={provider}
-          disabled={disabled}
-          onChange={(value) => {
-            if (value === 'google' || value === 'ai') void update({ provider: value });
-          }}
-        />
-      </SettingsRow>
-      {provider === 'ai' ? (
-        <SettingsRow
-          title="AI 翻译模型"
-          loading={loading || (canManageIntegration && aiModelsQuery.isPending)}
-          description="从当前系统已连接的 AI 服务中自动识别可用模型，无需单独配置翻译密钥。"
-        >
-          <AccountChoice
-            label="AI 翻译模型"
-            options={aiModelOptions}
-            value={selectedAiModelValue}
-            disabled={disabled || availableModels.length === 0}
-            onChange={(value) => {
-              if (value === '__auto__') {
-                void update({ aiProviderId: null, aiModelId: null });
-                return;
-              }
-              const sep = value.indexOf('::');
-              if (sep > 0) {
-                void update({
-                  aiProviderId: value.slice(0, sep),
-                  aiModelId: value.slice(sep + 2),
-                });
-              }
-            }}
-          />
-        </SettingsRow>
+      {data?.enabled ? (
+        <>
+          <SettingsRow
+            title="翻译方式"
+            loading={loading}
+            description={
+              mode === 'automatic'
+                ? '仅在后台翻译开启后收到的新邮件；旧邮件仍可手动翻译。'
+                : '仅点击翻译图标后提交；历史邮件不会批量翻译。'
+            }
+          >
+            <AccountChoice
+              label="翻译方式"
+              options={modes}
+              value={mode}
+              disabled={disabled}
+              onChange={(value) => {
+                if (value === 'manual' || value === 'automatic') void update({ mode: value });
+              }}
+            />
+          </SettingsRow>
+          <SettingsRow
+            title="翻译服务"
+            loading={loading}
+            description={
+              provider === 'ai'
+                ? '仅发送待翻译的邮件正文，不发送附件。使用当前账号已连接的 AI 模型。'
+                : `启用后，待翻译的邮件正文会发送至 ${providerLabel}，不发送附件。`
+            }
+          >
+            <AccountChoice
+              label="翻译服务"
+              options={providers}
+              value={provider}
+              disabled={disabled}
+              onChange={(value) => {
+                if (value === 'google') {
+                  void update({ provider: 'google' });
+                } else if (value === 'ai') {
+                  const first = availableModels[0]?.value;
+                  if (!data?.aiModelId && first) {
+                    const sep = first.indexOf('::');
+                    void update({
+                      provider: 'ai',
+                      aiProviderId: sep > 0 ? first.slice(0, sep) : null,
+                      aiModelId: sep > 0 ? first.slice(sep + 2) : null,
+                    });
+                  } else {
+                    void update({ provider: 'ai' });
+                  }
+                }
+              }}
+            />
+          </SettingsRow>
+          {provider === 'ai' ? (
+            <SettingsRow
+              title="AI 翻译模型"
+              loading={loading || (canManageIntegration && aiModelsQuery.isPending)}
+              description="仅列出当前账号可用的翻译模型，作为独立的邮件翻译偏好保存。"
+            >
+              <AccountChoice
+                label="AI 翻译模型"
+                options={aiModelOptions}
+                value={selectedAiModelValue}
+                placeholder="暂无可用模型"
+                singleLine
+                disabled={disabled || availableModels.length === 0}
+                onChange={(value) => {
+                  const sep = value.indexOf('::');
+                  if (sep <= 0) return;
+                  void update({
+                    aiProviderId: value.slice(0, sep),
+                    aiModelId: value.slice(sep + 2),
+                  });
+                }}
+              />
+            </SettingsRow>
+          ) : null}
+        </>
       ) : null}
       <SettingsRow title="目标语言" loading={loading}>
         <AccountChoice

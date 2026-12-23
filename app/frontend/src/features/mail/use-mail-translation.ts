@@ -87,7 +87,6 @@ export function useMailTranslation({
     identity?.accountId,
     identity?.threadId,
     identity?.messageId,
-    preferences?.provider,
     preferences?.targetLanguage,
     revision,
   ] as const;
@@ -188,6 +187,11 @@ export function useMailTranslation({
     if (!shown && !translatedText && !pending && !error) void request();
   }
 
+  function retry() {
+    setView({ key: scopeVersion, shown: true });
+    void request(true);
+  }
+
   return {
     available: enabled || (!identity && open && Boolean(demoText)),
     shown,
@@ -197,7 +201,7 @@ export function useMailTranslation({
     error,
     canRetry: Boolean(enabled && !pending && !requesting && (error || translatedText)),
     canRefresh: Boolean(enabled && pending && !watchPending),
-    retry: () => void request(true),
+    retry,
     refresh: () => void result.refetch(),
     toggle,
   };

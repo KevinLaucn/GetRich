@@ -38,6 +38,7 @@ const CRMSettings = lazy(() => import('./sections/CRMSettings').then(({ CRMSetti
 const DesktopSettings = lazy(() => import('./sections/DesktopSettings').then(({ DesktopSettings }) => ({ default: DesktopSettings })));
 const LabelSettings = lazy(() => import('./sections/LabelSettings').then(({ LabelSettings }) => ({ default: LabelSettings })));
 const MailboxSettings = lazy(() => import('./sections/MailboxSettings').then(({ MailboxSettings }) => ({ default: MailboxSettings })));
+const DebugSettings = lazy(() => import('./sections/DebugSettings').then(({ DebugSettings }) => ({ default: DebugSettings })));
 
 const descriptions: Record<string, string | undefined> = {
   chat: '聊天渠道、小部件与回复偏好。',
@@ -214,6 +215,11 @@ export function SettingsPage({
                   <AISettings />
                 ) : section === 'webhook' ? (
                   <WebhookSettings
+                    live={normalizeDataSource(profile?.dataSource) === 'live'}
+                    isSuperAdmin={isSuperAdmin}
+                  />
+                ) : section === 'debug' ? (
+                  <DebugSettings
                     live={normalizeDataSource(profile?.dataSource) === 'live'}
                     isSuperAdmin={isSuperAdmin}
                   />

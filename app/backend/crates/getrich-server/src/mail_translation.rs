@@ -249,16 +249,18 @@ async fn translate_claim(
     if source.too_large {
         return Err(failed("text_too_long"));
     }
-    let text = translation_text(&source.body.ok_or_else(|| failed("source_missing"))?);
-    if text.is_empty() {
+    let raw_body = source.body.ok_or_else(|| failed("source_missing"))?;
+    let nodes = extract_translation_nodes(&raw_body);
+    if nodes.is_empty() {
         return Err(failed("empty_text"));
     }
-    if text.chars().count() > MAX_TRANSLATE_TOTAL_CHARS {
+    let total_chars: usize = nodes.iter().map(|n| n.text.chars().count()).sum();
+    if total_chars > MAX_TRANSLATE_TOTAL_CHARS {
         return Err(failed("text_too_long"));
     }
     cooldowns.check(source.provider, source.automatic)?;
     let work = async {
-        match source.provider {
+        let translated_nodes = match source.provider {
             MailTranslationProvider::Google => {
                 let admin = state
                     .integrations
@@ -273,11 +275,12 @@ async fn translate_claim(
                 if !settings.enabled {
                     return Err(failed("integration_disabled"));
                 }
+                let raw_texts: Vec<String> = nodes.iter().map(|n| n.text.clone()).collect();
                 let answer = translate_v2(
                     google,
                     admin.google_translate_origin_override.as_deref(),
                     &settings.api_key,
-                    &[text],
+                    &raw_texts,
                     None,
                     &source.target,
                 )
@@ -288,12 +291,17 @@ async fn translate_claim(
                     }
                     _ => failed(err.code()),
                 })?;
-                answer
-                    .translations
-                    .into_iter()
-                    .next()
-                    .map(|item| item.translated_text)
-                    .ok_or_else(|| temporary("invalid_response"))
+                if answer.translations.len() != nodes.len() {
+                    return Err(temporary("invalid_response"));
+                }
+                nodes
+                    .iter()
+                    .zip(answer.translations)
+                    .map(|(node, item)| crate::ai_translation::TranslationNode {
+                        id: node.id.clone(),
+                        text: item.translated_text,
+                    })
+                    .collect()
             }
             MailTranslationProvider::Ai => {
                 let account_subject =
@@ -302,20 +310,25 @@ async fn translate_claim(
                     .preferences(scope.subject)
                     .await
                     .map_err(|_| temporary("storage_error"))?;
-                crate::ai_translation::translate(
+                crate::ai_translation::translate_nodes(
                     state,
                     account_subject,
                     &prefs,
-                    &text,
+                    &nodes,
                     &source.target,
                 )
                 .await
                 .map_err(|err| TranslationError {
                     code: err.code,
                     retryable: err.retryable,
-                })
+                })?
             }
-        }
+        };
+        serde_json::to_string(&serde_json::json!({
+            "v": 2,
+            "nodes": translated_nodes,
+        }))
+        .map_err(|_| temporary("invalid_response"))
     };
     let outcome = tokio::time::timeout(PROVIDER_DEADLINE, work)
         .await
@@ -336,14 +349,12 @@ async fn translate_claim(
     Ok(())
 }
 
-fn translation_text(html: &str) -> String {
-    if !html.contains(['<', '&']) {
-        return html.trim().to_owned();
-    }
+fn clean_translation_document(html: &str) -> Document {
     // A DOM-only parser performs no requests, executes no scripts, and never includes
-    // remote image/URL attributes, scripts, hidden elements or quoted history.
+    // remote image/URL attributes, scripts, hidden elements, signatures or quoted history.
     let doc = Document::from(html);
     doc.select("div.gmail_quote:has(blockquote,.gmail_attr),div.gmail_quote_container:has(blockquote,.gmail_attr)").remove();
+    doc.select("div.gmail_signature,[data-smartmail='gmail_signature'],div.signature,#Signature,[id^='Signature']").remove();
     doc.select("head,script,style,template,noscript,svg,iframe,object,embed,form,[hidden],[aria-hidden='true' i],blockquote[type='cite' i],blockquote.gmail_quote").remove();
     if let (Some(body), Some(marker)) =
         (doc.body(), doc.select("div#divRplyFwdMsg").nodes().first())
@@ -364,6 +375,80 @@ fn translation_text(html: &str) -> String {
             node.remove_from_parent();
         }
     }
+    doc
+}
+
+fn is_signature_delimiter(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed == "--" || trimmed == "——" || trimmed == "---"
+}
+
+fn collect_visible_text_nodes(
+    node: &dom_query::NodeRef<'_>,
+    out: &mut Vec<String>,
+    stop: &mut bool,
+) {
+    if *stop {
+        return;
+    }
+    if node.is_text() {
+        let raw = node.text();
+        let trimmed = raw.trim();
+        if is_signature_delimiter(trimmed) {
+            *stop = true;
+            return;
+        }
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_owned());
+        }
+        return;
+    }
+    for child in node.children() {
+        if *stop {
+            return;
+        }
+        collect_visible_text_nodes(&child, out, stop);
+    }
+}
+
+fn extract_translation_nodes(html: &str) -> Vec<crate::ai_translation::TranslationNode> {
+    let raw_segments = if !html.contains(['<', '&']) {
+        let mut out = Vec::new();
+        for line in html.lines() {
+            if is_signature_delimiter(line) {
+                break;
+            }
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_owned());
+            }
+        }
+        out
+    } else {
+        let doc = clean_translation_document(html);
+        let mut segments = Vec::new();
+        let mut stop = false;
+        if let Some(body) = doc.body() {
+            collect_visible_text_nodes(&body, &mut segments, &mut stop);
+        }
+        segments
+    };
+    raw_segments
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| crate::ai_translation::TranslationNode {
+            id: format!("n{index}"),
+            text,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+fn translation_text(html: &str) -> String {
+    if !html.contains(['<', '&']) {
+        return html.trim().to_owned();
+    }
+    let doc = clean_translation_document(html);
     doc.body()
         .map(|body| body.formatted_text().to_string())
         .unwrap_or_default()

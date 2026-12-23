@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  CheckCircle2,
   ExternalLink,
   KeyRound,
   LogOut,
@@ -12,31 +11,20 @@ import {
 import { notify } from '@/components/common/notifications';
 import { Badge } from '@/components/reui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog';
+import { Modal } from '@/components/common/Modal';
 import { Progress } from '@/components/ui/progress';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { WorkspaceDialogContent } from '@/components/common/WorkspaceDialogContent';
 import { DateTimeText } from '@/components/common/datetime';
 import type { IntegrationCardApp } from '@/features/integrations/IntegrationCard';
+import {
+  IntegrationDialogIdentity,
+  integrationDialogFooter,
+} from '@/features/integrations/integration-dialog-chrome';
 import type {
   CodexLoginStartResponse,
   ProviderHealthState,
-  ReasoningEffort,
 } from '@/generated/api';
 import { appQueryClient, cachePolicies, queryKeys } from '@/lib/query-client';
+import { refreshIntegrationAfterWrite } from '@/services/integrations/connection-state';
 import {
   cancelCodexLogin,
   logoutCodexAccount,
@@ -45,7 +33,6 @@ import {
   readCodexUsage,
   startCodexLogin,
   testCodexConnection,
-  updateCodexAgentPreferences,
 } from '@/services/integrations/codex';
 
 const STATE_LABELS: Record<ProviderHealthState, string> = {
@@ -58,15 +45,6 @@ const STATE_LABELS: Record<ProviderHealthState, string> = {
   quota_exhausted: '额度不足',
   model_unavailable: '模型不可用',
   runtime_error: '运行时异常',
-};
-
-const REASONING_LABELS: Record<ReasoningEffort, string> = {
-  none: '无推理',
-  minimal: '极简',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '极高',
 };
 
 export function CodexSettingsDialog({
@@ -82,8 +60,6 @@ export function CodexSettingsDialog({
   const [busy, setBusy] = useState(false);
   const [pendingAuth, setPendingAuth] = useState<CodexLoginStartResponse | null>(null);
   const [testNotice, setTestNotice] = useState<string>('');
-  const [selectedModel, setSelectedModel] = useState<string>('');
-  const [selectedReasoning, setSelectedReasoning] = useState<ReasoningEffort>('medium');
 
   const statusQuery = useQuery({
     queryKey: queryKeys.integrations.codexStatus(scope),
@@ -106,21 +82,13 @@ export function CodexSettingsDialog({
     staleTime: cachePolicies.mailList.staleTime,
   });
 
-  useEffect(() => {
-    const prefs = statusQuery.data?.preferences;
-    if (!prefs) return;
-    if (prefs.defaultModelId) setSelectedModel(prefs.defaultModelId);
-    if (prefs.defaultReasoningEffort) {
-      setSelectedReasoning(prefs.defaultReasoningEffort);
-    }
-  }, [statusQuery.data?.preferences]);
-
   const refreshAll = async () => {
     await Promise.all([
       appQueryClient.invalidateQueries({ queryKey: queryKeys.integrations.codexStatus(scope) }),
       appQueryClient.invalidateQueries({ queryKey: queryKeys.integrations.codexUsage(scope) }),
       appQueryClient.invalidateQueries({ queryKey: queryKeys.agent.all }),
       appQueryClient.invalidateQueries({ queryKey: queryKeys.integrations.lifecycle(scope) }),
+      refreshIntegrationAfterWrite('lifecycle'),
     ]);
   };
 
@@ -182,50 +150,65 @@ export function CodexSettingsDialog({
     }
   };
 
-  const handleSaveModelDefaults = async () => {
-    setBusy(true);
-    try {
-      await updateCodexAgentPreferences({
-        defaultProviderId: 'openai-codex',
-        defaultModelId: selectedModel || undefined,
-        defaultReasoningEffort: selectedReasoning,
-      });
-      notify.success({ title: '已保存默认模型与推理强度' });
-      await refreshAll();
-    } catch (err) {
-      notify.error({ title: err instanceof Error ? err.message : '保存默认配置失败' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const status = statusQuery.data;
   const models = modelsQuery.data?.items ?? [];
-  const activeModelObj = models.find((m) => m.modelId === selectedModel) ?? models[0];
+  const headerBadge = !live
+    ? '示例模式'
+    : status
+      ? STATE_LABELS[status.state]
+      : app.connectionStatus === 'healthy'
+        ? '已连接'
+        : app.connectionStatus === 'disabled'
+          ? '已停用'
+          : '未连接';
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger
-        render={
-          <Button type="button" variant="outline" size="sm">
-            管理
-          </Button>
-        }
-      />
-      <WorkspaceDialogContent width="wide">
-        <DialogHeader>
-          <DialogTitle>OpenAI Codex</DialogTitle>
-          <DialogDescription>
-            使用官方 Codex App Server 与 ChatGPT 订阅账号为掌柜助手提供 AI 能力（{app.id}）。
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+        管理
+      </Button>
+      {open ? (
+        <Modal
+          title={`配置 ${app.name ?? 'OpenAI Codex'}`}
+          close={() => setOpen(false)}
+          bodyLayout="flush"
+          width="wide"
+          footer={
+            <div className={integrationDialogFooter}>
+              <div className="flex items-center gap-2">
+                {live ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleTest()}
+                  >
+                    <ShieldCheck className="mr-1.5 size-3.5" aria-hidden="true" />
+                    测试连接
+                  </Button>
+                ) : null}
+              </div>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
+                关闭
+              </Button>
+            </div>
+          }
+        >
+          <div className="grid gap-4 px-5 py-4">
+            <IntegrationDialogIdentity
+              id={app.id}
+              name={app.name ?? 'OpenAI Codex'}
+              purpose={app.purpose}
+              badge={headerBadge}
+            />
 
-        {!live ? (
-          <div className="rounded-lg border border-border bg-muted/30 p-4 text-sm text-muted-foreground">
-            当前处于示例数据模式。请切换为真实数据源并登录管理员账号后，连接您的 OpenAI Codex 运行时与 ChatGPT 订阅账号。
-          </div>
-        ) : (
-          <div className="space-y-4">
+            {!live ? (
+              <div className="rounded-lg border border-border bg-muted/30 p-4 text-sm text-muted-foreground">
+                当前处于示例数据模式。请切换为真实数据源并登录管理员账号后，连接您的 OpenAI Codex 运行时与 ChatGPT 订阅账号。
+              </div>
+            ) : (
+              <div className="space-y-4">
             {/* 账号与授权 */}
             <section className="space-y-3 rounded-xl border border-border p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -378,71 +361,30 @@ export function CodexSettingsDialog({
               ) : null}
             </section>
 
-            {/* 默认模型与推理强度 */}
+            {/* 可用模型（只读官方目录） */}
             <section className="space-y-3 rounded-xl border border-border p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-medium">默认模型配置</span>
-                <Button
-                  type="button"
-                  size="xs"
-                  disabled={busy || models.length === 0}
-                  onClick={() => void handleSaveModelDefaults()}
-                >
-                  <CheckCircle2 className="mr-1 size-3" aria-hidden="true" />
-                  保存默认配置
-                </Button>
+                <span className="text-sm font-medium">可用模型</span>
+                {models.length > 0 ? (
+                  <Badge variant="outline">{models.length} 个模型</Badge>
+                ) : null}
               </div>
               {models.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  连接 ChatGPT 账号后即可读取官方可用模型列表。
+                  连接 ChatGPT 账号后即可读取官方可用模型目录。
                 </p>
               ) : (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="block space-y-1">
-                    <span className="text-xs text-muted-foreground">默认模型</span>
-                    <Select
-                      value={selectedModel || activeModelObj?.modelId || ''}
-                      onValueChange={(v: string | null) => v && setSelectedModel(v)}
+                <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
+                  {models.map((m) => (
+                    <li
+                      key={m.modelId}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                     >
-                      <SelectTrigger className="w-full" aria-label="默认模型">
-                        <SelectValue>
-                          {activeModelObj?.displayName || selectedModel || '选择模型'}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {models.map((m) => (
-                          <SelectItem key={m.modelId} value={m.modelId}>
-                            {m.displayName}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-xs text-muted-foreground">默认推理强度</span>
-                    <Select
-                      value={selectedReasoning}
-                      onValueChange={(v: string | null) =>
-                        v && setSelectedReasoning(v as ReasoningEffort)
-                      }
-                    >
-                      <SelectTrigger className="w-full" aria-label="默认推理强度">
-                        <SelectValue>{REASONING_LABELS[selectedReasoning]}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(
-                          activeModelObj?.capabilities.supportedReasoningLevels?.length
-                            ? activeModelObj.capabilities.supportedReasoningLevels
-                            : (['low', 'medium', 'high'] as ReasoningEffort[])
-                        ).map((lvl) => (
-                          <SelectItem key={lvl} value={lvl}>
-                            {REASONING_LABELS[lvl]}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </label>
-                </div>
+                      <span className="font-medium text-foreground">{m.displayName}</span>
+                      <span className="text-muted-foreground">{m.modelId}</span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
 
@@ -475,15 +417,11 @@ export function CodexSettingsDialog({
                 </p>
               )}
             </section>
+              </div>
+            )}
           </div>
-        )}
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-            关闭
-          </Button>
-        </DialogFooter>
-      </WorkspaceDialogContent>
-    </Dialog>
+        </Modal>
+      ) : null}
+    </>
   );
 }

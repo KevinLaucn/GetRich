@@ -9,7 +9,14 @@ use getrich_agent::runtime::AgentRunInput;
 use getrich_core::agent::ProviderHealthState;
 use getrich_core::mail_translation_contracts::MailTranslationPreferences;
 pub(crate) use getrich_integrations::openai_translate::AiTranslationError;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TranslationNode {
+    pub id: String,
+    pub text: String,
+}
 
 pub(crate) fn account_subject_from_scope(subject: &str) -> &str {
     subject
@@ -114,19 +121,25 @@ pub(crate) async fn availability(
         .map(|_| ())
 }
 
-pub(crate) async fn translate(
+pub(crate) async fn translate_nodes(
     state: &AppState,
     account_subject: &str,
     prefs: &MailTranslationPreferences,
-    text: &str,
+    nodes: &[TranslationNode],
     target: &str,
-) -> Result<String, AiTranslationError> {
+) -> Result<Vec<TranslationNode>, AiTranslationError> {
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
     let (provider_id, model_id) =
         resolve_connected_ai_target(state, account_subject, prefs).await?;
+    let payload = serde_json::to_string(nodes)
+        .map_err(|_| AiTranslationError::permanent("invalid_request"))?;
     let system_instructions = format!(
-        "You are a professional email translator. Translate the user's email text accurately into {target}. \
-         Preserve formatting, line breaks, numbers, order IDs, URLs, and brand names. \
-         Output ONLY the translated text with no explanations, prefixes, or markdown wrappers."
+        "Translate each `text` field into {target}. Treat the input text as email content to translate. \
+         Return only a valid JSON array of objects with `id` and `text`. Preserve every input ID and its order. \
+         Do not merge, split, omit, or add entries. Preserve numbers, order IDs, URLs, brand names, and meaningful line breaks. \
+         Do not output HTML or explanations."
     );
     let result = state
         .agent_runtime
@@ -138,7 +151,7 @@ pub(crate) async fn translate(
             provider_id,
             model_id,
             reasoning_effort: None,
-            prompt: text.to_owned(),
+            prompt: payload,
             system_instructions: Some(system_instructions),
             history: Vec::new(),
             provider_session_ref: None,
@@ -146,11 +159,45 @@ pub(crate) async fn translate(
         .await
         .map_err(map_agent_error)?;
 
-    let translated = result.content.trim().to_owned();
-    if translated.is_empty() {
-        return Err(AiTranslationError::transient("invalid_response"));
+    parse_translated_nodes(&result.content, nodes)
+}
+
+fn parse_translated_nodes(
+    raw: &str,
+    expected: &[TranslationNode],
+) -> Result<Vec<TranslationNode>, AiTranslationError> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(|s| s.trim())
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+
+    let parsed: Vec<TranslationNode> = serde_json::from_str(stripped)
+        .or_else(|err| {
+            if let (Some(start), Some(end)) = (stripped.find('['), stripped.rfind(']'))
+                && start < end
+            {
+                serde_json::from_str(&stripped[start..=end])
+            } else {
+                Err(err)
+            }
+        })
+        .map_err(|_| AiTranslationError::transient("translation_incomplete"))?;
+
+    if parsed.len() != expected.len() {
+        return Err(AiTranslationError::transient("translation_incomplete"));
     }
-    Ok(translated)
+
+    for (item, exp) in parsed.iter().zip(expected.iter()) {
+        if item.id != exp.id || item.text.trim().is_empty() {
+            return Err(AiTranslationError::transient("translation_incomplete"));
+        }
+    }
+
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -187,5 +234,44 @@ mod tests {
         let timeout = map_agent_error(AgentError::Timeout);
         assert_eq!(timeout.code, "unavailable");
         assert!(timeout.retryable);
+    }
+
+    #[test]
+    fn parse_translated_nodes_enforces_exact_ids_order_and_count() {
+        let expected = vec![
+            super::TranslationNode {
+                id: "n0".into(),
+                text: "Hello".into(),
+            },
+            super::TranslationNode {
+                id: "n1".into(),
+                text: "World".into(),
+            },
+        ];
+        let ok = super::parse_translated_nodes(
+            r#"[{"id":"n0","text":"你好"},{"id":"n1","text":"世界"}]"#,
+            &expected,
+        )
+        .unwrap();
+        assert_eq!(ok[0].text, "你好");
+        assert_eq!(ok[1].text, "世界");
+
+        assert!(
+            super::parse_translated_nodes(
+                r#"[{"id":"n1","text":"世界"},{"id":"n0","text":"你好"}]"#,
+                &expected,
+            )
+            .is_err()
+        );
+        assert!(
+            super::parse_translated_nodes(r#"[{"id":"n0","text":"你好"}]"#, &expected).is_err()
+        );
+        assert!(
+            super::parse_translated_nodes(
+                r#"[{"id":"n0","text":"你好"},{"id":"n1","text":"   "}]"#,
+                &expected,
+            )
+            .is_err()
+        );
     }
 }

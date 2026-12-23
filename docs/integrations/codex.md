@@ -2,8 +2,8 @@
 
 ## 1. 运行架构与版本
 
-- 采用官方 `@openai/codex`（已验证版本 `0.142.5`）的 `codex app-server --stdio` 模式，通过标准输入输出 JSON-RPC 2.0 通信，不对外暴露额外网络端口。
-- 生产 Docker 镜像在构建阶段固定提取 `@openai/codex@0.142.5` 原生二进制至 `/usr/local/bin/codex`，最终镜像不包含 Node.js / npm 运行时，以非 root 用户 `1000:1000` 运行，镜像内不包含任何账号凭证；Compose 通过 named volume `codex_data:/var/lib/getrich/codex` 在只读根下持久化授权状态。
+- 采用官方 `codex app-server --stdio` 模式，通过标准输入输出 JSON-RPC 2.0 通信，不对外暴露额外网络端口。
+- 生产 Docker 镜像在构建阶段固定提取 `@openai/codex@0.179.0` 原生二进制至 `/usr/local/bin/codex`，最终镜像不包含 Node.js / npm 运行时，以非 root 用户 `1000:1000` 运行，镜像内不包含任何账号凭证；Compose 通过 named volume `codex_data:/var/lib/getrich/codex` 在只读根下持久化授权状态。
 - 会话上下文策略：当前每轮对话在 Codex 侧开启新 thread 并注入服务端 PostgreSQL 持久化的最近 40 条上下文（暂不启用 Codex 原生 `thread/resume` 会话恢复）。
 
 ## 2. 账号隔离与安全策略

@@ -37,7 +37,6 @@ function PopoverContent({
           )}
           {...props}
           initialFocus={false}
-          finalFocus={false}
         />
       </PopoverPrimitive.Positioner>
     </PopoverPrimitive.Portal>

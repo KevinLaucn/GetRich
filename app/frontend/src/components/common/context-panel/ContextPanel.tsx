@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from 'cn';
 import { ContextPanelHeader } from './ContextPanelHeader';
 import { useContextPanel } from './ContextPanelProvider';
@@ -7,6 +7,7 @@ import { MAX_CONTEXT_PANEL_WIDTH, MIN_CONTEXT_PANEL_WIDTH } from './types';
 
 const MIN_WORKSPACE_MAIN_BUDGET = 360;
 const RIGHT_TOOLBAR_RESERVE = 64;
+const PANEL_TRANSITION_FALLBACK_MS = 320;
 
 export function ContextPanelContent({ children }: { children: ReactNode }) {
   return (
@@ -27,6 +28,18 @@ export function ContextPanel() {
     useContextPanel();
   const asideRef = useRef<HTMLElement | null>(null);
   const [maxAllowedWidth, setMaxAllowedWidth] = useState(MAX_CONTEXT_PANEL_WIDTH);
+  const [retainedTool, setRetainedTool] = useState(activeTool);
+
+  useEffect(() => {
+    if (open && activeTool) {
+      setRetainedTool(activeTool);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRetainedTool(null);
+    }, PANEL_TRANSITION_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeTool, open]);
 
   useLayoutEffect(() => {
     const parent = asideRef.current?.parentElement;
@@ -48,30 +61,44 @@ export function ContextPanel() {
   if (tools.length === 0) return null;
 
   const effectiveWidth = Math.min(width, maxAllowedWidth);
+  const visibleTool = open ? activeTool : retainedTool;
 
   return (
     <aside
       ref={asideRef}
       data-slot="context-panel"
-      aria-label={activeTool?.label ?? '上下文面板'}
+      aria-label={visibleTool?.label ?? '上下文面板'}
       aria-hidden={!open}
-      style={{ width: open ? `${effectiveWidth}px` : '0px' }}
+      inert={!open || undefined}
+      onTransitionEnd={(event) => {
+        if (!open && event.target === asideRef.current && event.propertyName === 'width') {
+          setRetainedTool(null);
+        }
+      }}
+      style={{
+        width: open ? `${effectiveWidth}px` : '0px',
+        transitionProperty: dragging ? 'none' : 'width, opacity',
+        transitionDuration: dragging ? '0ms' : 'var(--motion-disclosure-duration)',
+        transitionTimingFunction: 'var(--motion-glide-ease)',
+      }}
       className={cn(
-        'flex min-h-0 shrink-0 pt-11',
-        !dragging && 'transition-[width,opacity] duration-180 ease-out motion-reduce:transition-none',
-        open ? 'max-w-[calc(100vw-4.75rem)] opacity-100' : 'pointer-events-none overflow-hidden opacity-0',
+        'flex min-h-0 shrink-0 overflow-hidden pt-11 motion-reduce:transition-none!',
+        open ? 'max-w-[calc(100vw-4.75rem)] opacity-100' : 'pointer-events-none opacity-0',
       )}
     >
-      {open && activeTool ? (
-        <div className="flex min-h-0 w-full min-w-0 flex-1 items-stretch pr-2">
+      {visibleTool ? (
+        <div
+          style={{ width: `${effectiveWidth}px` }}
+          className="flex min-h-0 shrink-0 flex-1 items-stretch pr-2"
+        >
           <ContextPanelResizeHandle
             width={effectiveWidth}
             onWidthChange={setWidth}
             onDraggingChange={setDragging}
           />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[calc(var(--radius)+12px)] border border-(--shell-line) bg-(--shell-panel) p-1 shadow-(--assistant-panel-shadow)">
-            <ContextPanelHeader tool={activeTool} />
-            <ContextPanelContent>{activeTool.render()}</ContextPanelContent>
+            <ContextPanelHeader tool={visibleTool} />
+            <ContextPanelContent>{visibleTool.render()}</ContextPanelContent>
           </div>
         </div>
       ) : null}

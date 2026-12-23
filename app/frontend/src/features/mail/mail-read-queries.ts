@@ -164,3 +164,34 @@ export function waitForMailBody(
     );
   });
 }
+
+export function prefetchThreadMessageBodies(
+  items: readonly ReturnType<typeof mailBodyQuery>[],
+  signal: AbortSignal,
+  concurrency = 2,
+): void {
+  if (signal.aborted || !items.length) return;
+  const queue = items.filter((options) => {
+    if (appQueryClient.getQueryData(options.queryKey) !== undefined) return false;
+    return appQueryClient.getQueryState(options.queryKey)?.fetchStatus !== 'fetching';
+  });
+  if (!queue.length) return;
+  let index = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), queue.length);
+  const runWorker = async () => {
+    while (!signal.aborted) {
+      const current = queue[index];
+      index += 1;
+      if (!current) return;
+      if (appQueryClient.getQueryData(current.queryKey) !== undefined) continue;
+      try {
+        await appQueryClient.prefetchQuery(current);
+      } catch {
+        // Silent background warmup; clicking the card handles visible errors.
+      }
+    }
+  };
+  for (let i = 0; i < workerCount; i += 1) {
+    void runWorker();
+  }
+}

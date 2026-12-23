@@ -21,6 +21,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri},
     response::Response,
 };
+use getrich_core::agent::{CODEX_PROVIDER_ID, ProviderHealthState};
 use getrich_core::contracts::{
     ApiErrorResponse, IntegrationCallbackState as Callback, IntegrationCapabilities,
     IntegrationCredential, IntegrationCredentialRevealRequest, IntegrationCredentialRevealResponse,
@@ -1030,19 +1031,43 @@ fn zernio_lifecycle_summary(
 fn codex_lifecycle_summary(
     enabled: bool,
     installed: bool,
+    runtime_health: Option<ProviderHealthState>,
     revision: Option<Uuid>,
 ) -> IntegrationLifecycleSummary {
-    let (health, runtime_state) = if !enabled {
-        ("disabled", "paused")
-    } else if !installed {
-        ("not_connected", "unconfigured")
+    let (health, runtime_state, configured) = if !enabled {
+        (
+            "disabled",
+            "paused",
+            installed
+                || !matches!(
+                    runtime_health,
+                    None | Some(
+                        ProviderHealthState::NotInstalled | ProviderHealthState::Disconnected
+                    )
+                ),
+        )
     } else {
-        ("unverified", "active")
+        match runtime_health {
+            Some(ProviderHealthState::Connected) => ("healthy", "active", true),
+            Some(ProviderHealthState::AuthExpired) => ("auth_expired", "error", true),
+            Some(
+                ProviderHealthState::QuotaExhausted
+                | ProviderHealthState::ModelUnavailable
+                | ProviderHealthState::RuntimeError,
+            ) => ("error", "error", true),
+            Some(ProviderHealthState::Disabled) => ("disabled", "paused", installed),
+            Some(
+                ProviderHealthState::Disconnected
+                | ProviderHealthState::NotInstalled
+                | ProviderHealthState::Authorizing,
+            )
+            | None => ("not_connected", "unconfigured", false),
+        }
     };
     IntegrationLifecycleSummary {
-        provider_id: "openai-codex".to_string(),
+        provider_id: CODEX_PROVIDER_ID.to_string(),
         enabled,
-        configured: installed,
+        configured,
         health: health.to_string(),
         runtime_state: runtime_state.to_string(),
         connected_accounts: None,
@@ -1160,9 +1185,17 @@ pub async fn get_lifecycle_list(
         let codex_enabled = state
             .codex_enabled
             .load(std::sync::atomic::Ordering::SeqCst);
+        let codex_health = state
+            .agent_runtime
+            .health(&session.email)
+            .await
+            .into_iter()
+            .find(|item| item.provider_id == CODEX_PROVIDER_ID)
+            .map(|item| item.state);
         integrations.push(codex_lifecycle_summary(
             codex_enabled,
             state.codex.binary_info().installed,
+            codex_health,
             codex_rev,
         ));
         let gt_row = match admin
@@ -1426,7 +1459,7 @@ pub async fn patch_integration_enabled(
             }
         }
         "openai-codex" => {
-            let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
+            let (admin, session) = match require_admin(&state, &headers, "PATCH", &uri).await {
                 Ok(value) => value,
                 Err(error) => return error,
             };
@@ -1462,12 +1495,20 @@ pub async fn patch_integration_enabled(
                     if !req.enabled {
                         state.codex.shutdown_all().await;
                     }
+                    let codex_health = state
+                        .agent_runtime
+                        .health(&session)
+                        .await
+                        .into_iter()
+                        .find(|item| item.provider_id == CODEX_PROVIDER_ID)
+                        .map(|item| item.state);
                     json_ok(
                         StatusCode::OK,
                         &IntegrationToggleResponse {
                             integration: codex_lifecycle_summary(
                                 req.enabled,
                                 state.codex.binary_info().installed,
+                                codex_health,
                                 Some(new_rev),
                             ),
                         },

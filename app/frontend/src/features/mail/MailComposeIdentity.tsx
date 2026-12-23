@@ -4,6 +4,7 @@ export interface MailComposeIdentityProps {
   name?: string | null;
   email?: string | null;
   avatarUrl?: string | null;
+  avatarPending?: boolean;
   initial?: string;
 }
 
@@ -11,6 +12,7 @@ export function MailComposeIdentity({
   name,
   email,
   avatarUrl,
+  avatarPending = false,
   initial = Array.from(name || email || '')[0]?.toUpperCase(),
 }: MailComposeIdentityProps) {
   return (
@@ -19,6 +21,7 @@ export function MailComposeIdentity({
         identity={email?.replace(/^<|>$/g, '') || name || ''}
         initials={initial}
         avatarSrc={avatarUrl ?? undefined}
+        avatarPending={avatarPending}
         size="sm"
         className="mx-compose-avatar"
       />

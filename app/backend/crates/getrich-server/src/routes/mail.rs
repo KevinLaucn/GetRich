@@ -3195,7 +3195,10 @@ pub async fn get_health_summary(
                 overall_status: "degraded".to_owned(),
                 window_description: "本地归档存储未启用".to_owned(),
                 webhook_pending: 0,
+                webhook_retrying: 0,
+                webhook_exhausted_7d: 0,
                 webhook_errors_7d: 0,
+                webhook_recent_failures: Vec::new(),
                 latest_webhook_received_at: None,
                 latest_webhook_finished_at: None,
                 send_succeeded_7d: 0,
@@ -3227,7 +3230,15 @@ pub async fn get_health_summary(
         );
     }
     let webhook_pending = raw["webhookPending"].as_i64().unwrap_or(0);
+    let webhook_retrying = raw["webhookRetrying"].as_i64().unwrap_or(0);
+    let webhook_exhausted_7d = raw["webhookExhausted7d"].as_i64().unwrap_or(0);
     let webhook_errors_7d = raw["webhookErrors7d"].as_i64().unwrap_or(0);
+    let webhook_unresolved_errors = raw["webhookUnresolvedErrors"].as_i64().unwrap_or(0);
+    let webhook_recent_failures: Vec<getrich_core::contracts::MailWebhookFailureSummary> = raw
+        .get("webhookRecentFailures")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
     let send_succeeded_7d = raw["sendSucceeded7d"].as_i64().unwrap_or(0);
     let send_unconfirmed = raw["sendUnconfirmed"].as_i64().unwrap_or(0);
     let send_failed_7d = raw["sendFailed7d"].as_i64().unwrap_or(0);
@@ -3251,7 +3262,7 @@ pub async fn get_health_summary(
                 .oldest_due_at
                 .is_some_and(|due| Utc::now() - due >= chrono::Duration::minutes(2))
     });
-    let webhook_overdue = if cfg.sync_enabled && webhook_pending > 0 {
+    let webhook_overdue = if cfg.sync_enabled && (webhook_pending > 0 || webhook_retrying > 0) {
         match archive
             .has_overdue_webhooks(&cfg.settings.application_id, cfg.settings.region_str())
             .await
@@ -3269,8 +3280,9 @@ pub async fn get_health_summary(
     let has_degraded = !cfg.sync_enabled
         || notification_delayed
         || webhook_overdue
+        || webhook_retrying > 0
+        || webhook_unresolved_errors > 0
         || send_unconfirmed > 0
-        || webhook_errors_7d > 0
         || accounts
             .iter()
             .any(|a| a.sync_error.is_some() || a.sync_attempts > 0);
@@ -3287,7 +3299,10 @@ pub async fn get_health_summary(
             overall_status: overall_status.to_owned(),
             window_description: "实时同步与 Webhook 队列 + 最近 7 天发件/异常统计".to_owned(),
             webhook_pending,
+            webhook_retrying,
+            webhook_exhausted_7d,
             webhook_errors_7d,
+            webhook_recent_failures,
             latest_webhook_received_at: raw["latestWebhookReceivedAt"]
                 .as_str()
                 .map(ToOwned::to_owned),
@@ -3306,6 +3321,7 @@ pub async fn get_health_summary(
                     processed_without_delivery_7d: health.processed_without_delivery_7d,
                     foreground_acknowledged_7d: health.foreground_acknowledged_7d,
                     push_service_accepted_7d: health.push_service_accepted_7d,
+                    active_subscriptions: health.active_subscriptions,
                 }
             }),
         },

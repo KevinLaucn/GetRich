@@ -17,6 +17,7 @@ export interface MailAccountMenuOption {
   email: string;
   initial?: string;
   avatarUrl?: string | null;
+  avatarPending?: boolean;
 }
 
 export interface MailAccountMenuProps {
@@ -71,6 +72,7 @@ export function MailAccountMenu({
                 identity={selected.email}
                 initials={selected.initial}
                 avatarSrc={selected.avatarUrl ?? undefined}
+                avatarPending={selected.avatarPending}
                 className="size-full"
               />
             </b>
@@ -82,6 +84,7 @@ export function MailAccountMenu({
             email={selected.email}
             initial={selected.initial}
             avatarUrl={selected.avatarUrl}
+            avatarPending={selected.avatarPending}
           />
         )}
         <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -90,13 +93,14 @@ export function MailAccountMenu({
         <DropdownMenuGroup>
           {note && <DropdownMenuLabel>{note}</DropdownMenuLabel>}
           <DropdownMenuRadioGroup value={selected.id} onValueChange={onChange}>
-            {accounts.map(({ id, name, email, initial, avatarUrl }) => (
+            {accounts.map(({ id, name, email, initial, avatarUrl, avatarPending }) => (
               <WorkspaceMenuItem key={id} kind="radio" value={id} rowId={id} closeOnClick>
                 <MailComposeIdentity
                   name={name}
                   email={`<${email}>`}
                   initial={initial}
                   avatarUrl={avatarUrl}
+                  avatarPending={avatarPending}
                 />
               </WorkspaceMenuItem>
             ))}
