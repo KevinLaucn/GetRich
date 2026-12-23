@@ -41,6 +41,30 @@ test('queryKeys isolate scopes and normalize contact picture emails', () => {
   );
 });
 
+test('compose originals are memory-only and share the reader invalidation boundary', async (t) => {
+  const mail = queryKeys.mail;
+  const reader = mail.messageBody('scope-a', 'a', 't1', 'm1', 'rev');
+  const compose = mail.messageBody('scope-a', 'a', 't1', 'm1', 'rev', 'compose');
+  const unrelated = [
+    mail.messageBody('scope-b', 'b', 't1', 'm1', 'rev', 'compose'),
+    mail.messageBody('scope-a', 'a', 't2', 'm1', 'rev', 'compose'),
+  ];
+  assert.notDeepEqual(reader, compose, 'a reader snapshot cannot authorize composing');
+  assert.notDeepEqual(compose, mail.messageBody('scope-b', 'a', 't1', 'm1', 'rev', 'compose'));
+  assert.notDeepEqual(compose, mail.messageBody('scope-a', 'a', 't1', 'm2', 'rev', 'compose'));
+  assert.notDeepEqual(compose, mail.messageBody('scope-a', 'a', 't1', 'm1', 'new-rev', 'compose'));
+  assert.equal('mailBodies' in PERSISTENT_CACHE_POLICIES, false);
+  assert.equal('mailComposeOriginals' in PERSISTENT_CACHE_POLICIES, false);
+  t.after(() => appQueryClient.clear());
+  for (const key of [reader, compose, ...unrelated]) appQueryClient.setQueryData(key, {});
+  await appQueryClient.invalidateQueries({ queryKey: mail.thread('a', 't1'), refetchType: 'none' });
+  assert.equal(appQueryClient.getQueryState(reader).isInvalidated, true);
+  assert.equal(appQueryClient.getQueryState(compose).isInvalidated, true);
+  for (const key of unrelated) assert.equal(appQueryClient.getQueryState(key).isInvalidated, false);
+  clearSessionQueryCache(false, false);
+  assert.equal(appQueryClient.getQueryData(compose), undefined);
+});
+
 test('confirmed sends refresh active mail once and invalidate only the sender’s affected caches', async (t) => {
   const mail = queryKeys.mail;
   const inbox = mail.inbox('a', 'inbox');

@@ -39,7 +39,7 @@ import { useMailNotifications } from '@/features/mail/useMailNotifications';
 import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
 import { canUseNylasEndpoint, readNylasMailAccounts } from '@/services/integrations/nylas';
 import { integrationStatuses } from '@/services/integrations/connection-state';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { usesAccountApi, usesWebAccountApi } from '@/services/auth/account-session';
 
 // Each boundary is conditional on using the feature, not just on reaching the workbench.
 const WorkbenchAssistantContent = lazy(() => import('@/features/assistant/WorkbenchAssistant')
@@ -252,12 +252,12 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     return true;
   };
   const updateNotificationPreferences = (patch: Partial<LocalProfile>): Promise<boolean> | boolean =>
-    usesLocalAccountApi ? accountMailPreferences.update(patch) : updateProfile(patch);
+    usesAccountApi ? accountMailPreferences.update(patch) : updateProfile(patch);
   useMailNotifications(
     usesLiveData(profile) && canUseNylasEndpoint() && accountMailPreferences.ready,
     profile,
   );
-  useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesLocalAccountApi, isSuperAdmin, accountEmail });
+  useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesAccountApi, isSuperAdmin, accountEmail });
   const cacheServerOrigin = isDesktopRuntime() ? getActiveDesktopServer() || 'desktop' : window.location.origin;
   const cacheDataSource = normalizeDataSource(profile.dataSource);
   const cacheScope = useMemo(
@@ -282,7 +282,8 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   }, [profile.font]);
   const [search, setSearch] = useState<boolean>(false);
   const [detail, setDetail] = useState<WorkspaceRecord | null>(null);
-  const liveAiAccount = usesLiveData(profile) && usesLocalAccountApi ? accountEmail : null;
+  // Native HTTP does not yet support the assistant's SSE streaming transport.
+  const liveAiAccount = usesLiveData(profile) && usesWebAccountApi ? accountEmail : null;
   const [openedAssistantFor, setOpenedAssistantFor] = useState<string | null>(null);
   const activateAssistant = useCallback(() => {
     if (liveAiAccount) setOpenedAssistantFor(liveAiAccount);
@@ -338,7 +339,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     [],
   );
   const socialInbox = useSocialInbox(
-    route === 'chat' && usesLiveData(profile) && usesLocalAccountApi && isSuperAdmin
+    route === 'chat' && usesLiveData(profile) && usesAccountApi && isSuperAdmin
       ? formatCacheScopeKey(cacheScope)
       : null,
   );

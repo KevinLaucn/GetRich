@@ -29,8 +29,7 @@ import {
   patchCrmRecordApi,
   type CrmRecord,
 } from '@/services/crm';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
-import { isDesktopRuntime } from '@/lib/platform';
+import { usesAccountApi } from '@/services/auth/account-session';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import { notify } from '@/components/common/notifications';
 import { readCRM, subscribeCRM } from '@/services/crm-browser-store';
@@ -84,7 +83,7 @@ function useMatchedCrmContact(source?: ContactSource | null, route?: string) {
   const lookupValue =
     (channel === 'email' ? activeEmail : source?.contact ?? activeEmail ?? source?.visitorId) ?? '';
 
-  const isLiveServer = Boolean(source?.live) && (usesLocalAccountApi || isDesktopRuntime());
+  const isLiveServer = Boolean(source?.live) && usesAccountApi;
   const scope = crmScopeKey();
 
   const localSnapshot = useSyncExternalStore(subscribeCRM, readCRM, readCRM);

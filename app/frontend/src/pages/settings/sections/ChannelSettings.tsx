@@ -6,7 +6,7 @@ import { chatChannelNames } from '@/config/chat-channels';
 import { socialInboxError, useSocialInboxConfiguration } from '@/features/chat/useSocialInbox';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import { navigateTo } from '@/lib/browser-navigation';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { usesAccountApi } from '@/services/auth/account-session';
 import {
   requestAccountOperation,
   type SocialInboxChannel,
@@ -58,7 +58,7 @@ function isSocialInboxChannel(id: string): id is SocialInboxChannel {
 }
 
 export function ChannelSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: boolean }) {
-  const managed = live && isSuperAdmin && usesLocalAccountApi;
+  const managed = live && isSuperAdmin && usesAccountApi;
   const snapshot = useSyncExternalStore(
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,

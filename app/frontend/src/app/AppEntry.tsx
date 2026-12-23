@@ -7,7 +7,7 @@ import {
   readAccountSession,
   revokeAccountSession,
   signInToAccountApi,
-  usesLocalAccountApi,
+  usesAccountApi,
 } from '@/services/auth/account-session';
 import { normalizeDataSource } from '@/config/data-source';
 import { readLocalProfile } from '@/services/auth/local-profile';
@@ -74,7 +74,7 @@ const replaceRoute = (path: string): void => navigateTo(path, { replace: true })
 
 export function AppEntry() {
   const desktopMode = isDesktopRuntime();
-  const useRemoteAccount = usesLocalAccountApi || desktopMode;
+  const useRemoteAccount = usesAccountApi;
   const [session, setSession] = useState<AccountSession | null>(() =>
     useRemoteAccount ? null : (readDemoSession() as AccountSession | null),
   );

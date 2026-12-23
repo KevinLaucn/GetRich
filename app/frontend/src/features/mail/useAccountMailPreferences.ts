@@ -19,7 +19,7 @@ import {
   readAccountMailPreferences,
   updateAccountMailPreferences,
   readAccountSession,
-  usesLocalAccountApi,
+  usesAccountApi,
 } from '@/services/auth/account-session';
 import {
   isValidNylasMailAccounts,
@@ -70,7 +70,7 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
   const queryClient = useQueryClient();
   const [saveError, setSaveError] = useState('');
   const queryKey = queryKeys.account.preferences(accountEmail ?? '');
-  const enabled = usesLocalAccountApi && Boolean(accountEmail);
+  const enabled = usesAccountApi && Boolean(accountEmail);
 
   const query = useQuery<MailPreferences>({
     queryKey,

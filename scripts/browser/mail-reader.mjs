@@ -163,6 +163,7 @@ regression: try {
  window.textReadyForCid=[];
  window.translationRequests=[];
  window.mailBodyReads=0;
+ window.composeReads=0;
  window.signatureSends=[];
  window.threadActions=[];
  window.mailReadChecks=[];
@@ -428,12 +429,14 @@ regression: try {
    if(u.pathname.endsWith('/mail/message')){
      window.mailBodyReads++;
      if (${process.argv.includes('--async-compose-source')} && u.searchParams.get('purpose') === 'compose') {
+       window.composeReads++;
        const signal = init?.signal ?? (uri instanceof Request ? uri.signal : undefined);
        if (!window.composeGateReleased) await new Promise((resolve, reject) => {
          window.releaseComposeFixture=()=>{window.composeGateReleased=true;resolve();};
          signal?.addEventListener('abort', () => reject(signal.reason), { once:true });
        });
        if (window.composeFixtureFails) return Response.json({error:'provider_unavailable'},{status:503});
+       return Response.json({message:{...original,body:original.body.replace('</body>','<p>Verified original tail</p></body>')}});
      }
 
      if (${process.argv.includes('--thread-motion-only') || process.argv.includes('--thread-cancel-only')} && !window.releaseMessageBody) {
@@ -540,6 +543,10 @@ regression: try {
       assert.equal(await evaluate(`document.querySelector('${modal} button[type=submit]').disabled`), true);
     };
     await openCompose('reply');
+    // The visible reader body is available before the authority response.
+    await click(modal + ' button[aria-label="显示引用文本"]');
+    await check(`document.querySelector('${modal} .mx-provider-message')?.textContent.includes('Full content')`);
+    assert.equal(await evaluate(`document.querySelector('${modal} button[type=submit]').disabled`), true);
     await evaluate(`document.querySelector('${editor}').focus()`);
     await call('Input.insertText', {text:'Typed before original verified'});
     await wait(650);
@@ -562,6 +569,7 @@ regression: try {
     await check(`document.querySelector('${confirmation}')?.textContent.includes('放弃本次编辑？')`);
     await evaluate('window.releaseComposeFixture()');
     await check(`document.querySelector('${modal}')?.textContent.includes('不附加原文')`);
+    await check(`document.querySelector('${modal} .mx-provider-message')?.textContent.includes('Verified original tail')`);
     const dialogText = await evaluate(`document.querySelector('${confirmation}').textContent`);
     assert.match(dialogText, /放弃本次编辑？/);
     assert.doesNotMatch(dialogText, /保存草稿/);
@@ -569,7 +577,19 @@ regression: try {
     await check(`!document.querySelector('${modal} button[type=submit]').disabled`);
     assert.match(await evaluate(`document.querySelector('${editor}').innerText`), /Typed before original verified/);
     assert.equal(await evaluate('window.signatureSends.length'),0);
-    console.log('Reply opened and accepted typing before source response; no premature draft/send; retry preserved body and enabled send only with verified original.');
+    const verifiedReads = await evaluate('window.composeReads');
+    await click(modal + ' button[aria-label="关闭"]');
+    await check(`!document.querySelector('${modal}')`);
+    await evaluate('window.composeGateReleased=false; delete window.releaseComposeFixture');
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await check(`Boolean(document.querySelector('${editor}')) && document.querySelector('${modal}').textContent.includes('不附加原文')`);
+    await click(modal + ' button[aria-label="显示引用文本"]');
+    await check(`document.querySelector('${modal} .mx-provider-message')?.textContent.includes('Verified original tail')`);
+    assert.equal(await evaluate('window.composeReads'), verifiedReads, 'reopening the same reply must not request a fresh original again');
+    assert.equal(await evaluate('typeof window.releaseComposeFixture'), 'undefined');
+    await click(modal + ' button[aria-label="关闭"]');
+    await check(`!document.querySelector('${modal}')`);
+    console.log('Reply reused visible reader content before source confirmation; no premature draft/send; retry preserved body; closing and reopening reused the verified source with zero additional requests.');
 
     await openCompose('forward');
     await evaluate('window.releaseComposeFixture(); window.holdForwardAttachment=true');
@@ -1194,9 +1214,18 @@ regression: try {
       }));
     })()`);
     await check(`!!document.querySelector('${editor} img')`);
-    await click('.mx-mail-compose-dialog[data-open] button[type=submit]:not(:disabled)');
+    // Explicitly send without archiving: this scenario asserts the original
+    // thread stays open while its optimistic reply settles.
+    if (await evaluate("document.querySelector('.mx-mail-compose-dialog[data-open] button[type=submit]')?.textContent.includes('发送并归档')")) {
+      await click('.mx-mail-compose-dialog[data-open] button[aria-label="更多发送选项"]');
+      await check("[...document.querySelectorAll('[role=menuitem]')].some(el=>el.textContent.trim()==='发送')");
+      await evaluate("[...document.querySelectorAll('[role=menuitem]')].find(el=>el.textContent.trim()==='发送').click()");
+    } else {
+      await click('.mx-mail-compose-dialog[data-open] button[type=submit]:not(:disabled)');
+    }
     await check('window.signatureSends.length===1 && window.replyStatusReads>0');
     const outgoing = await evaluate('window.signatureSends[0]');
+    assert.notEqual(outgoing.archiveAfterSend, true);
     assert.equal(outgoing.subject, 'Independent changed Subject');
     assert.equal(outgoing.body.includes('Independent changed Subject'), false, 'The Subject input never becomes body text');
     assert.equal(outgoing.files.length, 1);

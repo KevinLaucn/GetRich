@@ -11,8 +11,8 @@ import {
   removePersistentIdbEntry,
   writePersistentIdbEntry,
 } from '@/lib/query-client';
-import { readNylasMessage, readNylasThread } from '@/services/integrations/nylas';
-import type { MailThreadResponse, MailThreadScopeMode } from '@/services/http-client';
+import { readNylasComposeOriginal, readNylasMessage, readNylasThread } from '@/services/integrations/nylas';
+import type { MailMessageResponse, MailThreadResponse, MailThreadScopeMode } from '@/services/http-client';
 
 export function threadIdbKey(
   account: string,
@@ -49,6 +49,13 @@ export function mailThreadRevision(thread: MailThreadRevision): string | null {
   return thread.timestamp == null && thread.count == null
     ? null
     : JSON.stringify([thread.timestamp ?? null, thread.count ?? null]);
+}
+
+export function mailMessageBodyRevision(
+  threadRevision: string | null,
+  message: { timestamp?: number | null; truncated?: boolean },
+): string {
+  return JSON.stringify([threadRevision, message.timestamp ?? null, message.truncated]);
 }
 
 /** Foreground detail reads are only started after the user opens a thread. */
@@ -101,7 +108,7 @@ export function mailBodyQuery(
   message: string,
   revision: string | null,
 ) {
-  return queryOptions({
+  return queryOptions<BodyDetail, Error, BodyDetail, ReturnType<typeof queryKeys.mail.messageBody>>({
     queryKey: queryKeys.mail.messageBody(scope, account, thread, message, revision),
     ...cachePolicies.mailBody,
     refetchOnWindowFocus: false,
@@ -111,6 +118,11 @@ export function mailBodyQuery(
     retry: false,
     networkMode: 'always',
     queryFn: async ({ signal }) => {
+      signal.throwIfAborted();
+      const verified = readFreshComposeOriginal(scope, account, thread, message, revision);
+      // The reader keeps its smaller rendering budget; a complete, small
+      // compose result can also satisfy a subsequent body read.
+      if (verified && verified.body.length <= 64_000) return verified;
       const { message: detail } = await readNylasMessage(account, thread, message, signal);
       signal.throwIfAborted();
       if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
@@ -119,10 +131,52 @@ export function mailBodyQuery(
   });
 }
 
+type BodyDetail = MailMessageResponse['message'];
+
+function completeOriginal(detail: BodyDetail | undefined): detail is BodyDetail {
+  return Boolean(detail?.id && !detail.bodyMissing && !detail.truncated);
+}
+
+// Reader snapshots (including desktop fallback) may be truncated or stale.
+// Only a successful scoped compose read can authorize reuse for sending.
+export function mailComposeOriginalQuery(
+  scope: string, account: string, thread: string, message: string, revision: string | null,
+) {
+  return queryOptions<BodyDetail, Error, BodyDetail, ReturnType<typeof queryKeys.mail.messageBody>>({
+    queryKey: queryKeys.mail.messageBody(scope, account, thread, message, revision, 'compose'),
+    ...cachePolicies.mailBody,
+    staleTime: (query) => completeOriginal(query.state.data) ? cachePolicies.mailBody.staleTime : 0,
+    retry: false,
+    networkMode: 'always',
+    queryFn: async ({ signal }): Promise<BodyDetail> => {
+      signal.throwIfAborted();
+      const { message: detail } = await readNylasComposeOriginal(account, thread, message, signal);
+      signal.throwIfAborted();
+      if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
+      // The scoped server read can replace an opaque provider handle with its
+      // canonical archived ID. The backend verifies both message and thread.
+      if (!detail.id) throw new Error('未能核实原邮件，请重试。');
+      return detail;
+    },
+  });
+}
+
+export function readFreshComposeOriginal(
+  scope: string, account: string, thread: string, message: string, revision: string | null,
+): BodyDetail | undefined {
+  if (getMemoryCacheScope() !== scope) return undefined;
+  const state = appQueryClient.getQueryState<BodyDetail>(
+    queryKeys.mail.messageBody(scope, account, thread, message, revision, 'compose'),
+  );
+  return state && !state.isInvalidated && state.status === 'success' &&
+    Date.now() - state.dataUpdatedAt < cachePolicies.mailBody.staleTime &&
+    completeOriginal(state.data) ? state.data : undefined;
+}
+
 const bodyWaiters = new Map<string, { count: number; ownsFetch: boolean }>();
 
 export function waitForMailBody(
-  options: ReturnType<typeof mailBodyQuery>,
+  options: ReturnType<typeof mailBodyQuery> | ReturnType<typeof mailComposeOriginalQuery>,
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
@@ -135,7 +189,7 @@ export function waitForMailBody(
   };
   bodyWaiters.set(key, group);
   group.count += 1;
-  const pending = appQueryClient.fetchQuery(options);
+  const pending = appQueryClient.fetchQuery<BodyDetail, Error, BodyDetail, ReturnType<typeof queryKeys.mail.messageBody>>(options);
   return new Promise<Awaited<typeof pending>>((resolve, reject) => {
     let done = false;
     const release = () => {

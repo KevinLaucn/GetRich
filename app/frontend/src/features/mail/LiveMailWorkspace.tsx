@@ -171,6 +171,7 @@ import {
 import {
   hydrateThreadFromIdb,
   mailBodyQuery,
+  mailMessageBodyRevision,
   mailThreadQuery,
   mailThreadRevision,
   prefetchThreadMessageBodies,
@@ -923,7 +924,7 @@ function LiveThread({
             account,
             message.originalThreadId ?? thread.id,
             message.id,
-            JSON.stringify([revision, message.timestamp ?? null, message.truncated]),
+            mailMessageBodyRevision(revision, message),
           ),
         ),
         controller.signal,
@@ -1213,10 +1214,21 @@ function LiveThread({
   ): void {
     if (!canWrite || !message || message.id.startsWith('optimistic:') ||
       (action !== 'reply' && action !== 'forward')) return;
+    const originalThread = message.originalThreadId ?? thread.id;
+    const source = rawMessages.find((entry) => entry.id === message.id &&
+      (entry.originalThreadId ?? thread.id) === originalThread);
+    const sourceBodyRevision = source ? mailMessageBodyRevision(revision, source) : null;
+    const cached = appQueryClient.getQueryData(
+      mailBodyQuery(scope, account, originalThread, message.id, sourceBodyRevision).queryKey,
+    );
+    const preview = cached ?? source;
     onCompose({
       kind: action,
-      thread: message.originalThreadId ?? thread.id,
+      thread: originalThread,
       sourceMessageId: message.id,
+      sourceBodyRevision,
+      sourcePreview: preview?.id === message.id && !preview.bodyMissing
+        ? { ...preview, timestamp: preview.timestamp ?? null, replyTo: preview.replyTo ?? [] } : undefined,
     });
   }
 
@@ -1431,7 +1443,7 @@ function LiveThread({
               trackingOpenedAt: optimisticStatus ? null : message.trackingOpenedAt,
               optimisticStatus,
               bodyMissing: optimisticStatus ? false : message.bodyMissing,
-              bodyRevision: JSON.stringify([revision, message.timestamp ?? null, message.truncated]),
+              bodyRevision: mailMessageBodyRevision(revision, message),
               inlineIds: message.inlineIds,
               localInlineImages: currentInline.get(message.id) ??
                 (settledInline?.scope === readerKey ? settledInline.images[message.id] : undefined),

@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
+  const desktopRelease = mode === 'desktop';
   const useAccountApi =
     process.env.FACAI_ACCOUNT_API_BUILD === '1' ||
     (process.env.FACAI_RUNTIME === 'docker' && process.env.FACAI_PREVIEW_MODE === 'development');
@@ -13,9 +14,9 @@ export default defineConfig(() => {
     root,
     define: {
       __FACAI_LOCAL_ACCOUNT_API__: JSON.stringify(useAccountApi),
-      __GETRICH_PRODUCTION_BUILD__: JSON.stringify(process.env.GETRICH_PRODUCTION_BUILD === '1'),
+      __GETRICH_PRODUCTION_BUILD__: JSON.stringify(desktopRelease || process.env.GETRICH_PRODUCTION_BUILD === '1'),
       __FACAI_DEMO_VERIFIER__: JSON.stringify(
-        useAccountApi ? '' : (loadEnv('demo', root, 'FACAI_DEMO_').FACAI_DEMO_VERIFIER ?? ''),
+        useAccountApi || desktopRelease ? '' : (loadEnv('demo', root, 'FACAI_DEMO_').FACAI_DEMO_VERIFIER ?? ''),
       ),
     },
     plugins: [react(), tailwindcss()],

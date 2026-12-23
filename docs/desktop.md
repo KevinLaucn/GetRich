@@ -56,6 +56,9 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 
 ## Windows 安装器与在线更新界面验收
 
+- **账户 API 与客户端构建契约**：Web 的账户 API 构建标记不决定桌面能力；共享 `usesAccountApi` 同时识别正式 Web 与 Tauri 原生 HTTP 桥接。账户设置、首页、渠道、集成等仍遵循服务端身份、权限及配置状态；Web Push、浏览器 EventSource 和尚未实现原生流式传输的 Agent SSE 独立使用 `usesWebAccountApi`，不因为普通 HTTP 可用而错误开启。
+- Windows 签名与无签名 Tauri 构建均通过 `beforeBuildCommand` 执行 `npm run build:desktop --workspace @getrich/frontend`（Vite desktop mode，默认真实数据且不嵌入演示验证器）。CI 在 Tauri 最后一次生成 `dist` 后运行 `node scripts/browser/settings-sections.mjs --desktop-account-only`，模拟原生桥接验收服务端偏好回显、一次写入、重载后的持久化、管理员/普通成员权限、读取失败禁用及无错误 Web SSE；该测试不能替代安装后的真实 WebView 验收。
+
 - 安装器外层和安装进度使用 `installer/brand-ui.rc` 的 NSIS 原生窗口资源，保留 NSIS 的原生控制 ID、系统窗口管理和真实安装进度；不再依赖 MUI 的旧向导内容区。
 - `npm run desktop:prepare-installer` 在 Windows SDK / MSVC 环境从 `theme.css` 和共用品牌 PNG 生成位图、颜色宏和资源 PE；Tauri 构建前自动执行。生成目录不纳入 Git。跨平台可运行 `node scripts/release/prepare-installer-ui.mjs --assets-only` 验证品牌资源，无需 Windows SDK。
 - PR 的 Desktop / Windows Client 工作流会构建不发布、不需要正式签名密钥的 NSIS 安装包，并上传 `getrich-windows-pr-installer` 供验收。打包后运行真实安装器，对窗口、主按钮与两行目录进行检查，截图存放于 `getrich-installer-screenshots`。实际更新包仍走原有正式签名和版本发布流程。

@@ -1,5 +1,4 @@
-import { usesLocalAccountApi } from '@/services/auth/account-session';
-import { isDesktopRuntime } from '@/lib/platform';
+import { usesAccountApi } from '@/services/auth/account-session';
 import { requestAccountOperation, type ApiContractError } from '@/services/http-client';
 import {
   appQueryClient,
@@ -49,7 +48,7 @@ const EXAMPLE_TASKS_KEY = 'fcj-crm-example-tasks-v1';
 export function resolveCrmMode(profile: CrmDataProfile | null | undefined): CrmBackendMode {
   if (usesEmptyData(profile)) return 'empty';
   if (usesExampleData(profile)) return 'example';
-  if (usesLocalAccountApi || isDesktopRuntime()) return 'live';
+  if (usesAccountApi) return 'live';
   return 'browser';
 }
 

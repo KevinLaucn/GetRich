@@ -28,7 +28,7 @@ import {
   summarizeIntegration,
   type IntegrationStatusEntry,
 } from '@/services/integrations/connection-state';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { usesAccountApi } from '@/services/auth/account-session';
 import { Switch } from '@/components/ui/switch';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import {
@@ -184,7 +184,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const search = useSyncExternalStore(subscribeToPath, readSearch);
   const legacyMailbox =
     section === 'connections' && new URLSearchParams(search).get('category') === 'mail';
-  const live = dataSource === 'live' && usesLocalAccountApi;
+  const live = dataSource === 'live' && usesAccountApi;
   const snapshot = useSyncExternalStore(
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,

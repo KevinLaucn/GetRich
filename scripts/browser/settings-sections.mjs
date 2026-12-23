@@ -2,18 +2,52 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
-const suppliedUrl = process.env.GETRICH_PREVIEW_URL;
+const desktopAccountOnly = process.argv.includes('--desktop-account-only');
+const webAccountOnly = process.argv.includes('--web-account-only');
+const accountOnly = desktopAccountOnly || webAccountOnly;
+const testDesktopDefault = desktopAccountOnly && process.env.GETRICH_DESKTOP_UNFLAGGED !== '1';
+let suppliedUrl = process.env.GETRICH_PREVIEW_URL;
+let embeddedPreview;
+if (accountOnly && !suppliedUrl) {
+  // CI serves the exact dist emitted by Tauri's beforeBuildCommand, not an
+  // account-API-enabled development preview. No real backend is contacted.
+  const root = resolve(process.env.GETRICH_DESKTOP_DIST ||
+    fileURLToPath(new URL('../../dist/', import.meta.url)));
+  const index = await readFile(join(root, 'index.html'));
+  const mime = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
+  embeddedPreview = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    if (path.startsWith('/api/')) { res.writeHead(503).end(); return; }
+    const target = resolve(root, '.' + path);
+    if (!target.startsWith(root + sep) && target !== root) { res.writeHead(403).end(); return; }
+    try {
+      const bytes = await readFile(target);
+      res.writeHead(200, { 'content-type': mime[extname(target)] || 'application/octet-stream' }).end(bytes);
+    } catch {
+      if (path.startsWith('/assets/')) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(index);
+    }
+  });
+  await new Promise((ok, fail) => embeddedPreview.once('error', fail).listen(0, '127.0.0.1', ok));
+  suppliedUrl = 'http://127.0.0.1:' + embeddedPreview.address().port;
+}
 assert.ok(suppliedUrl, 'Specify an isolated account-API Vite preview with GETRICH_PREVIEW_URL');
 const { origin, hostname, port } = new URL(suppliedUrl);
 assert.ok(['127.0.0.1', 'localhost'].includes(hostname) && port && port !== '4178');
 const tmp = await mkdtemp(join(tmpdir(), 'getrich-settings-routes-'));
+const windowsChrome = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean)
+  .flatMap(root => [join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'), join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe')])
+  .find(existsSync);
 const binary = process.env.CHROME_BINARY ||
   (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium');
-const chrome = spawn(binary, [
+const chrome = spawn(process.platform === 'win32' && !process.env.CHROME_BINARY ? windowsChrome || binary : binary, [
   '--headless',
   '--no-first-run',
   '--no-proxy-server',
@@ -77,9 +111,10 @@ try {
     const email = 'settings-sections@example.test';
     const server = 'https://settings.example.test';
     const isDesktop = new URL(location.href).searchParams.has('desktop');
-    localStorage.setItem('fcj-account-profile:' + email, JSON.stringify({ dataSource: 'live' }));
+    if (!${testDesktopDefault}) localStorage.setItem('fcj-account-profile:' + email, JSON.stringify({ dataSource: 'live' }));
     const realFetch = window.fetch;
     const requests = window.settingsRequests = [];
+    const preferenceWrites = window.settingsPreferenceWrites = [];
     const nativeReads = window.settingsNativeReads = [];
     const crmQueries = window.fixtureCrmQueries = [];
 
@@ -87,9 +122,21 @@ try {
       launchAtStartup: false, minimizeToTrayOnClose: true, restoreWindowOnStartup: true,
       syncMode: 'smart', syncHistoryRange: 'days90', updateChannel: 'stable',
     };
+    const isMember = new URL(location.href).searchParams.has('member');
+    const settingsUnavailable = new URL(location.href).searchParams.has('prefs-unavailable');
+    const settingsWriteDenied = new URL(location.href).searchParams.has('prefs-write-denied');
+    const prefs = JSON.parse(sessionStorage.getItem('fixture-mail-preferences') || 'null') || {
+      browserNotificationsEnabled: false, chatNotificationsEnabled: true,
+      mailAutoArchiveOnSend: false, mailBlockTrackersEnabled: false, mailBlockedSenders: [],
+      mailDefaultReplyMode: 'replyAll', mailDefaultSendAccount: 'primary',
+      mailNotificationPreview: true, mailNotificationScope: 'all', mailNotificationSound: false,
+      mailNotificationsEnabled: false, mailOpenTrackingEnabled: true,
+      mailRemoteImagesEnabled: false, mailRemoteImagesMode: 'never', mailUndoSendSeconds: 10,
+      quietHoursEnabled: false, quietHoursEnd: '08:00', quietHoursStart: '22:00',
+    };
     const fixtures = {
-      '/api/account/session': { email, isSuperAdmin: true },
-      '/api/account/mail-preferences': {},
+      '/api/account/session': { email, isSuperAdmin: !isMember },
+      '/api/account/mail-preferences': ${accountOnly} ? prefs : {},
       '/api/account/agent/providers': { items: [] },
       '/api/account/agent/preferences': {},
       '/api/account/agent/sessions': { items: [], hasMore: false, nextCursor: null },
@@ -98,15 +145,26 @@ try {
       '/api/account/integrations/zernio/status': { state: 'not_configured' },
       '/api/account/integrations/nylas/configuration': { configured: false, enabled: true },
       '/api/integrations/nylas/mail/accounts': { accounts: [] },
+      '/api/integrations/nylas/status': { configured: null, callbackUrl: '', managed: true, trackingAvailable: true },
     };
     const fixtureFor = (path) => Object.hasOwn(fixtures, path)
       ? { status: 200, body: fixtures[path] }
       : { status: 404, body: { error: 'settings_fixture_unavailable' } };
-    window.fetch = (input, init) => {
+    window.fetch = async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
       const url = new URL(request.url);
       if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) return realFetch(input, init);
       requests.push(url.pathname);
+      if (${webAccountOnly} && url.pathname === '/api/account/mail-preferences') {
+        if (settingsUnavailable) return Response.json({error:'database_unavailable'}, {status:503});
+        if (request.method === 'PATCH') {
+          const patch = await request.json();
+          preferenceWrites.push(patch);
+          if (settingsWriteDenied) return Response.json({error:'forbidden'}, {status:403});
+          Object.assign(prefs, patch);
+          sessionStorage.setItem('fixture-mail-preferences', JSON.stringify(prefs));
+        }
+      }
       if (url.pathname === '/api/account/crm/search') {
         const term = url.searchParams.get('q');
         crmQueries.push(term);
@@ -132,6 +190,16 @@ try {
           if (args.serverUrl !== server) throw Error('Unexpected desktop target');
           const pathname = new URL(args.request.path, server).pathname;
           requests.push(pathname);
+          if (${desktopAccountOnly} && pathname === '/api/account/mail-preferences') {
+            if (settingsUnavailable) return { status: 503, body: JSON.stringify({error:'database_unavailable'}), headers: {'content-type':'application/json'} };
+            if (args.request.method === 'PATCH') {
+              const patch = JSON.parse(args.request.body);
+              preferenceWrites.push(patch);
+              if (settingsWriteDenied) return {status:403,body:JSON.stringify({error:'forbidden'}),headers:{'content-type':'application/json'}};
+              Object.assign(prefs, patch);
+              sessionStorage.setItem('fixture-mail-preferences', JSON.stringify(prefs));
+            }
+          }
           const { status, body } = fixtureFor(pathname);
           return { status, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } };
         }
@@ -167,6 +235,14 @@ try {
         return null;
       } };
     }
+    if (${accountOnly}) {
+      window.fixtureEventSources = [];
+      window.EventSource = class {
+        constructor(url) { window.fixtureEventSources.push(String(url)); }
+        addEventListener() {}
+        close() {}
+      };
+    }
   }` });
   const heading = (title) => `[...document.querySelectorAll('h1,h2')].some(e => e.textContent.trim() === ${JSON.stringify(title)})`;
   const txt = (title) => `document.body.innerText.includes(${JSON.stringify(title)})`;
@@ -175,6 +251,59 @@ try {
   const navigate = (path) => call('Page.navigate', { url: origin + path });
   const applicationRequests = () => evaluate('settingsRequests');
   const nativeReads = () => evaluate('settingsNativeReads');
+  if (accountOnly) {
+    const prefPath = '/api/account/mail-preferences';
+    const modeQuery = desktopAccountOnly ? '?desktop=1' : '?fixture=1';
+    const option = label => `document.querySelector('button[aria-label^="${label}："]')`;
+    const undo = option('撤销发送');
+    await navigate('/app/settings/mail' + modeQuery);
+    await until(heading('发送设置'));
+    await until(`${undo}?.textContent.includes('10 秒') && !${undo}.disabled`);
+    for (const label of ['默认发件账户','默认回复方式','默认发送动作','加载外链图片']) {
+      assert.equal(await evaluate(`Boolean(${option(label)}) && !${option(label)}.disabled`), true, label);
+    }
+    assert.ok((await applicationRequests()).includes(prefPath));
+    assert.equal(await evaluate("document.querySelector('[aria-label=阻止邮件追踪]')?.getAttribute('aria-checked')"), 'false');
+    await evaluate(undo + '.click()');
+    const choose = "[...document.querySelectorAll('[role=menuitemradio]')].find(el=>el.textContent.trim()==='3 秒')";
+    await until(`Boolean(${choose})`);
+    await evaluate(choose + '.click()');
+    await until(`${undo}?.textContent.includes('3 秒') && !${undo}.disabled`);
+    assert.deepEqual(await evaluate('settingsPreferenceWrites'), [{mailUndoSendSeconds: 3}]);
+    if (desktopAccountOnly) assert.deepEqual(await evaluate('fixtureEventSources'), [], 'desktop must not open browser SSE');
+    await call('Page.reload');
+    await until(`${undo}?.textContent.includes('3 秒') && !${undo}.disabled`);
+    assert.deepEqual(await evaluate('settingsPreferenceWrites'), [], 'restart reads the saved server value, without writing defaults');
+    await navigate('/app/settings/notifications' + modeQuery);
+    const notification = "document.querySelector('[aria-label=新邮件通知]')";
+    await until(`${notification}?.getAttribute('aria-checked')==='false' && !${notification}.disabled`);
+    await evaluate(notification + '.click()');
+    await until(`${notification}?.getAttribute('aria-checked')==='true' && !${notification}.disabled`);
+    assert.deepEqual(await evaluate('settingsPreferenceWrites'), [{mailNotificationsEnabled:true}]);
+    await call('Page.reload');
+    await until(`${notification}?.getAttribute('aria-checked')==='true' && !${notification}.disabled`);
+    assert.deepEqual(await evaluate('settingsPreferenceWrites'), []);
+    await navigate('/app/settings/webhook' + modeQuery);
+    await until(txt('配置 Nylas Webhook'));
+    await navigate('/app/settings/webhook' + modeQuery + '&member=1');
+    await until(txt('请联系管理员配置 Nylas Webhook。'));
+    assert.equal(await evaluate("[...document.querySelectorAll('a,button')].some(el=>el.textContent.trim()==='配置 Nylas Webhook')"), false);
+    await navigate('/app/settings/mail' + modeQuery + '&prefs-write-denied=1');
+    await until(`${undo}?.textContent.includes('3 秒') && !${undo}.disabled`);
+    await evaluate(undo+'.click()');
+    const denied = "[...document.querySelectorAll('[role=menuitemradio]')].find(el=>el.textContent.trim()==='10 秒')";
+    await until(`Boolean(${denied})`);
+    await evaluate(denied+'.click()');
+    await until(txt('未能保存邮件偏好，请重试。'));
+    assert.equal(await evaluate(`${undo}?.textContent.includes('3 秒')`), true);
+    assert.deepEqual(await evaluate('settingsPreferenceWrites'), [{mailUndoSendSeconds:10}]);
+    await navigate('/app/settings/mail' + modeQuery + '&prefs-unavailable=1');
+    await until(txt('未能加载邮件设置。'));
+    assert.equal(await evaluate(undo + '?.disabled'), true);
+    assert.deepEqual(await evaluate('settingsPreferenceWrites'), []);
+    console.info((desktopAccountOnly ? 'Desktop' : 'Web') + ' mail and notification settings: non-default server values, enabled controls, exactly one PATCH per change, reload persistence, admin/member boundary, denied write and failed-read lock.' + (desktopAccountOnly ? ' No Web SSE.' : ''));
+    process.exitCode = 0;
+  } else {
   const scripts = await (async () => {
     await navigate('/app/settings/account');
     await until(heading('个人资料'));
@@ -327,6 +456,7 @@ try {
     assert.equal(await evaluate(txt('fixture-old-account-backup.db')), false, 'obsolete backup must not notify the current scope');
     console.info('passed independent settings assets, sidebar during slow load, fresh section cache/history, narrow directory, and native request isolation');
   }
+  }
 } finally {
   socket?.close();
   if (chrome.exitCode === null) {
@@ -334,5 +464,6 @@ try {
     chrome.kill('SIGTERM');
     await exited;
   }
-  await rm(tmp, { recursive: true, force: true });
+  embeddedPreview?.close();
+  await rm(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }

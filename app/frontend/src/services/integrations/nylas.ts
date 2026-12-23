@@ -37,7 +37,7 @@ import {
   type NylasTestRequest,
   type NylasTestResponse,
 } from '../http-client.ts';
-import { usesLocalAccountApi } from '../auth/account-session.ts';
+import { usesWebAccountApi } from '../auth/account-session.ts';
 import { binaryApiHref } from '../http-client.ts';
 import type { MailSenderDefaults, MailSenderDefaultsPatch } from '../http-client.ts';
 
@@ -117,7 +117,7 @@ export function canUseNylasEndpoint(): boolean {
   if (isDesktopRuntime()) return true;
   if (!window.isSecureContext) return false;
   if (['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) return true;
-  return usesLocalAccountApi && window.location.protocol === 'https:';
+  return usesWebAccountApi && window.location.protocol === 'https:';
 }
 
 async function requestOnce<T>(

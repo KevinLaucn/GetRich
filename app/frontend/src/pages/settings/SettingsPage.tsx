@@ -2,7 +2,7 @@ import { lazy, Suspense, useState, useSyncExternalStore, type ChangeEvent, type 
 import type { AccountMailPreferencesState, LocalProfile } from '@/app/App';
 import { ArrowLeft, Sparkles, Webhook } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { usesAccountApi } from '@/services/auth/account-session';
 import { WorkspaceNavigation } from '@/components/common/WorkspaceNavigation';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import {
@@ -50,7 +50,7 @@ const paneClass = 'workspace-pane-inset workspace-split-scroll workspace-scroll-
 const integrationSections = new Set(['shipping', 'connections']);
 
 function WebhookSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: boolean }) {
-  const canConfigure = live && isSuperAdmin && usesLocalAccountApi;
+  const canConfigure = live && isSuperAdmin && usesAccountApi;
   return (
     <SettingsGroup id="webhook-endpoints" title="Webhook" icon={Webhook}>
       <SettingsRow

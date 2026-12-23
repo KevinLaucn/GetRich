@@ -30,7 +30,7 @@ import type {
   MailPreviewItem,
   WorkspaceNotificationPayload,
 } from '@/services/http-client';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { usesWebAccountApi } from '@/services/auth/account-session';
 
 const interval = 60_000;
 
@@ -221,7 +221,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
   const latest = useRef(profile);
   const mailEnabled = profile.mailNotificationsEnabled !== false;
   const enabled =
-    active && (mailEnabled || (usesLocalAccountApi && profile.chatNotificationsEnabled !== false));
+    active && (mailEnabled || (usesWebAccountApi && profile.chatNotificationsEnabled !== false));
   useEffect(() => {
     latest.current = profile;
   }, [profile]);
@@ -431,7 +431,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (signal.aborted || version !== generation) return;
       if (push !== next) baselines.clear();
       push = next;
-      if (usesLocalAccountApi && isMailForeground()) {
+      if (usesWebAccountApi && isMailForeground()) {
         stream ??= watchForegroundNotifications(onMail, onNotification);
       } else if (stream) {
         stream();

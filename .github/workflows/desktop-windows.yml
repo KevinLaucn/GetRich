@@ -66,7 +66,7 @@ jobs:
       - run: ./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit
       - run: npm run check
       - run: npm test
-      - run: npm run build
+      - run: npm run build:desktop --workspace @getrich/frontend
       - run: cargo test --locked -p getrich-desktop-core -p getrich-desktop-updates
       - name: Clippy (desktop crates)
         run: node scripts/release/rust-preflight.mjs desktop
@@ -77,6 +77,8 @@ jobs:
           $config = Join-Path $env:RUNNER_TEMP "getrich-pr-bundle.json"
           '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content $config -Encoding utf8
           npm exec -- tauri build --bundles nsis --config $config
+      - name: Verify final embedded frontend account settings with a simulated native bridge
+        run: node scripts/browser/settings-sections.mjs --desktop-account-only
       - name: Launch installer and check collapsed and expanded windows
         shell: pwsh
         run: ./scripts/release/check-installer-window.ps1
@@ -114,7 +116,7 @@ jobs:
         run: node scripts/release/rust-preflight.mjs install
       - run: npm install --global npm@11.12.1
       - run: npm ci
-      - run: npm run build
+      - run: npm run build:desktop --workspace @getrich/frontend
       - name: Inject Tauri updater public key
         if: vars.TAURI_UPDATER_PUBLIC_KEY != ''
         shell: pwsh
@@ -138,6 +140,8 @@ jobs:
           releaseName: "GetRich v${{ needs.verify.outputs.version }}"
           releaseDraft: false
           prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
+      - name: Verify signed build frontend account settings with a simulated native bridge
+        run: node scripts/browser/settings-sections.mjs --desktop-account-only
       - name: Generate SHA256SUMS and verify artifacts
         shell: bash
         run: node scripts/release/prepare-desktop-release.mjs target/release/bundle/nsis target/release/bundle/nsis

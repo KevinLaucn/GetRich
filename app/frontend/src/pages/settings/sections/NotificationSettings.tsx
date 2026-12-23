@@ -30,7 +30,7 @@ import {
 } from '../components/BrowserNotificationSettings';
 import { settingsSectionPath } from '../settings-sections';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { usesAccountApi } from '@/services/auth/account-session';
 import {
   playNotificationSound,
   primeNotificationSound,
@@ -97,7 +97,7 @@ export function NotificationSettings({
   const chatEnabled = profile.chatNotificationsEnabled !== false;
   const taskEnabled = profile.taskNotificationsEnabled !== false;
   const anySourceEnabled = mailEnabled || chatEnabled || taskEnabled;
-  const saving = usesLocalAccountApi && (!accountMailPreferences?.ready || Boolean(accountMailPreferences.pending));
+  const saving = usesAccountApi && (!accountMailPreferences?.ready || Boolean(accountMailPreferences.pending));
 
   const persist = async (patch: Partial<LocalProfile>): Promise<boolean> => {
     setFeedback('');

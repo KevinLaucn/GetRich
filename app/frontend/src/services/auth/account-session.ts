@@ -1,4 +1,5 @@
 import { requestApi, type ApiRouteId, type SessionResponse } from '../http-client.ts';
+import { isDesktopRuntime } from '../../lib/platform/index.ts';
 
 declare const __FACAI_LOCAL_ACCOUNT_API__: boolean | undefined;
 
@@ -6,8 +7,12 @@ export interface AccountRequestError extends Error {
   status: number;
 }
 
-export const usesLocalAccountApi: boolean =
+// The desktop bridge is a real account API transport, independently of the
+// web bundle's compile-time flag. Transport capability never grants privileges.
+export const usesWebAccountApi: boolean =
+  !isDesktopRuntime() &&
   typeof __FACAI_LOCAL_ACCOUNT_API__ !== 'undefined' && __FACAI_LOCAL_ACCOUNT_API__;
+export const usesAccountApi: boolean = isDesktopRuntime() || usesWebAccountApi;
 
 async function request<T>(
   id: ApiRouteId,

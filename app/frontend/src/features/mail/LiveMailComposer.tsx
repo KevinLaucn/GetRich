@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getCacheSessionGeneration } from '@/lib/query-client';
-import { readNylasComposeOriginal } from '@/services/integrations/nylas';
+import { getCacheSessionGeneration, getMemoryCacheScope } from '@/lib/query-client';
+import { mailComposeOriginalQuery, readFreshComposeOriginal, waitForMailBody } from './mail-read-queries';
 import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
 import {
@@ -65,6 +65,9 @@ export interface LiveMailComposerSpec {
   thread?: string;
   original?: LiveMailOriginalMessage;
   sourceMessageId?: string;
+  sourceBodyRevision?: string | null;
+  /** Immediate reader preview, never a verified send source or saved draft. */
+  sourcePreview?: LiveMailOriginalMessage;
   draft?: MailComposeDraft;
   retryPayload?: MailSendRequest;
   sendError?: string;
@@ -183,8 +186,14 @@ export function LiveMailComposer({
   undoSendSeconds = 0,
   defaultSendArchive = false,
 }: LiveMailComposerProps) {
-  const { kind, thread, sourceMessageId } = composer;
-  const [loadedOriginal, setLoadedOriginal] = useState<LiveMailOriginalMessage>();
+  const { kind, thread, sourceMessageId, sourcePreview, sourceBodyRevision = null } = composer;
+  const [sourceScope] = useState(getMemoryCacheScope);
+  const [loadedOriginal, setLoadedOriginal] = useState<LiveMailOriginalMessage | undefined>(() => {
+    const cached = sourceMessageId && thread
+      ? readFreshComposeOriginal(sourceScope, account.id, thread, sourceMessageId, sourceBodyRevision)
+      : undefined;
+    return cached ? { ...cached, timestamp: cached.timestamp ?? null, replyTo: cached.replyTo ?? [] } : undefined;
+  });
   const [sourceRetry, setSourceRetry] = useState(0);
   const [sourceError, setSourceError] = useState('');
   const original = composer.original ?? loadedOriginal;
@@ -196,7 +205,7 @@ export function LiveMailComposer({
   const writableAccounts = kind === 'new' ? accounts.filter(({ canWrite }) => canWrite) : [account];
   const sender = writableAccounts.find(({ id, canWrite }) => id === sendAccountId && canWrite);
   const [draft, setDraft] = useState<MailComposeDraft>(
-    () => composer.draft ?? composeDraft(kind, original, account, replyMode),
+    () => composer.draft ?? composeDraft(kind, original ?? sourcePreview, account, replyMode),
   );
   const initialDraft = useRef(draft);
   const currentDraft = useRef(draft);
@@ -229,16 +238,21 @@ export function LiveMailComposer({
     if (!sourceNeeded || !sourceMessageId || !thread) return;
     const controller = new AbortController();
     const session = getCacheSessionGeneration();
-    const active = () => !controller.signal.aborted && session === getCacheSessionGeneration();
+    const active = () => !controller.signal.aborted && session === getCacheSessionGeneration() &&
+      sourceScope === getMemoryCacheScope();
     setSourceError('');
-    void readNylasComposeOriginal(account.id, thread, sourceMessageId, controller.signal)
-      .then(({ message }) => {
+    if (!active()) return;
+    void waitForMailBody(
+      mailComposeOriginalQuery(sourceScope, account.id, thread, sourceMessageId, sourceBodyRevision),
+      controller.signal,
+    )
+      .then((message) => {
         if (!active()) return;
         if (!message.id) throw new Error('未能核实原邮件，请重试。');
         if (kind === 'forward' && (message.truncated || message.bodyMissing)) {
           throw new Error('无法读取完整原文，暂不能转发。');
         }
-        const verified = message as LiveMailOriginalMessage;
+        const verified: LiveMailOriginalMessage = { ...message, timestamp: message.timestamp ?? null, replyTo: message.replyTo ?? [] };
         const current = composeDefaults.current;
         const defaults = composeDraft(kind, verified, current.account, current.replyMode);
         const latest = currentDraft.current;
@@ -260,7 +274,7 @@ export function LiveMailComposer({
     return () => controller.abort();
     // The account view object is rebuilt for avatars, sync status and directory
     // refreshes. Only a different mailbox or source may restart its read.
-  }, [account.id, kind, sourceNeeded, sourceMessageId, sourceRetry, thread]);
+  }, [account.id, kind, sourceNeeded, sourceMessageId, sourceRetry, thread, sourceScope, sourceBodyRevision]);
 
   const signature = Object.hasOwn(draft, 'signature')
     ? (draft.signature ?? null)
@@ -270,6 +284,12 @@ export function LiveMailComposer({
   const originalQuote = useMemo(
     () => original && originalComplete && kind !== 'new' ? buildMailOriginalQuote(original, kind) : null,
     [kind, original, originalComplete],
+  );
+  const displayOriginal = sourceNeeded ? sourcePreview : original;
+  const displayQuote = useMemo(
+    () => sourceNeeded && sourcePreview && kind !== 'new'
+      ? buildMailOriginalQuote(sourcePreview, kind) : originalQuote,
+    [kind, sourceNeeded, sourcePreview, originalQuote],
   );
 
   const writeDraft = useCallback((spec: LiveMailComposerSpec, snapshot?: RichTextEditorSnapshot) => {
@@ -346,6 +366,8 @@ export function LiveMailComposer({
       ...composer,
       original,
       sourceMessageId: undefined,
+      sourcePreview: undefined,
+      sourceBodyRevision: undefined,
       replyMode: effectiveReplyMode,
       draftKind: resolveDraftKind({
         kind,
@@ -691,25 +713,27 @@ export function LiveMailComposer({
             <Button type="button" variant="outline" size="sm" onClick={() => preparingSend.current?.abort()}>取消准备</Button>
           </div>
         ) : undefined}
-        quotedPreview={sourceNeeded ? (
+        quotedPreview={<>
+          {sourceNeeded && (
           <div className="flex items-center gap-2" role={sourceError ? 'alert' : 'status'}>
-            <p>{sourceError || '正在读取原邮件，可先编辑正文。'}</p>
+            <p>{sourceError || (sourcePreview ? '正在核实原邮件，可先编辑正文。' : '正在读取原邮件，可先编辑正文。')}</p>
             {sourceError && <Button type="button" variant="outline" size="sm" onClick={() => setSourceRetry((n) => n + 1)}>重试</Button>}
           </div>
-        ) : kind === 'forward' && original ? (
+          )}
+          {kind === 'forward' && displayOriginal ? (
           <>
-            {originalQuote && <ProviderMailBody body={originalQuote.body.innerHTML} />}
+            {displayQuote && <ProviderMailBody body={displayQuote.body.innerHTML} />}
             {originalQuote?.unsupportedEmbeddedImage && (
               <p role="status">这封原邮件含无法完整保留的内嵌图片。请用原邮箱转发，或下载原文后作为附件发送。</p>
             )}
-            <MailFiles files={original.files} providerAttachments={original.attachments} readOnly />
-            {!originalQuote && <p role="status">无法读取完整原文，暂不能转发。</p>}
+            <MailFiles files={displayOriginal.files} providerAttachments={displayOriginal.attachments} readOnly />
+            {!sourceNeeded && !originalQuote && <p role="status">无法读取完整原文，暂不能转发。</p>}
           </>
-        ) : kind === 'reply' && original ? (
+        ) : kind === 'reply' && displayOriginal ? (
           includeOriginal ? (
-            originalQuote ? (
+            displayQuote ? (
               <MailQuote
-                triggerSuffix={(
+                triggerSuffix={!sourceNeeded && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -722,7 +746,7 @@ export function LiveMailComposer({
                   </Button>
                 )}
               >
-                <ProviderMailBody body={originalQuote.body.innerHTML} />
+                <ProviderMailBody body={displayQuote.body.innerHTML} />
               </MailQuote>
             ) : (
               <>
@@ -752,6 +776,7 @@ export function LiveMailComposer({
             </Button>
           )
         ) : null}
+        </>}
       />
     </Modal>
     <AlertDialog open={closeConfirmation !== null} onOpenChange={(open: boolean) => {

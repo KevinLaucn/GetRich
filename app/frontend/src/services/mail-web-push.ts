@@ -4,7 +4,7 @@ import {
   watchNotificationStream,
   type ApiRouteId, type PushStatusResponse, type PushTestResponse,
 } from './http-client.ts';
-import { usesLocalAccountApi } from './auth/account-session.ts';
+import { usesWebAccountApi } from './auth/account-session.ts';
 
 export type MailPushTestOutcome = 'displayed' | 'display_failed' | 'not_received' | 'quiet' | 'empty';
 
@@ -18,7 +18,7 @@ const worker = '/mail-push-sw.js';
 
 export function supportsMailPush(): boolean {
   return (
-    usesLocalAccountApi &&
+    usesWebAccountApi &&
     window.isSecureContext &&
     'serviceWorker' in navigator &&
     'PushManager' in window

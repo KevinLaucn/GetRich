@@ -32,7 +32,7 @@ import { DateTimeText } from '@/components/common/datetime';
 import { usesEmptyData, usesLiveData } from '@/config/data-source';
 import { taskDetailPath, workspacePaths } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
-import { usesLocalAccountApi } from '@/services/auth/account-session';
+import { usesAccountApi } from '@/services/auth/account-session';
 import { useTaskMutations, useTaskSummary } from '@/features/tasks/hooks/useTasks';
 import { isTaskOverdue, toDueValueForDateTimeText } from '@/features/tasks/task-status';
 import { dashboardWorkspace, HOME_RANGES } from '@/services/dashboard';
@@ -290,7 +290,7 @@ function DashboardTasks({ tasks }: { tasks: readonly DashboardTask[] }) {
 export function HomePage({ profile, updateProfile, go }: HomePageProps) {
   const [range, setRange] = useState<string>('近 7 天');
   const mode = profile?.dataSource;
-  const liveMode = usesLiveData(profile) && usesLocalAccountApi;
+  const liveMode = usesLiveData(profile) && usesAccountApi;
   const scope = `${typeof profile?.email === 'string' && profile.email ? profile.email : 'local'}:live`;
   const dashboard = useMemo(
     () => dashboardWorkspace(range, { dataSource: mode }) as DashboardData | null,
