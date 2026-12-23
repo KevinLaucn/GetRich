@@ -609,6 +609,14 @@ struct MailSendFollowupPayload {
     restore_inbox_target: Option<ReplyArchiveTarget>,
     #[serde(default)]
     archive_snapshot: Option<ReplyArchiveSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reader_receipt: Option<SentReaderReceipt>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct SentReaderReceipt {
+    message_id: String,
+    thread_id: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1313,8 +1321,17 @@ async fn execute_mail_send_job(
             let archive_snapshot = send_job.archive_snapshot;
             let sent_id = receipt.message_id.as_str();
             let sent_thread = receipt.thread_id.as_deref();
+            // A sent message should appear promptly even when the provider webhook
+            // arrives late. Run the exact read-back outside the send slot.
+            let reader_receipt = sent_thread
+                .filter(|thread| !thread.is_empty() && !sent_id.is_empty())
+                .map(|thread| SentReaderReceipt {
+                    message_id: sent_id.to_owned(),
+                    thread_id: thread.to_owned(),
+                });
             let followup_payload = (archive_snapshot.is_some()
-                || send_job.restore_inbox_target.is_some())
+                || send_job.restore_inbox_target.is_some()
+                || reader_receipt.is_some())
             .then(|| {
                 serde_json::to_value(MailSendFollowupPayload {
                     send_job_id: job.id,
@@ -1325,6 +1342,7 @@ async fn execute_mail_send_job(
                     archive_target: send_job.archive_target.clone(),
                     restore_inbox_target: send_job.restore_inbox_target.clone(),
                     archive_snapshot: archive_snapshot.clone(),
+                    reader_receipt,
                 })
             })
             .transpose()
@@ -1507,7 +1525,24 @@ async fn execute_mail_followup_job(
         .map(|_| ());
     }
 
-    if (followup.archive_target.is_some() || followup.restore_inbox_target.is_some())
+    if outcome.is_ok()
+        && let Some(receipt) = &followup.reader_receipt
+    {
+        let readback =
+            mirror_sent_reply(client, settings, archive, &followup.account_id, receipt).await;
+        if followup.archive_target.is_none() && followup.restore_inbox_target.is_none() {
+            outcome = readback;
+        } else if let Err(error) = readback {
+            // Reader sync is not evidence that the folder mutation failed.
+            tracing::warn!(
+                code = error.code,
+                "Accepted reply read-back deferred to mailbox sync"
+            );
+        }
+    }
+    if (followup.archive_target.is_some()
+        || followup.restore_inbox_target.is_some()
+        || followup.reader_receipt.is_some())
         && let Some(infra) = infra
     {
         // Even on partial Err, some messages in the thread may have committed
@@ -1529,7 +1564,11 @@ async fn execute_mail_followup_job(
         Err(err) => {
             let retry_at = if matches!(
                 err.code,
-                "provider_limit" | "provider_unavailable" | "nylas_timeout" | "storage_error"
+                "provider_limit"
+                    | "provider_unavailable"
+                    | "nylas_timeout"
+                    | "storage_error"
+                    | "sent_reply_not_visible"
             ) && job.attempts < i32::from(job.max_attempts)
             {
                 send_retry_at(err.retry_after.as_deref(), job.attempts)
@@ -1541,6 +1580,46 @@ async fn execute_mail_followup_job(
                 .await?;
         }
     }
+    Ok(())
+}
+
+async fn mirror_sent_reply(
+    client: &NylasClient,
+    settings: &NylasSettings,
+    archive: &MailArchiveStore,
+    grant: &str,
+    receipt: &SentReaderReceipt,
+) -> Result<(), NylasError> {
+    let observed = Utc::now();
+    let response = client
+        .message(settings, grant, &receipt.message_id)
+        .await
+        .map_err(|error| {
+            if error.code == "provider_not_found" {
+                NylasError::new("sent_reply_not_visible", None)
+            } else {
+                error
+            }
+        })?;
+    let data = response.get("data").unwrap_or(&response);
+    if data.get("id").and_then(|v| v.as_str()) != Some(receipt.message_id.as_str())
+        || data.get("thread_id").and_then(|v| v.as_str()) != Some(receipt.thread_id.as_str())
+        || data.get("body").and_then(|v| v.as_str()).is_none()
+    {
+        return Err(NylasError::new("sent_reply_not_visible", None));
+    }
+    archive
+        .write_message(
+            &settings.application_id,
+            settings.region_str(),
+            grant,
+            None,
+            data,
+            observed,
+            None,
+        )
+        .await
+        .map_err(|_| NylasError::new("storage_error", None))?;
     Ok(())
 }
 

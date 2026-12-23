@@ -1462,6 +1462,10 @@ export type MailSendStatusResponse = {
     jobId: string;
     messageId?: string | null;
     state: MailSendState;
+    /**
+     * Local list identity after the accepted message is materialized.
+     */
+    threadId?: string | null;
     undoUntil?: string | null;
 };
 
@@ -1514,6 +1518,15 @@ export type MailSignatureResponse = {
 
 export type MailSpammedResponse = {
     spammed: boolean;
+};
+
+export type MailStarRequest = {
+    starred: boolean;
+    thread: string;
+};
+
+export type MailStarResponse = {
+    starred: boolean;
 };
 
 export type MailSyncStatus = {
@@ -6500,6 +6513,24 @@ export type MailSpamResponses = {
 };
 
 export type MailSpamResponse = MailSpamResponses[keyof MailSpamResponses];
+
+export type MailStarData = {
+    body: MailStarRequest;
+    path?: never;
+    query: {
+        account: string;
+    };
+    url: '/api/integrations/nylas/mail/star';
+};
+
+export type MailStarResponses = {
+    /**
+     * mailStar
+     */
+    200: MailStarResponse;
+};
+
+export type MailStarResponse2 = MailStarResponses[keyof MailStarResponses];
 
 export type MailSyncRetryData = {
     body: EmptyObject;

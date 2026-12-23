@@ -52,7 +52,7 @@ import { MailMessageBody } from './MailMessageBody';
 import { MailReaderDocument, MailReaderPreparationContext } from './MailReaderDocument';
 import type { MailReaderSource } from './mail-reader-document';
 import { MailReaderPreparationCache } from './mail-reader-preparation-cache';
-import { splitThreadCards, type MailThreadItem } from './mail-threads';
+import { mailReplySubjectKey, splitThreadCards, type MailThreadItem } from './mail-threads';
 import type { LocalMailAttachmentEntry } from './mail-local-attachments';
 import { useMailTranslation, useMailTranslationPreferences } from './use-mail-translation';
 import type { MailTranslationPreferences } from '@/services/mail-translation';
@@ -104,6 +104,7 @@ type RenderMailBody = (
 
 interface MailThreadCardProps {
   message: MailThreadReaderMessage;
+  showMessageSubject: boolean;
   openInitially: boolean;
   address: string;
   onOpened: (message: MailThreadReaderMessage) => void;
@@ -119,6 +120,7 @@ interface MailThreadCardProps {
 
 function MailThreadCard({
   message,
+  showMessageSubject,
   openInitially,
   address,
   onOpened,
@@ -313,18 +315,17 @@ function MailThreadCard({
                         ? '已受理，等待同步'
                         : '发送中'}
                   </RecordStatusBadge>
-                ) : (
-                  showTracking && (
-                    <MailOpenTrackingIndicator
-                      tracking={message.tracking}
-                      openedAt={message.trackingOpenedAt}
-                      showLabel
-                    />
-                  )
-                )}
+                ) : null}
               </div>
+              {showTracking && !isOptimistic && (
+                <MailOpenTrackingIndicator
+                  tracking={message.tracking}
+                  openedAt={message.trackingOpenedAt}
+                  showLabel
+                />
+              )}
               <span className="mx-thread-date">
-                <MailDate message={message} detailed />
+                <MailDate message={message} detailMode={open ? 'detail' : 'date'} />
               </span>
             </div>
             {!isOptimistic && (canRespond || Boolean(onViewSource)) && (
@@ -379,8 +380,18 @@ function MailThreadCard({
         </div>
         <AnimatedCollapsibleContent keepMounted={everOpened}>
           <div className="mx-thread-content">
+            {showMessageSubject && (
+              <div className="mx-thread-message-subject">
+                <span>邮件主题</span>
+                <strong>{message.name}</strong>
+              </div>
+            )}
             <div id={metadataId} className="mx-thread-meta" hidden={!metadataOpen}>
               <dl className="mx-thread-addresses">
+                <div>
+                  <dt>主题</dt>
+                  <dd>{message.name}</dd>
+                </div>
                 <div>
                   <dt>发件人</dt>
                   <dd>
@@ -403,7 +414,7 @@ function MailThreadCard({
                 )}
               </dl>
               <div className="mx-thread-meta-date">
-                <MailDate message={message} detailed />
+                <MailDate message={message} detailMode="full" />
                 {!readOnly && !isOptimistic && <MailTrackingBadge message={message} />}
               </div>
             </div>
@@ -455,6 +466,7 @@ export interface MailThreadReaderProps {
   showTracking?: boolean;
   onViewSource?: (message: MailThreadReaderMessage) => void;
   translationSource?: MailTranslationSource;
+  conversationTitle?: string;
 }
 
 export function MailThreadReader({
@@ -469,21 +481,29 @@ export function MailThreadReader({
   showTracking,
   onViewSource,
   translationSource,
+  conversationTitle,
 }: MailThreadReaderProps) {
   const { query: preferences } = useMailTranslationPreferences(Boolean(translationSource));
   const [openedIds] = useState(() => new Set(messages.map(({ id }) => id)));
+  // Expanding the middle group is a one-way reveal for this reader visit.
+  const [middleRevealed, setMiddleRevealed] = useState(false);
   const { first, middle, last } = splitThreadCards(messages, openedIds);
+  const middleOpen = middleRevealed || middle.some(({ id }) => id === focusId);
   const preparationScope = translationSource?.scope ?? messages[0]?.id;
   const preparationCache = useMemo(
     () => new MailReaderPreparationCache<MailReaderSource>(),
     [preparationScope],
   );
   const latestId = messages.at(-1)?.id;
+  const originalSubject = mailReplySubjectKey(messages[0]?.name ?? '');
   const historicalFocus = focusId && focusId !== latestId ? focusId : null;
   const renderCard = (message: MailThreadReaderMessage) => (
     <MailThreadCard
       key={JSON.stringify([translationSource?.scope, message.id])}
       message={message}
+      showMessageSubject={Boolean(message.name) &&
+        mailReplySubjectKey(message.name) !== originalSubject &&
+        mailReplySubjectKey(message.name) !== mailReplySubjectKey(conversationTitle ?? '')}
       openInitially={message.id === latestId || message.id === historicalFocus}
       address={address}
       readOnly={readOnly}
@@ -508,12 +528,16 @@ export function MailThreadReader({
         {middle.length > 0 && (
           <Collapsible
             className="mx-thread-middle"
-            defaultOpen={middle.some(({ id }) => id === focusId)}
+            open={middleOpen}
+            onOpenChange={(open: boolean) => {
+              if (open) setMiddleRevealed(true);
+            }}
           >
-            <CollapsibleTrigger className="mx-thread-middle-toggle">
-              <span className="mx-thread-middle-show">显示 {middle.length} 封隐藏邮件</span>
-              <span className="mx-thread-middle-hide">收起 {middle.length} 封邮件</span>
-            </CollapsibleTrigger>
+            {!middleOpen && (
+              <CollapsibleTrigger className="mx-thread-middle-toggle">
+                <span>显示 {middle.length} 封隐藏邮件</span>
+              </CollapsibleTrigger>
+            )}
             <CollapsibleContent>
               <div className="mx-thread-middle-cards">{middle.map(renderCard)}</div>
             </CollapsibleContent>

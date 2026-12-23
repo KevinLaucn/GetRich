@@ -1755,6 +1755,35 @@ impl NylasClient {
         .await
     }
 
+    pub async fn update_thread_starred(
+        &self,
+        settings: &NylasSettings,
+        grant: &str,
+        thread_id: &str,
+        starred: bool,
+    ) -> Result<Value, NylasError> {
+        let enc: String = url::form_urlencoded::byte_serialize(thread_id.as_bytes()).collect();
+        let path = Self::mailbox_path(grant, &format!("threads/{enc}"), &[]);
+        let body = serde_json::json!({ "starred": starred });
+        let result = self
+            .request_json(
+                settings,
+                &path,
+                Some(&body),
+                RequestOpts {
+                    method: Some(Method::PUT),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if result["data"]["id"].as_str() != Some(thread_id)
+            || result["data"]["starred"].as_bool() != Some(starred)
+        {
+            return Err(NylasError::new("invalid_response", None));
+        }
+        Ok(result)
+    }
+
     pub async fn update_message_unread(
         &self,
         settings: &NylasSettings,

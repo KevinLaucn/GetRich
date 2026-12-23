@@ -675,6 +675,9 @@ export const updateNylasUnread = (
 
 export type MailSendQueuedResponse = import('@/generated/api').MailSentResponse;
 
+export const updateNylasStar = (account: string, thread: string, starred: boolean) =>
+  requestGeneratedOperation('mailStar', { query: { account }, body: { thread, starred } });
+
 export type MailSendStatusResult = import('@/generated/api').MailSendStatusResponse;
 
 export type MailSendCancelResult = import('@/generated/api').MailSendCancelResponse;

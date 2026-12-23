@@ -7322,6 +7322,43 @@
         }
       }
     },
+    "/api/integrations/nylas/mail/star": {
+      "post": {
+        "operationId": "mailStar",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailStarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "mailStar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailStarResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/nylas/mail/sync-retry": {
       "post": {
         "operationId": "mailSyncRetry",
@@ -14067,6 +14104,13 @@
           "state": {
             "$ref": "#/components/schemas/MailSendState"
           },
+          "threadId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local list identity after the accepted message is materialized."
+          },
           "undoUntil": {
             "type": [
               "string",
@@ -14281,6 +14325,34 @@
         ],
         "properties": {
           "spammed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailStarRequest": {
+        "type": "object",
+        "required": [
+          "thread",
+          "starred"
+        ],
+        "properties": {
+          "starred": {
+            "type": "boolean"
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailStarResponse": {
+        "type": "object",
+        "required": [
+          "starred"
+        ],
+        "properties": {
+          "starred": {
             "type": "boolean"
           }
         },

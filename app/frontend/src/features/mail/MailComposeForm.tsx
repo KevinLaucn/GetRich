@@ -338,7 +338,7 @@ export function MailComposeForm({
         )}
         {subjectOpen && (
           <label id={subjectId} className="mx-compose-address-row mx-compose-subject">
-            <span className="mx-compose-field-label">主题</span>
+            <span className="mx-compose-field-label">邮件主题</span>
             <WorkspaceInput
               className="mx-compose-inline-input placeholder:opacity-75"
               value={draft.name}

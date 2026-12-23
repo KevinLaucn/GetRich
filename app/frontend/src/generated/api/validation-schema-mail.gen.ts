@@ -365,6 +365,7 @@ export const zMailSendStatusResponse = z.object({
     jobId: z.string(),
     messageId: z.string().nullish(),
     state: zMailSendState,
+    threadId: z.string().nullish(),
     undoUntil: z.string().nullish()
 });
 
@@ -417,6 +418,15 @@ export const zMailSignatureResponse = z.object({
 
 export const zMailSpammedResponse = z.object({
     spammed: z.boolean()
+});
+
+export const zMailStarRequest = z.object({
+    starred: z.boolean(),
+    thread: z.string()
+});
+
+export const zMailStarResponse = z.object({
+    starred: z.boolean()
 });
 
 export const zMailSyncStatus = z.object({
@@ -691,6 +701,10 @@ export const zMailSignatureResponse2 = zMailSignatureResponse;
 export const zMailSpamBody = zMailThreadActionRequest;
 
 export const zMailSpamResponse = zMailSpammedResponse;
+
+export const zMailStarBody = zMailStarRequest;
+
+export const zMailStarResponse2 = zMailStarResponse;
 
 export const zMailSyncRetryBody = zEmptyObject;
 

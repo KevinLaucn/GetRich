@@ -20,6 +20,7 @@ export interface MailRowMenuProps {
   readOnly?: boolean;
   canDone?: boolean;
   canSetUnread?: boolean;
+  canSetStar?: boolean;
   canCopyThreadLink?: boolean;
   blockSender?: ResolvedBlockSender | null;
   loadBlockSender?: ((signal: AbortSignal) => Promise<ResolvedBlockSender | null>) | null;
@@ -40,6 +41,7 @@ export function MailRowMenu({
   readOnly = false,
   canDone = false,
   canSetUnread = !readOnly,
+  canSetStar = false,
   canCopyThreadLink = true,
   blockSender,
   loadBlockSender,
@@ -99,6 +101,7 @@ export function MailRowMenu({
     trashShortcut:
       readOnly || message.folder === '废纸篓' ? undefined : shortcutHint(mailRowBindings.trash),
     onUnread: () => onAction('unread', message),
+    onStar: canSetStar ? () => onAction('star', message) : undefined,
     onCopyLink: canCopyThreadLink
       ? () => onAction(readOnly ? 'copyThreadLink' : 'copyLink', message)
       : undefined,

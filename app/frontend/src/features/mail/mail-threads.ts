@@ -219,3 +219,16 @@ export function extractThreadParticipants(
   }
   return Array.from(seen.values());
 }
+export function mailReplySubjectKey(name: string): string {
+  return name.replace(/^(?:(?:re|回复)\s*[:：]\s*)+/i, '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function liveMailConversationTitle(
+  base: string,
+  newest: string | null | undefined,
+  internalTitle?: string | null,
+): string {
+  const title = newest?.trim();
+  return internalTitle?.trim() ||
+    (title && mailReplySubjectKey(title) !== mailReplySubjectKey(base) ? title : base);
+}

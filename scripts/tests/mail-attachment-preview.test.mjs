@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  automaticMailAttachmentIds,
+  loadMailAttachmentImage,
+  loadMailAttachmentPreview,
+  mailAttachmentPreview,
+} from '../../app/frontend/src/features/mail/mail-attachment-preview.ts';
+
+const MiB = 1024 * 1024;
+const entry = (filename, byteSize, contentType) => ({
+  id: filename,
+  filename,
+  byteSize,
+  contentType,
+});
+const png = new Blob(
+  [
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAQ0KLbQAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  ],
+  { type: 'image/png' },
+);
+
+test('one policy distinguishes directly previewable images, AI artboards and downloads', () => {
+  assert.deepEqual(mailAttachmentPreview(entry('image.png', 68, ' Image/PNG ; charset=UTF-8')), {
+    kind: 'raster',
+    mime: 'image/png',
+    directImage: true,
+    thumbnailBytes: 68,
+  });
+  for (const [name, kind] of [
+    ['brand.svg', 'svg'],
+    ['art.tif', 'tiff'],
+    ['logo.eps', 'eps'],
+    ['cover.psd', 'psd'],
+  ]) {
+    const preview = mailAttachmentPreview(entry(name, 128));
+    assert.equal(preview.kind, kind);
+    assert.equal(preview.directImage, true);
+  }
+  assert.equal(mailAttachmentPreview(entry('logo.ai', 4)).directImage, false);
+  assert.equal(mailAttachmentPreview(entry('logo.ai', 4)).thumbnailBytes, 4);
+  assert.equal(mailAttachmentPreview(entry('proof.pdf', 4)).thumbnailBytes, null);
+  assert.equal(mailAttachmentPreview(entry('large.png', 16 * MiB + 1)).directImage, false);
+  assert.equal(mailAttachmentPreview(entry('manual.png', null)).directImage, true);
+  assert.equal(mailAttachmentPreview(entry('manual.png', null)).thumbnailBytes, null);
+});
+
+test('automatic previews respect per-format, total-byte and unique-item budgets', () => {
+  const large = [entry('one.png', 4 * MiB), entry('two.tif', 7 * MiB)];
+  assert.deepEqual(
+    [
+      ...automaticMailAttachmentIds([
+        ...large,
+        large[0],
+        entry('oversize.svg', MiB + 1),
+        entry('small.svg', MiB),
+        entry('extra.png', 1),
+      ]),
+    ],
+    ['one.png', 'two.tif', 'small.svg'],
+  );
+  const many = Array.from({ length: 10 }, (_, i) => entry(`${i}.png`, i + 1));
+  assert.deepEqual(
+    [...automaticMailAttachmentIds(many)],
+    many.slice(0, 8).map(({ id }) => id),
+  );
+});
+
+test('manual previews pass the byte limit and reuse prepared thumbnails without a second fetch', async () => {
+  const signal = new AbortController().signal;
+  const calls = [];
+  const load = async (...args) => {
+    calls.push(args);
+    return png;
+  };
+  const prepared = await loadMailAttachmentPreview(
+    load,
+    'one',
+    'raster',
+    'image/png',
+    signal,
+    png.size,
+  );
+  assert.equal(prepared.kind, 'image');
+  assert.equal(
+    await loadMailAttachmentImage(load, 'one', 'raster', 'image/png', signal, prepared.blob),
+    prepared.blob,
+  );
+  assert.deepEqual(calls, [['one', signal, png.size]]);
+  assert.equal(
+    (await loadMailAttachmentImage(load, 'two', 'raster', 'image/png', signal)).type,
+    'image/png',
+  );
+  assert.deepEqual(calls[1], ['two', signal, 16 * MiB]);
+  await assert.rejects(
+    loadMailAttachmentPreview(load, 'one', 'raster', 'image/png', signal, 4),
+    /超过预览大小上限/,
+  );
+});
+
+test('aborted preview starts no fetch and does not publish late bytes', async () => {
+  const controller = new AbortController();
+  await assert.rejects(
+    loadMailAttachmentPreview(
+      async () => {
+        controller.abort();
+        return png;
+      },
+      'one',
+      'raster',
+      'image/png',
+      controller.signal,
+    ),
+    { name: 'AbortError' },
+  );
+  let calls = 0;
+  await assert.rejects(
+    loadMailAttachmentImage(
+      async () => {
+        calls++;
+        return png;
+      },
+      'one',
+      'raster',
+      'image/png',
+      controller.signal,
+    ),
+    { name: 'AbortError' },
+  );
+  assert.equal(calls, 0);
+});

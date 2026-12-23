@@ -58,6 +58,11 @@ function indexDraft(row: StoredMailDraft, scope: readonly string[]): MailDraftIn
   };
 }
 
+export function previewMailDraftIndex(row: StoredMailDraft): MailDraftIndexRow {
+  const { intentLookup: _intentLookup, ...preview } = indexDraft(row, []);
+  return preview;
+}
+
 export function resolveDraftKind(composer: Pick<LiveMailComposerSpec, 'kind' | 'replyMode' | 'draftKind'>): MailDraftKind {
   if (composer.draftKind) return composer.draftKind;
   if (composer.kind === 'forward') return 'forward';

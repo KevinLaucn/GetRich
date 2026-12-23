@@ -569,17 +569,9 @@
   outline-offset: -2px;
   border-radius: var(--radius-control);
 }
-.mx-thread-middle-hide,
-.mx-thread-middle-toggle[aria-expanded='true'] .mx-thread-middle-show {
-  display: none;
-}
-.mx-thread-middle-toggle[aria-expanded='true'] .mx-thread-middle-hide {
-  display: inline;
-}
 .mx-thread-middle-cards {
   display: grid;
   gap: var(--mx-thread-row-gap);
-  padding-block-start: var(--mx-thread-row-gap);
 }
 .mx-thread-card {
   min-width: 0;
@@ -587,24 +579,19 @@
   border: 1px solid var(--color-line);
   border-radius: var(--radius-row);
   background: transparent;
-  transition: border-radius var(--motion-disclosure-duration) var(--motion-glide-ease);
 }
 .mx-thread-card[data-open] {
   border-radius: var(--radius-card);
 }
 .mx-thread-header {
-  --mx-thread-header-padding: 0.75rem;
-  --mx-thread-preview-gap: 1.25rem;
-  --mx-thread-preview-inset: 0.5rem;
+  --mx-thread-header-padding: calc(var(--spacing) * 3);
+  --mx-thread-header-gap: calc(var(--spacing) * 2);
+  --mx-thread-preview-column-gap: calc(var(--spacing) * 3);
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   box-shadow: inset 0 -1px 0 transparent;
-  transition:
-    background-color var(--motion-disclosure-duration) var(--motion-glide-ease),
-    box-shadow var(--motion-disclosure-duration) var(--motion-glide-ease),
-    border-radius var(--motion-disclosure-duration) var(--motion-glide-ease);
 }
 .mx-thread-heading {
   display: flex;
@@ -624,7 +611,7 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: calc(var(--spacing) * 3) var(--mx-thread-preview-gap);
+  gap: var(--mx-thread-header-gap);
   padding: var(--mx-thread-header-padding);
   text-align: start;
   border-radius: inherit;
@@ -649,7 +636,6 @@
 .mx-thread-sender {
   flex: 0 1 auto;
   max-width: 8rem;
-  transition: max-width var(--motion-disclosure-duration) var(--motion-glide-ease);
 }
 .mx-thread-sender,
 .mx-thread-sender strong,
@@ -669,18 +655,7 @@
 }
 .mx-thread-snippet {
   flex: 1 1 0%;
-  max-width: 100%;
-  opacity: 1;
-  visibility: visible;
-  margin-inline-start: var(--mx-thread-preview-inset);
-  margin-block: 0;
-  padding-block: 0;
   line-height: var(--line-height-body);
-  transition:
-    opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-    max-width var(--motion-disclosure-duration) var(--motion-glide-ease),
-    margin-inline-start var(--motion-disclosure-duration) var(--motion-glide-ease),
-    visibility 0s;
 }
 .mx-thread-date,
 .mx-thread-meta {
@@ -689,38 +664,19 @@
 .mx-thread-header-meta {
   justify-content: flex-end;
   font-size: var(--font-size-ui);
+  gap: var(--mx-thread-header-gap);
 }
 .mx-thread-header-extras {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(var(--spacing) * 1.5);
-  max-width: 0;
-  opacity: 0;
-  visibility: hidden;
-  overflow: hidden;
-  pointer-events: none;
-  white-space: nowrap;
-  transition:
-    opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-    max-width var(--motion-disclosure-duration) var(--motion-glide-ease),
-    margin-inline-end var(--motion-disclosure-duration) var(--motion-glide-ease),
-    visibility 0s linear var(--motion-disclosure-duration);
+  display: none;
 }
 .mx-thread-card[data-open] .mx-thread-header-extras {
-  max-width: 24rem;
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  margin-inline-end: calc(var(--spacing) * 1.5);
-  transition:
-    opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-    max-width var(--motion-disclosure-duration) var(--motion-glide-ease),
-    margin-inline-end var(--motion-disclosure-duration) var(--motion-glide-ease),
-    visibility 0s;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mx-thread-header-gap);
+  white-space: nowrap;
 }
 .mx-thread-date {
   justify-content: flex-end;
-  min-width: 4.25rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -729,47 +685,19 @@
   align-items: center;
   line-height: inherit;
 }
-.mx-thread-direction {
+/* Commit header layout in one paint; only the shared body panel animates height. */
+.mx-thread-direction,
+.mx-thread-heading .mx-thread-meta-toggle,
+.mx-thread-card[data-open] .mx-thread-snippet {
+  display: none;
+}
+.mx-thread-card[data-open] .mx-thread-direction {
   display: inline-block;
   min-width: 0;
-  max-width: 0;
-  opacity: 0;
-  visibility: hidden;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--color-text-subtle);
   font-weight: var(--font-weight-normal);
-  transition:
-    opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-    max-width var(--motion-disclosure-duration) var(--motion-glide-ease),
-    visibility 0s linear var(--motion-disclosure-duration);
-}
-.mx-thread-heading .mx-thread-meta-toggle {
-  display: inline-grid;
-  flex: none;
-  max-width: 0;
-  opacity: 0;
-  visibility: hidden;
-  overflow: hidden;
-  pointer-events: none;
-  transition:
-    opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-    max-width var(--motion-disclosure-duration) var(--motion-glide-ease),
-    visibility 0s linear var(--motion-disclosure-duration);
-}
-.mx-thread-card[data-open] .mx-thread-snippet {
-  flex: 0 0 0px;
-  max-width: 0;
-  opacity: 0;
-  visibility: hidden;
-  margin-inline-start: 0;
-  pointer-events: none;
-  transition:
-    opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-    max-width var(--motion-disclosure-duration) var(--motion-glide-ease),
-    margin-inline-start var(--motion-disclosure-duration) var(--motion-glide-ease),
-    visibility 0s linear var(--motion-disclosure-duration);
 }
 .mx-thread-card[data-open] .mx-thread-sender {
   max-width: 100%;
@@ -800,6 +728,10 @@
 .mx-thread-header:has(.mx-thread-more) .mx-thread-trigger {
   padding-inline-end: 0;
 }
+.mx-thread-card:not([data-open]) .mx-thread-trigger {
+  column-gap: var(--mx-thread-preview-column-gap);
+  padding-inline-end: var(--mx-thread-preview-column-gap);
+}
 .mx-thread-header-actions {
   display: flex;
   align-items: center;
@@ -809,7 +741,7 @@
 .mx-thread-more {
   display: inline-flex;
   align-items: center;
-  margin-inline-start: calc(var(--spacing) * 2.5);
+  margin-inline-start: var(--mx-thread-header-gap);
 }
 .mx-thread-card[data-open] .mx-thread-trigger {
   flex: 0 1 auto;
@@ -817,14 +749,19 @@
   padding-inline-end: 0;
 }
 .mx-thread-card[data-open] .mx-thread-heading .mx-thread-meta-toggle {
-  max-width: 2.5rem;
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  transition:
-    opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-    max-width var(--motion-disclosure-duration) var(--motion-glide-ease),
-    visibility 0s;
+  display: inline-grid;
+  flex: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .mx-thread-card[data-open] .mx-thread-heading .mx-thread-meta-toggle {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .mx-thread-card[data-open] .mx-thread-header:hover .mx-thread-meta-toggle,
+  .mx-thread-card[data-open] .mx-thread-heading .mx-thread-meta-toggle:is(:focus-visible, [aria-expanded='true']) {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .mx-thread-meta-toggle[aria-expanded='true'] svg {
   rotate: 90deg;
@@ -844,15 +781,6 @@
   animation: mx-reveal var(--motion-glide-fade-duration) var(--motion-glide-ease);
 }
 @media (prefers-reduced-motion: reduce) {
-  .mx-thread-card,
-  .mx-thread-header,
-  .mx-thread-sender,
-  .mx-thread-snippet,
-  .mx-thread-direction,
-  .mx-thread-heading .mx-thread-meta-toggle,
-  .mx-thread-header-extras {
-    transition: none;
-  }
   .mx-translate-dot {
     animation: none;
     opacity: 0.75;
@@ -867,36 +795,31 @@
     transition-property: transform, rotate;
   }
 }
-.mx-thread-card[data-open] .mx-thread-direction {
-  max-width: 18rem;
-  opacity: 1;
-  visibility: visible;
-  transition:
-    opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-    max-width var(--motion-disclosure-duration) var(--motion-glide-ease),
-    visibility 0s;
-}
 .mx-detail-action.mx-open-tracking {
   display: inline-flex;
   width: auto;
 }
 .mx-translate-control {
+  position: relative;
   display: inline-flex;
   align-items: center;
 }
 .mx-translate-dots {
+  position: absolute;
+  inset: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: calc(var(--spacing) * 0.5);
-  width: calc(var(--spacing) * 3.5);
-  margin-inline-start: calc(var(--spacing) * 0.5);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--motion-disclosure-duration) var(--motion-glide-ease);
 }
 .mx-translate-dots[data-active='true'] {
   opacity: 1;
+}
+.mx-translate-control:has(.mx-translate-dots[data-active='true']) button > svg {
+  opacity: 0;
 }
 .mx-translate-dot {
   width: 0.1875rem;
@@ -1190,6 +1113,19 @@
 .mx-thread-content :is(.mx-message-text, .mx-rich-message) {
   color: var(--foreground);
 }
+.mx-thread-message-subject {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 calc(var(--spacing) * 2);
+  margin-block-end: calc(var(--spacing) * 3);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-ui);
+  overflow-wrap: anywhere;
+}
+.mx-thread-message-subject strong {
+  color: var(--foreground);
+  font-weight: var(--font-weight-label);
+}
 .mx-provider-message {
   overflow-x: auto;
   white-space: normal;
@@ -1206,8 +1142,8 @@
   object-fit: contain;
 }
 .mx-thread-meta:not([hidden]) {
-  --mx-thread-meta-group-gap: 0.75rem;
-  --mx-thread-meta-row-gap: 0.375rem;
+  --mx-thread-meta-group-gap: calc(var(--spacing) * 3);
+  --mx-thread-meta-row-gap: calc(var(--spacing) * 1.5);
   display: grid;
   gap: var(--mx-thread-meta-group-gap);
   margin-block-end: calc(var(--spacing) * 3);
@@ -1234,6 +1170,7 @@
 }
 .mx-thread-meta-date {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: calc(var(--spacing) * 2);
@@ -1367,6 +1304,7 @@
     display: inline;
   }
   .mx-thread-header {
+    --mx-thread-preview-column-gap: calc(var(--spacing) * 2);
     align-items: start;
   }
   .mx-thread-contact-trigger {
@@ -1385,19 +1323,6 @@
   }
   .mx-thread-snippet {
     flex: 1 0 100%;
-    max-height: 1.5rem;
-    margin-inline-start: 0;
-    transition:
-      opacity var(--motion-disclosure-duration) var(--motion-glide-ease),
-      max-height var(--motion-disclosure-duration) var(--motion-glide-ease),
-      visibility 0s;
-  }
-  .mx-thread-card[data-open] .mx-thread-snippet {
-    flex: 0 0 100%;
-    max-width: 100%;
-    max-height: 0;
-    opacity: 0;
-    visibility: hidden;
   }
   .mx-letter {
     padding-block: calc(var(--spacing) * 3);

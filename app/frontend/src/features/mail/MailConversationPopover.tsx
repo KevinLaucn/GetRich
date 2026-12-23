@@ -97,12 +97,12 @@ export function MailConversationPopover({
                   onClick={handleStartRename}
                 >
                   <Pencil className="size-3" aria-hidden="true" />
-                  修改标题
+                  修改内部标题
                 </Button>
               )}
             </div>
             <PopoverDescription className="text-xs">
-              仅在搞钱办内部归并，不影响原始邮件线程。
+              归并和这里的标题只在搞钱办内生效，不会更改 Gmail 主题。
             </PopoverDescription>
           </PopoverHeader>
 

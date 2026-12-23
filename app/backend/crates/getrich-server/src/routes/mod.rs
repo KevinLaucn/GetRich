@@ -285,6 +285,7 @@ pub fn build_openapi_router(
             .routes(routes!(mail::get_health_summary))
             .routes(routes!(mail::get_aliases))
             .routes(routes!(mail::post_unread))
+            .routes(routes!(mail::post_star))
             .routes(routes!(mail::post_archive))
             .routes(routes!(mail::post_spam))
             .routes(routes!(mail::post_trash))

@@ -1,7 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type KeyboardEvent, type MouseEvent,
+} from 'react';
 import { Button } from '@/components/ui/button';
+import { ImageLightbox } from '@/components/common/ImageLightbox';
 import {
   mailImageUnavailable,
+  isInlineMailImage,
   mailReaderPartInlineRefs,
   parseMailReaderSource,
   prepareMailReaderPart,
@@ -174,13 +179,24 @@ const inlineValueOf = new WeakMap<Element, string | null>();
 const failedMediaFallbacks = new WeakMap<Element, Element>();
 
 function observeImage(img: HTMLImageElement, source: Element): void {
+  const addPreviewAffordance = () => {
+    // Only bytes already decoded by the mail reader. Preserve real links,
+    // and don't convert remote requests or blocked placeholders into previews.
+    if (!isInlineMailImage(img.getAttribute('src') ?? '') || img.closest('a[href]')) return;
+    img.dataset.mailInlineZoom = '';
+    img.tabIndex = 0;
+    img.setAttribute('role', 'button');
+    img.setAttribute('aria-label', img.alt ? `查看原图：${img.alt}` : '查看原图');
+  };
   if (!(img.complete && img.naturalWidth > 0)) img.dataset.mailImageLoading = '';
+  else queueMicrotask(addPreviewAffordance);
   img.addEventListener('load', () => {
     if (!img.isConnected) return;
     if (source instanceof HTMLImageElement && !source.hasAttribute('data-mail-image-reserved')) {
       rememberDecodedMailImage(source, img);
     }
     delete img.dataset.mailImageLoading;
+    addPreviewAffordance();
   }, { once: true });
   img.addEventListener('error', () => {
     if (!img.isConnected) return;
@@ -241,6 +257,16 @@ function updateInlineReader(element: HTMLDivElement | null, data?: Record<string
   }
 }
 
+let sharedLayoutSheet: CSSStyleSheet | null = null;
+function getLayoutStyleSheet(): CSSStyleSheet | null {
+  if (typeof CSSStyleSheet === 'undefined') return null;
+  if (!sharedLayoutSheet) {
+    sharedLayoutSheet = new CSSStyleSheet();
+    sharedLayoutSheet.replaceSync(readerStyles);
+  }
+  return sharedLayoutSheet;
+}
+
 function renderReader(element: HTMLDivElement, source: MailReaderSource, content: HTMLElement, css: string): void {
   const shadow = element.shadowRoot ?? element.attachShadow({ mode: 'open' });
   const previous = mountedReaderState.get(shadow);
@@ -255,14 +281,26 @@ function renderReader(element: HTMLDivElement, source: MailReaderSource, content
     });
     return;
   }
-  const layout = document.createElement('style');
-  layout.textContent = readerStyles;
-  const senderFormatting = document.createElement('style');
-  senderFormatting.textContent = css;
   const rendered = document.importNode(content, true);
   const preparedImages = content.querySelectorAll('img');
   rendered.querySelectorAll('img').forEach((img, index) => observeImage(img, preparedImages[index]));
-  shadow.replaceChildren(layout, senderFormatting, rendered);
+  const layoutSheet = getLayoutStyleSheet();
+  if (layoutSheet && 'adoptedStyleSheets' in shadow) {
+    const sheets: CSSStyleSheet[] = [layoutSheet];
+    if (css) {
+      const senderSheet = new CSSStyleSheet();
+      senderSheet.replaceSync(css);
+      sheets.push(senderSheet);
+    }
+    shadow.adoptedStyleSheets = sheets;
+    shadow.replaceChildren(rendered);
+  } else {
+    const layout = document.createElement('style');
+    layout.textContent = readerStyles;
+    const senderFormatting = document.createElement('style');
+    senderFormatting.textContent = css;
+    shadow.replaceChildren(layout, senderFormatting, rendered);
+  }
   mountedReaderState.set(shadow, {
     source,
     content,
@@ -302,6 +340,9 @@ export function MailReaderDocument({
   const [manualLoaded, setManualLoaded] = useState(false);
   const [historyOpened, setHistoryOpened] = useState(false);
   const [paintedSource, setPaintedSource] = useState<MailReaderSource | null>(null);
+  const imageOrigin = useRef<HTMLImageElement | null>(null);
+  const [preview, setPreview] = useState<{ src: string; name: string; source: MailReaderSource | null }>();
+  const [previewOpen, setPreviewOpen] = useState(false);
   const mode =
     remoteImages === 'manual' || remoteImages === 'always' || remoteImages === 'never'
       ? remoteImages
@@ -320,6 +361,19 @@ export function MailReaderDocument({
       return null;
     }
   }, [body, blockTrackers, sent, cache]);
+  function openImage(event: MouseEvent<HTMLDivElement> | KeyboardEvent<HTMLDivElement>) {
+    if ('key' in event && (event.repeat || (event.key !== 'Enter' && event.key !== ' '))) return;
+    const image = event.nativeEvent.composedPath()[0];
+    if (!(image instanceof HTMLImageElement) || !image.hasAttribute('data-mail-inline-zoom') ||
+        image.closest('a[href]') || !image.complete || !image.naturalWidth) return;
+    const src = image.getAttribute('src') ?? '';
+    if (!isInlineMailImage(src)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    imageOrigin.current = image;
+    setPreview({ src, name: image.alt || '邮件内嵌图片', source });
+    setPreviewOpen(true);
+  }
 
   useEffect(() => {
     if (!mediaEnabled || !source || paintedSource === source) return;
@@ -401,7 +455,7 @@ export function MailReaderDocument({
         </div>
       )}
       {hasLayout ? (
-        <div className="mx-provider-message" ref={mountBody} />
+        <div className="mx-provider-message" ref={mountBody} onClick={openImage} onKeyDown={openImage} />
       ) : (
         <p className="mx-message-text mx-provider-message" data-plain>
           {parsedPlainTranslation?.plainText || visible?.content.textContent || snippet || (!visible && '此邮件的正文格式无法显示。')}
@@ -409,10 +463,19 @@ export function MailReaderDocument({
       )}
       {source?.hasHistory && (
         <MailQuote onOpenChange={setHistoryOpened}>
-          {history ? <div className="mx-provider-message" ref={mountHistory} /> : <span />}
+          {history ? <div className="mx-provider-message" ref={mountHistory} onClick={openImage} onKeyDown={openImage} /> : <span />}
         </MailQuote>
       )}
       {truncated && <p role="note">正文过长，此处仅显示前半部分。</p>}
+      {preview && preview.source === source && mediaEnabled && (
+        <ImageLightbox
+          src={preview.src}
+          name={preview.name}
+          originRef={imageOrigin}
+          open={previewOpen}
+          onOpenChange={setPreviewOpen}
+        />
+      )}
     </>
   );
 }

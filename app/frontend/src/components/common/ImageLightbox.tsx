@@ -107,6 +107,8 @@ export interface ImageLightboxProps {
   coverOnly?: boolean;
   triggerClassName?: string;
   children?: ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function ImageLightbox({
@@ -121,6 +123,8 @@ export function ImageLightbox({
   coverOnly = false,
   triggerClassName,
   children,
+  open: controlledOpen,
+  onOpenChange: onControlledChange,
 }: ImageLightboxProps) {
   const { setPopup, onOpenChange } = useImageOriginMotion(originRef);
   const backdrop = useRef<HTMLDivElement | null>(null);
@@ -166,10 +170,12 @@ export function ImageLightbox({
       backdrop.current.style.setProperty('--image-lightbox-close-opacity', opacity);
     }
     onOpenChange(open);
+    onControlledChange?.(open);
   }
   const image = loaded?.url ?? src;
   return (
     <Dialog
+      open={controlledOpen}
       onOpenChange={change}
       onOpenChangeComplete={(open: boolean) => {
         if (!open && loadImage) clearImage();
@@ -192,7 +198,7 @@ export function ImageLightbox({
         />
       )}
       {children}
-      {!trigger && !coverOnly && (
+      {!trigger && !coverOnly && controlledOpen === undefined && (
         <DialogTrigger
           aria-label={label}
           title={label}

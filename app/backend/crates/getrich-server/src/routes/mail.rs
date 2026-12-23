@@ -14,11 +14,12 @@ use getrich_core::contracts::{
     MailMessageReadQuery, MailMessageResponse, MailNotificationPreviewResponse, MailPreviewItem,
     MailSendKind, MailSendRequest, MailSenderDefaults, MailSenderDefaultsPatch,
     MailSenderNameRequest, MailSenderNameResponse, MailSentResponse, MailSidebarCountsResponse,
-    MailSignatureRequest, MailSignatureResponse, MailSpammedResponse, MailSyncStatus, MailThread,
-    MailThreadActionRequest, MailThreadCacheMode, MailThreadQuery, MailThreadResponse,
-    MailThreadRouteQuery, MailThreadRouteResponse, MailTotalCountResponse, MailTrackingState,
-    MailTrashRequest, MailTrashResponse, MailUnreadCountResponse, MailUnreadRequest,
-    MailUnreadResponse, MailView, MailWebhookStatusResponse, Mailbox,
+    MailSignatureRequest, MailSignatureResponse, MailSpammedResponse, MailStarRequest,
+    MailStarResponse, MailSyncStatus, MailThread, MailThreadActionRequest, MailThreadCacheMode,
+    MailThreadQuery, MailThreadResponse, MailThreadRouteQuery, MailThreadRouteResponse,
+    MailTotalCountResponse, MailTrackingState, MailTrashRequest, MailTrashResponse,
+    MailUnreadCountResponse, MailUnreadRequest, MailUnreadResponse, MailView,
+    MailWebhookStatusResponse, Mailbox,
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::navigation::is_mail_thread_id;
@@ -2327,7 +2328,9 @@ pub async fn get_inline_image(
     let limit = if q.purpose.is_some() {
         2_100_000
     } else {
-        768 * 1024
+        // Match the composer per-image budget. The reader still enforces a
+        // byte limit, image magic checks and a shared decode/load budget.
+        1024 * 1024
     };
     if att.byte_size.unwrap_or(0) > limit as u64 {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "mail_size_limit");
@@ -3531,6 +3534,101 @@ pub async fn post_unread(
 
 #[utoipa::path(
     post,
+    path = "/api/integrations/nylas/mail/star",
+    operation_id = "mailStar",
+    request_body = MailStarRequest,
+    params(AccountQuery),
+    responses((status = 200, description = "mailStar", body = MailStarResponse))
+)]
+pub async fn post_star(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<AccountQuery>,
+    body: Bytes,
+) -> Response {
+    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_nylas_enabled(&cfg) {
+        return response;
+    }
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let req = match parse_mail_body::<MailStarRequest>(
+        &headers,
+        &body,
+        MAX_BODY_BYTES,
+        "invalid_mail_input",
+    ) {
+        Ok(request) if request.is_valid() => request,
+        Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+        Err(response) => return response,
+    };
+    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let provider_threads =
+        match resolve_action_provider_threads(&nylas, &cfg, &scope, &acc.id, &req.thread).await {
+            Ok(threads) => threads,
+            Err(error) => return nylas_error_response(error),
+        };
+    let mut result = Ok(());
+    // On partial success, preserve updates already confirmed by the provider
+    // and invalidate their read models even though the full action failed.
+    for provider_thread in &provider_threads {
+        let observed = Utc::now();
+        match nylas
+            .client
+            .update_thread_starred(&cfg.settings, &acc.id, provider_thread, req.starred)
+            .await
+        {
+            Ok(_) => {
+                if let Some(ref archive) = nylas.archive
+                    && archive
+                        .patch_thread_starred(
+                            &cfg.settings.application_id,
+                            cfg.settings.region_str(),
+                            &acc.id,
+                            provider_thread,
+                            observed,
+                            req.starred,
+                        )
+                        .await
+                        .is_err()
+                {
+                    tracing::error!("Could not mirror provider-confirmed thread star state");
+                }
+            }
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    state
+        .invalidate_mail_scope(
+            &cfg.settings.application_id,
+            cfg.settings.region_str(),
+            &acc.id,
+        )
+        .await;
+    if let Err(error) = result {
+        return nylas_error_response(error);
+    }
+    json_ok(
+        StatusCode::OK,
+        &MailStarResponse {
+            starred: req.starred,
+        },
+    )
+}
+
+#[utoipa::path(
+    post,
     path = "/api/integrations/nylas/mail/archive",
     operation_id = "mailArchive",
     request_body = MailThreadActionRequest,
@@ -3961,6 +4059,12 @@ pub async fn post_send(
                     return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
                 }
                 m.insert("content_id".to_string(), Value::String(clean.to_string()));
+                if is_gmail_account(&acc) {
+                    m.insert(
+                        "content_disposition".to_string(),
+                        Value::String("inline".into()),
+                    );
+                }
             }
             attachments_out.push(Value::Object(m));
         }
@@ -4372,7 +4476,7 @@ fn initial_undo_until(
     // Previous desktop bundles reject unknown response fields.
     let supported = headers
         .get("x-getrich-mail-send-protocol")
-        .is_some_and(|value| value == "2");
+        .is_some_and(|value| value == "2" || value == "3");
     (supported && job.status == "pending" && job.attempts == 0 && job.run_at > Utc::now())
         .then(|| job.run_at.to_rfc3339())
 }
@@ -4594,6 +4698,10 @@ pub async fn get_send_status(
     } else {
         None
     };
+    let include_thread_id = headers
+        .get("x-getrich-mail-send-protocol")
+        .is_some_and(|value| value == "3");
+    let mut local_thread_id = None;
     let message_id = if send_state == getrich_core::contracts::MailSendState::Sent {
         let payload = job.payload.as_ref();
         let app_id = payload
@@ -4612,8 +4720,50 @@ pub async fn get_send_status(
             (Some(app_id), Some(account_id), Some(msg_id), Some(thread_id))
                 if !msg_id.is_empty() && !thread_id.is_empty() =>
             {
-                let scope = nylas.opaque_handle(&["scope", app_id, account_id]);
-                Some(nylas.opaque_handle(&["message", &scope, thread_id, msg_id]))
+                let local = archive
+                    .find_local_message_id(
+                        app_id,
+                        cfg.settings.region_str(),
+                        account_id,
+                        thread_id,
+                        msg_id,
+                    )
+                    .await;
+                match local {
+                    Ok(Some(id)) => {
+                        if include_thread_id {
+                            let store = getrich_db::mail_conversations::MailConversationStore::new(
+                                archive.pool().clone(),
+                            );
+                            local_thread_id = store
+                                .resolve_target(
+                                    app_id,
+                                    cfg.settings.region_str(),
+                                    account_id,
+                                    thread_id,
+                                )
+                                .await
+                                .ok()
+                                .flatten()
+                                .filter(|target| {
+                                    target.provider_thread_id.as_deref() == Some(thread_id)
+                                })
+                                .and_then(|target| target.conversation_id.or(target.thread_id))
+                                .map(|id| id.to_string());
+                        }
+                        Some(archived_message_ref(id))
+                    }
+                    Ok(None) => {
+                        let scope = nylas.opaque_handle(&["scope", app_id, account_id]);
+                        Some(nylas.opaque_handle(&["message", &scope, thread_id, msg_id]))
+                    }
+                    Err(error) => {
+                        // A failed reader lookup must not turn an accepted send
+                        // into an apparent failure or permit another submission.
+                        tracing::warn!(error = %error, "Could not resolve accepted mail archive reference");
+                        None
+                    }
+                }
             }
             _ => None,
         }
@@ -4628,6 +4778,7 @@ pub async fn get_send_status(
             error_code,
             undo_until: initial_undo_until(&job, &headers),
             message_id,
+            thread_id: local_thread_id,
         },
     )
 }

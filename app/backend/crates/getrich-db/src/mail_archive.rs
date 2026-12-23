@@ -248,6 +248,27 @@ impl MailArchiveStore {
         Ok(())
     }
 
+    pub async fn patch_thread_starred(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        thread_id: &str,
+        observed: DateTime<Utc>,
+        starred: bool,
+    ) -> Result<(), DbError> {
+        sqlx::query("SELECT facai.patch_local_mail_thread_starred($1,$2,$3,$4,$5,$6)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(thread_id)
+            .bind(observed)
+            .bind(starred)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn patch_message_unread(
         &self,
@@ -571,6 +592,26 @@ impl MailArchiveStore {
                 .fetch_one(&self.pool)
                 .await?;
         Ok(provider_id)
+    }
+
+    pub async fn find_local_message_id(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        thread_id: &str,
+        message_id: &str,
+    ) -> Result<Option<Uuid>, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT facai.find_local_mail_message_id($1,$2,$3,$4,$5)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .bind(thread_id)
+                .bind(message_id)
+                .fetch_one(&self.pool)
+                .await?,
+        )
     }
 
     pub async fn read_message(

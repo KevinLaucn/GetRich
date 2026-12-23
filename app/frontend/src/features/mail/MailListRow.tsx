@@ -1,5 +1,7 @@
+import type { ReactNode } from 'react';
 import { Check, CircleAlert, Link2, Mail, MailOpen, Paperclip, Star } from 'lucide-react';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { RecordStatusBadge } from '@/components/common/RecordStatusBadge';
 import { MailDate, MailOpenTrackingIndicator } from './MailMessageMeta';
 import { MailRowMenu } from './MailRowMenu';
 import type { ResolvedBlockSender } from './mail-block-sender';
@@ -39,10 +41,13 @@ export interface MailListRowProps {
   readOnly?: boolean;
   canDone?: boolean;
   canSetUnread?: boolean;
+  canSetStar?: boolean;
   canCopyThreadLink?: boolean;
   showTracking?: boolean;
   sendFailure?: MailRowSendFailure;
+  sendStatus?: string;
   showActions?: boolean;
+  trailingAction?: ReactNode;
   blockSender?: ResolvedBlockSender | null;
   loadBlockSender?: ((signal: AbortSignal) => Promise<ResolvedBlockSender | null>) | null;
   canMoveBlockedThread?: boolean;
@@ -74,10 +79,13 @@ export function MailListRow({
   readOnly,
   canDone,
   canSetUnread,
+  canSetStar,
   canCopyThreadLink,
   showTracking,
   sendFailure,
+  sendStatus,
   showActions = true,
+  trailingAction,
   blockSender,
   loadBlockSender,
   canMoveBlockedThread,
@@ -98,6 +106,7 @@ export function MailListRow({
       aria-label={
         (unread ? '未读 · ' : '') +
         (sendFailure ? `${sendFailure} · ` : '') +
+        (sendStatus ? `${sendStatus} · ` : '') +
         message.from +
         ' · ' +
         message.name +
@@ -136,6 +145,7 @@ export function MailListRow({
         </span>
         <span className="mx-end">
           {sendFailure && <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />}
+          {sendStatus && <RecordStatusBadge tone={sendFailure ? 'red' : 'neutral'}>{sendStatus}</RecordStatusBadge>}
           {mergedThreadCount && mergedThreadCount > 1 && (
             <Link2
               className="size-3.25 text-muted-foreground"
@@ -179,6 +189,7 @@ export function MailListRow({
           readOnly={readOnly}
           canDone={canDone}
           canSetUnread={canSetUnread}
+          canSetStar={canSetStar}
           canCopyThreadLink={canCopyThreadLink}
           blockSender={blockSender}
           loadBlockSender={loadBlockSender}
@@ -190,6 +201,7 @@ export function MailListRow({
           row={row}
         />
       ) : row}
+      {trailingAction && <div className="mx-row-actions">{trailingAction}</div>}
     </div>
   );
 }

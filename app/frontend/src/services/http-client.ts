@@ -107,7 +107,8 @@ export function binaryApiHref(id: ApiRouteId, query: Record<string, string>): st
 // Older desktop bundles validate strict response shapes; these reads opt in
 // to new mail metadata regardless of which API adapter the caller uses.
 function operationHeaders(id: string): Record<string, string> | undefined {
-  if (id === 'mailSend' || id === 'mailSendStatus') return { 'x-getrich-mail-send-protocol': '2' };
+  if (id === 'mailSend') return { 'x-getrich-mail-send-protocol': '2' };
+  if (id === 'mailSendStatus') return { 'x-getrich-mail-send-protocol': '3' };
   if (id === 'mailHealthSummary') return { 'x-getrich-mail-health': '2' };
   return id === 'mailThread' || id === 'mailMessage' ? { 'x-getrich-mail-sent': '1' } : undefined;
 }

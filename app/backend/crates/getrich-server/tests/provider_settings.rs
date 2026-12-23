@@ -116,9 +116,27 @@ async fn request(
         .unwrap();
     assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
     let status = result.status();
-    let body = to_bytes(result.into_body(), 24 * 1024).await.unwrap();
+    let body = to_bytes(result.into_body(), 24 * 1024)
+        .await
+        .unwrap_or_else(|error| panic!("{method} {path} ({status}): {error}"));
     let value = serde_json::from_slice(&body).unwrap();
     (status, value)
+}
+
+fn original_inline_gif() -> Vec<u8> {
+    // A normal 1px GIF with a large comment extension, over the old preview cap.
+    let mut gif = STANDARD
+        .decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        .unwrap();
+    assert_eq!(gif.pop(), Some(0x3b));
+    gif.extend_from_slice(&[0x21, 0xfe]);
+    let block = [b'a'; 255];
+    for _ in 0..3600 {
+        gif.push(255);
+        gif.extend_from_slice(&block);
+    }
+    gif.extend_from_slice(&[0, 0x3b]);
+    gif
 }
 
 #[tokio::test]
@@ -290,20 +308,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                 match id.as_str() {
                     "proof" => (StatusCode::OK, b"%PDF-1.7\n%%EOF".to_vec()),
                     "fake-pdf" => (StatusCode::OK, b"<html>Not a PDF</html>".to_vec()),
-                    "inline-proof" => {
-                        // A normal 1px GIF with a large comment extension,
-                        // sized between the reader and forward limits.
-                        let mut gif = STANDARD.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7").unwrap();
-                        assert_eq!(gif.pop(), Some(0x3b));
-                        gif.extend_from_slice(&[0x21, 0xfe]);
-                        let block = [b'a'; 255];
-                        for _ in 0..3600 {
-                            gif.push(255);
-                            gif.extend_from_slice(&block);
-                        }
-                        gif.extend_from_slice(&[0, 0x3b]);
-                        (StatusCode::OK, gif)
-                    }
+                    "inline-proof" => (StatusCode::OK, original_inline_gif()),
                     _ => (StatusCode::NOT_FOUND, Vec::new()),
                 }
             }),
@@ -314,6 +319,10 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                 let archive = concurrent_reader.clone();
                 async move {
                     assert!(bearer(&headers, NYLAS_KEY));
+                    if let Some(starred) = body["starred"].as_bool() {
+                        assert_eq!(body, json!({"starred":starred}), "only update the star");
+                        return Json(json!({"data":{"id":"thread-local-1","starred":starred}}));
+                    }
                     let unread = body["unread"].as_bool().unwrap();
                     if !unread {
                         // Record a newer observation before the older upstream request returns.
@@ -1171,7 +1180,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
                 "folders": ["INBOX"],
                 "attachments": [
                     {"id":"proof","filename":"proof.pdf","content_type":"application/octet-stream","size":14},
-                    {"id":"inline-proof","filename":"proof.gif","content_type":"image/gif","content_id":"large-proof@fixture.test","is_inline":true,"size":921644},
+                    {"id":"inline-proof","filename":"proof.gif","content_type":"image/gif","content_id":"large-proof@fixture.test","is_inline":true,"size":original_inline_gif().len()},
                     {"id":"fake-pdf","filename":"fake.pdf","content_type":"application/pdf","size":22},
                     {"id":"notes","filename":"notes.txt","content_type":"text/plain","size":4}
                 ],
@@ -1341,6 +1350,68 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(response["error"], "provider_not_found");
+
+    let star_path = format!("/api/integrations/nylas/mail/star?account={account_id}");
+    let favorites_path =
+        format!("/api/integrations/nylas/mail/inbox?account={account_id}&view=starred");
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &star_path,
+            cookie,
+            ORIGIN,
+            json!({
+                "thread":other_thread,"starred":true
+            })
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND,
+        "a thread from a different grant cannot be starred"
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &star_path,
+            cookie,
+            ORIGIN,
+            json!({
+                "thread":local_thread_id,"starred":true
+            })
+        )
+        .await,
+        (StatusCode::OK, json!({"starred":true}))
+    );
+    let (status, favorites) =
+        request(&app, "GET", &favorites_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let favorites = favorites["threads"].as_array().unwrap();
+    assert_eq!(favorites.len(), 1);
+    assert_eq!(favorites[0]["id"], local_thread_id);
+    assert_eq!(
+        favorites[0]["unread"], true,
+        "star update does not touch other attributes"
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &star_path,
+            cookie,
+            ORIGIN,
+            json!({
+                "thread":local_thread_id,"starred":false
+            })
+        )
+        .await,
+        (StatusCode::OK, json!({"starred":false}))
+    );
+    let (status, favorites) =
+        request(&app, "GET", &favorites_path, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(favorites["threads"].as_array().unwrap().is_empty());
 
     nylas_down.store(true, Ordering::SeqCst);
     let (status, local_thread) = request(
@@ -1723,37 +1794,41 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         "/api/integrations/nylas/mail/inline-image?account={account_id}&thread={local_thread_id}&message={}&cid=large-proof@fixture.test",
         original_message["id"].as_str().unwrap()
     );
-    let (status, _) = request(&app, "GET", &inline_path, cookie, ORIGIN, Value::Null).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    let forwarded = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("{inline_path}&purpose=forward"))
-                .header(header::HOST, HOST)
-                .header(header::ORIGIN, ORIGIN)
-                .header(header::COOKIE, session_cookie)
-                .header("sec-fetch-site", "same-origin")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(forwarded.status(), StatusCode::OK);
-    assert_eq!(forwarded.headers()[header::CACHE_CONTROL], "no-store");
-    // Only this response carries an original-sized, base64-encoded image.
-    let encoded = to_bytes(forwarded.into_body(), 3 * 1024 * 1024)
-        .await
-        .unwrap();
-    let inline: Value = serde_json::from_slice(&encoded).unwrap();
-    let data = inline["url"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("data:image/gif;base64,")
-        .unwrap();
-    let original = STANDARD.decode(data).unwrap();
-    assert!(original.len() > 768 * 1024 && original.len() < 2_100_000);
-    assert!(original.starts_with(b"GIF89a"));
+    let mut images = Vec::new();
+    for path in [
+        inline_path.clone(),
+        format!("{inline_path}&purpose=forward"),
+    ] {
+        let result = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, HOST)
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::COOKIE, session_cookie)
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+        let encoded = to_bytes(result.into_body(), 3 * 1024 * 1024).await.unwrap();
+        let inline: Value = serde_json::from_slice(&encoded).unwrap();
+        let data = inline["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("data:image/gif;base64,")
+            .unwrap();
+        images.push(STANDARD.decode(data).unwrap());
+    }
+    assert_eq!(
+        images[0], images[1],
+        "preview must preserve the original image"
+    );
+    assert_eq!(images[0], original_inline_gif());
 
     for name in ["fake.pdf", "notes.txt"] {
         let result = request(

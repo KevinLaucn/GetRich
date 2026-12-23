@@ -118,6 +118,7 @@ const groups: Record<string, readonly [keyof typeof load, boolean]> = {
   "mailSidebarCounts": ['mail', true],
   "mailSignature": ['mail', false],
   "mailSpam": ['mail', false],
+  "mailStar": ['mail', false],
   "mailSync": ['mail', true],
   "mailSyncRetry": ['mail', false],
   "mailThread": ['mail', true],

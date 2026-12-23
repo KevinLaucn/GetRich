@@ -1,6 +1,36 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectMailSendFailures, reconcileOptimisticReplies } from '../../app/frontend/src/features/mail/mail-send-failures.ts';
+import { optimisticMailInlineImages, projectMailSendFailures, projectOptimisticSentAttempts, reconcileOptimisticReplies } from '../../app/frontend/src/features/mail/mail-send-failures.ts';
+import { liveMailConversationTitle } from '../../app/frontend/src/features/mail/mail-threads.ts';
+
+test('Sent only replaces accepted local rows with their corresponding formal thread', () => {
+  const attempts = [
+    { requestKey: 'one', status: 'sent_syncing', threadId: 'formal-A' },
+    { requestKey: 'two', status: 'sent_syncing' },
+    { requestKey: 'three', status: 'failed', threadId: 'formal-A' },
+    { requestKey: 'four', status: 'unconfirmed', threadId: 'formal-A' },
+  ];
+  const result = projectOptimisticSentAttempts(attempts, new Set(['unrelated', 'formal-A']));
+  assert.deepEqual(result.settled, [attempts[0]]);
+  assert.deepEqual(result.visible, attempts.slice(1));
+});
+
+test('thread heading adopts a substantive newest subject but retains explicit internal titles', () => {
+  assert.equal(liveMailConversationTitle('初稿', 'Re: 回复：初稿'), '初稿');
+  assert.equal(liveMailConversationTitle('初稿', 'Re: 新主题'), 'Re: 新主题');
+  assert.equal(liveMailConversationTitle('初稿', 'Re: 新主题', '手工标题'), '手工标题');
+  assert.equal(liveMailConversationTitle('初稿', null), '初稿');
+});
+
+test('local reply image bridge includes only well-formed CID raster parts', () => {
+  assert.deepEqual(optimisticMailInlineImages([
+    { content_id: 'shot.1@facai.invalid', content_type: 'image/png', content: 'AAAA' },
+    { content_type: 'image/png', content: 'AAAA' },
+    { content_id: 'missing mime', content: 'AAAA' },
+    { content_id: 'svg', content_type: 'image/svg+xml', content: 'AAAA' },
+    { content_id: 'bad', content_type: 'image/png', content: 'https://example.test' },
+  ]), { 'shot.1@facai.invalid': 'data:image/png;base64,AAAA' });
+});
 
 test('only verified failures and hard bounces appear on Sent', () => {
   const failed = { jobId: 'failed', state: 'failed' };

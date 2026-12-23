@@ -43,7 +43,7 @@ const fontLegacySizeMap: Record<string, string> = {
   '7': '48px',
 };
 const inlineImage = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/]+=*$/i;
-function isInlineMailImage(src: string): boolean {
+export function isInlineMailImage(src: string): boolean {
   return src.length <= 2_800_000 && inlineImage.test(src);
 }
 
@@ -87,6 +87,17 @@ function copyFormatting(from: CSSStyleDeclaration, to: CSSStyleDeclaration): voi
       to.setProperty(property, value, from.getPropertyPriority(property));
     }
   }
+}
+
+let inlineStyleParser: CSSStyleDeclaration | undefined;
+
+/** Parsed sender attributes are inert data. The production CSP prevents the
+ * DOMParser document's own element.style from reflecting those attributes. */
+function parseInlineFormatting(raw: string): CSSStyleDeclaration {
+  inlineStyleParser ??= document.createElement('span').style;
+  // Never mount this parser element or copy its cssText to the reader.
+  inlineStyleParser.cssText = raw;
+  return inlineStyleParser;
 }
 
 function normalizeEmailSelector(selector: string): string {
@@ -151,6 +162,11 @@ export function mailReaderPartInlineRefs(refs: readonly string[], availableIds: 
 function safeExternalImage(src: string): string | null {
   try {
     const url = new URL(src);
+    // Some older templates still use HTTP for public image sources. Upgrade
+    // the default endpoint only; never request the original URL or fall back.
+    if (/^http:\/\//i.test(src) && url.protocol === 'http:' && !url.port) {
+      url.protocol = 'https:';
+    }
     const host = url.hostname.toLowerCase().replace(/\.$/, '');
     if (
       url.protocol !== 'https:' ||
@@ -197,12 +213,10 @@ function applyLegacyHtmlAttributes(source: Element, target: HTMLElement): void {
     }
   }
 
-  if (target.tagName !== 'IMG') {
-    for (const dim of ['width', 'height'] as const) {
-      const raw = source.getAttribute(dim)?.trim();
-      if (raw && safeLegacySize.test(raw)) {
-        setIfEmpty(dim, /^\d+(?:\.\d+)?$/.test(raw) ? `${raw}px` : raw);
-      }
+  for (const dim of ['width', 'height'] as const) {
+    const raw = source.getAttribute(dim)?.trim();
+    if (raw && safeLegacySize.test(raw)) {
+      setIfEmpty(dim, /^\d+(?:\.\d+)?$/.test(raw) ? `${raw}px` : raw);
     }
   }
 
@@ -235,8 +249,15 @@ function decorate(source: Element, target: HTMLElement, imageUrl?: string): void
   if (align && /^(?:left|center|right|justify|middle|top|bottom|baseline)$/.test(align)) {
     target.setAttribute('align', align);
   }
-  if (source instanceof HTMLElement && source.style?.length) {
-    copyFormatting(source.style, target.style);
+  const raw = source.getAttribute('style');
+  const formatting = raw ? parseInlineFormatting(raw) : undefined;
+  if (formatting) copyFormatting(formatting, target.style);
+  if (
+    source.hasAttribute('hidden') ||
+    formatting?.display === 'none' ||
+    (raw && /(?:^|;)\s*mso-hide\s*:\s*all\s*(?:!important\s*)?(?:;|$)/i.test(raw))
+  ) {
+    target.hidden = true;
   }
   applyLegacyHtmlAttributes(source, target);
 

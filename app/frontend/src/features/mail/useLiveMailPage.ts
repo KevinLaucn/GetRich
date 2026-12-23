@@ -134,6 +134,7 @@ export function useLiveMailPage<TItem extends { id: string }, K extends string>(
     pages: list.pages.length,
     load,
     refresh,
+    refreshHead: list.refreshHead,
     updateEntry: list.updateItem,
     restoreEntry: list.restoreItem,
   };

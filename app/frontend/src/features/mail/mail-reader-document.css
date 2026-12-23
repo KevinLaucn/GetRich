@@ -37,6 +37,15 @@ img[data-mail-image-loading] {
   opacity: 0;
 }
 
+img[data-mail-inline-zoom] {
+  cursor: zoom-in;
+}
+
+img[data-mail-inline-zoom]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
 span[data-mail-image-reserved] {
   display: inline-block;
   overflow: hidden;

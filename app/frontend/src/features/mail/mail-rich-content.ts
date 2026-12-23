@@ -1,5 +1,6 @@
 import { decodeEditorHtml } from '@/components/editor/rich-text-content';
 import { isImageData } from '@/components/editor/RichTextPaste';
+import { inlineMailImageDimensions, type MailImageDimensions } from '@/lib/mail-image-dimensions';
 import { cleanMailSignature } from './mail-signature';
 export { localRichBody } from '@/components/editor/rich-text-content';
 
@@ -18,11 +19,16 @@ export interface MailCidMessageInput {
   cleanQuotedHtml?: HTMLElement | null;
 }
 
+// Serialized into the outgoing HTML for Gmail and other recipients. This
+// is a display bound, never an instruction to resample the attached bytes.
+const outgoingInlineDisplayWidth = 600;
+
 export function buildCidContent(
   { editorState, body, signature, quotedText, cleanQuotedHtml }: MailCidMessageInput,
   namespace: string,
 ): { html: string; text: string; inline: MailInlineCidPart[] } {
   const inline = new Map<string, MailInlineCidPart>();
+  const dimensions = new Map<string, MailImageDimensions | undefined>();
   const root = editorState
     ? decodeEditorHtml(editorState, (src: string) => {
         if (!isImageData(src)) return null;
@@ -35,10 +41,24 @@ export function buildCidContent(
           const extension = contentType.split('/')[1];
           part = { cid, data, contentType, filename: `inline-${index}.${extension}` };
           inline.set(src, part);
+          dimensions.set(cid, inlineMailImageDimensions(src));
         }
         return `cid:${part.cid}`;
       })
     : document.implementation.createHTMLDocument('').body;
+  for (const image of root.querySelectorAll<HTMLImageElement>('img[src^="cid:"]')) {
+    const cid = image.getAttribute('src')!.slice(4);
+    if (!dimensions.has(cid)) continue;
+    const size = dimensions.get(cid);
+    if (size) {
+      const width = Math.min(size.width, outgoingInlineDisplayWidth);
+      image.setAttribute('width', String(width));
+      image.setAttribute('height', String(Math.max(1, Math.round(size.height * width / size.width))));
+    }
+    image.setAttribute('style', size
+      ? 'max-width:100%;height:auto;'
+      : `max-width:${outgoingInlineDisplayWidth}px;max-width:min(100%,${outgoingInlineDisplayWidth}px);height:auto;`);
+  }
   if (!editorState) {
     const paragraph = root.ownerDocument.createElement('p');
     String(body || '')

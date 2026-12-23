@@ -1,5 +1,18 @@
 -- A synthetic archive reference resolves the selected message in the scoped mailbox.
 BEGIN;
+DO $permission$
+BEGIN
+  IF NOT has_function_privilege(
+    'getrich_mail_app', 'facai.find_local_mail_message_id(text,text,text,text,text)', 'EXECUTE'
+  ) OR EXISTS (
+    SELECT 1 FROM pg_proc p, LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+    WHERE p.oid = 'facai.find_local_mail_message_id(text,text,text,text,text)'::regprocedure
+      AND a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+  ) THEN
+    RAISE EXCEPTION 'Sent receipt lookup has incorrect execution privileges';
+  END IF;
+END
+$permission$;
 DO $fixture$
 DECLARE
   app text := 'desktop-reference-smoke';
@@ -25,10 +38,21 @@ BEGIN
       IS NOT NULL THEN
     RAISE EXCEPTION 'Durable reference resolved outside its original thread';
   END IF;
+  IF facai.find_local_mail_message_id(app, region, grant_a, 'fixture-thread', 'fixture-message')
+      IS DISTINCT FROM message_uuid THEN
+    RAISE EXCEPTION 'Sent receipt does not map to the durable reader ID';
+  END IF;
+  IF facai.find_local_mail_message_id(app, region, grant_a, 'unrelated-thread', 'fixture-message') IS NOT NULL
+     OR facai.find_local_mail_message_id(app, region, 'unrelated-grant', 'fixture-thread', 'fixture-message') IS NOT NULL THEN
+    RAISE EXCEPTION 'Sent receipt lookup escaped its original mailbox or thread';
+  END IF;
   UPDATE facai.mail_messages SET deleted_at = clock_timestamp() WHERE id = message_uuid;
   IF facai.resolve_local_mail_message(app, region, grant_a, 'fixture-thread', message_uuid)
       IS NOT NULL THEN
     RAISE EXCEPTION 'Deleted archive reference still resolves';
+  END IF;
+  IF facai.find_local_mail_message_id(app, region, grant_a, 'fixture-thread', 'fixture-message') IS NOT NULL THEN
+    RAISE EXCEPTION 'Deleted Sent receipt still maps to a reader ID';
   END IF;
 END
 $fixture$;

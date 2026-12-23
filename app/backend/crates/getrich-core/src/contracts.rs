@@ -2216,6 +2216,25 @@ pub struct MailUnreadResponse {
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct MailStarRequest {
+    pub thread: String,
+    pub starred: bool,
+}
+
+impl MailStarRequest {
+    pub fn is_valid(&self) -> bool {
+        is_thread_id(&self.thread)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailStarResponse {
+    pub starred: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MailThreadActionRequest {
     pub thread: String,
 }
@@ -2449,6 +2468,9 @@ pub struct MailSendStatusResponse {
     pub undo_until: Option<String>,
     #[serde(rename = "messageId", default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// Local list identity after the accepted message is materialized.
+    #[serde(rename = "threadId", default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

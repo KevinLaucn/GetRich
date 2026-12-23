@@ -30,9 +30,13 @@ import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMailAttachmentSize, makeMailAttachmentZip } from './mail-attachment-download';
 import {
-  classifyAttachmentPreview,
-  prepareAttachmentPreview,
-} from '@/lib/image-preview';
+  automaticMailAttachmentIds,
+  loadMailAttachmentImage,
+  loadMailAttachmentPreview,
+  mailAttachmentPreview,
+  type MailAttachmentLoader,
+  type ProviderAttachmentEntry,
+} from './mail-attachment-preview';
 import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
 import { downloadLocalAttachment, type LocalMailAttachmentEntry } from './mail-local-attachments';
 import { DateTimeText } from '@/components/common/datetime';
@@ -40,18 +44,11 @@ import { Spinner } from '@/components/ui/spinner';
 import type { useMailTranslation } from './use-mail-translation';
 import { mailListTimestamp, mailTimestamp, type MailTimestampInput } from './mail-time';
 
-export interface ProviderAttachmentEntry {
-  id?: string;
-  filename: string;
-  contentType?: string;
-  byteSize?: number | null;
-}
-
 export interface MailFilesProps {
   files?: string[];
   localAttachments?: LocalMailAttachmentEntry[];
   providerAttachments?: ProviderAttachmentEntry[];
-  loadAttachment?: (id: string, signal: AbortSignal, maxBytes?: number) => Promise<Blob>;
+  loadAttachment?: MailAttachmentLoader;
   loadPdfPreview?: (id: string, signal: AbortSignal) => Promise<Blob>;
   pdfPreviewHref?: (id: string) => string;
   onRemove?: (filename: string) => void;
@@ -110,34 +107,21 @@ export function MailFiles({
   }
   return (
     <div className="mx-file-chips">
-      {entries.map(({ filename, id, contentType }, index) => {
+      {entries.map((entry, index) => {
+        const { filename, id } = entry;
         const local = localAttachments.find(({ name }) => name === filename);
-        const chipKind = classifyAttachmentPreview(contentType, filename);
-        const chipMime = contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
-        const canPreviewChip =
-          Boolean(id && loadAttachment) &&
-          (chipKind === 'raster' ||
-            chipKind === 'svg' ||
-            chipKind === 'tiff' ||
-            chipKind === 'eps' ||
-            chipKind === 'psd');
-        const pdfHref =
-          id && chipKind === 'pdf' ? pdfPreviewHref?.(id) : undefined;
+        const { kind, mime, directImage } = mailAttachmentPreview(entry);
+        const pdfHref = id && kind === 'pdf' ? pdfPreviewHref?.(id) : undefined;
         return (
           <span key={id || filename + index}>
             <Paperclip className="size-4" aria-hidden="true" />
-            {id && loadAttachment && canPreviewChip ? (
+            {id && loadAttachment && directImage ? (
               <ImageLightbox
                 name={filename}
                 onDownloadOriginal={
-                  chipKind === 'raster' ? undefined : () => void download(id, filename)
+                  kind === 'raster' ? undefined : () => void download(id, filename)
                 }
-                loadImage={async (signal) => {
-                  const file = await loadAttachment(id, signal);
-                  const prepared = await prepareAttachmentPreview(file, chipKind, chipMime);
-                  if (prepared.kind === 'image') return prepared.blob;
-                  throw new Error('不支持直接预览该格式');
-                }}
+                loadImage={(signal) => loadMailAttachmentImage(loadAttachment, id, kind, mime, signal)}
                 trigger={
                   <WorkspaceAction
                     type="button"
@@ -264,19 +248,7 @@ function MailAttachmentGallery({
     }
   }
 
-  let automaticBytes = 12 * 1024 * 1024;
-  const previewIds = new Set<string>();
-  for (const entry of entries) {
-    const kind = classifyAttachmentPreview(entry.contentType, entry.filename);
-    if (
-      previewIds.size < 8 && entry.id && entry.byteSize && entry.byteSize > 0 &&
-      entry.byteSize <= Math.min(automaticBytes, previewByteLimit(kind)) &&
-      kind !== 'pdf' && kind !== 'other'
-    ) {
-      previewIds.add(entry.id);
-      automaticBytes -= entry.byteSize;
-    }
-  }
+  const previewIds = automaticPreviews ? automaticMailAttachmentIds(entries) : null;
   const exactTotal = entries.every(({ byteSize }) => byteSize != null)
     ? entries.reduce((sum, entry) => sum + (entry.byteSize ?? 0), 0)
     : null;
@@ -340,7 +312,7 @@ function MailAttachmentGallery({
             loadAttachment={loadAttachment}
             pdfPreviewHref={pdfPreviewHref}
             previewPdf={loadPdfPreview ? previewPdf : undefined}
-            automaticPreviewAllowed={automaticPreviews && Boolean(entry.id && previewIds.has(entry.id))}
+            automaticPreviewAllowed={Boolean(entry.id && previewIds?.has(entry.id))}
             busy={busy}
             save={save}
           />
@@ -369,12 +341,8 @@ function MailAttachmentGallery({
   );
 }
 
-function previewByteLimit(kind: ReturnType<typeof classifyAttachmentPreview>) {
-  return (kind === 'raster' ? 4 : kind === 'svg' ? 1 : 8) * 1024 * 1024;
-}
-
 function MailAttachmentTile({
-  entry: { id, filename, byteSize, contentType },
+  entry,
   loadAttachment,
   pdfPreviewHref,
   previewPdf,
@@ -390,26 +358,17 @@ function MailAttachmentTile({
   busy: string | null;
   save: (id: string, filename: string) => Promise<void>;
 }) {
+  const { id, filename, byteSize } = entry;
   const media = useRef<HTMLDivElement | null>(null);
   const loader = useRef(loadAttachment);
   useEffect(() => {
     loader.current = loadAttachment;
   }, [loadAttachment]);
-  const previewType = contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
-  const previewKind = classifyAttachmentPreview(previewType, filename);
-  const isImageLike =
-    Boolean(id) &&
-    (previewKind === 'raster' ||
-      previewKind === 'svg' ||
-      previewKind === 'tiff' ||
-      previewKind === 'eps' ||
-      previewKind === 'psd' ||
-      previewKind === 'ai');
-  const maxPreviewBytes = Math.min(previewByteLimit(previewKind), byteSize || Infinity);
+  const { mime: previewType, kind: previewKind, directImage, thumbnailBytes } = mailAttachmentPreview(entry);
   const pdfHref = id && previewKind === 'pdf' ? pdfPreviewHref?.(id) : undefined;
   // Automatic previews use a shared queue and stricter batch budget;
   // larger originals remain independently downloadable.
-  const automaticPreview = isImageLike && automaticPreviewAllowed;
+  const automaticPreview = automaticPreviewAllowed && thumbnailBytes !== null;
   const [thumb, setThumb] = useState<{ url: string; blob: Blob; badge?: string } | null>(null);
   const [aiPdfBlob, setAiPdfBlob] = useState<Blob | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -418,16 +377,13 @@ function MailAttachmentTile({
     setThumb(null);
     setAiPdfBlob(null);
     setUnavailable(false);
-    if (!automaticPreview || !id || !media.current) return;
+    if (!automaticPreview || thumbnailBytes === null || !id || !media.current) return;
     const controller = new AbortController();
     let url: string | undefined;
-    function load() {
-      if (!id) return;
-      void queueMailPreview(controller.signal, async () => {
-        const original = await loader.current(id, controller.signal, maxPreviewBytes);
-        controller.signal.throwIfAborted();
-        return prepareAttachmentPreview(original, previewKind, previewType, controller.signal);
-      }).then(
+    const load = () => {
+      void queueMailPreview(controller.signal, () =>
+        loadMailAttachmentPreview(loader.current, id, previewKind, previewType, controller.signal, thumbnailBytes),
+      ).then(
         (prepared) => {
           if (controller.signal.aborted) return;
           if (prepared.kind === 'image') {
@@ -444,7 +400,7 @@ function MailAttachmentTile({
           if (!controller.signal.aborted) setUnavailable(true);
         },
       );
-    }
+    };
     const observer =
       typeof IntersectionObserver === 'undefined'
         ? null
@@ -465,16 +421,7 @@ function MailAttachmentTile({
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [automaticPreview, id, maxPreviewBytes, previewKind, previewType]);
-
-  const designBadge =
-    previewKind === 'svg' ||
-    previewKind === 'eps' ||
-    previewKind === 'ai' ||
-    previewKind === 'psd' ||
-    previewKind === 'tiff'
-      ? previewKind.toUpperCase()
-      : null;
+  }, [automaticPreview, id, thumbnailBytes, previewKind, previewType]);
 
   function openPdfBlobInNewTab(blob: Blob) {
     const url = URL.createObjectURL(blob);
@@ -509,23 +456,19 @@ function MailAttachmentTile({
             aria-hidden="true"
           />
         )}
-        {designBadge && thumb ? (
+        {thumb?.badge ? (
           <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
-            {designBadge}
+            {thumb.badge}
           </span>
         ) : null}
-        {id && isImageLike && (thumb || previewKind !== 'ai') && !aiPdfBlob && (
+        {id && (directImage || thumb) && !aiPdfBlob && (
           <ImageLightbox
             name={filename}
             originRef={media}
             onDownloadOriginal={previewKind === 'raster' ? undefined : () => void save(id, filename)}
-            loadImage={async (signal) => {
-              if (thumb) return thumb.blob;
-              const original = await loadAttachment(id, signal, 16 * 1024 * 1024);
-              const prepared = await prepareAttachmentPreview(original, previewKind, previewType, signal);
-              if (prepared.kind === 'image') return prepared.blob;
-              throw new Error('不支持直接预览该格式');
-            }}
+            loadImage={(signal) =>
+              loadMailAttachmentImage(loadAttachment, id, previewKind, previewType, signal, thumb?.blob)
+            }
             trigger={
               <AttachmentTrigger
                 type="button"
@@ -605,18 +548,24 @@ export interface MailDateProps {
   message: MailTimestampInput;
   list?: boolean;
   compactOnNarrow?: boolean;
-  detailed?: boolean;
+  detailMode?: 'date' | 'detail' | 'full';
 }
 
 export function MailDate({
   message,
   list = false,
   compactOnNarrow = false,
-  detailed = false,
+  detailMode,
 }: MailDateProps) {
-  if (list || detailed) {
+  if (list || detailMode) {
     const { dateTime } = mailListTimestamp(message);
-    return dateTime ? <DateTimeText value={dateTime} mode={list ? 'compact' : 'detail'} /> : null;
+    return dateTime ? (
+      <DateTimeText
+        value={dateTime}
+        mode={detailMode ?? 'compact'}
+        className={detailMode === 'full' ? 'whitespace-normal' : undefined}
+      />
+    ) : null;
   }
   const { full, compact, dateTime } = mailTimestamp(message);
   if (!full) return null;

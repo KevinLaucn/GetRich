@@ -239,6 +239,7 @@ export interface MailActionMenuItemsProps {
   trashDisabled?: boolean;
   trashShortcut?: string;
   onUnread?: () => void;
+  onStar?: () => void;
   onCopyLink?: () => void;
   onCopySubject?: () => void;
   onPopout?: () => void;
@@ -269,6 +270,7 @@ export function MailActionMenuItems({
   trashDisabled = false,
   trashShortcut,
   onUnread,
+  onStar,
   onCopyLink,
   onCopySubject,
   onPopout,
@@ -306,6 +308,12 @@ export function MailActionMenuItems({
     : [];
 
   const shareItems: MenuItemSpec[] = [
+    ...(onStar ? [{
+      id: 'star',
+      label: message?.star ? '取消收藏' : '收藏',
+      Icon: Star,
+      onClick: onStar,
+    }] : []),
     ...(canCopyLink
       ? [
           {
