@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.45] - 2026-12-23
+
+### 修复
+
+- 更新邮件翻译集成测试断言以匹配结构化节点译文协议，修复隔离 PostgreSQL 回归验证失败。
+
 ## [0.1.44] - 2026-12-23
 
 ### 新增

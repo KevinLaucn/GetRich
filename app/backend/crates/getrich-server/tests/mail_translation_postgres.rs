@@ -298,7 +298,7 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     let worker = getrich_server::mail_translation::start(&state, stopping).unwrap();
     assert_eq!(
         wait_for(&app, &message_url, cookie, "ready", None).await["translatedText"],
-        "译文 1"
+        r#"{"nodes":[{"id":"n0","text":"译文 1"}],"v":2}"#
     );
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
@@ -315,7 +315,10 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     .await;
     assert_eq!(status, StatusCode::OK);
     let retry = wait_for(&app, &message_url, cookie, "pending", Some("rate_limited")).await;
-    assert_eq!(retry["translatedText"], "译文 1");
+    assert_eq!(
+        retry["translatedText"],
+        r#"{"nodes":[{"id":"n0","text":"译文 1"}],"v":2}"#
+    );
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     stop.send(true).unwrap();
     worker.await.unwrap();
@@ -328,7 +331,7 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     let worker = getrich_server::mail_translation::start(&state, stopping).unwrap();
     assert_eq!(
         wait_for(&app, &message_url, cookie, "ready", None).await["translatedText"],
-        "译文 3"
+        r#"{"nodes":[{"id":"n0","text":"译文 3"}],"v":2}"#
     );
     stop.send(true).unwrap();
     worker.await.unwrap();
