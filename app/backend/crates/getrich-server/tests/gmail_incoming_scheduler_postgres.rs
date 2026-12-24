@@ -76,9 +76,11 @@ struct Mock {
     b_history_calls: AtomicUsize,
     repair_calls: AtomicUsize,
 }
+static DB_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[tokio::test]
 #[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
 async fn gmail_incoming_batches_fair_scheduler_and_notice_e2e() {
+    let _serial = DB_TEST_SERIAL.lock().await;
     let pool = PgPool::connect(
         &std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture"),
     )
@@ -275,6 +277,7 @@ async fn gmail_incoming_batches_fair_scheduler_and_notice_e2e() {
 #[tokio::test]
 #[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
 async fn gmail_bootstrap_live_lane_resumes_without_advancing_full_checkpoint() {
+    let _serial = DB_TEST_SERIAL.lock().await;
     use axum::extract::Query;
     use getrich_server::gmail_sync::SyncAttemptOutcome;
     use std::collections::HashMap;
@@ -447,6 +450,7 @@ async fn gmail_bootstrap_live_lane_resumes_without_advancing_full_checkpoint() {
 #[tokio::test]
 #[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
 async fn gmail_label_only_history_uses_authoritative_minimal_or_full_fallback() {
+    let _serial = DB_TEST_SERIAL.lock().await;
     use axum::extract::Query;
     use std::collections::HashMap;
     const EMAIL: &str = "minimal-label-fixture@example.test";
@@ -568,6 +572,7 @@ async fn gmail_label_only_history_uses_authoritative_minimal_or_full_fallback() 
 #[tokio::test]
 #[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
 async fn gmail_large_single_history_record_resume_keeps_authoritative_cursor() {
+    let _serial = DB_TEST_SERIAL.lock().await;
     use getrich_server::gmail_sync::SyncAttemptOutcome;
     const EMAIL: &str = "history-slice-fixture@example.test";
     let pool = PgPool::connect(
@@ -657,6 +662,7 @@ async fn gmail_large_single_history_record_resume_keeps_authoritative_cursor() {
 #[tokio::test]
 #[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
 async fn gmail_absence_repair_yields_and_retains_uncertain_resource() {
+    let _serial = DB_TEST_SERIAL.lock().await;
     use getrich_server::gmail_sync::SyncAttemptOutcome;
     const EMAIL: &str = "absence-slice-fixture@example.test";
     let pool = PgPool::connect(
@@ -789,6 +795,7 @@ async fn gmail_absence_repair_yields_and_retains_uncertain_resource() {
 #[tokio::test]
 #[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
 async fn gmail_repair_retains_required_version_and_normalizes_nul_before_archive() {
+    let _serial = DB_TEST_SERIAL.lock().await;
     const EMAIL: &str = "content-repair-fixture@example.test";
     const OWNER: &str = "local-preview:content-repair-fixture@example.test";
     let pool = PgPool::connect(
@@ -913,6 +920,7 @@ async fn gmail_repair_retains_required_version_and_normalizes_nul_before_archive
 #[tokio::test]
 #[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
 async fn gmail_recovery_notices_dedupe_and_aggregate_only_proven_new_mail() {
+    let _serial = DB_TEST_SERIAL.lock().await;
     use axum::extract::Query;
     use std::collections::HashMap;
     const EMAIL: &str = "offline-recovery-fixture@example.test";
