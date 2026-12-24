@@ -62,11 +62,11 @@ export const PERSISTENT_CACHE_POLICIES = {
   mailAccounts: {
     owner: 'mail',
     storage: 'localStorage',
-    schemaVersion: 1,
+    schemaVersion: 2,
     staleTimeMs: 60_000,
     gcTimeMs: 15 * 60_000,
     diskTtlMs: 30 * 60_000,
-    allowedFields: ['id', 'email', 'provider', 'canWrite', 'canTrack', 'aliases', 'senderName', 'signature'],
+    allowedFields: ['id', 'email', 'provider', 'canWrite', 'canTrack', 'aliases', 'senderName', 'signature', 'authStatus', 'reauthReason'],
     invalidationTriggers: ['signOut', 'accountChange', 'session401', 'mailDisconnect', 'mailAuthCallback'],
   },
   mailSentReceipts: {

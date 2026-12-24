@@ -26,6 +26,7 @@ import {
   type MailPreferences,
   type MailPreferencesPatch,
 } from '@/services/http-client';
+import { readMailAuthOutcome } from './mailbox-auth-outcome';
 export type { MailPreferences, MailPreferencesPatch };
 
 export function resolveMailRemoteImagesMode(
@@ -157,6 +158,10 @@ function directoryAccessDenied(error: unknown): boolean {
 
 export function useCachedMailAccounts<T>(enabled: boolean) {
   const queryClient = useQueryClient();
+  const [authReturn] = useState(() => {
+    const outcome = readMailAuthOutcome(window.location.search);
+    return outcome === 'connected' || outcome === 'connected_read_only';
+  });
   const scopeKey = getActiveCacheScopeKey() || 'default';
   const queryKey = useMemo(() => queryKeys.integrations.mailAccounts(scopeKey), [scopeKey]);
   const cachedEntry = useMemo(
@@ -174,8 +179,9 @@ export function useCachedMailAccounts<T>(enabled: boolean) {
     staleTime: cachePolicies.integrationLifecycle.staleTime,
     gcTime: cachePolicies.integrationLifecycle.gcTime,
     refetchOnWindowFocus: false,
+    refetchOnMount: authReturn ? 'always' : true,
     initialData: cachedEntry?.data,
-    initialDataUpdatedAt: cachedEntry?.updatedAt,
+    initialDataUpdatedAt: authReturn ? 0 : cachedEntry?.updatedAt,
     queryFn: async ({ signal }) => {
       const generation = getCacheSessionGeneration();
       const result = await readMailAccounts(signal).catch((error: unknown) => {

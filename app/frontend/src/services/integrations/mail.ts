@@ -205,7 +205,12 @@ export function readMailAccounts(signal?: AbortSignal): Promise<MailAccountsResp
       pending: true,
     };
     accountDirectory = slot;
-    slot.promise = request<MailAccountsResponse>('mailAccounts', undefined, null, controller.signal)
+    // Gmail returns authorization lifecycle fields. Use the generated
+    // OpenAPI response rather than the pre-Gmail strict legacy validator.
+    slot.promise = retryMailRead(
+      () => requestGeneratedOperation('mailAccounts', { signal: controller.signal }),
+      controller.signal,
+    )
       .then((value) => {
         controller.signal.throwIfAborted();
         if (scope !== getMemoryCacheScope()) throw new DOMException('Mailbox session changed', 'AbortError');
@@ -792,7 +797,7 @@ export async function authorizeGmailMailbox(
     // cookie jar. Begin the OAuth transaction in the browser that will finish it.
     const server = getActiveDesktopServer();
     if (!server) throw new Error('未连接到搞钱办服务器。');
-    await desktopPlatform.openExternalUrl(new URL('/app/settings/mailbox', server).href);
+    await desktopPlatform.openExternalUrl(new URL('/app/settings/mail', server).href);
     return 'browser_settings';
   }
   const { url } = await requestGeneratedOperation('authorizeGmail', {

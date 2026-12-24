@@ -79,7 +79,10 @@ fn to_config_response(
             pubsub_project_id: cfg.pubsub_project_id.clone(),
             pubsub_topic: cfg.pubsub_topic.clone(),
             pubsub_subscription: cfg.pubsub_subscription.clone(),
-            pubsub_audience: cfg.pubsub_audience.clone(),
+            pubsub_audience: cfg
+                .pubsub_audience
+                .clone()
+                .or_else(|| Some(gmail_pubsub_webhook_url(origin))),
             pubsub_service_account_email: cfg.pubsub_service_account_email.clone(),
             pubsub_enabled: cfg.pubsub_enabled,
             sync_enabled: cfg.sync_enabled,
@@ -98,7 +101,7 @@ fn to_config_response(
             pubsub_project_id: None,
             pubsub_topic: None,
             pubsub_subscription: None,
-            pubsub_audience: None,
+            pubsub_audience: Some(gmail_pubsub_webhook_url(origin)),
             pubsub_service_account_email: None,
             pubsub_enabled: false,
             sync_enabled: true,
@@ -247,7 +250,7 @@ pub async fn put_gmail_integration(
     };
 
     let existing_cfg = current.as_ref().map(|(_, c)| c);
-    let next = SavedGmailSettings {
+    let mut next = SavedGmailSettings {
         enabled: existing_cfg.is_none_or(|c| c.enabled),
         client_id: req.client_id.trim().to_string(),
         client_secret: secret,
@@ -266,7 +269,8 @@ pub async fn put_gmail_integration(
         pubsub_audience: merge_opt(
             req.pubsub_audience,
             existing_cfg.and_then(|c| c.pubsub_audience.clone()),
-        ),
+        )
+        .or_else(|| Some(gmail_pubsub_webhook_url(&origin))),
         pubsub_service_account_email: merge_opt(
             req.pubsub_service_account_email,
             existing_cfg.and_then(|c| c.pubsub_service_account_email.clone()),
@@ -282,9 +286,10 @@ pub async fn put_gmail_integration(
             .unwrap_or_else(|| existing_cfg.is_none_or(|c| c.tracking_enabled)),
     };
 
-    if next.pubsub_enabled && !next.pubsub_push_config_complete() {
-        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
-    }
+    // Persist staged configuration but never advertise or start an
+    // incomplete authenticated push registration. History catch-up remains
+    // independent, and the response reports the effective switch state.
+    next.pubsub_enabled = next.pubsub_enabled && next.pubsub_push_config_complete();
 
     match admin
         .store
@@ -381,33 +386,37 @@ pub async fn test_gmail_integration(
     }
 
     if req.pubsub_enabled.unwrap_or(false) {
+        // Omitted fields reuse saved values; explicitly blank inputs must be
+        // validated as blank, just as the subsequent save clears them.
+        let test_opt = |input: Option<String>, saved: Option<String>| match input {
+            Some(value) => clean_opt(Some(value)),
+            None => saved,
+        };
+        let existing_cfg = existing.as_ref().map(|(_, cfg)| cfg);
         let probe = SavedGmailSettings {
             enabled: true,
             client_id: req.client_id.clone(),
             client_secret: String::new(),
-            pubsub_project_id: clean_opt(req.pubsub_project_id).or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|(_, c)| c.pubsub_project_id.clone())
-            }),
-            pubsub_topic: clean_opt(req.pubsub_topic)
-                .or_else(|| existing.as_ref().and_then(|(_, c)| c.pubsub_topic.clone())),
-            pubsub_subscription: clean_opt(req.pubsub_subscription).or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|(_, c)| c.pubsub_subscription.clone())
-            }),
-            pubsub_audience: clean_opt(req.pubsub_audience).or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|(_, c)| c.pubsub_audience.clone())
-            }),
-            pubsub_service_account_email: clean_opt(req.pubsub_service_account_email).or_else(
-                || {
-                    existing
-                        .as_ref()
-                        .and_then(|(_, c)| c.pubsub_service_account_email.clone())
-                },
+            pubsub_project_id: test_opt(
+                req.pubsub_project_id,
+                existing_cfg.and_then(|c| c.pubsub_project_id.clone()),
+            ),
+            pubsub_topic: test_opt(
+                req.pubsub_topic,
+                existing_cfg.and_then(|c| c.pubsub_topic.clone()),
+            ),
+            pubsub_subscription: test_opt(
+                req.pubsub_subscription,
+                existing_cfg.and_then(|c| c.pubsub_subscription.clone()),
+            ),
+            pubsub_audience: test_opt(
+                req.pubsub_audience,
+                existing_cfg.and_then(|c| c.pubsub_audience.clone()),
+            )
+            .or_else(|| Some(pubsub_webhook_url.clone())),
+            pubsub_service_account_email: test_opt(
+                req.pubsub_service_account_email,
+                existing_cfg.and_then(|c| c.pubsub_service_account_email.clone()),
             ),
             pubsub_enabled: true,
             sync_enabled: true,
@@ -571,7 +580,7 @@ pub async fn gmail_oauth_callback(
         let base_path = if return_to == Some("mail") {
             "/app/mail"
         } else {
-            "/app/settings/mailbox"
+            "/app/settings/mail"
         };
         let target = format!(
             "{}{}?gmail_oauth={}",

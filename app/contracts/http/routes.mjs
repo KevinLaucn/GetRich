@@ -89,6 +89,8 @@ const mailbox = z.strictObject({
   defaultReplySignature: optBool,
   canSetSenderDefaults: optBool,
   canTrack: optBool,
+  authStatus: s.optional(),
+  reauthReason: s.optional(),
 });
 const contact = z.strictObject({ name: s, email: s });
 const baseThread = z.strictObject({ id: threadId, subject: s, unread: b, starred: b });

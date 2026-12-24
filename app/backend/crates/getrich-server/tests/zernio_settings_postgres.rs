@@ -322,7 +322,12 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         StatusCode::UNAUTHORIZED
     );
 
-    // Save Gmail OAuth client secret so credential reveal covers both Gmail and Zernio
+    // Allow staged OAuth / Pub/Sub setup without enabling incomplete push.
+    let (_, initial_gmail) = request(&app, "GET", GMAIL_CONFIG, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(
+        initial_gmail["pubsubAudience"],
+        format!("{ORIGIN}/webhooks/gmail/pubsub")
+    );
     let (status, saved_gmail) = request(
         &app,
         "PUT",
@@ -333,7 +338,8 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
             "revision": null,
             "clientId": GMAIL_CLIENT_ID,
             "clientSecret": GMAIL_CLIENT_SECRET,
-            "pubsubEnabled": false,
+            "pubsubEnabled": true,
+            "pubsubProjectId": "fixture-project",
             "syncEnabled": true,
             "trackingEnabled": true
         }),
@@ -342,6 +348,88 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
     assert_eq!(status, StatusCode::OK, "{saved_gmail}");
     assert_eq!(saved_gmail["hasClientSecret"], true);
     assert!(!saved_gmail.to_string().contains(GMAIL_CLIENT_SECRET));
+    assert_eq!(saved_gmail["pubsubEnabled"], false);
+    assert_eq!(saved_gmail["pubsubProjectId"], "fixture-project");
+    assert_eq!(saved_gmail["syncEnabled"], true);
+    assert_eq!(
+        saved_gmail["pubsubAudience"],
+        format!("{ORIGIN}/webhooks/gmail/pubsub")
+    );
+
+    let (status, completed_gmail) = request(
+        &app,
+        "PUT",
+        GMAIL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": saved_gmail["revision"],
+            "clientId": GMAIL_CLIENT_ID,
+            "pubsubEnabled": true,
+            "pubsubTopic": "gmail-push-topic",
+            "pubsubSubscription": "gmail-push-sub",
+            "pubsubServiceAccountEmail": "gmail-push@fixture-project.iam.gserviceaccount.com"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{completed_gmail}");
+    assert_eq!(completed_gmail["pubsubEnabled"], true);
+    assert_eq!(completed_gmail["hasClientSecret"], true);
+    assert_eq!(
+        completed_gmail["pubsubAudience"],
+        format!("{ORIGIN}/webhooks/gmail/pubsub")
+    );
+    let (status, incomplete_test) = request(
+        &app,
+        "POST",
+        "/api/integrations/gmail/test",
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": completed_gmail["revision"],
+            "clientId": GMAIL_CLIENT_ID,
+            "pubsubEnabled": true,
+            "pubsubSubscription": ""
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(incomplete_test["state"], "invalid_pubsub_config");
+    let (status, valid_test) = request(
+        &app,
+        "POST",
+        "/api/integrations/gmail/test",
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": completed_gmail["revision"],
+            "clientId": GMAIL_CLIENT_ID,
+            "pubsubEnabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(valid_test["state"], "verified");
+
+    let (status, incomplete_gmail) = request(
+        &app,
+        "PUT",
+        GMAIL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": completed_gmail["revision"],
+            "clientId": GMAIL_CLIENT_ID,
+            "pubsubSubscription": null,
+            "pubsubEnabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{incomplete_gmail}");
+    assert_eq!(incomplete_gmail["pubsubEnabled"], false);
+    assert_eq!(incomplete_gmail["pubsubSubscription"], Value::Null);
+    assert_eq!(incomplete_gmail["pubsubTopic"], "gmail-push-topic");
+    assert_eq!(incomplete_gmail["hasClientSecret"], true);
 
     // Zernio preflight test & configuration
     let (status, result) = request(

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, CircleCheck, Copy, Eye, EyeOff } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
+import { notify } from '@/components/common/notifications';
 import { Alert, AlertDescription } from '@/components/reui/alert';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
@@ -86,7 +87,7 @@ export function GmailSettingsDialog({
         setPubsubProjectId(res.pubsubProjectId ?? '');
         setPubsubTopic(res.pubsubTopic ?? '');
         setPubsubSubscription(res.pubsubSubscription ?? '');
-        setPubsubAudience(res.pubsubAudience ?? '');
+        setPubsubAudience(res.pubsubAudience ?? res.pubsubWebhookUrl);
         setPubsubServiceAccountEmail(res.pubsubServiceAccountEmail ?? '');
         setPubsubEnabled(res.pubsubEnabled);
         setSyncEnabled(res.syncEnabled);
@@ -142,11 +143,11 @@ export function GmailSettingsDialog({
         revision: config?.revision ?? null,
         clientId: clientId.trim(),
         clientSecret: clientSecret.trim() || undefined,
-        pubsubProjectId: pubsubProjectId.trim() || undefined,
-        pubsubTopic: pubsubTopic.trim() || undefined,
-        pubsubSubscription: pubsubSubscription.trim() || undefined,
-        pubsubAudience: pubsubAudience.trim() || undefined,
-        pubsubServiceAccountEmail: pubsubServiceAccountEmail.trim() || undefined,
+        pubsubProjectId: pubsubProjectId.trim(),
+        pubsubTopic: pubsubTopic.trim(),
+        pubsubSubscription: pubsubSubscription.trim(),
+        pubsubAudience: pubsubAudience.trim(),
+        pubsubServiceAccountEmail: pubsubServiceAccountEmail.trim(),
         pubsubEnabled,
       });
       setTestResult(res);
@@ -176,9 +177,14 @@ export function GmailSettingsDialog({
       });
       setConfig(res);
       setClientSecret('');
+      setPubsubEnabled(res.pubsubEnabled);
+      setPubsubAudience(res.pubsubAudience ?? res.pubsubWebhookUrl);
       clearReveal();
       await refreshIntegrationAfterWrite('gmail');
       onSaved?.(res);
+      if (pubsubEnabled && !res.pubsubEnabled) {
+        notify.warning({ title: 'Gmail 配置已保存，Pub/Sub 参数未填齐，实时推送暂未启用。' });
+      }
       onOpenChange(false);
     } catch {
       setErrorMsg('保存 Gmail 配置失败，请确认 Client ID、Client Secret 及 Pub/Sub 参数。');
@@ -360,7 +366,7 @@ export function GmailSettingsDialog({
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-sm font-medium">启用 Pub/Sub 实时推送</div>
-                  <div className="text-xs text-muted-foreground">每日自动续期 Gmail watch，收到通知后立即增量拉取</div>
+                  <div className="text-xs text-muted-foreground">参数齐全后才启用实时推送；未填齐也可保存配置</div>
                 </div>
                 <Switch checked={pubsubEnabled} onCheckedChange={setPubsubEnabled} />
               </div>
@@ -401,7 +407,7 @@ export function GmailSettingsDialog({
                   <Input
                     value={pubsubAudience}
                     onChange={(e) => setPubsubAudience(e.target.value)}
-                    placeholder="https://your-domain.com/webhooks/gmail/pubsub"
+                    placeholder={config?.pubsubWebhookUrl}
                   />
                 </div>
                 <div className="sm:col-span-2">

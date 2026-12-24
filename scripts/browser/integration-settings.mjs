@@ -205,7 +205,8 @@ integrationAudit: try {
           if(method==='PUT'){
             const body=await readBody();
             if(body.clientId!=='fixture-app'||body.clientSecret!=='fixture-gmail-key') throw Error('Wrong Gmail draft');
-            window.gmail={...window.gmail,clientId:body.clientId,configured:true,revision:'rev-1',hasClientSecret:true,enabled:true};
+            if(!body.pubsubEnabled||body.pubsubProjectId!=='fixture-project'||body.pubsubAudience!==window.gmail.pubsubWebhookUrl) throw Error('Wrong staged Pub/Sub configuration');
+            window.gmail={...window.gmail,clientId:body.clientId,configured:true,revision:'rev-1',hasClientSecret:true,enabled:true,pubsubProjectId:body.pubsubProjectId,pubsubAudience:body.pubsubAudience,pubsubEnabled:false};
           }
           return Promise.resolve(Response.json(window.gmail));
         }
@@ -226,7 +227,7 @@ integrationAudit: try {
           }
           return Promise.resolve(Response.json(window.zernio));
         }
-        if(pathname==='/api/mail/accounts') return Promise.resolve(Response.json({accounts:[]}));
+        if(pathname==='/api/mail/accounts') return Promise.resolve(Response.json({accounts:sessionStorage.getItem('fixture-gmail-authorized')?[{id:'a'.repeat(64),email:'authorized@example.test',provider:'google',authStatus:'active',canWrite:true,canDisconnect:true}]:[]}));
         if(pathname==='/api/account/integrations/lifecycle'){
           return Promise.resolve(Response.json(lifecycleList()));
         }
@@ -396,13 +397,19 @@ integrationAudit: try {
   await evaluate(gmailTestBtn + '.click()');
   await check("document.querySelector('[role=dialog]').textContent.includes('Gmail OAuth 已就绪')");
   assert.equal(await evaluate('window.gmail.configured'), false);
+  assert.equal(await evaluate("document.querySelector('[role=dialog] input[placeholder=\"https://test.example.test/webhooks/gmail/pubsub\"]')?.value"), 'https://test.example.test/webhooks/gmail/pubsub');
+  await enter('[role=dialog] input[placeholder="my-gcp-project"]', 'fixture-project');
+  await evaluate("document.querySelector('[role=dialog] [role=switch]').click()");
+  await check("document.querySelector('[role=dialog] [role=switch]').getAttribute('aria-checked')==='true'");
   await evaluate(gmailSaveBtn + '.click()');
   await check("!document.querySelector('[role=dialog][data-open]')");
   assert.equal(await evaluate('window.gmail.configured'), true);
+  await check("document.body.textContent.includes('Gmail 配置已保存，Pub/Sub 参数未填齐，实时推送暂未启用。')");
   assert.equal(await evaluate("JSON.stringify(localStorage).includes('fixture-gmail-key')"), false);
   assert.deepEqual(await evaluate('window.revealCalls'), []);
   await evaluate("document.querySelector('[role=article][aria-label=\"Gmail\"] button')?.click()");
   await check("document.querySelector('[role=dialog]')?.textContent.includes('配置 Gmail')");
+  await check("document.querySelector('[role=dialog] [role=switch]').getAttribute('aria-checked')==='false' && document.querySelector('[role=dialog] input[placeholder=\"my-gcp-project\"]').value==='fixture-project'");
   await check("!!document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]')");
   await evaluate("document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]').click()");
   await check("document.querySelector('[role=dialog] input[type=text][readonly]')?.value === 'fixture-gmail-key'");
@@ -420,6 +427,12 @@ integrationAudit: try {
   await check("document.body.textContent.includes('未能更新 Gmail 启用状态，请重试。') && " + gmailSwitch + "?.getAttribute('aria-checked')==='false' && " + gmailSwitch + "?.getAttribute('aria-disabled')!=='true'");
   await evaluate(gmailSwitch + '.click()');
   await check(gmailSwitch + "?.getAttribute('aria-checked')==='true'");
+  // The OAuth return must bypass a fresh empty directory snapshot, and the
+  // actual Gmail contract contains lifecycle fields not present in legacy fixtures.
+  await evaluate("sessionStorage.setItem('fixture-gmail-authorized','1')");
+  await call('Page.navigate', { url: base + '/app/settings/mail?gmail_oauth=connected' });
+  await check("document.querySelector('[aria-label=\"已授权邮箱\"]')?.textContent.includes('authorized@example.test')");
+  await evaluate("sessionStorage.removeItem('fixture-gmail-authorized')");
   await call('Page.navigate', { url: base + '/app/settings/chat' });
   const zernioGuide = 'section[aria-labelledby="zernio-channel-connection"]';
   const zernioGuideLink = zernioGuide + ' a[href*="service=zernio"]';
