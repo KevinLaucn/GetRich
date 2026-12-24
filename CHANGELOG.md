@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.49] - 2026-12-24
+
+### 修复
+
+- 修复 Windows 构建的隔离浏览器就绪检测，保留安装包与账户设置完整验收，并提供启动失败的实际诊断信息。
+
 ## [0.1.48] - 2026-12-24
 
 ### 改善

@@ -7,6 +7,8 @@ on:
       - 'app/frontend/**'
       - 'app/contracts/**'
       - 'scripts/release/**'
+      - 'scripts/browser/**'
+      - 'scripts/tests/**'
       - 'rust-toolchain.toml'
       - 'Cargo.toml'
       - 'Cargo.lock'

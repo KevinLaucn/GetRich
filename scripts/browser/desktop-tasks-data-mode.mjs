@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -19,45 +18,12 @@ const vite = await createServer({
   cacheDir: join(temp, 'vite-cache'),
   server: { host: '127.0.0.1', port: 0, hmr: false },
 });
-let chrome;
-let ws;
+let browser;
 try {
   await vite.listen();
   const origin = 'http://127.0.0.1:' + vite.httpServer.address().port;
-  const profile = join(temp, 'chrome');
-  chrome = spawn(
-    process.env.CHROME_BINARY ||
-      (process.platform === 'darwin'
-        ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-        : 'chromium'),
-    [
-      '--headless',
-      '--no-first-run',
-      '--no-proxy-server',
-      '--disable-background-networking',
-      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-      '--remote-debugging-port=0',
-      '--user-data-dir=' + profile,
-      'about:blank',
-    ],
-    { stdio: 'ignore' },
-  );
-  let port;
-  for (let i = 0; i < 100 && !port; i++) {
-    try {
-      [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
-    } catch {
-      if (chrome.exitCode !== null) break;
-      await wait(50);
-    }
-  }
-  assert.ok(port, 'isolated Chromium did not start');
-  const [page] = await fetch('http://127.0.0.1:' + port + '/json/list').then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await Promise.race([
-    once(ws, 'open'),
-    wait(5000).then(() => assert.fail('Chromium CDP timed out')),
-  ]);
+  browser = await startIsolatedChromium({ prefix: 'getrich-desktop-tasks-browser-' });
+  const { socket: ws } = browser;
   let sequence = 0;
   const call = (method, params = {}) =>
     new Promise((resolve, reject) => {
@@ -199,12 +165,8 @@ try {
     'Desktop Tasks: live bridge GET/POST, server failure, sample and empty states passed.',
   );
 } finally {
-  ws?.close();
-  if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
-    const exited = once(chrome, 'exit').catch(() => {});
-    chrome.kill();
-    await Promise.race([exited, wait(2000)]);
+  try { await browser?.close(); } finally {
+    await vite.close();
+    await rm(temp, { recursive: true, force: true });
   }
-  await vite.close();
-  await rm(temp, { recursive: true, force: true });
 }

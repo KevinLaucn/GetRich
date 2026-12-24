@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { extname, join, resolve, sep } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -42,39 +39,10 @@ if (accountOnly && !suppliedUrl) {
 assert.ok(suppliedUrl, 'Specify an isolated account-API Vite preview with GETRICH_PREVIEW_URL');
 const { origin, hostname, port } = new URL(suppliedUrl);
 assert.ok(['127.0.0.1', 'localhost'].includes(hostname) && port && port !== '4178');
-const tmp = await mkdtemp(join(tmpdir(), 'getrich-settings-routes-'));
-const windowsChrome = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean)
-  .flatMap(root => [join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'), join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe')])
-  .find(existsSync);
-const binary = process.env.CHROME_BINARY ||
-  (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium');
-const chrome = spawn(process.platform === 'win32' && !process.env.CHROME_BINARY ? windowsChrome || binary : binary, [
-  '--headless',
-  '--no-first-run',
-  '--no-proxy-server',
-  '--disable-background-networking',
-  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
-  '--remote-debugging-port=0',
-  '--window-size=1440,900',
-  '--user-data-dir=' + tmp,
-  'about:blank',
-], { stdio: 'ignore' });
-let socket;
-
+let browser;
 try {
-  let debuggerPort;
-  for (let i = 0; i < 100 && !debuggerPort; i++) {
-    try {
-      [debuggerPort] = (await readFile(join(tmp, 'DevToolsActivePort'), 'utf8')).split('\n');
-    } catch {
-      if (chrome.exitCode !== null) break;
-      await wait(50);
-    }
-  }
-  assert.ok(debuggerPort, 'isolated Chromium did not start');
-  const [page] = await fetch('http://127.0.0.1:' + debuggerPort + '/json/list').then(r => r.json());
-  socket = new WebSocket(page.webSocketDebuggerUrl);
-  await Promise.race([once(socket, 'open'), wait(4000, undefined, { ref: false }).then(() => assert.fail('CDP connection timed out'))]);
+  browser = await startIsolatedChromium({ prefix: 'getrich-settings-routes-' });
+  const { socket } = browser;
   let nextId = 0;
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++nextId;
@@ -486,12 +454,5 @@ try {
   }
   }
 } finally {
-  socket?.close();
-  if (chrome.exitCode === null) {
-    const exited = once(chrome, 'exit');
-    chrome.kill('SIGTERM');
-    await exited;
-  }
-  embeddedPreview?.close();
-  await rm(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  try { await browser?.close(); } finally { embeddedPreview?.close(); }
 }
