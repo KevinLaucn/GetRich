@@ -1356,6 +1356,54 @@ pub struct GmailSendEnqueueContext<'a> {
     pub undo_seconds: i32,
 }
 
+type SendContact = (Option<String>, String);
+type SendRecipients = (Vec<SendContact>, Vec<SendContact>, Vec<SendContact>);
+
+/// Exact address matching (case-insensitive ASCII), not Gmail alias guessing.
+fn normalized_send_recipients(
+    to: &[getrich_core::contracts::MailSendRecipient],
+    cc: &[getrich_core::contracts::MailSendRecipient],
+    bcc: &[getrich_core::contracts::MailSendRecipient],
+) -> Result<SendRecipients, &'static str> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unique = |items: &[getrich_core::contracts::MailSendRecipient]| -> Vec<SendContact> {
+        items
+            .iter()
+            .filter_map(|r| {
+                let email = r.email.trim();
+                if seen.insert(email.to_ascii_lowercase()) {
+                    Some((r.name.clone(), email.to_owned()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    let to = unique(to);
+    let cc = unique(cc);
+    // A publicly visible recipient also marked hidden is ambiguous. Never
+    // silently leave them visible or silently remove their specified intent.
+    if bcc
+        .iter()
+        .any(|r| seen.contains(&r.email.trim().to_ascii_lowercase()))
+    {
+        return Err("mail_recipient_visibility_conflict");
+    }
+    let mut hidden = std::collections::HashSet::new();
+    let bcc = bcc
+        .iter()
+        .filter_map(|r| {
+            let email = r.email.trim();
+            if hidden.insert(email.to_ascii_lowercase()) {
+                Some((r.name.clone(), email.to_owned()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    Ok((to, cc, bcc))
+}
+
 pub async fn enqueue_gmail_send(
     state: &AppState,
     account: &StoredGmailAccount,
@@ -1370,6 +1418,11 @@ pub async fn enqueue_gmail_send(
         reply_external_message_id,
         undo_seconds,
     } = ctx;
+    let (to_list, cc_list, bcc_list) = normalized_send_recipients(
+        &req.to,
+        req.cc.as_deref().unwrap_or_default(),
+        req.bcc.as_deref().unwrap_or_default(),
+    )?;
     if account.auth_status != "active" {
         return Err("provider_auth");
     }
@@ -1415,9 +1468,22 @@ pub async fn enqueue_gmail_send(
         }
     }
 
-    let access_token = access_token_for_account(state, &settings, ws, account_uuid)
+    let mut credentials = state
+        .gmail_token_manager
+        .get_valid_credentials(
+            store,
+            &state.gmail_client,
+            &settings,
+            ws,
+            account_uuid,
+            false,
+        )
         .await
         .map_err(|e| e.code)?;
+    if credentials.auth_generation != auth_gen {
+        return Err("identity_changed_reauth_required");
+    }
+    let access_token = credentials.tokens.access_token.as_str();
 
     // Resolve true RFC Message-ID & References ONLY for Reply (never inject reply headers on Forward).
     let mut in_reply_to: Option<String> = None;
@@ -1430,7 +1496,7 @@ pub async fn enqueue_gmail_send(
             .get_message(
                 &settings,
                 &account.grant_id,
-                &access_token,
+                access_token,
                 reply_mid,
                 "metadata",
                 RequestPriority::Interactive,
@@ -1471,7 +1537,7 @@ pub async fn enqueue_gmail_send(
             .get_thread(
                 &settings,
                 &account.grant_id,
-                &access_token,
+                access_token,
                 tid,
                 "minimal",
                 RequestPriority::Interactive,
@@ -1494,36 +1560,29 @@ pub async fn enqueue_gmail_send(
     let draft_id = req.draft.as_ref().and_then(|d| d.id.clone());
     let draft_revision = req.draft.as_ref().and_then(|d| d.revision.clone());
     if let (Some(did), Some(draft_ref)) = (draft_id.as_deref(), req.draft.as_ref()) {
-        let remote = state
-            .gmail_client
-            .get_draft(&settings, &account.grant_id, &access_token, did)
-            .await
-            .map_err(|e| e.code)?;
+        let remote = crate::gmail_send::read_send_draft_preflight(
+            &state.gmail_token_manager,
+            store,
+            &state.gmail_client,
+            &settings,
+            &account.grant_id,
+            did,
+            &mut credentials,
+        )
+        .await
+        .map_err(|e| crate::gmail_send::draft_preflight_error_code(&e))?;
         let expected_local = Uuid::parse_str(&draft_ref.local_id).ok();
         let actual_local = crate::routes::mail_drafts::gmail_draft_local_id(&remote);
         let actual_rev = crate::routes::mail_drafts::gmail_draft_revision(&remote);
+        if actual_rev.is_none() {
+            return Err("invalid_response");
+        }
         if expected_local != actual_local || draft_revision.as_deref() != actual_rev.as_deref() {
             return Err("mail_draft_conflict");
         }
     }
 
     let rfc_message_id = format!("{}@getrich.mail", Uuid::new_v4());
-
-    let dedupe_contacts =
-        |items: &[getrich_core::contracts::MailSendRecipient]| -> Vec<(Option<String>, String)> {
-            let mut seen = std::collections::HashSet::new();
-            let mut out = Vec::with_capacity(items.len());
-            for r in items {
-                let key = r.email.trim().to_ascii_lowercase();
-                if seen.insert(key) {
-                    out.push((r.name.clone(), r.email.trim().to_string()));
-                }
-            }
-            out
-        };
-    let to_list = dedupe_contacts(&req.to);
-    let cc_list = req.cc.as_deref().map(dedupe_contacts).unwrap_or_default();
-    let bcc_list = req.bcc.as_deref().map(dedupe_contacts).unwrap_or_default();
 
     let mut attachments = Vec::new();
     if let Some(ref files) = req.files {
@@ -1822,5 +1881,45 @@ pub fn health_state_from_sync(sync_status: &str, auth_status: &str) -> MailHealt
     match sync_status {
         "idle" | "syncing" | "bootstrapping" => MailHealthState::Connected,
         _ => MailHealthState::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod recipient_normalization_tests {
+    use super::*;
+    use getrich_core::contracts::MailSendRecipient;
+    fn r(email: &str) -> MailSendRecipient {
+        MailSendRecipient {
+            email: email.into(),
+            name: None,
+        }
+    }
+    #[test]
+    fn recipients_keep_to_priority_and_distinct_aliases_without_exposing_bcc() {
+        let (to, cc, bcc) = normalized_send_recipients(
+            &[r("customer@example.test"), r("CUSTOMER@example.test")],
+            &[r("Customer@example.test"), r("customer+proof@example.test")],
+            &[r("hidden@example.test"), r("HIDDEN@example.test")],
+        )
+        .unwrap();
+        assert_eq!(to.len(), 1);
+        assert_eq!(cc, vec![(None, "customer+proof@example.test".into())]);
+        assert_eq!(bcc.len(), 1);
+        assert_eq!(
+            normalized_send_recipients(
+                &[r("customer@example.test")],
+                &[],
+                &[r("CUSTOMER@example.test")]
+            ),
+            Err("mail_recipient_visibility_conflict")
+        );
+        assert_eq!(
+            normalized_send_recipients(
+                &[r("other@example.test")],
+                &[r("Cc@example.test")],
+                &[r("cc@example.test")]
+            ),
+            Err("mail_recipient_visibility_conflict")
+        );
     }
 }

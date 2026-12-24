@@ -225,8 +225,11 @@ audit: try {
           { id: 'f'.repeat(64), email: 'readonly@example.test', provider: 'google', canWrite: false },
         ] : []),
       ] });
-      if (path === base + 'sync-status') return void await send({ enabled: true, state: 'complete', syncedCount: 3, totalCount: 3,
-        lastCompletedAt: '2026-12-13T00:00:00.000Z', lastSyncedAt: new Date(Date.UTC(2026,11,13,1,revision)).toISOString() });
+      if (path === base + 'sync-status' || path === base + 'sync-status-batch') {
+        const status = { enabled: true, state: 'complete', syncedCount: 3, totalCount: 3,
+          lastCompletedAt: '2026-12-13T00:00:00.000Z', lastSyncedAt: new Date(Date.UTC(2026,11,13,1,revision)).toISOString() };
+        return void await send(path.endsWith('-batch') ? {items:new URL(request.url).searchParams.get('accounts').split(',').map(account=>({outcome:'ok',account,status}))} : status);
+      }
       if (path === base + 'inbox') {
         const view = new URL(request.url).searchParams.get('view') ?? 'inbox';
         // The workspace also prefetches other folders. Only the post-sync

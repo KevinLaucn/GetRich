@@ -14,7 +14,8 @@ use getrich_core::contracts::{
     MailNotificationPreviewResponse, MailPreviewItem, MailSendRequest, MailSenderDefaults,
     MailSenderDefaultsPatch, MailSenderNameRequest, MailSenderNameResponse, MailSentResponse,
     MailSidebarCountsResponse, MailSignatureRequest, MailSignatureResponse, MailSpammedResponse,
-    MailStarRequest, MailStarResponse, MailSyncStatus, MailThread, MailThreadActionRequest,
+    MailStarRequest, MailStarResponse, MailSyncBatchItem, MailSyncBatchQuery,
+    MailSyncBatchResponse, MailSyncStatus, MailThread, MailThreadActionRequest,
     MailThreadCacheMode, MailThreadQuery, MailThreadResponse, MailThreadRouteQuery,
     MailThreadRouteResponse, MailTotalCountResponse, MailTrackingState, MailTrashRequest,
     MailTrashResponse, MailUnreadCountResponse, MailUnreadRequest, MailUnreadResponse, MailView,
@@ -70,8 +71,11 @@ impl MailError {
 
 pub fn mail_error_status(code: &'static str) -> StatusCode {
     match code {
-        "invalid_input" | "invalid_mail_input" | "invalid_mail_draft" => StatusCode::BAD_REQUEST,
-        "provider_not_found" | "missing_route" => StatusCode::NOT_FOUND,
+        "invalid_input"
+        | "invalid_mail_input"
+        | "invalid_mail_draft"
+        | "mail_recipient_visibility_conflict" => StatusCode::BAD_REQUEST,
+        "provider_not_found" | "mail_draft_not_found" | "missing_route" => StatusCode::NOT_FOUND,
         "mail_cursor_expired" => StatusCode::GONE,
         "mail_not_connected"
         | "integration_disabled"
@@ -80,6 +84,7 @@ pub fn mail_error_status(code: &'static str) -> StatusCode {
         | "mail_send_conflict"
         | "mail_tracking_unavailable"
         | "mail_draft_conflict"
+        | "identity_changed_reauth_required"
         | "mail_draft_send_active"
         | "mail_draft_busy"
         | "mail_mutation_busy"
@@ -2298,7 +2303,9 @@ pub async fn get_sync_status(
     if let Some(ref gs) = state.gmail_store {
         match gs.resolve_account_scope(&acc.grant_id).await {
             Ok(Some((ws, account_uuid, _, _))) => {
-                return match gmail_sync_snapshot(&mail, &cfg, &acc, ws, account_uuid).await {
+                return match gmail_sync_snapshot(&state.infra, &mail, &cfg, &acc, ws, account_uuid)
+                    .await
+                {
                     Ok(status) => json_ok(StatusCode::OK, &status),
                     Err(response) => response,
                 };
@@ -2340,84 +2347,204 @@ pub async fn get_sync_status(
     .await
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/mail/sync-status-batch",
+    operation_id = "mailSyncBatch",
+    params(MailSyncBatchQuery),
+    responses(
+        (status = 200, description = "Mailbox-scoped status for each requested opaque ID", body = MailSyncBatchResponse),
+        (status = 400, description = "Invalid or oversized batch"),
+        (status = 401, description = "Login required"),
+        (status = 403, description = "Forbidden"),
+        (status = 503, description = "Storage unavailable")
+    )
+)]
+pub async fn get_sync_status_batch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<MailSyncBatchQuery>,
+) -> Response {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(requested) = q.account_ids() else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    // The guard already loaded the current account directory once. Never
+    // resolve raw IDs or accept a client-supplied workspace/database scope.
+    let authorized: HashMap<String, uuid::Uuid> = cfg
+        .accounts
+        .iter()
+        .map(|acc| {
+            (
+                account_opaque_id(state.crypto.as_ref(), &mail, &cfg.app_id, &acc.grant_id),
+                acc.account_id,
+            )
+        })
+        .collect();
+    let ids: Vec<_> = requested
+        .iter()
+        .filter_map(|id| authorized.get(*id).copied())
+        .collect();
+    let snapshots = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        match gmail_sync_snapshots(&state.infra, &cfg, &ids).await {
+            Ok(value) => value,
+            Err(response) => return response,
+        }
+    };
+    let items = requested
+        .into_iter()
+        .map(
+            |account| match authorized.get(account).and_then(|id| snapshots.get(id)) {
+                Some(status) => MailSyncBatchItem::Ok {
+                    account: account.to_owned(),
+                    status: Box::new(status.clone()),
+                },
+                None => MailSyncBatchItem::Error {
+                    account: account.to_owned(),
+                    error: "mail_not_connected".to_owned(),
+                },
+            },
+        )
+        .collect();
+    json_ok(StatusCode::OK, &MailSyncBatchResponse { items })
+}
+
 async fn gmail_sync_snapshot(
-    mail: &MailRuntime,
+    infra: &getrich_infra::InfraRuntime,
+    _mail: &MailRuntime,
     cfg: &LoadedMailConfig,
-    acc: &StoredGmailAccount,
-    ws: uuid::Uuid,
+    _acc: &StoredGmailAccount,
+    _ws: uuid::Uuid,
     account_uuid: uuid::Uuid,
 ) -> Result<MailSyncStatus, Response> {
+    gmail_sync_snapshots(infra, cfg, &[account_uuid])
+        .await?
+        .remove(&account_uuid)
+        .ok_or_else(|| json_error(StatusCode::CONFLICT, "mail_not_connected"))
+}
+
+async fn gmail_sync_snapshots(
+    infra: &getrich_infra::InfraRuntime,
+    cfg: &LoadedMailConfig,
+    accounts: &[uuid::Uuid],
+) -> Result<HashMap<uuid::Uuid, MailSyncStatus>, Response> {
+    type Row = (
+        uuid::Uuid,
+        String,
+        Option<String>,
+        bool,
+        i64,
+        i64,
+        Option<chrono::DateTime<Utc>>,
+        Option<chrono::DateTime<Utc>>,
+        Option<String>,
+        Option<String>,
+        Option<chrono::DateTime<Utc>>,
+        Option<i64>,
+        Option<String>,
+        bool,
+    );
     let unavailable = || json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
     let gs = cfg.gmail_store.as_ref().ok_or_else(unavailable)?;
-    // Read revision before other state. A concurrent later commit can be
-    // observed on the next poll; never advance a client's revision past data
-    // it has not yet been able to request.
-    let data_revision: i64 = sqlx::query_scalar("SELECT facai.gmail_data_revision($1,$2)")
-        .bind(ws)
-        .bind(account_uuid)
-        .fetch_one(gs.pool())
-        .await
-        .map_err(|_| unavailable())?;
-    let sync_state = gs
-        .get_sync_state(ws, account_uuid)
-        .await
-        .map_err(|_| unavailable())?;
-    let synced_count = if let Some(ref archive) = mail.archive {
-        archive
-            .status(&cfg.app_id, cfg.region, &acc.grant_id)
-            .await
-            .map_err(|_| unavailable())?
-            .get("syncedCount")
-            .and_then(Value::as_u64)
-            .ok_or_else(unavailable)?
-    } else {
-        0
-    };
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT account_id, auth_status, sync_status, manual_resync_requested,
+         synced_count, data_revision, last_full_sync_at, last_history_sync_at,
+         history_id_text, observed_text, last_observed_at, unresolved_bad, last_error, cache_invalidation_pending
+         FROM facai.gmail_batch_sync_status($1,$2)",
+    )
+    .bind(&cfg.app_id)
+    .bind(accounts)
+    .fetch_all(gs.pool())
+    .await
+    .map_err(|_| unavailable())?;
+    // An already committed revision must not be exposed while its previous
+    // cached projection is still addressable. Only status queries that
+    // actually observe pending work pay this synchronization cost; ordinary
+    // cache-hit reads never query PostgreSQL for a revision. Preserve the
+    // captured revision (do not reread a potentially newer, unfenced one).
+    if infra.client.mode().cache_enabled() {
+        let pending = rows.iter().filter(|row| row.13).filter_map(|row| {
+            cfg.accounts
+                .iter()
+                .find(|account| account.account_id == row.0)
+        });
+        use futures::StreamExt;
+        futures::stream::iter(pending)
+            .for_each_concurrent(4, |account| async move {
+                crate::state::flush_mail_scope_if_pending(
+                    infra,
+                    gs.pool(),
+                    &cfg.app_id,
+                    cfg.region,
+                    &account.grant_id,
+                )
+                .await;
+            })
+            .await;
+    }
     let enabled = cfg.enabled && cfg.sync_enabled;
-    let state = if !enabled {
-        "disabled".to_owned()
-    } else if acc.auth_status != "active" {
-        acc.auth_status.clone()
-    } else if let Some(ref s) = sync_state {
-        if s.manual_resync_requested {
-            "bootstrapping".to_owned()
-        } else if s.unresolved_bad_messages > 0 && s.sync_status == "idle" {
-            "repair_pending".to_owned()
-        } else {
-            s.sync_status.clone()
-        }
-    } else {
-        "idle".to_owned()
-    };
-    Ok(MailSyncStatus {
-        enabled,
-        state,
-        synced_count,
-        total_count: None,
-        last_completed_at: sync_state
-            .as_ref()
-            .and_then(|s| s.last_full_sync_at.map(|d| d.to_rfc3339())),
-        last_manual_completed_at: None,
-        last_synced_at: sync_state
-            .as_ref()
-            .and_then(|s| s.last_history_sync_at.map(|d| d.to_rfc3339())),
-        data_revision: Some(data_revision.to_string()),
-        processed_history_id: sync_state
-            .as_ref()
-            .and_then(|s| s.history_id.map(|id| id.to_string())),
-        observed_latest_history_id: sync_state
-            .as_ref()
-            .and_then(|s| s.observed_latest_history_id.map(|id| id.to_string())),
-        last_observed_at: sync_state
-            .as_ref()
-            .and_then(|s| s.last_observed_at.map(|d| d.to_rfc3339())),
-        unresolved_bad_messages: sync_state
-            .as_ref()
-            .map(|s| s.unresolved_bad_messages.max(0) as u64),
-        error: sync_state.and_then(|s| s.last_error),
-        finished_at: None,
-        requested: None,
-    })
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                auth_status,
+                sync_status,
+                manual_requested,
+                count,
+                revision,
+                last_full,
+                last_history,
+                history,
+                observed,
+                last_observed,
+                unresolved,
+                error,
+                _cache_invalidation_pending,
+            )| {
+                let state = if !enabled {
+                    "disabled".to_owned()
+                } else if auth_status != "active" {
+                    auth_status
+                } else if manual_requested {
+                    "bootstrapping".to_owned()
+                } else {
+                    let state = sync_status.unwrap_or_else(|| "idle".to_owned());
+                    if unresolved.unwrap_or(0) > 0 && state == "idle" {
+                        "repair_pending".to_owned()
+                    } else {
+                        state
+                    }
+                };
+                (
+                    id,
+                    MailSyncStatus {
+                        enabled,
+                        state,
+                        synced_count: count.max(0) as u64,
+                        total_count: None,
+                        last_completed_at: last_full.map(|d| d.to_rfc3339()),
+                        last_manual_completed_at: None,
+                        last_synced_at: last_history.map(|d| d.to_rfc3339()),
+                        data_revision: Some(revision.to_string()),
+                        processed_history_id: history,
+                        observed_latest_history_id: observed,
+                        last_observed_at: last_observed.map(|d| d.to_rfc3339()),
+                        unresolved_bad_messages: unresolved.map(|n| n.max(0) as u64),
+                        error,
+                        finished_at: None,
+                        requested: None,
+                    },
+                )
+            },
+        )
+        .collect())
 }
 
 async fn sync_status_response(
@@ -2511,17 +2638,18 @@ pub async fn post_sync_retry(
     let Some(gs) = cfg.gmail_store.as_ref() else {
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
     };
-    let (ws, account_uuid, _, auth, _, _) = match gs.resolve_account_identity(&acct.grant_id).await
-    {
-        Ok(Some(v)) => v,
-        Ok(None) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
-        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
-    };
-    if !cfg.enabled || !cfg.sync_enabled || auth != "active" {
-        let mut status = match gmail_sync_snapshot(&mail, &cfg, &acct, ws, account_uuid).await {
-            Ok(v) => v,
-            Err(r) => return r,
+    let (ws, account_uuid, _, auth, _, generation) =
+        match gs.resolve_account_identity(&acct.grant_id).await {
+            Ok(Some(v)) => v,
+            Ok(None) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
         };
+    if !cfg.enabled || !cfg.sync_enabled || auth != "active" {
+        let mut status =
+            match gmail_sync_snapshot(&state.infra, &mail, &cfg, &acct, ws, account_uuid).await {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
         status.state = if cfg.enabled && cfg.sync_enabled {
             auth
         } else {
@@ -2535,10 +2663,11 @@ pub async fn post_sync_retry(
         Ok(v) => v,
         Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
     };
-    let mut status = match gmail_sync_snapshot(&mail, &cfg, &acct, ws, account_uuid).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
+    let mut status =
+        match gmail_sync_snapshot(&state.infra, &mail, &cfg, &acct, ws, account_uuid).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
     if sync
         .as_ref()
         .and_then(|s| s.cooldown_until)
@@ -2547,19 +2676,22 @@ pub async fn post_sync_retry(
         status.state = "rate_limited".to_owned();
         status.requested = Some(false);
         status.error = Some("provider_limit".to_owned());
-    } else if sync.as_ref().is_some_and(|s| {
-        s.sync_lease_token.is_some() && s.sync_lease_until.is_some_and(|until| until > Utc::now())
-    }) {
-        status.state = "syncing".to_owned();
-        status.requested = Some(false);
     } else {
-        // A retry is a wake-up for the existing durable history/repair
-        // checkpoint, not a second synchronous network worker from HTTP.
-        if let Some(admin) = &state.integrations {
-            admin.gmail.send_modify(|_| {});
-            status.requested = Some(true);
-        } else {
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
+        // Persist the mailbox-only intent, even if its previous run is active.
+        // The worker uses its existing lease/checkpoint and never bypasses cooldown.
+        match gs
+            .request_targeted_sync(ws, account_uuid, generation, false)
+            .await
+        {
+            Ok(true) => status.requested = Some(true),
+            Ok(false) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+        }
+        if sync.as_ref().is_some_and(|s| {
+            s.sync_lease_token.is_some()
+                && s.sync_lease_until.is_some_and(|until| until > Utc::now())
+        }) {
+            status.state = "syncing".to_owned();
         }
     }
     json_ok(StatusCode::OK, &status)
@@ -2600,10 +2732,11 @@ pub async fn post_resync(
             Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
         };
     if !cfg.enabled || !cfg.sync_enabled || auth != "active" {
-        let mut status = match gmail_sync_snapshot(&mail, &cfg, &acct, ws, account_uuid).await {
-            Ok(v) => v,
-            Err(r) => return r,
-        };
+        let mut status =
+            match gmail_sync_snapshot(&state.infra, &mail, &cfg, &acct, ws, account_uuid).await {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
         status.state = if cfg.enabled && cfg.sync_enabled {
             auth
         } else {
@@ -2614,18 +2747,19 @@ pub async fn post_resync(
         return json_ok(StatusCode::OK, &status);
     }
     // Schedule a durable, identity-guarded non-destructive full scan.
-    match gs.request_manual_resync(ws, account_uuid, generation).await {
+    match gs
+        .request_targeted_sync(ws, account_uuid, generation, true)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
         Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
     }
-    if let Some(admin) = &state.integrations {
-        admin.gmail.send_modify(|_| {});
-    }
-    let mut status = match gmail_sync_snapshot(&mail, &cfg, &acct, ws, account_uuid).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
+    let mut status =
+        match gmail_sync_snapshot(&state.infra, &mail, &cfg, &acct, ws, account_uuid).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
     status.requested = Some(true);
     status.state = "bootstrapping".to_owned();
     json_ok(StatusCode::OK, &status)
@@ -3580,7 +3714,10 @@ async fn build_mail_send_accepted(
 ) -> Response {
     let state = effective_send_state(&job.status, job.lease_until, job.mail_submission_started);
     let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed") {
-        queue.latest_error_code(job.id).await.ok().flatten()
+        match queue.latest_error_code(job.id).await {
+            Ok(code) => code,
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+        }
     } else {
         None
     };
@@ -3696,6 +3833,10 @@ pub async fn get_send_history(
                         | "provider_not_found"
                         | "mail_not_connected"
                         | "mail_draft_conflict"
+                        | "mail_draft_not_found"
+                        | "identity_changed_reauth_required"
+                        | "database_unavailable"
+                        | "invalid_response"
                         | "integration_disabled"
                         | "send_unconfirmed"
                         | "mail_sent_archive_failed"
@@ -3779,7 +3920,10 @@ pub async fn get_send_status(
     let state_enum =
         effective_send_state(&job.status, job.lease_until, job.mail_submission_started);
     let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed") {
-        queue.latest_error_code(job.id).await.ok().flatten()
+        match queue.latest_error_code(job.id).await {
+            Ok(code) => code,
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+        }
     } else {
         None
     };
@@ -3804,7 +3948,10 @@ pub async fn get_send_status(
                     Some(archived_message_ref(local_mid)),
                     Some(local_tid.to_string()),
                 ),
-                _ => (None, None),
+                Ok(None) => (None, None),
+                Err(_) => {
+                    return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed");
+                }
             }
         } else {
             (None, None)

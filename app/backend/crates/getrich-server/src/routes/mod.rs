@@ -272,6 +272,7 @@ pub fn build_openapi_router(
             .routes(routes!(mail::get_sidebar_counts))
             .routes(routes!(mail::get_notification_preview))
             .routes(routes!(mail::get_sync_status))
+            .routes(routes!(mail::get_sync_status_batch))
             .routes(routes!(mail::post_sync_retry))
             .routes(routes!(mail::post_resync))
             .routes(routes!(mail::get_connection_check))

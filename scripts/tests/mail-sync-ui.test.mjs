@@ -186,3 +186,50 @@ test('semantic commit refreshes exact visible thread after pending initial GET; 
   for (const stop of unsubscribe) stop();
   client.clear();
 });
+
+test('due mailbox status micro-batches preserve independent outcomes and retirement', async () => {
+  const { createMailSyncMicrobatch } = await import('../../app/frontend/src/features/mail/mail-sync-microbatch.ts');
+  const seen = [];
+  const batch = createMailSyncMicrobatch({
+    delayMs: 1, limit: 2,
+    read: async (ids) => {
+      seen.push(ids);
+      return new Map(ids.map(id => [id, id === 'disconnected' ?
+        { status: 'rejected', reason: Error('not connected') } :
+        { status: 'fulfilled', value: id }]));
+    },
+  });
+  const scope = new AbortController();
+  const retired = new AbortController();
+  const jobs = [
+    batch.read('a', scope.signal), batch.read('disconnected', scope.signal),
+    batch.read('b', scope.signal), batch.read('b', scope.signal),
+    batch.read('retired', retired.signal),
+  ];
+  retired.abort();
+  const results = await Promise.allSettled(jobs);
+  assert.deepEqual(seen, [['a','disconnected'],['b']]);
+  assert.deepEqual(results.map(r=>r.status), ['fulfilled','rejected','fulfilled','fulfilled','rejected']);
+  assert.equal(results[2].value,'b');
+  assert.match(results[1].reason.message,/not connected/);
+  batch.dispose();
+  await assert.rejects(batch.read('a', scope.signal), /cancelled/);
+});
+
+test('late batch response cannot repopulate obsolete scope and pending read is cancelled', async () => {
+  const { createMailSyncMicrobatch } = await import('../../app/frontend/src/features/mail/mail-sync-microbatch.ts');
+  let release, activeSignal;
+  const scope = new AbortController();
+  const batch = createMailSyncMicrobatch({ delayMs: 0, read: (ids, signal) => {
+    activeSignal = signal;
+    return new Promise(resolve => { release = () => resolve(new Map(ids.map(id=>[id,{status:'fulfilled',value:'old'}]))); });
+  }});
+  const pending = batch.read('old-account',scope.signal);
+  const result = assert.rejects(pending,/cancelled/);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.ok(activeSignal);
+  batch.dispose();
+  assert.equal(activeSignal.aborted,true);
+  release();
+  await result;
+});

@@ -325,3 +325,203 @@ async fn oauth_intents_are_session_bound_and_preserve_working_mailbox_grants() {
         (workspace, account)
     );
 }
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn targeted_sync_is_durable_scoped_and_acknowledges_only_its_own_request() {
+    let db_url = std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated postgres");
+    let pool = PgPoolOptions::new().connect(&db_url).await.unwrap();
+    let crypto =
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+    let store = PostgresGmailStore::new(pool.clone(), crypto.clone());
+    let tokens = GmailOAuthTokens {
+        access_token: "fixture".into(),
+        refresh_token: "fixture".into(),
+        expires_at_ms: 0,
+        scopes: vec!["https://www.googleapis.com/auth/gmail.modify".into()],
+        token_type: "Bearer".into(),
+    };
+    let mut identities = Vec::new();
+    for _ in 0..20 {
+        let email = format!("targeted-{}@example.test", uuid::Uuid::new_v4());
+        let (ws, acct) = store
+            .upsert_account_with_tokens(
+                "targeted-fixture",
+                &format!("gmail:{email}"),
+                &email,
+                Some(&email),
+                None,
+                &tokens,
+            )
+            .await
+            .unwrap();
+        identities.push((ws, acct));
+    }
+    let (ws, acct) = identities[0];
+    let generation = store
+        .read_credentials(ws, acct)
+        .await
+        .unwrap()
+        .unwrap()
+        .auth_generation;
+    assert!(
+        !store
+            .request_targeted_sync(ws, acct, generation + 1, false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .request_targeted_sync(ws, acct, generation, false)
+            .await
+            .unwrap()
+    );
+    let restarted = PostgresGmailStore::new(pool.clone(), crypto);
+    let only_fixture_accounts = |accounts: Vec<getrich_db::gmail::StoredGmailAccount>| {
+        accounts
+            .into_iter()
+            .filter(|a| identities.iter().any(|(_, id)| *id == a.account_id))
+            .map(|a| a.account_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        only_fixture_accounts(restarted.list_due_sync_requests(&[]).await.unwrap()),
+        vec![acct]
+    );
+    let lease = uuid::Uuid::new_v4();
+    assert!(
+        store
+            .try_acquire_sync_lease(ws, acct, lease, 120)
+            .await
+            .unwrap()
+    );
+    let first = store
+        .get_sync_state(ws, acct)
+        .await
+        .unwrap()
+        .unwrap()
+        .sync_requested_at
+        .unwrap();
+    assert!(only_fixture_accounts(restarted.list_due_sync_requests(&[]).await.unwrap()).is_empty());
+    // A click received while a task runs must remain pending after old acknowledgement.
+    assert!(
+        store
+            .request_targeted_sync(ws, acct, generation, true)
+            .await
+            .unwrap()
+    );
+    let second = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert!(second.manual_resync_requested);
+    assert!(second.sync_requested_at.unwrap() > first);
+    store
+        .finish_targeted_sync(ws, acct, lease, first, true)
+        .await
+        .unwrap();
+    store.release_sync_lease(ws, acct, lease).await.unwrap();
+    assert_eq!(
+        only_fixture_accounts(restarted.list_due_sync_requests(&[]).await.unwrap()),
+        vec![acct]
+    );
+    assert!(
+        only_fixture_accounts(restarted.list_due_sync_requests(&[acct]).await.unwrap()).is_empty()
+    );
+    let lease = uuid::Uuid::new_v4();
+    assert!(
+        store
+            .try_acquire_sync_lease(ws, acct, lease, 120)
+            .await
+            .unwrap()
+    );
+    store
+        .finish_targeted_sync(ws, acct, lease, second.sync_requested_at.unwrap(), true)
+        .await
+        .unwrap();
+    store.release_sync_lease(ws, acct, lease).await.unwrap();
+    assert!(only_fixture_accounts(restarted.list_due_sync_requests(&[]).await.unwrap()).is_empty());
+    for (_, acct) in identities {
+        // Discard test fixture ownership only; no real provider is involved.
+        let account = store
+            .list_accounts()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.account_id == acct)
+            .unwrap();
+        assert!(store.disconnect_account(&account.grant_id).await.unwrap());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_submission_fence_rechecks_identity_after_preflight() {
+    use getrich_db::jobs::{BackgroundJobQueue, GmailSubmissionFence, SYSTEM_WORKSPACE_ID};
+    let url = std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated PostgreSQL");
+    let pool = PgPoolOptions::new().connect(&url).await.unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let email = format!("fence-{}@example.test", uuid::Uuid::new_v4());
+    let grant = format!("gmail:{email}");
+    let app = "fence-fixture";
+    let credentials = GmailOAuthTokens {
+        access_token: "fixture".into(),
+        refresh_token: "fixture".into(),
+        expires_at_ms: 0,
+        scopes: vec!["https://www.googleapis.com/auth/gmail.modify".into()],
+        token_type: "Bearer".into(),
+    };
+    let (ws, acct) = store
+        .upsert_account_with_tokens(app, &grant, &email, Some(&email), None, &credentials)
+        .await
+        .unwrap();
+    let old = store
+        .read_credentials(ws, acct)
+        .await
+        .unwrap()
+        .unwrap()
+        .auth_generation;
+    let queue = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, "mail_send").unwrap();
+    let job=queue.enqueue_with_payload("mail.send",&format!("gmail:{acct}"),&format!("fence:{acct}"),chrono::Utc::now(),6,Some(&serde_json::json!({
+        "provider":"gmail","accountGrant":grant,"accountUuid":acct,"authGeneration":old,"app_id":app,"submissionPhase":"pending"
+    }))).await.unwrap().job.id;
+    let lease = uuid::Uuid::new_v4();
+    sqlx::query("UPDATE facai.background_jobs SET status='running',mail_submission_started=false,lease_token=$2,lease_until=clock_timestamp()+interval '2 minutes' WHERE id=$1")
+        .bind(job).bind(lease).execute(&pool).await.unwrap();
+    let new_app = "fence-fixture-rebound";
+    store
+        .upsert_account_with_tokens(new_app, &grant, &email, Some(&email), None, &credentials)
+        .await
+        .unwrap();
+    let now = store
+        .read_credentials(ws, acct)
+        .await
+        .unwrap()
+        .unwrap()
+        .auth_generation;
+    assert!(now > old);
+    assert_eq!(
+        queue
+            .begin_gmail_submission(job, lease, ws, acct, old, &grant, app)
+            .await
+            .unwrap(),
+        GmailSubmissionFence::IdentityChanged
+    );
+    let fence: bool =
+        sqlx::query_scalar("SELECT mail_submission_started FROM facai.background_jobs WHERE id=$1")
+            .bind(job)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!fence);
+    // Even if a mistaken caller supplies the new generation, the immutable
+    // queued intent is bound to the old generation and cannot be submitted.
+    assert_eq!(
+        queue
+            .begin_gmail_submission(job, lease, ws, acct, now, &grant, new_app)
+            .await
+            .unwrap(),
+        GmailSubmissionFence::NotAcquired
+    );
+    store.disconnect_account(&grant).await.unwrap();
+}

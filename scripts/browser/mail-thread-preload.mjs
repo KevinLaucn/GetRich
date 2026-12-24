@@ -117,7 +117,10 @@ scenarios: try {
       if(u.pathname===path+'total-count') return Response.json({totalCount:4});
       if(u.pathname===path+'unread-count') return Response.json({unreadCount:4});
       if(u.pathname===path+'contact-picture') return Response.json({url:null});
-      if(u.pathname===path+'sync-status') return Response.json({enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null});
+      if(u.pathname===path+'sync-status' || u.pathname===path+'sync-status-batch') {
+        const status = {enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null};
+        return Response.json(u.pathname.endsWith('-batch') ? {items:u.searchParams.get('accounts').split(',').map(account=>({outcome:'ok',account,status}))} : status);
+      }
       const id=u.searchParams.get('thread');
       const n=Number(id?.at(-1)||1);
       const msg={id:n.toString().repeat(64),sent:false,bodyMissing:false,truncated:false,

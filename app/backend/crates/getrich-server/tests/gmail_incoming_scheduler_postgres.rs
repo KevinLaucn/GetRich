@@ -564,3 +564,348 @@ async fn gmail_label_only_history_uses_authoritative_minimal_or_full_fallback() 
     );
     provider.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_large_single_history_record_resume_keeps_authoritative_cursor() {
+    use getrich_server::gmail_sync::SyncAttemptOutcome;
+    const EMAIL: &str = "history-slice-fixture@example.test";
+    let pool = PgPool::connect(
+        &std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture"),
+    )
+    .await
+    .unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let (ws, acct) = bind(&store, EMAIL, "history-slice-sub", "history-slice-token").await;
+    let account = store
+        .list_accounts()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.account_id == acct)
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app=Router::new()
+        .route("/gmail/v1/users/me/history",get(||async{
+            let items=(0..27).map(|i|json!({"message":{"id":format!("slice-{i:02}"),"threadId":format!("slice-thread-{i:02}")}})).collect::<Vec<_>>();
+            Json(json!({"historyId":"105","history":[{"id":"105","messagesAdded":items}]}))
+        }))
+        .route("/gmail/v1/users/me/messages/{id}",get(|State(c):State<Arc<AtomicUsize>>,Path(id):Path<String>|async move{
+            c.fetch_add(1,Ordering::SeqCst);
+            Json(json!({"id":id,"threadId":format!("th-{id}"),"historyId":"105","labelIds":["INBOX"],
+                "internalDate":"1700000000000","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"sender@example.test"},{"name":"To","value":EMAIL}],"body":{"data":"dGVzdA"}}}))
+        })).with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let saved = SavedGmailSettings {
+        enabled: true,
+        client_id: CLIENT.into(),
+        client_secret: "fixture".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
+        sync_enabled: true,
+        tracking_enabled: false,
+    };
+    let fresh =
+        || GmailSyncEngine::new(store.clone(), GmailClient::new(), GmailTokenManager::new());
+    assert!(matches!(
+        fresh()
+            .sync_account_outcome(&saved, Some(&origin), &account)
+            .await
+            .unwrap(),
+        SyncAttemptOutcome::SliceYielded
+    ));
+    let partial = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(partial.history_id, Some(100));
+    assert!(partial.history_work_digest.is_some());
+    assert!(partial.history_work_after_id.is_some());
+    let fetched = calls.load(Ordering::SeqCst);
+    assert!((1..=25).contains(&fetched));
+    // Reconstruct the engine to prove the cursor is persistent, not process-local.
+    for _ in 0..27 {
+        if matches!(
+            fresh()
+                .sync_account_outcome(&saved, Some(&origin), &account)
+                .await
+                .unwrap(),
+            SyncAttemptOutcome::Completed
+        ) {
+            break;
+        }
+    }
+    let final_state = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(final_state.history_id, Some(105));
+    assert_eq!(final_state.history_work_digest, None);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        27,
+        "unchanged provider page must not re-fetch its durable prefix"
+    );
+    provider.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_absence_repair_yields_and_retains_uncertain_resource() {
+    use getrich_server::gmail_sync::SyncAttemptOutcome;
+    const EMAIL: &str = "absence-slice-fixture@example.test";
+    let pool = PgPool::connect(
+        &std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture"),
+    )
+    .await
+    .unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let (ws, acct) = bind(&store, EMAIL, "absence-slice-sub", "absence-slice-token").await;
+    let account = store
+        .list_accounts()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.account_id == acct)
+        .unwrap();
+    for i in 0..27 {
+        let id = format!("absent-{i:02}");
+        store.upsert_archived_message(ws,acct,&json!({"id":id,"thread_id":format!("th-{id}"),"date":1700000000,"gmail_history_id":"50","direction":"inbound","label_ids":["INBOX"],"subject":"fixture","body_text":"fixture"}),chrono::Utc::now()-chrono::Duration::hours(1)).await.unwrap();
+    }
+    let generation = store
+        .resolve_account_identity(&account.grant_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .5;
+    assert!(
+        store
+            .request_manual_resync(ws, acct, generation)
+            .await
+            .unwrap()
+    );
+    let app = Router::new()
+        .route(
+            "/gmail/v1/users/me/profile",
+            get(|| async { Json(json!({"emailAddress":EMAIL,"historyId":"110"})) }),
+        )
+        .route(
+            "/gmail/v1/users/me/messages",
+            get(|| async { Json(json!({"messages":[]})) }),
+        )
+        .route(
+            "/gmail/v1/users/me/history",
+            get(|| async { Json(json!({"historyId":"110","history":[]})) }),
+        )
+        .route(
+            "/gmail/v1/users/me/messages/{id}",
+            get(|Path(id): Path<String>| async move {
+                if id == "absent-00" {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"error":{"message":"temporary fixture"}})),
+                    )
+                } else {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":{"message":"missing fixture"}})),
+                    )
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let saved = SavedGmailSettings {
+        enabled: true,
+        client_id: CLIENT.into(),
+        client_secret: "fixture".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
+        sync_enabled: true,
+        tracking_enabled: false,
+    };
+    let fresh =
+        || GmailSyncEngine::new(store.clone(), GmailClient::new(), GmailTokenManager::new());
+    assert!(matches!(
+        fresh()
+            .sync_account_outcome(&saved, Some(&origin), &account)
+            .await
+            .unwrap(),
+        SyncAttemptOutcome::SliceYielded
+    ));
+    let partial = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(partial.history_id, Some(100));
+    assert!(partial.bootstrap_absence_after_id.is_some());
+    assert!(!partial.bootstrap_absence_complete);
+    for _ in 0..27 {
+        if matches!(
+            fresh()
+                .sync_account_outcome(&saved, Some(&origin), &account)
+                .await
+                .unwrap(),
+            SyncAttemptOutcome::Completed
+        ) {
+            break;
+        }
+    }
+    let final_state = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(final_state.history_id, Some(110));
+    assert_eq!(final_state.sync_status, "repair_needed");
+    assert_eq!(final_state.unresolved_bad_messages, 1);
+    for i in 0..27 {
+        let deleted: bool = sqlx::query_scalar(
+            "SELECT deleted_at IS NOT NULL FROM facai.gmail_message_sync_snapshot($1,$2,$3)",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(format!("absent-{i:02}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            deleted,
+            i != 0,
+            "only list absence corroborated by successful 404 may tombstone"
+        );
+    }
+    provider.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_repair_retains_required_version_and_normalizes_nul_before_archive() {
+    const EMAIL: &str = "content-repair-fixture@example.test";
+    const OWNER: &str = "local-preview:content-repair-fixture@example.test";
+    let pool = PgPool::connect(
+        &std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture"),
+    )
+    .await
+    .unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let (ws, acct) = bind(&store, EMAIL, "content-repair-sub", "content-repair-token").await;
+    let account = store
+        .list_accounts()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.account_id == acct)
+        .unwrap();
+    let recovered = Arc::new(AtomicBool::new(false));
+    let app=Router::new()
+      .route("/gmail/v1/users/me/history",get(|State(ready):State<Arc<AtomicBool>>|async move {
+          if ready.load(Ordering::SeqCst) {return Json(json!({"historyId":"105","history":[]}));}
+          Json(json!({"historyId":"105","history":[{"id":"105","messagesAdded":[
+              {"message":{"id":"repair-stale","threadId":"th-repair-stale"}},
+              {"message":{"id":"repair-invalid-label","threadId":"th-invalid"}},
+              {"message":{"id":"repair-nul-text","threadId":"th-nul"}}
+          ]}]}))
+      }))
+      .route("/gmail/v1/users/me/messages/{id}",get(|State(ready):State<Arc<AtomicBool>>,Path(id):Path<String>|async move{
+          let ready=ready.load(Ordering::SeqCst);
+          let history=if id=="repair-stale" && !ready {"104"} else {"105"};
+          let labels=if id=="repair-invalid-label" && !ready {vec!["INBOX","invalid\0label"]} else {vec!["INBOX"]};
+          let title=if id=="repair-nul-text" {"NUL\0title".to_string()} else {id.clone()};
+          Json(json!({"id":id,"threadId":format!("th-{id}"),"historyId":history,"labelIds":labels,
+            "internalDate":(chrono::Utc::now().timestamp_millis()-1000).to_string(),
+            "snippet":"NUL\0snippet","payload":{"mimeType":"text/plain","headers":[
+              {"name":"From","value":"Test\0 Sender <sender@example.test>"},
+              {"name":"To","value":EMAIL},{"name":"Subject","value":title},
+              {"name":"References","value":"<bad\0reference>"}],"body":{"data":"dABlc3Q"}}}))
+      })).with_state(recovered.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let saved = SavedGmailSettings {
+        enabled: true,
+        client_id: CLIENT.into(),
+        client_secret: "fixture".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
+        sync_enabled: true,
+        tracking_enabled: false,
+    };
+    let fresh = || {
+        GmailSyncEngine::new(store.clone(), GmailClient::new(), GmailTokenManager::new())
+            .with_notification_context("local-preview", OWNER)
+    };
+    fresh()
+        .sync_account(&saved, Some(&origin), &account)
+        .await
+        .unwrap();
+    let st = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(
+        st.history_id,
+        Some(105),
+        "checkpoint backed by two durable repairs"
+    );
+    assert_eq!(st.unresolved_bad_messages, 2);
+    let rows = store
+        .list_unresolved_bad_messages(ws, acct, 10)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .any(|(id, notify, required)| id == "repair-stale"
+                && *notify
+                && *required == Some(105))
+    );
+    assert!(
+        rows.iter()
+            .any(|(id, notify, required)| id == "repair-invalid-label"
+                && *notify
+                && *required == Some(105))
+    );
+    let batch: serde_json::Value = sqlx::query_scalar(
+        "SELECT facai.list_desktop_mail_sync_batch($1,$2,$3,NULL,NULL,NULL,NULL,25)",
+    )
+    .bind(CLIENT)
+    .bind("google")
+    .bind(&account.grant_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let item = batch["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["providerMessageId"] == "repair-nul-text")
+        .unwrap();
+    assert_eq!(item["subject"], "NUL\u{fffd}title");
+    assert_eq!(item["body"], "t\u{fffd}est");
+    recovered.store(true, Ordering::SeqCst);
+    fresh()
+        .sync_account(&saved, Some(&origin), &account)
+        .await
+        .unwrap();
+    let st = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(st.unresolved_bad_messages, 0);
+    assert_eq!(st.sync_status, "idle");
+    let notices:i64=sqlx::query_scalar("SELECT count(*) FROM facai.notification_events WHERE recipient_subject=$1 AND kind='mail_new'")
+        .bind(OWNER).fetch_one(&pool).await.unwrap();
+    assert_eq!(notices, 3);
+    provider.abort();
+}

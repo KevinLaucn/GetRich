@@ -123,6 +123,7 @@ const groups: Record<string, readonly [keyof typeof load, boolean]> = {
   "mailSpam": ['mail', false],
   "mailStar": ['mail', false],
   "mailSync": ['mail', true],
+  "mailSyncBatch": ['mail', true],
   "mailSyncRetry": ['mail', false],
   "mailThread": ['mail', true],
   "mailThreadRoute": ['mail', true],

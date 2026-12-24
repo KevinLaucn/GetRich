@@ -93,6 +93,13 @@ pub struct MailSendHistoryRow {
     pub bounce_thread_id: Option<Uuid>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GmailSubmissionFence {
+    Started,
+    IdentityChanged,
+    NotAcquired,
+}
+
 #[derive(Clone)]
 pub struct BackgroundJobQueue {
     pool: PgPool,
@@ -548,6 +555,40 @@ impl BackgroundJobQueue {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.is_some())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn begin_gmail_submission(
+        &self,
+        id: Uuid,
+        lease: Uuid,
+        mailbox_ws: Uuid,
+        mailbox: Uuid,
+        generation: i32,
+        grant: &str,
+        client_id: &str,
+    ) -> Result<GmailSubmissionFence, DbError> {
+        if self.queue != "mail_send" {
+            return Err(DbError::InvalidInput("mail send queue".to_owned()));
+        }
+        let result: String =
+            sqlx::query_scalar("SELECT facai.gmail_begin_send_submission($1,$2,$3,$4,$5,$6,$7,$8)")
+                .bind(self.workspace_id)
+                .bind(id)
+                .bind(lease)
+                .bind(mailbox_ws)
+                .bind(mailbox)
+                .bind(generation)
+                .bind(grant)
+                .bind(client_id)
+                .fetch_one(&self.pool)
+                .await?;
+        match result.as_str() {
+            "started" => Ok(GmailSubmissionFence::Started),
+            "identity_changed" => Ok(GmailSubmissionFence::IdentityChanged),
+            "not_acquired" => Ok(GmailSubmissionFence::NotAcquired),
+            _ => Err(DbError::InvalidInput("invalid Gmail fence outcome".into())),
+        }
     }
 
     /// Read the committed send fence under the worker's live lease. A legacy
@@ -1235,7 +1276,10 @@ impl BackgroundJobQueue {
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.and_then(|r| r.try_get("error_code").ok().flatten()))
+        match row {
+            Some(row) => Ok(row.try_get("error_code")?),
+            None => Ok(None),
+        }
     }
 
     pub fn notify_channel_name(&self) -> String {

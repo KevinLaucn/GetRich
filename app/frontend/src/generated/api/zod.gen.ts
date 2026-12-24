@@ -1276,6 +1276,23 @@ export const zMailSyncStatus = z.object({
     unresolvedBadMessages: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
+export const zMailSyncBatchItem = z.union([
+    z.object({
+        account: z.string(),
+        outcome: z.enum(['ok']),
+        status: zMailSyncStatus
+    }),
+    z.object({
+        account: z.string(),
+        error: z.string(),
+        outcome: z.enum(['error'])
+    })
+]);
+
+export const zMailSyncBatchResponse = z.object({
+    items: z.array(zMailSyncBatchItem)
+});
+
 export const zMailThreadActionRequest = z.object({
     thread: z.string()
 });
@@ -3533,7 +3550,8 @@ export const zMailDisconnectResponse = zMailDisconnectedResponse;
 
 export const zListMailDraftsQuery = z.object({
     account: z.string(),
-    cursor: z.string().nullish()
+    cursor: z.string().nullish(),
+    retryDraftId: z.string().nullish()
 });
 
 export const zListMailDraftsResponse = zMailDraftList;
@@ -3773,6 +3791,15 @@ export const zMailSyncQuery = z.object({
  * mailSync
  */
 export const zMailSyncResponse = zMailSyncStatus;
+
+export const zMailSyncBatchQuery = z.object({
+    accounts: z.string()
+});
+
+/**
+ * Mailbox-scoped status for each requested opaque ID
+ */
+export const zMailSyncBatchResponse2 = zMailSyncBatchResponse;
 
 export const zMailThreadHeaders = z.object({
     'X-GetRich-Mail-Sent': z.string().nullish()

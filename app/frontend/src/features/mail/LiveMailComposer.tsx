@@ -23,7 +23,7 @@ import { MailQuote, ProviderMailBody } from './MailMessageBody';
 import { MailFiles } from './MailMessageMeta';
 import { buildMailOriginalQuote, type LiveMailOriginalMessage } from './mail-original-quote';
 import { fileBase64, mailSendRawFileLimit, prepareMailForwardFiles } from './mail-forward-files';
-import { addressKey, mailRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
+import { addressKey, mailRecipients, normalizeSendRecipients, recipientIdentity, replyRecipients } from './mail-recipients';
 import { defaultMailSignature } from './mail-send-identity';
 import type { MailContact, MailSendFile, MailSendRequest } from '@/services/http-client';
 
@@ -37,6 +37,7 @@ export type { LiveMailOriginalMessage } from './mail-original-quote';
 
 const REJECTED_BEFORE_ENQUEUE_CODES = new Set([
   'invalid_mail_input',
+  'mail_recipient_visibility_conflict',
   'mail_size_limit',
   'mail_reply_unavailable',
   'mail_send_alias_unverified',
@@ -48,6 +49,8 @@ const REJECTED_BEFORE_ENQUEUE_CODES = new Set([
   'request_not_allowed',
   'mail_draft_send_active',
   'mail_draft_conflict',
+  'mail_draft_not_found',
+  'identity_changed_reauth_required',
   'mail_draft_check_unavailable',
   'mail_send_intent_released',
 ]);
@@ -447,6 +450,13 @@ export function LiveMailComposer({
     try {
       const draft = materializeDraft(currentDraft.current, editorSnapshot.current);
       if (!previous.current) {
+        const recipientList = (value: string) =>
+          mailRecipients(value).map((entry) => recipientIdentity(entry, draft.recipientNames));
+        const recipients = normalizeSendRecipients({
+          to: recipientList(draft.to),
+          cc: recipientList(draft.cc),
+          bcc: recipientList(draft.bcc),
+        });
         if (!await flushDraft()) throw new Error('当前草稿尚未保存。请复制本次修改，再重新打开草稿。');
         localDraftId.current ??= crypto.randomUUID();
         const sourceDraft = await onCheckDraftRevision(draftSpec(draft, accountId));
@@ -516,8 +526,6 @@ export function LiveMailComposer({
             setForwardProgress(undefined);
           }
         }
-        const recipientList = (value: string) =>
-          mailRecipients(value).map((entry) => recipientIdentity(entry, draft.recipientNames));
         const payload: MailSendRequest & { draft?: MailDraftSendSource } = {
           kind,
           requestKey,
@@ -526,9 +534,7 @@ export function LiveMailComposer({
           body: rich.html,
           files,
           ...(trackingRequested && sender?.canTrack ? { tracking: true } : {}),
-          to: recipientList(draft.to),
-          cc: recipientList(draft.cc),
-          bcc: recipientList(draft.bcc),
+          ...recipients,
           ...(original ? { thread, message: original.id } : {}),
           ...(kind === 'reply' && thread && archiveAfterSend ? { archiveAfterSend: true } : {}),
         };

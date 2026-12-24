@@ -136,6 +136,8 @@ use utoipa::OpenApi;
         MailPreviewItem,
         MailNotificationPreviewResponse,
         MailSyncStatus,
+        MailSyncBatchItem,
+        MailSyncBatchResponse,
         MailHealthState,
         MailConnectionCheckResponse,
         MailConnectionDetailsResponse,

@@ -115,6 +115,7 @@ regression: try {
   let preferenceReads = 0;
   let sendPollCount = 0;
   let retryConfirmed = false;
+  let confirmedAtProvider = false;
   let bulkSubject = '';
   let archiveShouldFail = true;
   let slowStarredMs = 0;
@@ -260,10 +261,13 @@ regression: try {
       mailTotalRequests++;
       return reply(200, { allCount: mailTotalCount, importantCount: 7 });
     }
-    if (path === '/api/mail/sync-status') {
-      return reply(200, url.searchParams.get('account') === ACC_2
+    if (path === '/api/mail/sync-status' || path === '/api/mail/sync-status-batch') {
+      assert.equal(request.method, 'GET');
+      const status = account => account === ACC_2
         ? { enabled: false, state: 'disabled', syncedCount: 0, totalCount: null, lastCompletedAt: null }
-        : { enabled: true, state: 'complete', syncedCount: 42, totalCount: 42, lastCompletedAt: null, lastSyncedAt: '2026-12-16T10:00:00Z' });
+        : { enabled: true, state: 'complete', syncedCount: 42, totalCount: 42, lastCompletedAt: null, lastSyncedAt: '2026-12-16T10:00:00Z' };
+      if (path.endsWith('-batch')) return reply(200, { items: url.searchParams.get('accounts').split(',').map(account => ({ outcome: 'ok', account, status: status(account) })) });
+      return reply(200, status(url.searchParams.get('account')));
     }
     if (path === '/api/mail/contact-picture') {
       return reply(200, { url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' });
@@ -398,8 +402,8 @@ regression: try {
       }
       const undoUntil = body.delaySeconds > 0
         ? new Date(Date.now() + body.delaySeconds * 1000).toISOString()
-        : null;
-      return reply(200, { sent: false, jobId: '00000000-0000-0000-0000-000000000099', state: 'pending', undoUntil });
+        : undefined;
+      return reply(200, { sent: false, jobId: '00000000-0000-0000-0000-000000000099', state: 'pending', ...(undoUntil ? { undoUntil } : {}) });
     }
     if (replyOptionsAudit && /\/mail\/send\/90000000-0000-4000-8000-[0-9]{12}$/.test(path)) {
       const jobId = path.split('/').at(-1);
@@ -421,7 +425,7 @@ regression: try {
           state: 'pending',
         });
       }
-      if (!noUndo && sendPollCount >= 2) {
+      if (confirmedAtProvider) {
         retryConfirmed = true;
         return reply(200, {
           jobId: '00000000-0000-0000-0000-000000000099',
@@ -1030,8 +1034,8 @@ regression: try {
     await evaluate(`new Promise((resolve, reject) => {
       const deadline = Date.now() + 5000;
       const tick = () => {
-        if (document.body.innerText.includes('继续处理')) return resolve(true);
-        if (Date.now() > deadline) return reject(new Error('Queued send status was not handled'));
+        if (document.body.innerText.includes('暂未确认邮件已发送')) return resolve(true);
+        if (Date.now() > deadline) return reject(new Error('Queued send status was not handled: ' + document.body.innerText.slice(0, 900)));
         setTimeout(tick, 30);
       };
       tick();
@@ -1040,9 +1044,23 @@ regression: try {
     assert.equal(sendRequests[0].delaySeconds, 0);
     assert.equal(sendPollCount, 1);
     const text = await evaluate('document.body.innerText');
-    assert.ok(text.includes('未能确认发送结果'));
+    assert.ok(text.includes('系统将继续在后台检查状态，不会重新提交邮件。'));
     assert.ok(!text.includes('邮箱服务已受理') && !text.includes('等待发送'));
-    console.log('Verified zero-delay queue polling and unconfirmed delivery.');
+    confirmedAtProvider = true;
+    await wait(1500);
+    assert.equal(sendPollCount, 1, 'Zero-delay unconfirmed send must not poll at foreground cadence');
+    await evaluate(`new Promise((resolve, reject) => {
+      const deadline = Date.now() + 38000;
+      const tick = () => {
+        if (document.body.innerText.includes('Confirmed Thread')) return resolve(true);
+        if (Date.now() > deadline) return reject(new Error('Background wake did not confirm the original send'));
+        setTimeout(tick, 100);
+      };
+      tick();
+    })`);
+    assert.equal(sendRequests.length, 1, 'Background confirmation must never dispatch a new send');
+    assert.equal(sendPollCount, 2, 'Background confirmation should reconcile the existing job once');
+    console.log('Verified zero-delay queue polling, unconfirmed state and autonomous background reconciliation.');
     break regression;
   }
   await evaluate(`new Promise((resolve, reject) => {
@@ -1096,13 +1114,20 @@ regression: try {
   const bodyAfterUnconfirmed = await evaluate(`document.body.innerText`);
   assert.ok(!bodyAfterUnconfirmed.includes('邮箱服务已受理'), 'Unconfirmed send must never display success');
 
-  // Confirm the same send via status reconciliation (查看状态, never re-POSTing).
+  // Confirm the same send via an explicit wake of the read-only background reconciliation.
   const sentReads = () => inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'sent').length;
   const beforeConfirmation = sentReads();
+  const readsBeforeWake = sendPollCount;
+  // The unknown outcome must enter the low-frequency watcher; it must not spin
+  // at the foreground 700ms cadence or dispatch another POST.
+  await wait(1500);
+  assert.equal(sendPollCount, readsBeforeWake, 'Background confirmation must not keep the foreground polling cadence');
+  assert.equal(sendRequests.length, 2);
+  confirmedAtProvider = true;
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 5000;
     const button = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
-    button('查看状态').click();
+    button('立即查看状态').click();
     const tick = () => {
       if (document.body.innerText.includes('Confirmed Thread')) return resolve(true);
       if (Date.now() > deadline) return reject(new Error('Sent folder did not refresh after confirmation'));

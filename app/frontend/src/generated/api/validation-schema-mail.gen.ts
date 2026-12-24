@@ -461,6 +461,23 @@ export const zMailSyncStatus = z.object({
     unresolvedBadMessages: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
+export const zMailSyncBatchItem = z.union([
+    z.object({
+        account: z.string(),
+        outcome: z.enum(['ok']),
+        status: zMailSyncStatus
+    }),
+    z.object({
+        account: z.string(),
+        error: z.string(),
+        outcome: z.enum(['error'])
+    })
+]);
+
+export const zMailSyncBatchResponse = z.object({
+    items: z.array(zMailSyncBatchItem)
+});
+
 export const zMailThreadActionRequest = z.object({
     thread: z.string()
 });
@@ -732,6 +749,8 @@ export const zMailSyncRetryBody = zEmptyObject;
 export const zMailSyncRetryResponse = zMailSyncStatus;
 
 export const zMailSyncResponse = zMailSyncStatus;
+
+export const zMailSyncBatchResponse2 = zMailSyncBatchResponse;
 
 export const zMailThreadResponse2 = zMailThreadResponse;
 

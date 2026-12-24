@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addMailRecipients,
+  normalizeSendRecipients,
   recipientIdentity,
   replyRecipientNames,
   replyRecipients,
@@ -54,4 +55,19 @@ test('recipient chips append addresses individually and deduplicate without losi
       email: original,
     },
   );
+});
+
+test('send deduplicates To/Cc and Bcc separately, preserves aliases, rejects hidden/public overlap', () => {
+  const r = (email) => ({ name: '', email });
+  assert.deepEqual(normalizeSendRecipients({
+    to: [r('buyer@example.test'), r('BUYER@example.test')],
+    cc: [r('Buyer@example.test'), r('buyer+proof@example.test')],
+    bcc: [r('hidden@example.test'), r('HIDDEN@example.test')],
+  }), { to: [r('buyer@example.test')], cc: [r('buyer+proof@example.test')], bcc: [r('hidden@example.test')] });
+  assert.throws(() => normalizeSendRecipients({
+    to: [r('buyer@example.test')], cc: [], bcc: [r('BUYER@example.test')],
+  }), /密送/);
+  assert.throws(() => normalizeSendRecipients({
+    to: [r('other@example.test')], cc: [r('buyer@example.test')], bcc: [r('BUYER@example.test')],
+  }), /密送/);
 });

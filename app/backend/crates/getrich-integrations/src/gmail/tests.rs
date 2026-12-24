@@ -638,3 +638,14 @@ async fn draft_metadata_get_never_downloads_body_attachment() {
     assert!(parsed.body_text.is_none());
     assert_eq!(parsed.external_body_parts.len(), 1);
 }
+
+#[test]
+fn draft_method_quota_matches_current_official_units_not_billing_request_counts() {
+    assert_eq!(GmailQuotaMethod::DraftsList.units(), 5);
+    assert_eq!(GmailQuotaMethod::DraftsGetMetadata.units(), 20);
+    assert_eq!(GmailQuotaMethod::DraftsGet.units(), 60);
+    assert_eq!(GmailQuotaMethod::DraftsCreate.units(), 10);
+    assert_eq!(GmailQuotaMethod::DraftsUpdate.units(), 15);
+    assert_eq!(GmailQuotaMethod::DraftsDelete.units(), 10);
+    assert_eq!(GmailQuotaMethod::DraftsSend.units(), 100);
+}

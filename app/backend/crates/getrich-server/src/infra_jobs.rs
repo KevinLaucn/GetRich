@@ -14,6 +14,46 @@ async fn wait_stop(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|s| *s).await;
 }
 
+// Bounded durable recovery for commits whose immediate Redis invalidation
+// failed (including process crashes). No DB lookup on cache-hit reads.
+async fn recover_mail_cache_invalidations(
+    infra: &getrich_infra::InfraRuntime,
+    pool: &sqlx::PgPool,
+) {
+    type Pending = (
+        uuid::Uuid,
+        uuid::Uuid,
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+    );
+    let rows=sqlx::query_as::<_,Pending>(
+        "SELECT workspace_id,account_id,app_id,region,grant_id,revision FROM facai.gmail_pending_cache_invalidations(32)"
+    ).fetch_all(pool).await;
+    let Ok(rows) = rows else {
+        tracing::warn!("Gmail cache invalidation recovery could not read pending revisions");
+        return;
+    };
+    for (ws, acct, app_id, region, grant_id, revision) in rows {
+        if !crate::state::invalidate_mail_scope_with_infra(infra, &app_id, &region, &grant_id).await
+        {
+            // Retry on next health tick; avoid flooding a failed Redis instance.
+            break;
+        }
+        if let Err(err) = sqlx::query("SELECT facai.gmail_ack_cache_revision($1,$2,$3)")
+            .bind(ws)
+            .bind(acct)
+            .bind(revision)
+            .execute(pool)
+            .await
+        {
+            tracing::warn!(error=%err,"Gmail cache revision recovery acknowledgment failed");
+            break;
+        }
+    }
+}
+
 pub struct InfraJobsHandle {
     _tasks: Vec<JoinHandle<()>>,
 }
@@ -32,6 +72,7 @@ pub fn start(state: &Arc<AppState>, stop: watch::Receiver<bool>) -> Option<Infra
             .as_ref()
             .map(|g| g.pool().clone())
             .or_else(|| state.tasks.as_ref().map(|t| t.pool().clone()));
+        let gmail_pool = state.gmail_store.as_ref().map(|g| g.pool().clone());
         let mut stop_rx = stop.clone();
         tasks.push(tokio::spawn(async move {
             let mut interval = tokio::time::interval(HEALTH_TICK);
@@ -45,6 +86,9 @@ pub fn start(state: &Arc<AppState>, stop: watch::Receiver<bool>) -> Option<Infra
                         let available = infra.client.ping().await;
                         if available {
                             infra.cache.flush_pending_invalidations().await;
+                            if let Some(pool)=gmail_pool.as_ref() {
+                                recover_mail_cache_invalidations(&infra,pool).await;
+                            }
                             if !was_available
                                 && infra.dispatcher.is_enabled()
                                 && let Some(ref pool) = pg_pool

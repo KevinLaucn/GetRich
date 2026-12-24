@@ -29,6 +29,7 @@ pub enum GmailQuotaMethod {
     ThreadsTrash,
     ThreadsUntrash,
     DraftsGet,
+    DraftsGetMetadata,
     DraftsList,
     DraftsCreate,
     DraftsUpdate,
@@ -45,7 +46,7 @@ impl GmailQuotaMethod {
             | Self::MessagesModify
             | Self::MessagesUntrash
             | Self::DraftsList => 5,
-            Self::MessagesGetMinimal | Self::MessagesAttachmentsGet => 20,
+            Self::MessagesGetMinimal | Self::MessagesAttachmentsGet | Self::DraftsGetMetadata => 20,
             Self::ThreadsGetMinimal => 40,
             Self::MessagesGetFull | Self::DraftsGet => 60,
             Self::ThreadsGetFull => 120,

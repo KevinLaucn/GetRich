@@ -104,11 +104,14 @@ const errorText: Record<string, string> = {
   login_required: '登录已失效，请重新登录后重试。',
   mail_size_limit: '邮件和附件超过当前可发送的大小。请减少附件。',
   mail_reply_unavailable: '邮箱服务未返回原邮件的回复标识，无法在线程中回复。',
+  mail_recipient_visibility_conflict: '同一邮箱同时出现在公开收件人与密送中，请确认可见范围后再发送。',
   mail_send_alias_unverified: '此发件别名未验证，请选择已验证的别名或使用主邮箱。',
   mail_send_alias_lookup_failed: '暂时无法核实发件别名，请稍后重试。',
   mail_send_expired: '发送确认已过期。请先查看已发送，避免重复发送。',
   mail_draft_send_active: '这封草稿已经有一笔发送，请查看发送记录。',
   mail_draft_conflict: '邮箱里的草稿已更改。请刷新草稿后再操作。',
+  mail_draft_not_found: '邮箱里的草稿已不存在，邮件未发送。请核实本地草稿。',
+  identity_changed_reauth_required: '发件邮箱授权已变更，邮件未发送。请核实草稿后重新提交。',
   mail_draft_check_unavailable: '未能核对邮箱草稿，邮件未进入发送队列。请稍后重试。',
   mail_send_intent_released: '原发送申请已取消，邮件未重新提交。',
   mail_tracking_unavailable: '邮件跟踪暂不可用，邮件未发送。',
@@ -256,6 +259,25 @@ async function updateAccountDirectory<T>(
 
 export const readMailSync = (account: string, signal?: AbortSignal): Promise<MailSyncStatus> =>
   request<MailSyncStatus>('mailSync', { account }, null, signal);
+
+/** The common HTTP adapter validates the generated Rust/OpenAPI operation;
+ * map individual outcomes to settled reads so one disconnected account cannot
+ * reject other mailboxes that share a status request. */
+export async function readMailSyncBatch(accounts: readonly string[], signal?: AbortSignal) {
+  const result = await requestGeneratedOperation('mailSyncBatch', {
+    query: { accounts: accounts.join(',') }, signal,
+  });
+  const byAccount = new Map<string, PromiseSettledResult<MailSyncStatus>>();
+  for (const item of result.items) {
+    if (!accounts.includes(item.account) || byAccount.has(item.account)) {
+      throw new Error('Invalid mailbox status batch.');
+    }
+    byAccount.set(item.account, item.outcome === 'ok'
+      ? { status: 'fulfilled', value: item.status }
+      : { status: 'rejected', reason: Object.assign(new Error('Mailbox status unavailable.'), { code: item.error, status: 409 }) });
+  }
+  return byAccount;
+}
 
 export const retryMailSync = (
   account: string,

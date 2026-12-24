@@ -8,6 +8,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { gmailOAuthFinishPath } from './browser/gmail-oauth-bridge.mjs';
 
 const image = process.argv[2];
 if (!image || image.startsWith('-')) {
@@ -94,7 +95,8 @@ const json = async (method, url, payload, ok = 200) => {
     [ok].flat().includes(r.status),
     JSON.stringify({ method, url, status: r.status, error: data.error }),
   );
-  return { data, cookie: r.headers.get('set-cookie')?.split(';')[0] };
+  const cookies = r.headers.getSetCookie().map(value => value.split(';')[0]);
+  return { data, cookie: cookies[0], cookies };
 };
 const login = async () => {
   const res = await json('POST', '/api/account/login', { email: actor, password: pass });
@@ -280,10 +282,21 @@ http.createServer(async(req,res)=>{
   });
   const authStart = await json('POST', admin + '/authorize', { returnTo: 'mail' });
   const stateParam = new URL(authStart.data.url).searchParams.get('state');
-  const cbRes = await fetch(
-    origin + admin + '/callback?' + new URLSearchParams({ state: stateParam, code: 'test-code' }),
-    { headers: { Cookie: cookie + '; ' + (authStart.cookie || '') }, redirect: 'manual', signal: AbortSignal.timeout(8000) },
-  );
+  assert.equal(authStart.cookies.length, 2, 'Provider authorization must issue both state cookies');
+  assert.ok(authStart.cookies.every(value => value.split('=')[1] === stateParam));
+  const stateCookies = authStart.cookies.join('; ');
+  const callbackPath = admin + '/callback?' + new URLSearchParams({ state: stateParam, code: 'test-code' });
+  const bridge = await fetch(origin + callbackPath, {
+    headers: { Cookie: stateCookies, 'Sec-Fetch-Site': 'cross-site' },
+    redirect: 'manual', signal: AbortSignal.timeout(8000),
+  });
+  const finishPath = gmailOAuthFinishPath(callbackPath, {
+    status: bridge.status, headers: bridge.headers, body: await bridge.text(),
+  });
+  const cbRes = await fetch(origin + finishPath, {
+    headers: { Cookie: cookie + '; ' + stateCookies, 'Sec-Fetch-Site': 'same-origin' },
+    redirect: 'manual', signal: AbortSignal.timeout(8000),
+  });
   assert.equal(cbRes.status, 302);
   assert.match(cbRes.headers.get('location') || '', /gmail_oauth=connected/);
   const { data: accounts } = await json('GET', ep + '/accounts');

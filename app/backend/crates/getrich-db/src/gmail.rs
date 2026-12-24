@@ -111,6 +111,9 @@ pub struct GmailMailboxSyncState {
     pub watch_expiration: Option<DateTime<Utc>>,
     pub watch_renewed_at: Option<DateTime<Utc>>,
     pub watch_last_error: Option<String>,
+    pub watch_retry_at: Option<DateTime<Utc>>,
+    pub watch_retry_key: Option<String>,
+    pub watch_retry_generation: Option<i32>,
     pub watch_topic: Option<String>,
     pub watch_client_id: Option<String>,
     pub watch_generation: i32,
@@ -128,7 +131,12 @@ pub struct GmailMailboxSyncState {
     pub history_target_id: Option<u64>,
     pub bootstrap_live_history_id: Option<u64>,
     pub bootstrap_live_page_token: Option<String>,
+    pub history_work_digest: Option<String>,
+    pub history_work_after_id: Option<String>,
+    pub bootstrap_absence_after_id: Option<String>,
+    pub bootstrap_absence_complete: bool,
     pub manual_resync_requested: bool,
+    pub sync_requested_at: Option<DateTime<Utc>>,
     pub sync_lease_token: Option<Uuid>,
     pub sync_lease_until: Option<DateTime<Utc>>,
     pub unresolved_bad_messages: i64,
@@ -367,10 +375,11 @@ impl PostgresGmailStore {
         .await?;
 
         sqlx::query(
-            "INSERT INTO facai.gmail_mailbox_sync (workspace_id, account_id, watch_generation)
-             VALUES ($1, $2, $3)
+            "INSERT INTO facai.gmail_mailbox_sync (workspace_id, account_id, watch_generation, sync_requested_at)
+             VALUES ($1, $2, $3, CASE WHEN $5 THEN clock_timestamp() ELSE NULL END)
              ON CONFLICT (workspace_id, account_id) DO UPDATE SET
                sync_status = 'idle',
+               sync_requested_at = EXCLUDED.sync_requested_at,
                history_id = CASE WHEN $4 THEN NULL ELSE facai.gmail_mailbox_sync.history_id END,
                observed_latest_history_id = CASE WHEN $4 THEN NULL ELSE facai.gmail_mailbox_sync.observed_latest_history_id END,
                last_full_sync_at = CASE WHEN $4 THEN NULL ELSE facai.gmail_mailbox_sync.last_full_sync_at END,
@@ -396,6 +405,7 @@ impl PostgresGmailStore {
         .bind(account_id)
         .bind(next_gen)
         .bind(client_changed)
+        .bind(intent.is_some())
         .execute(&mut *tx)
         .await?;
 
@@ -431,6 +441,72 @@ impl PostgresGmailStore {
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()
             .map_err(DbError::from)
+    }
+
+    /// Only due mailbox intents, not a new global configuration event.
+    /// The query is bounded and the partial index only contains pending requests.
+    pub async fn list_due_sync_requests(
+        &self,
+        excluded: &[Uuid],
+    ) -> Result<Vec<StoredGmailAccount>, DbError> {
+        let rows = sqlx::query("SELECT * FROM facai.gmail_due_sync_requests($1)")
+            .bind(excluded)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(StoredGmailAccount {
+                    account_id: r.try_get("account_id")?,
+                    grant_id: r.try_get("grant_id")?,
+                    email: r.try_get("email")?,
+                    auth_status: r.try_get("auth_status")?,
+                    reauth_reason: r.try_get("reauth_reason")?,
+                    sender_name: r.try_get("sender_name")?,
+                    signature_html: r.try_get("signature_html")?,
+                    reply_to: r.try_get("reply_to")?,
+                    aliases: r.try_get("aliases")?,
+                    default_new_signature: r.try_get("default_new_signature")?,
+                    default_reply_signature: r.try_get("default_reply_signature")?,
+                })
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
+            .map_err(DbError::from)
+    }
+
+    pub async fn request_targeted_sync(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        generation: i32,
+        full_scan: bool,
+    ) -> Result<bool, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT facai.gmail_request_targeted_sync($1,$2,$3,$4)")
+                .bind(ws)
+                .bind(acct)
+                .bind(generation)
+                .bind(full_scan)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// A late run cannot erase a newer click or a reauthorized account's intent.
+    pub async fn finish_targeted_sync(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        requested_at: DateTime<Utc>,
+        success: bool,
+    ) -> Result<(), DbError> {
+        sqlx::query("UPDATE facai.gmail_mailbox_sync SET
+              sync_requested_at=CASE WHEN $5 THEN NULL ELSE clock_timestamp() + interval '30 seconds' END
+              WHERE workspace_id=$1 AND account_id=$2 AND sync_lease_token=$3
+              AND sync_lease_until > clock_timestamp() AND sync_requested_at=$4")
+            .bind(ws).bind(acct).bind(lease).bind(requested_at).bind(success)
+            .execute(&self.pool).await?;
+        Ok(())
     }
 
     pub async fn resolve_account_identity(
@@ -824,14 +900,16 @@ impl PostgresGmailStore {
                     s.observed_latest_history_id::text AS observed_text,
                     s.last_observed_at,
                     s.watch_expiration, s.watch_topic, s.watch_client_id, s.watch_generation,
-                    s.watch_renewed_at, s.watch_last_error,
+                    s.watch_renewed_at, s.watch_last_error, s.watch_retry_at, s.watch_retry_key, s.watch_retry_generation,
                     s.last_history_sync_at,
                     s.last_full_sync_at, s.sync_status, s.last_error, s.cooldown_until,
                     s.bootstrap_page_token, s.baseline_history_id::text AS baseline_text,
                     s.scan_generation, s.scan_started_at, s.bootstrap_list_complete, s.history_page_token,
                     s.history_target_id::text AS history_target_text,
                     s.bootstrap_live_history_id::text AS bootstrap_live_text,
-                    s.bootstrap_live_page_token, s.manual_resync_requested,
+                    s.bootstrap_live_page_token, s.manual_resync_requested, s.sync_requested_at,
+                    s.history_work_digest,s.history_work_after_id,
+                    s.bootstrap_absence_after_id,s.bootstrap_absence_complete,
                     s.sync_lease_token, s.sync_lease_until,
                     (SELECT count(*) FROM facai.gmail_bad_messages b
                      WHERE b.workspace_id = s.workspace_id
@@ -862,6 +940,9 @@ impl PostgresGmailStore {
             watch_expiration: r.try_get("watch_expiration")?,
             watch_renewed_at: r.try_get("watch_renewed_at")?,
             watch_last_error: r.try_get("watch_last_error")?,
+            watch_retry_at: r.try_get("watch_retry_at")?,
+            watch_retry_key: r.try_get("watch_retry_key")?,
+            watch_retry_generation: r.try_get("watch_retry_generation")?,
             watch_topic: r.try_get("watch_topic")?,
             watch_client_id: r.try_get("watch_client_id")?,
             watch_generation: r.try_get("watch_generation").unwrap_or(1),
@@ -879,7 +960,12 @@ impl PostgresGmailStore {
             history_target_id: target_str.and_then(|s| s.parse::<u64>().ok()),
             bootstrap_live_history_id: live_str.and_then(|s| s.parse::<u64>().ok()),
             bootstrap_live_page_token: r.try_get("bootstrap_live_page_token")?,
+            history_work_digest: r.try_get("history_work_digest")?,
+            history_work_after_id: r.try_get("history_work_after_id")?,
+            bootstrap_absence_after_id: r.try_get("bootstrap_absence_after_id")?,
+            bootstrap_absence_complete: r.try_get("bootstrap_absence_complete")?,
             manual_resync_requested: r.try_get("manual_resync_requested")?,
+            sync_requested_at: r.try_get("sync_requested_at")?,
             sync_lease_token: r.try_get("sync_lease_token")?,
             sync_lease_until: r.try_get("sync_lease_until")?,
             unresolved_bad_messages: r.try_get("unresolved_bad")?,
@@ -999,7 +1085,7 @@ impl PostgresGmailStore {
                  last_error = NULL,
                  bootstrap_page_token = NULL,
                  history_page_token = NULL,
-                 history_target_id = NULL,
+                 history_target_id = NULL, history_work_digest=NULL, history_work_after_id=NULL,
                  updated_at = clock_timestamp()
              WHERE s.workspace_id = $1
                AND s.account_id = $2
@@ -1057,7 +1143,7 @@ impl PostgresGmailStore {
         let res = sqlx::query(
             "UPDATE facai.gmail_mailbox_sync
              SET history_page_token = $4,
-                 history_target_id = $5::numeric(20, 0),
+                 history_target_id = $5::numeric(20, 0), history_work_digest=NULL, history_work_after_id=NULL,
                  updated_at = clock_timestamp()
              WHERE workspace_id = $1
                AND account_id = $2
@@ -1089,7 +1175,7 @@ impl PostgresGmailStore {
     ) -> Result<bool, DbError> {
         Ok(sqlx::query(
             "UPDATE facai.gmail_mailbox_sync s
-             SET bootstrap_live_page_token = $6,
+             SET bootstrap_live_page_token = $6, history_work_digest=NULL, history_work_after_id=NULL,
                  bootstrap_live_history_id = coalesce($7::numeric(20,0), s.bootstrap_live_history_id),
                  updated_at = clock_timestamp()
              WHERE s.workspace_id=$1 AND s.account_id=$2
@@ -1102,6 +1188,53 @@ impl PostgresGmailStore {
         .bind(start_history_id.to_string()).bind(next_page_token)
         .bind(completed_history_id.map(|id| id.to_string()))
         .execute(&self.pool).await?.rows_affected() == 1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_history_work_cas(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        bootstrap_gen: Option<i64>,
+        start_history_id: u64,
+        page_token: Option<&str>,
+        digest: &str,
+        after_id: &str,
+    ) -> Result<bool, DbError> {
+        Ok(sqlx::query(
+            "UPDATE facai.gmail_mailbox_sync s
+             SET history_work_digest=$7, history_work_after_id=$8,updated_at=clock_timestamp()
+             WHERE s.workspace_id=$1 AND s.account_id=$2 AND s.sync_lease_token=$3
+               AND s.sync_lease_until>clock_timestamp()
+               AND (($4::bigint IS NULL AND s.baseline_history_id IS NULL
+                     AND s.history_id=$5::numeric AND s.history_page_token IS NOT DISTINCT FROM $6::text)
+                 OR ($4::bigint IS NOT NULL AND s.scan_generation=$4 AND s.baseline_history_id IS NOT NULL
+                     AND coalesce(s.bootstrap_live_history_id,s.baseline_history_id)=$5::numeric
+                     AND s.bootstrap_live_page_token IS NOT DISTINCT FROM $6::text))"
+        ).bind(ws).bind(acct).bind(lease).bind(bootstrap_gen).bind(start_history_id.to_string())
+        .bind(page_token).bind(digest).bind(after_id).execute(&self.pool).await?.rows_affected()==1)
+    }
+
+    pub async fn save_absence_progress_cas(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        scan_generation: i64,
+        after_id: Option<&str>,
+        complete: bool,
+    ) -> Result<bool, DbError> {
+        Ok(sqlx::query(
+            "UPDATE facai.gmail_mailbox_sync s
+             SET bootstrap_absence_after_id=$5,bootstrap_absence_complete=$6,updated_at=clock_timestamp()
+             WHERE s.workspace_id=$1 AND s.account_id=$2 AND s.sync_lease_token=$3
+               AND s.sync_lease_until>clock_timestamp() AND s.scan_generation=$4
+               AND s.baseline_history_id IS NOT NULL AND s.bootstrap_list_complete
+               AND (NOT s.bootstrap_absence_complete OR $6)
+               AND (s.bootstrap_absence_after_id IS NULL OR $5::text >= s.bootstrap_absence_after_id)"
+        ).bind(ws).bind(acct).bind(lease).bind(scan_generation).bind(after_id).bind(complete)
+        .execute(&self.pool).await?.rows_affected()==1)
     }
 
     pub async fn request_manual_resync(
@@ -1138,7 +1271,8 @@ impl PostgresGmailStore {
                  history_page_token = NULL,
                  history_target_id = NULL,
                  bootstrap_live_history_id = NULL,
-                 bootstrap_live_page_token = NULL,
+                 bootstrap_live_page_token = NULL, history_work_digest=NULL, history_work_after_id=NULL,
+                 bootstrap_absence_after_id=NULL, bootstrap_absence_complete=false,
                  manual_resync_requested = CASE WHEN $5 THEN false ELSE true END,
                  updated_at = clock_timestamp()
              WHERE workspace_id = $1
@@ -1196,6 +1330,7 @@ impl PostgresGmailStore {
             "UPDATE facai.gmail_mailbox_sync
              SET watch_expiration = $4, watch_topic = $5, watch_client_id = $6,
                  watch_renewed_at = clock_timestamp(), watch_last_error = NULL,
+                 watch_retry_at = NULL, watch_retry_key = NULL, watch_retry_generation = NULL,
                  observed_latest_history_id = GREATEST(observed_latest_history_id, $7::numeric(20,0)),
                  last_observed_at = clock_timestamp(), updated_at = clock_timestamp()
              WHERE workspace_id = $1 AND account_id = $2
@@ -1207,15 +1342,28 @@ impl PostgresGmailStore {
         Ok(res.rows_affected() == 1)
     }
 
+    /// Derive an opaque, keyed fingerprint of the attempted configuration.
+    /// Raw configuration fields or provider credentials never enter retry rows.
+    pub fn watch_retry_key(&self, configuration: &str) -> String {
+        self.crypto
+            .stable_id("gmail-watch-retry-v1", &[configuration])
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_watch_error_cas(
         &self,
         workspace_id: Uuid,
         account_id: Uuid,
         lease_token: Uuid,
         error: &str,
+        retry_key: Option<&str>,
+        retry_at: Option<DateTime<Utc>>,
     ) -> Result<bool, DbError> {
         let res = sqlx::query(
-            "UPDATE facai.gmail_mailbox_sync SET watch_last_error=$4, updated_at=clock_timestamp()
+            "UPDATE facai.gmail_mailbox_sync SET watch_last_error=$4, watch_retry_key=$5,
+                watch_retry_at=$6,
+                watch_retry_generation=CASE WHEN $5 IS NOT NULL THEN watch_generation ELSE NULL END,
+                updated_at=clock_timestamp()
              WHERE workspace_id=$1 AND account_id=$2 AND sync_lease_token=$3
                AND sync_lease_until > clock_timestamp()",
         )
@@ -1223,6 +1371,8 @@ impl PostgresGmailStore {
         .bind(account_id)
         .bind(lease_token)
         .bind(error)
+        .bind(retry_key)
+        .bind(retry_at)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
@@ -1445,9 +1595,9 @@ impl PostgresGmailStore {
         workspace_id: Uuid,
         account_id: Uuid,
         limit: i64,
-    ) -> Result<Vec<(String, bool)>, DbError> {
-        let rows: Vec<(String, bool)> = sqlx::query_as(
-            "SELECT external_message_id,notify_on_repair
+    ) -> Result<Vec<(String, bool, Option<u64>)>, DbError> {
+        let rows: Vec<(String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT external_message_id,notify_on_repair,required_history_id::text
              FROM facai.gmail_bad_messages
              WHERE workspace_id = $1 AND account_id = $2 AND resolved_at IS NULL
                AND (
@@ -1456,7 +1606,7 @@ impl PostgresGmailStore {
                    secs => LEAST(3600, 30 * (1 << LEAST(attempts - 7, 7)))
                  )
                )
-             ORDER BY last_failed_at ASC
+             ORDER BY notify_on_repair DESC,last_failed_at ASC
              LIMIT $3",
         )
         .bind(workspace_id)
@@ -1464,7 +1614,40 @@ impl PostgresGmailStore {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows)
+        rows.into_iter()
+            .map(|(id, notify, required)| {
+                let required = required
+                    .map(|value| {
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| DbError::InvalidInput("Invalid repair history ID".into()))
+                    })
+                    .transpose()?;
+                Ok((id, notify, required))
+            })
+            .collect()
+    }
+
+    pub async fn pending_message_repair(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        ext_id: &str,
+    ) -> Result<Option<(bool, Option<u64>)>, DbError> {
+        let row:Option<(bool,Option<String>)>=sqlx::query_as(
+            "SELECT notify_on_repair,required_history_id::text FROM facai.gmail_bad_messages
+             WHERE workspace_id=$1 AND account_id=$2 AND external_message_id=$3 AND resolved_at IS NULL"
+        ).bind(ws).bind(acct).bind(ext_id).fetch_optional(&self.pool).await?;
+        row.map(|(notify, required)| {
+            let required = required
+                .map(|v| {
+                    v.parse::<u64>()
+                        .map_err(|_| DbError::InvalidInput("Invalid repair history ID".into()))
+                })
+                .transpose()?;
+            Ok((notify, required))
+        })
+        .transpose()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1503,18 +1686,20 @@ impl PostgresGmailStore {
         detail: Option<&str>,
         request_started: DateTime<Utc>,
         notify_on_repair: bool,
+        required_history_id: Option<u64>,
     ) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
         let applied: bool = sqlx::query_scalar(
-            "SELECT facai.gmail_record_bad_message_guarded($1,$2,$3,$4,$5,$6,$7)",
+            "SELECT facai.gmail_record_bad_message_with_requirement_guarded($1,$2,$3,$4,$5,$6,$7,$8::numeric)",
         )
         .bind(ws)
         .bind(acct)
         .bind(lease)
         .bind(ext_id)
         .bind(code)
-        .bind(detail)
+        .bind(detail.map(|value| value.chars().map(|c| if c=='\0' {'\u{fffd}'} else {c}).take(512).collect::<String>()))
         .bind(request_started)
+        .bind(required_history_id.map(|id|id.to_string()))
         .fetch_one(&mut *tx)
         .await?;
         if !applied {
@@ -1564,9 +1749,25 @@ impl PostgresGmailStore {
         acct: Uuid,
         message_json: &serde_json::Value,
         observed: DateTime<Utc>,
-        mut event: NewNotificationEvent,
+        event: NewNotificationEvent,
     ) -> Result<bool, DbError> {
+        Ok(self
+            .upsert_archived_message_and_notify_with_change(ws, acct, message_json, observed, event)
+            .await?
+            .0)
+    }
+
+    pub async fn upsert_archived_message_and_notify_with_change(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        message_json: &serde_json::Value,
+        observed: DateTime<Utc>,
+        mut event: NewNotificationEvent,
+    ) -> Result<(bool, bool), DbError> {
         let mut tx = self.pool.begin().await?;
+        let before: Option<i64> = sqlx::query_scalar("SELECT facai.gmail_lock_semantic_revision($1,$2,nullif($3::jsonb->>'expected_lease_token','')::uuid)")
+            .bind(ws).bind(acct).bind(message_json).fetch_one(&mut *tx).await?;
         let row: Option<(Uuid, Uuid, bool)> = sqlx::query_as(
             "SELECT local_message_id,local_thread_id,first_persisted
              FROM facai.gmail_upsert_message_notification_candidate($1,$2,$3,$4)",
@@ -1584,8 +1785,13 @@ impl PostgresGmailStore {
                 .await?
                 .is_some();
         }
+        let after: i64 = sqlx::query_scalar("SELECT facai.gmail_data_revision($1,$2)")
+            .bind(ws)
+            .bind(acct)
+            .fetch_one(&mut *tx)
+            .await?;
         tx.commit().await?;
-        Ok(created)
+        Ok((created, before.is_some_and(|b| after > b)))
     }
 
     pub async fn notify_mail_event_batch(&self) {
@@ -1608,6 +1814,24 @@ impl PostgresGmailStore {
             .fetch_one(&self.pool)
             .await?;
         Ok(id)
+    }
+
+    pub async fn upsert_archived_message_with_change(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        message_json: &serde_json::Value,
+        observed: DateTime<Utc>,
+    ) -> Result<(Uuid, bool), DbError> {
+        Ok(sqlx::query_as(
+            "SELECT message_id,changed FROM facai.gmail_upsert_message_with_change($1,$2,$3,$4)",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(message_json)
+        .bind(observed)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn record_scan_seen(
@@ -1639,7 +1863,7 @@ impl PostgresGmailStore {
         after_id: Option<&str>,
     ) -> Result<Vec<String>, DbError> {
         Ok(sqlx::query_scalar(
-            "SELECT external_id FROM facai.gmail_list_scan_unseen_guarded($1, $2, $3, $4, $5, 100)",
+            "SELECT external_id FROM facai.gmail_list_scan_unseen_guarded($1, $2, $3, $4, $5, 25)",
         )
         .bind(workspace_id)
         .bind(account_id)
@@ -1668,6 +1892,18 @@ impl PostgresGmailStore {
                 .fetch_one(&self.pool)
                 .await?,
         )
+    }
+
+    pub async fn confirm_scan_absence_changed(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        scan_gen: i64,
+        external_id: &str,
+    ) -> Result<(bool, bool), DbError> {
+        Ok(sqlx::query_as("SELECT accepted,changed FROM facai.gmail_confirm_scan_absence_with_change($1,$2,$3,$4,$5)")
+            .bind(ws).bind(acct).bind(lease).bind(scan_gen).bind(external_id).fetch_one(&self.pool).await?)
     }
 
     pub async fn finish_scan(
@@ -1747,6 +1983,28 @@ impl PostgresGmailStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    pub async fn mark_archived_message_deleted_with_lease_changed(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        ext_id: &str,
+        observed: DateTime<Utc>,
+        lease: Uuid,
+        history_id: u64,
+    ) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT facai.gmail_mark_message_deleted_with_change($1,$2,$3,$4,$5,$6::numeric)",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(ext_id)
+        .bind(observed)
+        .bind(lease)
+        .bind(history_id.to_string())
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn mark_archived_message_deleted(

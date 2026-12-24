@@ -1,9 +1,13 @@
+import type { MailConfirmationReason } from './mail-send-confirmation.ts';
 export interface MailSendJobConfig<TDraft = unknown, TResult = unknown> {
   key: string;
   delay: number;
-  send: () => Promise<TResult>;
+  send: (background: (reason: MailConfirmationReason) => void) => Promise<TResult>;
   draft: TDraft;
   onStart?: () => void;
+  onBackground?: (reason: MailConfirmationReason) => void;
+  adoptExisting?: boolean;
+  wake?: () => void;
   onSuccess?: (result: TResult) => void;
   onFailure?: (
     error: unknown,
@@ -15,6 +19,9 @@ export interface MailSendJobConfig<TDraft = unknown, TResult = unknown> {
 
 interface InternalJob<TDraft> {
   state: 'waiting' | 'sending';
+  background?: MailConfirmationReason;
+  wake?: () => void;
+  adopt?: (callbacks: MailSendJobConfig<TDraft, never>) => void;
   onFinish?: () => void;
   timer?: ReturnType<typeof setTimeout>;
   draft?: TDraft;
@@ -24,7 +31,10 @@ export interface MailSendQueue<TDraft = unknown> {
   subscribe: (notify: () => void) => () => void;
   snapshot: () => TDraft[];
   hasPending: (requestKey?: string) => boolean;
+  isBackground: (requestKey: string) => boolean;
   takeDraft: () => TDraft | undefined;
+  wake: (requestKey: string) => boolean;
+  retire: (requestKey: string) => void;
   activate: () => void;
   deactivate: () => void;
   schedule: <TResult = unknown>(config: MailSendJobConfig<TDraft, TResult>) => ((serverCancelled?: boolean) => boolean) | null;
@@ -57,7 +67,16 @@ export function createMailSendQueue<TDraft = unknown>({
       };
     },
     snapshot: () => drafts,
-    hasPending: (requestKey) => requestKey === undefined ? jobs.size > 0 : jobs.has(requestKey),
+    hasPending: (requestKey) => requestKey === undefined ? [...jobs.values()].some(job => !job.background) : jobs.has(requestKey),
+    isBackground: (key) => Boolean(jobs.get(key)?.background),
+    wake(key) { const job = jobs.get(key); if (!job?.wake) return false; job.wake(); return true; },
+    retire(key) {
+      const job = jobs.get(key);
+      if (!job) return;
+      jobs.delete(key);
+      if (job.timer !== undefined) clearTimer(job.timer);
+      job.onFinish?.();
+    },
     takeDraft() {
       const [draft, ...remaining] = drafts;
       if (draft !== undefined) publish(remaining);
@@ -77,21 +96,36 @@ export function createMailSendQueue<TDraft = unknown>({
       failures.clear();
       publish([]);
     },
-    schedule({ key, delay, send, draft, onStart, onSuccess, onFailure, onFinish }) {
-      if (!active || jobs.has(key) || failures.has(key)) return null;
-      const job: InternalJob<TDraft> = { state: 'waiting', onFinish };
+    schedule<TResult>(config: MailSendJobConfig<TDraft, TResult>) {
+      const { key, delay, send, draft, onFinish, wake } = config;
+      let callbacks = config;
+      const existing = jobs.get(key);
+      if (existing && config.adoptExisting) {
+        existing.adopt?.(config as unknown as MailSendJobConfig<TDraft, never>);
+        if (existing.background) config.onBackground?.(existing.background);
+        return null;
+      }
+      if (!active || existing || failures.has(key)) return null;
+      const job: InternalJob<TDraft> = {
+        state: 'waiting', onFinish, wake,
+        adopt: (next) => { callbacks = next as unknown as MailSendJobConfig<TDraft, TResult>; },
+      };
       jobs.set(key, job);
       job.timer = setTimer(async () => {
         if (jobs.get(key) !== job) return;
         job.state = 'sending';
         try {
-          onStart?.();
-          const result = await send();
-          if (jobs.get(key) === job) onSuccess?.(result);
+          callbacks.onStart?.();
+          const result = await send((reason) => {
+            if (jobs.get(key) !== job || job.background === reason) return;
+            job.background = reason;
+            callbacks.onBackground?.(reason);
+          });
+          if (jobs.get(key) === job) callbacks.onSuccess?.(result);
         } catch (error: unknown) {
           if (jobs.get(key) === job) {
             failures.set(key, onFinish);
-            onFailure?.(
+            callbacks.onFailure?.(
               error,
               (replacement = draft) => {
                 if (!active || !failures.delete(key)) return;

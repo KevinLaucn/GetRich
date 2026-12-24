@@ -7,6 +7,7 @@ import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { gmailOAuthFinishPath } from './browser/gmail-oauth-bridge.mjs';
 
 const image = process.argv[2];
 if (!image || image.startsWith('-')) throw new Error('Usage: node scripts/check-https-image.mjs IMAGE');
@@ -281,17 +282,39 @@ async function beginOAuth(cookie) {
   assert.equal(url.searchParams.get('redirect_uri'), callbackUrl);
   const state = url.searchParams.get('state');
   assert.ok(state);
-  const stateHeader = response.headers['set-cookie'][0];
-  assert.match(stateHeader, /; HttpOnly(?:;[^;]+)*; SameSite=Lax/);
-  assert.match(stateHeader, /; Secure(?:;|$)/);
-  assert.ok(stateHeader.includes('; Path=' + gmailPath));
-  assert.doesNotMatch(stateHeader, /;\s*domain=/i);
-  assert.equal(stateHeader.split(';')[0].split('=')[1], state);
-  return { path: callbackPath + '?' + new URLSearchParams({ state, code: 'test-auth-code' }), cookie: stateHeader.split(';')[0] };
+  const stateHeaders = response.headers['set-cookie'];
+  assert.equal(stateHeaders.length, 2, 'Both the legacy and state-scoped transaction cookies');
+  const stateCookies = stateHeaders.map(stateHeader => {
+    assert.match(stateHeader, /; HttpOnly(?:;[^;]+)*; SameSite=Lax/);
+    assert.match(stateHeader, /; Secure(?:;|$)/);
+    assert.ok(stateHeader.includes('; Path=' + gmailPath));
+    assert.doesNotMatch(stateHeader, /;\s*domain=/i);
+    assert.equal(stateHeader.split(';')[0].split('=')[1], state);
+    return stateHeader.split(';')[0];
+  });
+  assert.equal(stateCookies[1].split('=')[0], stateCookies[0].split('=')[0] + '_' + state.slice(0, 8));
+  return { path: callbackPath + '?' + new URLSearchParams({ state, code: 'test-auth-code' }), cookie: stateCookies.join('; ') };
 }
 function checkCallback(response, disposition) {
   requireStatus(response, 302, 'OAuth callback');
   assert.match(response.headers.location, new RegExp('(?:[?&])gmail_oauth=' + disposition + '$'));
+}
+const tokenExchanges = () => JSON.parse(compose('exec', '-T', 'mock', 'node', '-e',
+  "fetch('http://127.0.0.1:9033/health').then(r=>r.text()).then(console.log)")).exchanges;
+async function oauthBridge(flow, expectedExchanges) {
+  const bridge = await call(flow.path, {
+    cookie: flow.cookie,
+    headers: { 'Sec-Fetch-Site': 'cross-site' },
+  });
+  const finishPath = gmailOAuthFinishPath(flow.path, bridge);
+  assert.equal(tokenExchanges(), expectedExchanges, 'Cross-site bridge must not exchange the authorization code');
+  return finishPath;
+}
+function finishOAuth(flow, finishPath, sessionCookie) {
+  return call(finishPath, {
+    cookie: sessionCookie ? sessionCookie + '; ' + flow.cookie : flow.cookie,
+    headers: { 'Sec-Fetch-Site': 'same-origin' },
+  });
 }
 
 try {
@@ -393,9 +416,15 @@ https://${pixelHost} {
   checkCallback(await call(badState.pathname + badState.search, { cookie: cookie + '; ' + flow.cookie }), 'state_mismatch');
   badState.searchParams.set('state', 'aaaaaaa邮件');
   checkCallback(await call(badState.pathname + badState.search, { cookie: cookie + '; ' + flow.cookie }), 'state_mismatch');
-  const success = await call(flow.path, { cookie: cookie + '; ' + flow.cookie, headers: { 'Sec-Fetch-Site': 'cross-site' } });
+  const finishPath = await oauthBridge(flow, 0);
+  checkCallback(await finishOAuth(flow, finishPath), 'login_required');
+  const otherSession = await session();
+  assert.notEqual(otherSession, cookie, 'Independent administrator session');
+  checkCallback(await finishOAuth(flow, finishPath, otherSession), 'expired');
+  assert.equal(tokenExchanges(), 0, 'Unbound session must not exchange authorization code');
+  const success = await finishOAuth(flow, finishPath, cookie);
   checkCallback(success, 'connected');
-  checkCallback(await call(flow.path, { cookie: cookie + '; ' + flow.cookie }), 'expired');
+  checkCallback(await finishOAuth(flow, finishPath, cookie), 'expired');
   assert.equal(db('psql', '-Atc', `SELECT address FROM facai.mail_accounts WHERE provider_application_id = 'getrich-https-fixture' AND grant_id = 'gmail:${mailbox}'`), mailbox);
 
   const pubsubPath = '/webhooks/gmail/pubsub';
@@ -470,10 +499,10 @@ https://${pixelHost} {
   const invalidated = await beginOAuth(cookie);
   requireStatus(await call('/api/account/logout', { method: 'POST', cookie, browserOrigin: origin }), 200, 'Logout');
   requireStatus(await call(sessionPath, { cookie }), 401, 'Logged-out session');
-  checkCallback(await call(invalidated.path, { cookie: invalidated.cookie }), 'login_required');
-  const exchanges = compose('exec', '-T', 'mock', 'node', '-e',
-    "fetch('http://127.0.0.1:9033/health').then(r=>r.text()).then(console.log)");
-  assert.deepEqual(JSON.parse(exchanges), { exchanges: 1 }, 'Only a valid callback reaches the mock token endpoint');
+  const invalidatedFinishPath = await oauthBridge(invalidated, 1);
+  checkCallback(await finishOAuth(invalidated, invalidatedFinishPath), 'login_required');
+  checkCallback(await finishOAuth(invalidated, invalidatedFinishPath, cookie), 'login_required');
+  assert.equal(tokenExchanges(), 1, 'Only a valid callback reaches the mock token endpoint');
 
   writeFixture(18481, origin);
   compose('up', '-d', '--force-recreate', '--no-deps', '--wait', '--wait-timeout', '40', 'app', 'proxy');

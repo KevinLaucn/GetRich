@@ -693,6 +693,11 @@ test: try {
       row.composer.sendError = '发送结果待确认。';`;
     await evaluate(mutateDraft(checkpoint(request)));
     await call('Page.reload');
+    // Recovery is asynchronous after reload. Wait until the app-owned
+    // status-only watcher has adopted the persisted request before testing
+    // an explicit check/release from the composer.
+    await check(`fixtureSendReads.includes('/api/mail/send/' + ${JSON.stringify(request)}) &&
+      document.body.innerText.includes('发送状态待确认')`);
     await click("document.querySelector('[data-mail-row-key][aria-label$=本地草稿回归]')");
     await click(byText('查看发送状态'));
     await check(`document.body.innerText.includes('原发送未进入发送队列') && !${input}.disabled`);

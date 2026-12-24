@@ -47,6 +47,9 @@ const MAX_DRAFT_LOCK_KEYS: usize = 1024;
 pub struct DraftListQuery {
     account: String,
     cursor: Option<String>,
+    /// Retry an individual incomplete summary without re-reading its page.
+    #[serde(rename = "retryDraftId")]
+    retry_draft_id: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
@@ -76,7 +79,7 @@ pub struct MailDraft {
     content: DraftContent,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MailDraftSummary {
     id: String,
@@ -98,9 +101,8 @@ pub struct MailDraftList {
     /// Header-only rows. Obtain full authoritative content/revision before editing.
     drafts: Vec<MailDraftSummary>,
     next_cursor: Option<String>,
-    /// This page remains authoritative only when all requested details loaded.
-    /// Retry the same request cursor before advancing; callers may display the
-    /// successful drafts and deduplicate by draft id.
+    /// Retry these individual IDs using retryDraftId, independently of pagination.
+    /// Successful rows can be displayed immediately; nextCursor remains usable.
     incomplete_draft_ids: Vec<String>,
 }
 
@@ -450,6 +452,61 @@ fn draft_claim_state(claim: &MailDraftSendState) -> MailSendState {
     }
 }
 
+enum DraftSummaryLoadError {
+    Provider(getrich_integrations::gmail::types::GmailError),
+    /// Draft was replaced between a fresh list and its metadata get. The
+    /// newer result may be displayed but cannot populate the old cache key.
+    Superseded(Box<MailDraftSummary>),
+}
+
+fn validate_draft_metadata(
+    draft: &DraftResource,
+    draft_id: &str,
+    expected_message_id: Option<&str>,
+) -> Result<MailDraftSummary, DraftSummaryLoadError> {
+    let summary = draft_summary(draft, draft_id).ok_or_else(|| {
+        DraftSummaryLoadError::Provider(getrich_integrations::gmail::types::GmailError::new(
+            getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
+            "invalid_response",
+            "Draft summary unavailable",
+        ))
+    })?;
+    if expected_message_id
+        .is_some_and(|expected| draft.message.as_ref().map(|m| m.id.as_str()) != Some(expected))
+    {
+        return Err(DraftSummaryLoadError::Superseded(Box::new(summary)));
+    }
+    Ok(summary)
+}
+
+fn collect_draft_summaries(
+    fetched: Vec<(String, Result<MailDraftSummary, DraftSummaryLoadError>)>,
+    next_cursor: Option<String>,
+) -> MailDraftList {
+    let mut drafts = Vec::new();
+    let mut incomplete_draft_ids = Vec::new();
+    for (id, res) in fetched {
+        match res {
+            Ok(summary) => drafts.push(summary),
+            Err(DraftSummaryLoadError::Superseded(summary)) => drafts.push(*summary),
+            Err(DraftSummaryLoadError::Provider(e))
+                if e.kind == getrich_integrations::gmail::types::GmailErrorKind::NotFound => {}
+            Err(DraftSummaryLoadError::Provider(e)) => {
+                tracing::debug!(
+                    code = e.code,
+                    "Incomplete draft detail fetch in list_drafts"
+                );
+                incomplete_draft_ids.push(id);
+            }
+        }
+    }
+    MailDraftList {
+        drafts,
+        next_cursor,
+        incomplete_draft_ids,
+    }
+}
+
 #[utoipa::path(get, path = "/api/mail/drafts", operation_id = "listMailDrafts", params(DraftListQuery),
     responses((status = 200, body = MailDraftList), (status = "4XX", body = getrich_core::contracts::ApiErrorResponse), (status = "5XX", body = getrich_core::contracts::ApiErrorResponse)))]
 pub async fn list_drafts(
@@ -458,7 +515,10 @@ pub async fn list_drafts(
     uri: Uri,
     Query(q): Query<DraftListQuery>,
 ) -> Response {
-    if q.cursor.as_deref().is_some_and(|v| !valid_id(v)) {
+    if q.cursor.as_deref().is_some_and(|v| !valid_id(v))
+        || q.retry_draft_id.as_deref().is_some_and(|v| !valid_id(v))
+        || (q.cursor.is_some() && q.retry_draft_id.is_some())
+    {
         return json_error(StatusCode::BAD_REQUEST, "invalid_mail_draft");
     }
     let m = match mailbox(&state, &headers, &uri, "GET", q.account).await {
@@ -472,93 +532,144 @@ pub async fn list_drafts(
     let Some(ref gs) = m.config.gmail_store else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
-    let (ws, account_uuid, _, _) = match gs.resolve_account_scope(&m.account.grant_id).await {
-        Ok(Some(quad)) => quad,
-        Ok(None) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
-        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    };
-    let token = match crate::gmail_mail_ops::access_token_for_account(
-        &state,
-        &gmail_settings,
-        ws,
-        account_uuid,
-    )
-    .await
+    let (ws, account_uuid, _, auth_status, _, auth_generation) =
+        match gs.resolve_account_identity(&m.account.grant_id).await {
+            Ok(Some(quad)) => quad,
+            Ok(None) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+        };
+    if auth_status != "active"
+        || account_uuid != m.account.account_id
+        || gmail_settings.client_id != m.config.app_id
     {
-        Ok(t) => t,
-        Err(e) => return json_error(mail_error_status(e.code), e.code),
-    };
-    let listed = match state
-        .gmail_client
-        .list_drafts(
+        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    }
+    let credentials = match state
+        .gmail_token_manager
+        .get_valid_credentials(
+            gs,
+            &state.gmail_client,
             &gmail_settings,
-            &m.account.grant_id,
-            &token,
-            q.cursor.as_deref(),
-            None,
-            Some(25),
+            ws,
+            account_uuid,
+            false,
         )
         .await
     {
-        Ok(v) => v,
+        Ok(c) if c.auth_generation == auth_generation => c,
+        Ok(_) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
         Err(e) => return json_error(mail_error_status(e.code), e.code),
     };
+    let token = credentials.tokens.access_token;
+    let owner_scope = match mail_send_owner_scope(&state, m.session.as_ref()) {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    // Hash the authorization scope; never put email or raw provider IDs in a
+    // shared cache scope. Generation distinguishes reauthorizations.
+    let cache_scope = hex::encode(Sha256::digest(
+        json!([
+            m.config.app_id,
+            ws,
+            account_uuid,
+            auth_generation,
+            owner_scope
+        ])
+        .to_string()
+        .as_bytes(),
+    ));
+    let (draft_entries, next_cursor) = if let Some(id) = q.retry_draft_id {
+        (vec![(id, None)], None)
+    } else {
+        let listed = match state
+            .gmail_client
+            .list_drafts(
+                &gmail_settings,
+                &m.account.grant_id,
+                &token,
+                q.cursor.as_deref(),
+                None,
+                Some(25),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return json_error(mail_error_status(e.code), e.code),
+        };
+        let mut seen = std::collections::HashSet::new();
+        let entries = listed
+            .drafts
+            .into_iter()
+            .filter(|item| seen.insert(item.id.clone()))
+            .map(|item| {
+                (
+                    item.id,
+                    item.message.map(|m| m.id).filter(|id| valid_id(id)),
+                )
+            })
+            .collect::<Vec<_>>();
+        (entries, listed.next_page_token)
+    };
     use futures::stream::{self, StreamExt};
-    let mut seen = std::collections::HashSet::new();
-    let draft_ids: Vec<String> = listed
-        .drafts
-        .iter()
-        .map(|item| item.id.clone())
-        .filter(|id| seen.insert(id.clone()))
-        .collect();
-    let fetched: Vec<_> = stream::iter(draft_ids.into_iter().map(|draft_id| {
+    let fetched: Vec<_> = stream::iter(draft_entries.into_iter().map(|(draft_id, message_id)| {
         let state = &state;
         let gmail_settings = &gmail_settings;
         let grant_id = &m.account.grant_id;
         let token = &token;
+        let cache_scope = &cache_scope;
         async move {
-            let result = state
-                .gmail_client
-                .get_draft_metadata(gmail_settings, grant_id, token, &draft_id)
-                .await;
+            let load = || async {
+                let draft = state
+                    .gmail_client
+                    .get_draft_metadata(gmail_settings, grant_id, token, &draft_id)
+                    .await
+                    .map_err(DraftSummaryLoadError::Provider)?;
+                validate_draft_metadata(&draft, &draft_id, message_id.as_deref())
+            };
+            let result = if let Some(ref mid) = message_id {
+                state
+                    .infra
+                    .cache
+                    .get_or_load(
+                        getrich_infra::CachePolicyId::MailDraftSummary,
+                        cache_scope,
+                        &hex::encode(Sha256::digest(draft_id.as_bytes())),
+                        &hex::encode(Sha256::digest(mid.as_bytes())),
+                        load,
+                    )
+                    .await
+            } else {
+                load().await
+            };
             (draft_id, result)
         }
     }))
     .buffered(4)
     .collect()
     .await;
-    let mut drafts = Vec::new();
-    let mut incomplete_draft_ids = Vec::new();
-    for (id, res) in fetched {
-        match res {
-            Ok(d) => {
-                if let Some(summary) = draft_summary(&d, &id) {
-                    drafts.push(summary);
-                } else {
-                    incomplete_draft_ids.push(id);
-                }
-            }
-            // A deleted draft has no content to retry.
-            Err(e) if e.kind == getrich_integrations::gmail::types::GmailErrorKind::NotFound => {}
-            Err(e) => {
-                tracing::debug!(
-                    code = e.code,
-                    "Incomplete draft detail fetch in list_drafts"
-                );
-                incomplete_draft_ids.push(id);
-            }
-        }
+    let mut page = collect_draft_summaries(fetched, next_cursor);
+    // The scope must still represent the authorized mailbox after any long
+    // request/cache wait. Never return headers from a superseded authorization.
+    match gs.resolve_account_identity(&m.account.grant_id).await {
+        Ok(Some((w, a, _, status, _, current_generation)))
+            if w == ws
+                && a == account_uuid
+                && status == "active"
+                && current_generation == auth_generation => {}
+        Ok(_) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     }
-    let local: Vec<_> = drafts
+    let local: Vec<_> = page
+        .drafts
         .iter()
         .filter_map(|draft| Uuid::parse_str(draft.local_id.as_deref()?).ok())
         .collect();
-    let remote: Vec<_> = drafts.iter().map(|draft| draft.id.clone()).collect();
+    let remote: Vec<_> = page.drafts.iter().map(|draft| draft.id.clone()).collect();
     let states = match draft_send_states(&state, &m, &local, &remote).await {
         Ok(states) => states,
         Err(response) => return response,
     };
-    for draft in &mut drafts {
+    for draft in &mut page.drafts {
         let local_id = draft
             .local_id
             .as_deref()
@@ -573,18 +684,7 @@ pub async fn list_drafts(
             draft.send_state = Some(draft_claim_state(claim));
         }
     }
-    json_ok(
-        StatusCode::OK,
-        &MailDraftList {
-            drafts,
-            next_cursor: if incomplete_draft_ids.is_empty() {
-                listed.next_page_token
-            } else {
-                None
-            },
-            incomplete_draft_ids,
-        },
-    )
+    json_ok(StatusCode::OK, &page)
 }
 
 #[utoipa::path(post, path = "/api/mail/drafts/save", operation_id = "saveMailDraft", params(AccountQuery), request_body = MailDraftWrite,
@@ -1286,6 +1386,148 @@ mod draft_lock_regression {
         assert!(!json.as_object().unwrap().contains_key("content"));
         assert!(!json.as_object().unwrap().contains_key("hasAttachments"));
         assert!(draft_summary(&draft, "different-draft").is_none());
+    }
+
+    #[test]
+    fn draft_metadata_replacement_and_partial_page_do_not_poison_other_versions() {
+        use getrich_integrations::gmail::types::{GmailError, GmailErrorKind};
+        let draft = |id: &str, message_id: &str, subject: &str| -> DraftResource {
+            serde_json::from_value(json!({
+                "id":id,
+                "message":{"id":message_id,"labelIds":["DRAFT"],"payload":{
+                    "headers":[{"name":"Subject","value":subject}]
+                }}
+            }))
+            .unwrap()
+        };
+        let unchanged = validate_draft_metadata(&draft("a", "m1", "first"), "a", Some("m1"));
+        let replaced = validate_draft_metadata(&draft("b", "m3", "new"), "b", Some("m2"));
+        assert!(unchanged.is_ok());
+        assert!(matches!(
+            replaced,
+            Err(DraftSummaryLoadError::Superseded(_))
+        ));
+        let unavailable = Err(DraftSummaryLoadError::Provider(GmailError::new(
+            GmailErrorKind::RateLimited,
+            "provider_limit",
+            "fixture",
+        )));
+        let removed = Err(DraftSummaryLoadError::Provider(GmailError::new(
+            GmailErrorKind::NotFound,
+            "provider_not_found",
+            "fixture",
+        )));
+        let page = collect_draft_summaries(
+            vec![
+                ("a".into(), unchanged),
+                ("b".into(), replaced),
+                ("c".into(), unavailable),
+                ("d".into(), removed),
+            ],
+            Some("next-page".into()),
+        );
+        assert_eq!(page.next_cursor.as_deref(), Some("next-page"));
+        assert_eq!(page.incomplete_draft_ids, vec!["c"]);
+        assert_eq!(
+            page.drafts
+                .iter()
+                .map(|r| r.subject.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "new"]
+        );
+        let retry = collect_draft_summaries(
+            vec![(
+                "c".into(),
+                validate_draft_metadata(&draft("c", "m4", "recovered"), "c", None),
+            )],
+            None,
+        );
+        assert!(retry.incomplete_draft_ids.is_empty());
+        assert_eq!(retry.drafts[0].subject, "recovered");
+    }
+
+    #[tokio::test]
+    async fn draft_cache_reuses_only_same_observed_version_and_scope() {
+        use getrich_infra::{CachePolicyId, InfraRuntime, RedisConfig, RedisMode};
+        let Ok(url) = std::env::var("GETRICH_TEST_REDIS_URL") else {
+            assert_ne!(
+                std::env::var("GETRICH_REQUIRE_LIVE_REDIS").ok().as_deref(),
+                Some("1")
+            );
+            return;
+        };
+        let infra = InfraRuntime::from_config(RedisConfig {
+            mode: RedisMode::Hybrid,
+            url: Some(url),
+            environment: format!("draft_test_{}", Uuid::new_v4().simple()),
+            ..Default::default()
+        })
+        .await;
+        assert!(infra.client.ping().await);
+        let draft = |mid: &str, subject: &str| -> DraftResource {
+            serde_json::from_value(json!({"id":"draft1","message":{
+                "id":mid,"labelIds":["DRAFT"],"payload":{"headers":[{"name":"Subject","value":subject}]}
+            }})).unwrap()
+        };
+        let load = |scope: &'static str, version: &'static str, label: &'static str| {
+            let cache = &infra.cache;
+            async move {
+                cache
+                    .get_or_load(
+                        CachePolicyId::MailDraftSummary,
+                        scope,
+                        "draft1",
+                        version,
+                        || async {
+                            validate_draft_metadata(&draft(version, label), "draft1", Some(version))
+                        },
+                    )
+                    .await
+                    .ok()
+                    .unwrap()
+                    .subject
+            }
+        };
+        assert_eq!(load("owner-a-gen1", "m1", "original").await, "original");
+        // Cache writes occur independently; wait only for the disposable test
+        // observation, not production reads. Poll until its writeback completes.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            load("owner-a-gen1", "m1", "must-not-refetch").await,
+            "original"
+        );
+        assert_eq!(
+            load("owner-a-gen1", "m2", "replacement").await,
+            "replacement"
+        );
+        assert_eq!(
+            load("owner-b-gen1", "m1", "other owner").await,
+            "other owner"
+        );
+        assert_eq!(
+            load("owner-a-gen2", "m1", "new authorization").await,
+            "new authorization"
+        );
+        let replaced = infra
+            .cache
+            .get_or_load(
+                CachePolicyId::MailDraftSummary,
+                "owner-a-gen1",
+                "draft1",
+                "old-version",
+                || async {
+                    validate_draft_metadata(&draft("m3", "raced"), "draft1", Some("old-version"))
+                },
+            )
+            .await;
+        assert!(matches!(
+            replaced,
+            Err(DraftSummaryLoadError::Superseded(_))
+        ));
+        assert_eq!(
+            load("owner-a-gen1", "old-version", "correct immutable version").await,
+            "correct immutable version"
+        );
     }
 
     #[tokio::test]

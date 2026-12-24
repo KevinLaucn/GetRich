@@ -145,6 +145,7 @@ regression: try {
           offer(data) { if (!this.closed) this.dispatchEvent(new MessageEvent('mail',{data:JSON.stringify(data)})); }
         };
       }
+      window.syncBatchReads = [];
       const native=window.fetch;
       window.fetch=async (uri,init) => {
         const originalInit=init;
@@ -291,11 +292,17 @@ regression: try {
           totalCount: Object.hasOwn(window,'mailboxTotalFixture') ? window.mailboxTotalFixture : 15,
         }));
         if(route.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:0}));
-        if(route.endsWith('/mail/sync-status')) return Promise.resolve(Response.json(
-          auditMailPreferences
+        if(route.endsWith('/mail/sync-status') || route.endsWith('/mail/sync-status-batch')) {
+          const status = id => auditMailPreferences
             ? {enabled:false, state:'disabled', syncedCount:0, totalCount:null, lastCompletedAt:null}
-            : {enabled:true, syncedCount:0, totalCount:null, lastCompletedAt:null, ...JSON.parse(sessionStorage.getItem(fixtureKey))[account]}
-        ));
+            : {enabled:true, syncedCount:0, totalCount:null, lastCompletedAt:null, ...JSON.parse(sessionStorage.getItem(fixtureKey))[mailboxName(id)]};
+          if(route.endsWith('-batch')) {
+            const ids = url.searchParams.get('accounts').split(',');
+            window.syncBatchReads.push(ids);
+            return Response.json({items:ids.map(id=>({outcome:'ok',account:id,status:status(id)}))});
+          }
+          return Response.json(status(account));
+        }
         if(route.endsWith('/mail/sync-retry')) {
           if(init?.method!=='POST') throw Error('Retry is not POST');
           window.retryCalls.push(account);
@@ -665,6 +672,7 @@ regression: try {
   await openSettings();
   await check(state(first, 'running'));
   await check(state(second, 'running'));
+  assert.ok(await evaluate("syncBatchReads.some(ids=>ids.includes('a'.repeat(64))&&ids.includes('b'.repeat(64)))"), 'Two independent mailboxes must share the same status batch');
   const dashboard = 'a[href="https://console.cloud.google.com/"]';
   assert.equal(await evaluate(`!!document.querySelector(${JSON.stringify(dashboard)})`), false);
   await evaluate("sessionStorage.setItem('mail-admin-fixture','yes')");

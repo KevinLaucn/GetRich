@@ -41,6 +41,31 @@ pub use self::types::{
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+fn gmail_draft_resource_url(
+    settings: &GmailSettings,
+    draft_id: &str,
+) -> Result<url::Url, GmailError> {
+    let invalid = || {
+        GmailError::new(
+            GmailErrorKind::InvalidResponse,
+            "invalid_response",
+            "Invalid Gmail drafts endpoint or identifier",
+        )
+    };
+    if draft_id.is_empty() || draft_id == "." || draft_id == ".." {
+        return Err(invalid());
+    }
+    let mut url = url::Url::parse(&format!(
+        "{}/users/me/drafts",
+        settings.endpoints().gmail_api_base
+    ))
+    .map_err(|_| invalid())?;
+    url.path_segments_mut()
+        .map_err(|_| invalid())?
+        .push(draft_id);
+    Ok(url)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ListMessagesParams<'a> {
     pub query: Option<&'a str>,
@@ -838,10 +863,7 @@ impl GmailClient {
             GmailRequestPriority::Interactive,
         )
         .await?;
-        let url = format!(
-            "{}/users/me/drafts/{draft_id}",
-            settings.endpoints().gmail_api_base
-        );
+        let url = gmail_draft_resource_url(settings, draft_id)?;
         let payload = serde_json::json!({
             "message": DraftMessagePayload {
                 raw: raw_base64url.to_string(),
@@ -850,7 +872,7 @@ impl GmailClient {
         });
         let res = self
             .inner
-            .put(&url)
+            .put(url)
             .bearer_auth(access_token)
             .json(&payload)
             .send()
@@ -904,17 +926,18 @@ impl GmailClient {
     ) -> Result<DraftResource, GmailError> {
         self.acquire_request(
             mailbox_key,
-            GmailQuotaMethod::DraftsGet,
+            if format == "metadata" {
+                GmailQuotaMethod::DraftsGetMetadata
+            } else {
+                GmailQuotaMethod::DraftsGet
+            },
             GmailRequestPriority::Interactive,
         )
         .await?;
-        let url = format!(
-            "{}/users/me/drafts/{draft_id}",
-            settings.endpoints().gmail_api_base
-        );
+        let url = gmail_draft_resource_url(settings, draft_id)?;
         let res = self
             .inner
-            .get(&url)
+            .get(url)
             .bearer_auth(access_token)
             .query(&[("format", format)])
             .send()
@@ -1045,13 +1068,10 @@ impl GmailClient {
             GmailRequestPriority::Interactive,
         )
         .await?;
-        let url = format!(
-            "{}/users/me/drafts/{draft_id}",
-            settings.endpoints().gmail_api_base
-        );
+        let url = gmail_draft_resource_url(settings, draft_id)?;
         let res = self
             .inner
-            .delete(&url)
+            .delete(url)
             .bearer_auth(access_token)
             .send()
             .await

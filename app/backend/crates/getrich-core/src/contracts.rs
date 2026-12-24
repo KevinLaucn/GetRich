@@ -1970,6 +1970,49 @@ pub struct MailSyncStatus {
     pub unresolved_bad_messages: Option<u64>,
 }
 
+pub const MAIL_SYNC_BATCH_LIMIT: usize = 16;
+
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct MailSyncBatchQuery {
+    /// Comma-separated distinct opaque mailbox IDs (1–16).
+    pub accounts: String,
+}
+
+impl MailSyncBatchQuery {
+    pub fn account_ids(&self) -> Option<Vec<&str>> {
+        if self.accounts.len() > MAIL_SYNC_BATCH_LIMIT * 65 {
+            return None;
+        }
+        let ids: Vec<_> = self.accounts.split(',').collect();
+        let unique: std::collections::HashSet<_> = ids.iter().copied().collect();
+        (!ids.is_empty()
+            && ids.len() <= MAIL_SYNC_BATCH_LIMIT
+            && unique.len() == ids.len()
+            && ids.iter().all(|id| is_opaque_id(id)))
+        .then_some(ids)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MailSyncBatchItem {
+    Ok {
+        account: String,
+        status: Box<MailSyncStatus>,
+    },
+    Error {
+        account: String,
+        error: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSyncBatchResponse {
+    pub items: Vec<MailSyncBatchItem>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum MailHealthState {

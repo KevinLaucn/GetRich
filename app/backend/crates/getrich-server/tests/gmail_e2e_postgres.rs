@@ -128,7 +128,7 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
                             "threadId": "th-1",
                             "labelIds": ["INBOX", "UNREAD"],
                             "snippet": "Hello from Gmail",
-                            "historyId": "100",
+                            "historyId": "101",
                             "internalDate": "1700000000000",
                             "payload": {
                                 "mimeType": "text/html",
@@ -827,6 +827,7 @@ async fn gmail_incremental_sync_hardening_e2e() {
 
 #[derive(Default)]
 struct SendEdgeMockState {
+    draft_refresh_calls: AtomicUsize,
     send_calls: AtomicUsize,
     draft_send_calls: AtomicUsize,
     draft_get_calls: AtomicUsize,
@@ -846,6 +847,10 @@ struct SendEdgeMockState {
 async fn start_send_edge_mock_server(mock: Arc<SendEdgeMockState>) -> String {
     use axum::response::IntoResponse;
     let app = Router::new()
+        .route("/token", post(|State(s): State<Arc<SendEdgeMockState>>| async move {
+            s.draft_refresh_calls.fetch_add(1, Ordering::SeqCst);
+            Json(json!({"access_token":"draft-refreshed","expires_in":3600,"token_type":"Bearer"}))
+        }))
         .route(
             "/gmail/v1/users/me/messages/send",
             post(|State(s): State<Arc<SendEdgeMockState>>| async move {
@@ -858,8 +863,11 @@ async fn start_send_edge_mock_server(mock: Arc<SendEdgeMockState>) -> String {
         )
         .route(
             "/gmail/v1/users/me/drafts/send",
-            post(|State(s): State<Arc<SendEdgeMockState>>, Json(body): Json<Value>| async move {
+            post(|State(s): State<Arc<SendEdgeMockState>>, headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
                 s.draft_send_calls.fetch_add(1, Ordering::SeqCst);
+                if body["id"] == "draft-reauth" && headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some("Bearer draft-refreshed") {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":"wrong refreshed token"}})));
+                }
                 *s.submitted_draft.lock().await = Some(body);
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -869,8 +877,17 @@ async fn start_send_edge_mock_server(mock: Arc<SendEdgeMockState>) -> String {
         )
         .route(
             "/gmail/v1/users/me/drafts/{id}",
-            get(|State(s): State<Arc<SendEdgeMockState>>, axum::extract::Path(id): axum::extract::Path<String>| async move {
+            get(|State(s): State<Arc<SendEdgeMockState>>, axum::extract::Path(id): axum::extract::Path<String>, headers: axum::http::HeaderMap| async move {
                 s.draft_get_calls.fetch_add(1, Ordering::SeqCst);
+                if id == "draft-reauth" {
+                    if headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some("Bearer draft-refreshed") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"expired"}})));
+                    }
+                    return (StatusCode::OK, Json(json!({"id":id,"message":{"id":"reauth-msg","labelIds":["DRAFT"],"payload":{"headers":[]}}})));
+                }
+                if id == "draft-forbidden" {
+                    return (StatusCode::FORBIDDEN, Json(json!({"error":{"errors":[{"reason":"insufficientPermissions"}]}})));
+                }
                 if s.draft_send_calls.load(Ordering::SeqCst) == 0 {
                     // Simulate a second device changing the cloud recipient
                     // after the response snapshot was taken.
@@ -1321,6 +1338,130 @@ async fn gmail_send_reconciliation_and_edge_cases_e2e() {
     assert_eq!(mock.draft_get_calls.load(Ordering::SeqCst), 1);
     assert_eq!(mock.draft_delete_calls.load(Ordering::SeqCst), 0);
 
+    // F. Identity changes and DB outages before vs after the durable send
+    // fence, plus real HTTP draft preflight 401/403/404. No hidden POSTs.
+    let broken_pool = PgPool::connect(&db_url).await.unwrap();
+    broken_pool.close().await;
+    let broken_store = PostgresGmailStore::new(
+        broken_pool,
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let broken = GmailSendProcessor::new(
+        pool.clone(),
+        broken_store,
+        client.clone(),
+        token_manager.clone(),
+    );
+    // The preceding burst of reconciliation reads deliberately shares one
+    // quota budget. Isolate the authentication regression, so it cannot pass
+    // or fail merely because that unrelated burst delays send admission.
+    let reauth_processor = GmailSendProcessor::new(
+        pool.clone(),
+        store.clone(),
+        GmailClient::new(),
+        token_manager.clone(),
+    );
+    for (name, draft, started, stale, unavailable, status, expected_posts) in [
+        ("stale-before", None, false, true, false, "failed", 0),
+        ("stale-after", None, true, true, false, "blocked", 0),
+        ("db-before", None, false, false, true, "pending", 0),
+        ("db-after", None, true, false, true, "pending", 0),
+        (
+            "forbidden",
+            Some("draft-forbidden"),
+            false,
+            false,
+            false,
+            "failed",
+            0,
+        ),
+        (
+            "missing",
+            Some("draft-missing"),
+            false,
+            false,
+            false,
+            "failed",
+            0,
+        ),
+        (
+            "reauth",
+            Some("draft-reauth"),
+            false,
+            false,
+            false,
+            "pending",
+            1,
+        ),
+    ] {
+        let mut payload = payload_draft.clone();
+        payload.request_key = format!("edge-test-{name}");
+        payload.rfc_message_id = format!("{name}@getrich.mail");
+        payload.draft_id = draft.map(str::to_string);
+        payload.auth_generation = stale.then_some(i32::MAX);
+        payload.submission_phase = if started {
+            "submitted_uncertain"
+        } else {
+            "pending"
+        }
+        .into();
+        let id = JobQueueStore::enqueue(
+            &queue,
+            &JobSubmission {
+                kind: "mail.send".into(),
+                subject_ref: format!("gmail:{acct}"),
+                dedupe_key: format!("edge:{name}"),
+                run_at: chrono::Utc::now(),
+                max_attempts: 6,
+                correlation: Default::default(),
+            },
+        )
+        .await
+        .unwrap()
+        .job
+        .id;
+        let lease = Uuid::new_v4();
+        let raw = serde_json::to_value(&payload).unwrap();
+        sqlx::query("UPDATE facai.background_jobs SET status='running', mail_submission_started=$2, lease_token=$3, lease_until=clock_timestamp()+interval '2 minutes', payload=$4 WHERE id=$1")
+            .bind(id).bind(started).bind(lease).bind(&raw).execute(&pool).await.unwrap();
+        let before =
+            mock.send_calls.load(Ordering::SeqCst) + mock.draft_send_calls.load(Ordering::SeqCst);
+        let p = if unavailable {
+            &broken
+        } else if name == "reauth" {
+            &reauth_processor
+        } else {
+            &processor
+        };
+        p.process_job(&queue, id, lease, Some(raw), &saved, Some(&base_url))
+            .await;
+        let (actual, fence, stored): (String, Option<bool>, Value) = sqlx::query_as(
+            "SELECT status, mail_submission_started, payload FROM facai.background_jobs WHERE id=$1")
+            .bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(actual, status, "{name}");
+        assert_eq!(
+            mock.send_calls.load(Ordering::SeqCst) + mock.draft_send_calls.load(Ordering::SeqCst),
+            before + expected_posts,
+            "{name}: draft_gets={}, refreshes={}, fence={fence:?}, phase={}",
+            mock.draft_get_calls.load(Ordering::SeqCst),
+            mock.draft_refresh_calls.load(Ordering::SeqCst),
+            stored["submissionPhase"]
+        );
+        if name == "reauth" {
+            assert_eq!(fence, Some(true));
+            assert_eq!(stored["submissionPhase"], "submitted_uncertain");
+            assert_eq!(
+                mock.submitted_draft.lock().await.as_ref().unwrap()["id"],
+                "draft-reauth"
+            );
+        }
+        if unavailable {
+            assert_eq!(fence == Some(true), started);
+            assert_eq!(stored["rawMimeB64"], payload.raw_mime_b64);
+        }
+    }
+    assert_eq!(mock.draft_refresh_calls.load(Ordering::SeqCst), 1);
+
     // E. Same message carrying both SENT + INBOX labels upserts idempotently without duplicate rows.
     let self_msg = getrich_integrations::gmail::types::MessageResource {
         id: "gm-self-1".to_string(),
@@ -1760,6 +1901,62 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
         read_revision(app.clone().oneshot(revision_request()).await.unwrap()).await
             > first_revision
     );
+
+    // Batch requests share one authoritative snapshot but a missing mailbox
+    // is represented independently, without leaking any raw mailbox identity.
+    let missing = "f".repeat(64);
+    let batch_request = |accounts: &str, authenticated: bool| {
+        let mut builder = Request::builder()
+            .method("GET")
+            .uri(format!("/api/mail/sync-status-batch?accounts={accounts}"))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header("sec-fetch-site", "same-origin");
+        if authenticated {
+            builder = builder.header(header::COOKIE, &cookie);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+    let batch_res = app
+        .clone()
+        .oneshot(batch_request(&format!("{acct_opaque},{missing}"), true))
+        .await
+        .unwrap();
+    assert_eq!(batch_res.status(), StatusCode::OK);
+    let batch: Value =
+        serde_json::from_slice(&to_bytes(batch_res.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let single_res = app.clone().oneshot(revision_request()).await.unwrap();
+    let single: Value =
+        serde_json::from_slice(&to_bytes(single_res.into_body(), 64 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(batch["items"][0]["account"], acct_opaque);
+    assert_eq!(batch["items"][0]["outcome"], "ok");
+    assert_eq!(batch["items"][0]["status"], single);
+    assert_eq!(
+        batch["items"][1],
+        json!({"account":missing,"outcome":"error","error":"mail_not_connected"})
+    );
+    for invalid in [
+        format!("{acct_opaque},{acct_opaque}"),
+        "malformed".to_owned(),
+        (1..=17)
+            .map(|n| format!("{n:064x}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(batch_request(&invalid, true))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+    let anonymous = app
+        .clone()
+        .oneshot(batch_request(&acct_opaque, false))
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
     // 6. P0-4 & P0-5 Real HTTP POST /api/mail/send -> supervise_gmail_send -> GET /api/mail/send/{jobId}.
     let send_body = serde_json::json!({

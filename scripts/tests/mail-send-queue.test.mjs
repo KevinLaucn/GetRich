@@ -143,3 +143,111 @@ test('automatic signature follows the selected sender and sender presets', () =>
   assert.equal(defaultMailSignature({ ...a, defaultNewSignature: false }, 'new'), null);
   assert.equal(defaultMailSignature(undefined, 'new'), null);
 });
+
+test('confirmation enters low-frequency after 90 seconds, observes terminal state without another dispatch', async () => {
+  const { createMailConfirmation } = await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  let time = 0; const waits = [], reads = [], background = [];
+  const controller = new AbortController();
+  const poll = createMailConfirmation({
+    read: async () => {
+      reads.push(time);
+      return { state: time >= 150_000 ? 'sent' : 'pending' };
+    },
+    now: () => time, current: () => true, online: () => true, signal: controller.signal,
+    wait: async ms => { waits.push(ms); time += ms; },
+  });
+  assert.equal((await poll.run(reason=>background.push(reason))).state, 'sent');
+  assert.deepEqual(background,['pending']);
+  assert.ok(waits.includes(30_000));
+  assert.ok(reads.filter(t=>t>=90_000).length <= 4, 'background confirmation should use a 30s cadence');
+});
+
+test('explicit unconfirmed and accepted/archive-pending continue read-only until authoritative outcome', async () => {
+  const { createMailConfirmation } = await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  let time=0, n=0; const waits=[], reasons=[];
+  const controller=new AbortController();
+  const poll=createMailConfirmation({
+    read: async()=> {
+      n++;
+      if(n===1) return {state:'unconfirmed'};
+      if(n===2) return {state:'sent',errorCode:'mail_sent_archive_pending'};
+      return {state:'sent',errorCode:'mail_sent_archive_failed'};
+    },
+    now:()=>time, current:()=>true, online:()=>true, signal:controller.signal,
+    wait:async ms=>{time+=ms;waits.push(ms);},
+  });
+  assert.equal((await poll.run(r=>reasons.push(r))).errorCode,'mail_sent_archive_failed');
+  assert.deepEqual(reasons,['unconfirmed','archive_pending']);
+  assert.deepEqual(waits,[30_000,30_000]);
+});
+
+test('background confirmation is not an unload blocker; route reentry adopts terminal handlers and does not duplicate GET', async () => {
+  const { enqueue,fire,queue }=fixture();
+  const seen=[]; let finish, wakes=0, polls=0;
+  enqueue('A',{
+    send: low => {
+      polls++; low('pending');
+      return new Promise(resolve=>{finish=resolve;});
+    },
+    wake:()=>wakes++,
+    onSuccess:()=>assert.fail('old view must not handle terminal after reentry'),
+  });
+  const pending=fire(1);
+  assert.equal(queue.hasPending(),false);
+  assert.equal(queue.hasPending('A'),true);
+  assert.equal(queue.isBackground('A'),true, 'background draft may open in check-only mode');
+  assert.equal(enqueue('A',{
+    adoptExisting:true,
+    send:()=>assert.fail('adoption cannot start another status request'),
+    onBackground:r=>seen.push(r),
+    onSuccess:r=>seen.push(r),
+  }),null);
+  assert.equal(queue.wake('A'),true);
+  assert.equal(wakes,1);
+  finish('sent');
+  await pending;
+  assert.deepEqual(seen,['pending','sent']);
+  assert.equal(polls,1);
+  assert.equal(queue.hasPending('A'),false);
+  assert.equal(queue.isBackground('A'),false);
+});
+
+test('retired account aborts background confirmation without terminal callback', async () => {
+  const { createMailConfirmation }=await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  const {enqueue,fire,queue}=fixture();
+  const controller=new AbortController();
+  let finish, calls=0;
+  const poll=createMailConfirmation({
+    read:()=>{calls++;return new Promise(resolve=>{finish=resolve;});},
+    signal:controller.signal,online:()=>true,current:()=>!controller.signal.aborted,
+  });
+  enqueue('A',{
+    send: mark=>poll.run(mark,true),
+    onSuccess:()=>assert.fail('old account cannot update current UI'),
+    onFinish:()=>controller.abort(),
+  });
+  const running=fire(1);
+  assert.equal(queue.hasPending(),false);
+  queue.deactivate();
+  finish({state:'sent'});
+  await running;
+  assert.equal(calls,1);
+  assert.equal(queue.hasPending('A'),false);
+});
+
+test('authoritative release retires an unresolved watcher without dispatch, reopening or a late status update', async () => {
+  const {enqueue,fire,queue}=fixture();
+  let finish, aborted=0;
+  enqueue('recovery-key',{
+    send: low=>{ low('pending'); return new Promise(resolve=>{finish=resolve;}); },
+    onFinish:()=>aborted++,
+    onSuccess:()=>assert.fail('released intent must ignore a stale poll'),
+  });
+  const running=fire(1);
+  queue.retire('recovery-key');
+  assert.equal(aborted,1);
+  assert.equal(queue.hasPending('recovery-key'),false);
+  assert.deepEqual(queue.snapshot(),[]);
+  finish({state:'sent'});
+  await running;
+});

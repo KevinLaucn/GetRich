@@ -31,7 +31,12 @@ function detail(row: Entry): string | null {
   if (row.state === 'pending' && row.errorCode === 'provider_auth_retry') return '邮箱凭据已刷新，等待安全重试一次。';
   if (row.state === 'failed' && row.errorCode === 'provider_configuration_invalid') return 'Google Cloud 应用凭据配置有误，邮件未发送。';
   if (row.state === 'failed' && row.errorCode === 'provider_limit') return '邮箱服务限流，未发送。';
-  if (row.state === 'failed' && row.errorCode === 'mail_draft_conflict') return '邮箱草稿无法核对，邮件未发送。';
+  if (row.state === 'failed' && row.errorCode === 'mail_draft_conflict') return '邮箱草稿版本已更改，邮件未发送。';
+  if (row.state === 'failed' && row.errorCode === 'mail_draft_not_found') return '邮箱草稿已不存在，邮件未发送。';
+  if (row.state === 'failed' && row.errorCode === 'identity_changed_reauth_required') return '发件邮箱授权已变更，邮件未发送。请核实草稿后重新提交。';
+  if (row.state === 'pending' && row.errorCode === 'database_unavailable') return '服务暂时无法读取数据库，等待安全恢复。';
+  if (row.state === 'failed' && row.errorCode === 'database_unavailable') return '数据库暂不可用，邮件未发送。';
+  if (row.state === 'failed' && row.errorCode === 'invalid_response') return '邮箱服务返回的草稿数据不完整，邮件未发送。';
   if (row.state === 'failed' && row.errorCode === 'mail_draft_check_unavailable') return '邮箱服务暂时无法核对草稿，邮件未发送。';
   if (row.state === 'failed' && row.errorCode === 'send_preflight_interrupted') return '发送准备多次中断，邮件尚未提交给邮箱服务。';
   if (row.state === 'failed' && ['provider_auth', 'mail_not_connected', 'provider_not_found', 'integration_disabled'].includes(row.errorCode ?? '')) {

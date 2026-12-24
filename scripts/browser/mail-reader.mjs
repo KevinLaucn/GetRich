@@ -321,14 +321,15 @@ regression: try {
      }
      return Response.json({account,thread:{id:thread,subject:'Fixture',unread:true,starred:false}});
    }
-   if(u.pathname.endsWith('/mail/sync-status')) {
+   if(u.pathname.endsWith('/mail/sync-status') || u.pathname.endsWith('/mail/sync-status-batch')) {
+     let status = {enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null};
      if (${process.argv.includes('--visible-read-only')}) {
        const tick=window.mailReadTick ?? 0;
        window.mailReadPolled=tick;
        const lastSyncedAt=new Date(1800000000000+tick*1000).toISOString();
-       return Response.json({enabled:true,state:'complete',syncedCount:1+tick,totalCount:null,lastCompletedAt:lastSyncedAt,lastSyncedAt});
+       status = {enabled:true,state:'complete',syncedCount:1+tick,totalCount:null,lastCompletedAt:lastSyncedAt,lastSyncedAt};
      }
-     return Response.json({enabled:false,state:'idle',syncedCount:0,totalCount:null,lastCompletedAt:null});
+     return Response.json(u.pathname.endsWith('-batch') ? {items:u.searchParams.get('accounts').split(',').map(account=>({outcome:'ok',account,status}))} : status);
    }
    if(u.pathname.endsWith('/mail/thread')) {
      const visibilityAudit=${process.argv.includes('--visible-read-only')};

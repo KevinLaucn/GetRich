@@ -6385,6 +6385,18 @@
                 "null"
               ]
             }
+          },
+          {
+            "name": "retryDraftId",
+            "in": "query",
+            "description": "Retry an individual incomplete summary without re-reading its page.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -7400,6 +7412,46 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/mail/sync-status-batch": {
+      "get": {
+        "operationId": "mailSyncBatch",
+        "parameters": [
+          {
+            "name": "accounts",
+            "in": "query",
+            "description": "Comma-separated distinct opaque mailbox IDs (1–16).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Mailbox-scoped status for each requested opaque ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSyncBatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or oversized batch"
+          },
+          "401": {
+            "description": "Login required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "503": {
+            "description": "Storage unavailable"
           }
         }
       }
@@ -13022,7 +13074,7 @@
             "items": {
               "type": "string"
             },
-            "description": "This page remains authoritative only when all requested details loaded.\nRetry the same request cursor before advancing; callers may display the\nsuccessful drafts and deduplicate by draft id."
+            "description": "Retry these individual IDs using retryDraftId, independently of pagination.\nSuccessful rows can be displayed immediately; nextCursor remains usable."
           },
           "nextCursor": {
             "type": [
@@ -14451,6 +14503,69 @@
         "properties": {
           "starred": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailSyncBatchItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "account",
+              "status",
+              "outcome"
+            ],
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "ok"
+                ]
+              },
+              "status": {
+                "$ref": "#/components/schemas/MailSyncStatus"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "account",
+              "error",
+              "outcome"
+            ],
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "error"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "MailSyncBatchResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailSyncBatchItem"
+            }
           }
         },
         "additionalProperties": false

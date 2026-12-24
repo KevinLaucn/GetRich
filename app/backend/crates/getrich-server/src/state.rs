@@ -594,14 +594,13 @@ pub async fn invalidate_mail_scope_with_infra(
     app_id: &str,
     region: &str,
     account_id: &str,
-) {
+) -> bool {
     if !infra.client.mode().cache_enabled() {
-        return;
+        return false;
     }
     let scope = CacheKeyBuilder::mail_scope(app_id, region, account_id);
-    // Start the independent epoch changes together, but await all fences before
-    // returning to an interactive caller or publishing completion.
-    let _ = tokio::join!(
+    // Await all three domain bumps; never acknowledge a partial failure.
+    let (counts, inbox, thread) = tokio::join!(
         infra.cache.bump_epoch("mail_counts", &scope),
         infra.cache.bump_epoch("mail_inbox", &scope),
         infra.cache.bump_epoch("mail_thread", &scope),
@@ -612,11 +611,72 @@ pub async fn invalidate_mail_scope_with_infra(
             .publish(&InfraSignal::MailInvalidated { scope })
             .await;
     }
+    counts.is_some() && inbox.is_some() && thread.is_some()
+}
+
+/// Capture only the already committed revision, bump all domains, and
+/// acknowledge that exact revision. Newer commits remain pending for recovery.
+pub async fn invalidate_mail_scope_durable(
+    infra: &getrich_infra::InfraRuntime,
+    pool: &sqlx::PgPool,
+    app_id: &str,
+    region: &str,
+    account_id: &str,
+) {
+    invalidate_mail_scope_durable_inner(infra, pool, app_id, region, account_id, false).await;
+}
+
+/// A status read may have observed a pending clock that a concurrent worker
+/// already acknowledged. Skip an unnecessary second bump when that is proven.
+pub async fn flush_mail_scope_if_pending(
+    infra: &getrich_infra::InfraRuntime,
+    pool: &sqlx::PgPool,
+    app_id: &str,
+    region: &str,
+    account_id: &str,
+) {
+    invalidate_mail_scope_durable_inner(infra, pool, app_id, region, account_id, true).await;
+}
+
+async fn invalidate_mail_scope_durable_inner(
+    infra: &getrich_infra::InfraRuntime,
+    pool: &sqlx::PgPool,
+    app_id: &str,
+    region: &str,
+    account_id: &str,
+    only_pending: bool,
+) {
+    if !infra.client.mode().cache_enabled() {
+        return;
+    }
+    let revision = sqlx::query_as::<_,(uuid::Uuid,uuid::Uuid,chrono::DateTime<chrono::Utc>)>(
+        "SELECT workspace_id,account_id,revision FROM facai.gmail_cache_revision_for_scope($1,$2,$3)"
+    ).bind(app_id).bind(region).bind(account_id).fetch_optional(pool).await;
+    if only_pending && matches!(&revision, Ok(None)) {
+        return;
+    }
+    // Even a failed revision query must fence the old cache in this runtime.
+    if invalidate_mail_scope_with_infra(infra, app_id, region, account_id).await
+        && let Ok(Some((ws, acct, revision))) = revision
+        && let Err(err) = sqlx::query("SELECT facai.gmail_ack_cache_revision($1,$2,$3)")
+            .bind(ws)
+            .bind(acct)
+            .bind(revision)
+            .execute(pool)
+            .await
+    {
+        tracing::warn!(error=%err,"Gmail cache revision acknowledgment failed; pending recovery retained");
+    }
 }
 
 impl AppState {
     pub async fn invalidate_mail_scope(&self, app_id: &str, region: &str, account_id: &str) {
-        invalidate_mail_scope_with_infra(&self.infra, app_id, region, account_id).await;
+        if let Some(store) = self.gmail_store.as_ref() {
+            invalidate_mail_scope_durable(&self.infra, store.pool(), app_id, region, account_id)
+                .await;
+        } else {
+            invalidate_mail_scope_with_infra(&self.infra, app_id, region, account_id).await;
+        }
     }
 }
 

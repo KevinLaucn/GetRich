@@ -8,6 +8,7 @@ pub enum CachePolicyId {
     MailSidebarCounts,
     MailInboxFirstPage,
     MailThreadFirstPage,
+    MailDraftSummary,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -50,6 +51,14 @@ impl CachePolicy {
                 domain: "mail_thread",
                 ttl: Duration::from_secs(120),
                 jitter_pct: 15,
+            },
+            // A provider list must prove the immutable Gmail message ID
+            // before looking up this entry. Never cache draft text or revision.
+            CachePolicyId::MailDraftSummary => Self {
+                id,
+                domain: "mail_draft_summary",
+                ttl: Duration::from_secs(300),
+                jitter_pct: 10,
             },
         }
     }

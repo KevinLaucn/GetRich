@@ -126,3 +126,24 @@ export function replyRecipients(
     cc: unique(mailRecipients(message.cc)).join(', '),
   };
 }
+
+/** Retain the first public recipient (To before Cc); never silently expose a
+ * Bcc address also present in To/Cc. Plus-addresses/aliases are distinct. */
+export function normalizeSendRecipients(
+  fields: { to: MailRecipientIdentity[]; cc: MailRecipientIdentity[]; bcc: MailRecipientIdentity[] },
+): typeof fields {
+  const key = (r: MailRecipientIdentity) => r.email.trim().replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const seen = new Set<string>();
+  const unique = (items: MailRecipientIdentity[], used: Set<string>) => items.filter((r) => {
+    const id = key(r);
+    if (used.has(id)) return false;
+    used.add(id);
+    return true;
+  });
+  const to = unique(fields.to, seen);
+  const cc = unique(fields.cc, seen);
+  if (fields.bcc.some((r) => seen.has(key(r)))) {
+    throw new Error('同一邮箱同时出现在收件人/抄送和密送中。请确认其可见范围后再发送。');
+  }
+  return { to, cc, bcc: unique(fields.bcc, new Set()) };
+}

@@ -799,8 +799,8 @@ pub async fn gmail_oauth_callback(
         return redirect_with_outcome(code, pending.return_to.as_deref());
     }
 
-    // New account is durable; wake bounded sync/Watch scheduler immediately.
-    admin.gmail.send_modify(|_| {});
+    // OAuth transaction persists a mailbox-specific sync request. The bounded
+    // scheduler observes it without invalidating the other accounts' queue.
     let outcome = if tokens.can_send_mail() {
         "connected"
     } else {

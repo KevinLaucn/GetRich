@@ -15,9 +15,10 @@ import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { createMailSendQueue, type MailSendQueue } from './mail-send-queue';
 import { createMailboxPoller } from './mail-sync-poller';
+import { createMailSyncMicrobatch } from './mail-sync-microbatch';
 import {
   readMailHealthSummary,
-  readMailSync,
+  readMailSyncBatch,
   retryMailSync,
   resyncMail,
 } from '@/services/integrations/mail';
@@ -151,6 +152,9 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
   );
 
   useLayoutEffect(() => {
+    // Scope generations can change while this provider stays mounted.
+    sendQueue.deactivate();
+    sendQueue.activate();
     latest.current.clear();
     version.current.clear();
     for (const request of retryRequests.current.values()) request.abort();
@@ -160,7 +164,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     activeToastIds.current.clear();
     setEntries({});
     setAccounts([]);
-  }, [scope]);
+  }, [scope, sendQueue]);
 
   const watchAccounts = useCallback((mailboxes: SyncAccountEntry[]) => {
     const next = mailboxes
@@ -209,6 +213,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     if (!accounts.length) return;
     const controller = new AbortController();
     const { signal } = controller;
+    const batch = createMailSyncMicrobatch({ read: readMailSyncBatch });
     const poller = createMailboxPoller({
       ids: accounts.map(({ id }) => id),
       canPoll: () => !signal.aborted && scope === getMemoryCacheScope() &&
@@ -222,7 +227,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         const start = version.current.get(id);
         const current = () => !signal.aborted && scope === getMemoryCacheScope() && start === version.current.get(id);
         try {
-          const value = await readMailSync(id, signal);
+          const value = await batch.read(id, signal);
           if (current()) apply(account, value);
         } catch (error: unknown) {
           if (current()) {
@@ -251,6 +256,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       resumeMailboxPoll.current = () => {};
       controller.abort();
       poller.dispose();
+      batch.dispose();
     };
   }, [accounts, apply, mailSyncEnabled, scope]);
 

@@ -1244,9 +1244,8 @@ export type MailDraftList = {
      */
     drafts: Array<MailDraftSummary>;
     /**
-     * This page remains authoritative only when all requested details loaded.
-     * Retry the same request cursor before advancing; callers may display the
-     * successful drafts and deduplicate by draft id.
+     * Retry these individual IDs using retryDraftId, independently of pagination.
+     * Successful rows can be displayed immediately; nextCursor remains usable.
      */
     incompleteDraftIds: Array<string>;
     nextCursor?: string | null;
@@ -1579,6 +1578,20 @@ export type MailStarRequest = {
 
 export type MailStarResponse = {
     starred: boolean;
+};
+
+export type MailSyncBatchItem = {
+    account: string;
+    outcome: 'ok';
+    status: MailSyncStatus;
+} | {
+    account: string;
+    error: string;
+    outcome: 'error';
+};
+
+export type MailSyncBatchResponse = {
+    items: Array<MailSyncBatchItem>;
 };
 
 export type MailSyncStatus = {
@@ -6031,6 +6044,10 @@ export type ListMailDraftsData = {
     query: {
         account: string;
         cursor?: string | null;
+        /**
+         * Retry an individual incomplete summary without re-reading its page.
+         */
+        retryDraftId?: string | null;
     };
     url: '/api/mail/drafts';
 };
@@ -6524,6 +6541,46 @@ export type MailSyncResponses = {
 };
 
 export type MailSyncResponse = MailSyncResponses[keyof MailSyncResponses];
+
+export type MailSyncBatchData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Comma-separated distinct opaque mailbox IDs (1–16).
+         */
+        accounts: string;
+    };
+    url: '/api/mail/sync-status-batch';
+};
+
+export type MailSyncBatchErrors = {
+    /**
+     * Invalid or oversized batch
+     */
+    400: unknown;
+    /**
+     * Login required
+     */
+    401: unknown;
+    /**
+     * Forbidden
+     */
+    403: unknown;
+    /**
+     * Storage unavailable
+     */
+    503: unknown;
+};
+
+export type MailSyncBatchResponses = {
+    /**
+     * Mailbox-scoped status for each requested opaque ID
+     */
+    200: MailSyncBatchResponse;
+};
+
+export type MailSyncBatchResponse2 = MailSyncBatchResponses[keyof MailSyncBatchResponses];
 
 export type MailThreadData = {
     body?: never;

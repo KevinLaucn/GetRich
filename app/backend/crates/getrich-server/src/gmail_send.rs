@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use getrich_core::contracts::job_queue::{JobOutcome, JobQueueStore};
 use getrich_db::gmail::PostgresGmailStore;
-use getrich_db::jobs::{BackgroundJobQueue, SYSTEM_WORKSPACE_ID};
+use getrich_db::jobs::{BackgroundJobQueue, GmailSubmissionFence, SYSTEM_WORKSPACE_ID};
 use getrich_integrations::gmail::types::{GmailError, GmailErrorKind, GmailSettings};
 use getrich_integrations::gmail::{GmailClient, RequestPriority};
 
@@ -210,13 +210,19 @@ impl GmailSendProcessor {
             }
         }
 
-        let Some((ws, acct, _, auth_status, _sub, auth_gen)) = self
+        let identity = match self
             .store
             .resolve_account_identity(&payload.account_grant)
             .await
-            .ok()
-            .flatten()
-        else {
+        {
+            Ok(identity) => identity,
+            Err(err) => {
+                tracing::warn!(%job_id, error = %err, post_submission, "Gmail send identity lookup unavailable");
+                finish_send_job(queue, job_id, lease_token, &database_lookup_retry()).await;
+                return;
+            }
+        };
+        let Some((ws, acct, _, auth_status, _sub, auth_gen)) = identity else {
             let outcome = if post_submission {
                 payload.raw_mime_b64.clear();
                 let _ = self
@@ -241,18 +247,11 @@ impl GmailSendProcessor {
             let _ = self
                 .persist_job_payload(job_id, lease_token, &payload)
                 .await;
-            let code = if post_submission {
-                "send_unconfirmed"
-            } else {
-                "identity_changed_reauth_required"
-            };
             finish_send_job(
                 queue,
                 job_id,
                 lease_token,
-                &JobOutcome::Blocked {
-                    error_code: code.to_string(),
-                },
+                &identity_changed_outcome(post_submission),
             )
             .await;
             return;
@@ -298,7 +297,7 @@ impl GmailSendProcessor {
         }
 
         let settings = saved.settings(override_origin.map(str::to_string));
-        let credentials = match self
+        let mut credentials = match self
             .token_manager
             .get_valid_credentials(&self.store, &self.client, &settings, ws, acct, false)
             .await
@@ -347,14 +346,7 @@ impl GmailSendProcessor {
                 queue,
                 job_id,
                 lease_token,
-                &JobOutcome::Blocked {
-                    error_code: if post_submission {
-                        "send_unconfirmed"
-                    } else {
-                        "identity_changed_reauth_required"
-                    }
-                    .to_string(),
-                },
+                &identity_changed_outcome(post_submission),
             )
             .await;
             return;
@@ -380,15 +372,26 @@ impl GmailSendProcessor {
         // carry the full frozen MIME in the same request that consumes the draft.
         // A revision check alone is not an atomic compare-and-send guarantee.
         if let Some(ref draft_id) = payload.draft_id {
-            match self
-                .client
-                .get_draft(&settings, &payload.account_grant, access_token, draft_id)
-                .await
-            {
+            let remote = read_send_draft_preflight(
+                &self.token_manager,
+                &self.store,
+                &self.client,
+                &settings,
+                &payload.account_grant,
+                draft_id,
+                &mut credentials,
+            )
+            .await;
+            match remote {
                 Ok(remote) => {
                     if let Some(ref expected_rev) = payload.draft_revision {
                         let actual_rev = crate::routes::mail_drafts::gmail_draft_revision(&remote);
                         if actual_rev.as_deref() != Some(expected_rev.as_str()) {
+                            let error_code = if actual_rev.is_some() {
+                                "mail_draft_conflict"
+                            } else {
+                                "invalid_response"
+                            };
                             payload.raw_mime_b64.clear();
                             let _ = self
                                 .persist_job_payload(job_id, lease_token, &payload)
@@ -398,7 +401,7 @@ impl GmailSendProcessor {
                                 job_id,
                                 lease_token,
                                 &JobOutcome::Failed {
-                                    error_code: "mail_draft_conflict".to_string(),
+                                    error_code: error_code.to_string(),
                                 },
                             )
                             .await;
@@ -407,26 +410,20 @@ impl GmailSendProcessor {
                     }
                 }
                 Err(err) => {
-                    let outcome = if err.is_retryable_read() {
-                        JobOutcome::Retry {
-                            delay_secs: err.retry_after.map(|d| d.as_secs()).unwrap_or(15),
-                            error_code: err.code.to_string(),
-                        }
-                    } else {
+                    let outcome = draft_preflight_outcome(&err);
+                    if matches!(&outcome, JobOutcome::Failed { .. }) {
                         payload.raw_mime_b64.clear();
                         let _ = self
                             .persist_job_payload(job_id, lease_token, &payload)
                             .await;
-                        JobOutcome::Failed {
-                            error_code: "mail_draft_conflict".to_string(),
-                        }
-                    };
+                    }
                     finish_send_job(queue, job_id, lease_token, &outcome).await;
                     return;
                 }
             }
         }
 
+        let access_token = credentials.tokens.access_token.as_str();
         // Reserve quota BEFORE the irreversible boundary and renew the lease
         // so a request can never start after waiting out its claim.
         let generation = match self.client.admit_send(&payload.account_grant).await {
@@ -449,9 +446,29 @@ impl GmailSendProcessor {
             return;
         }
         // Persist durable DB submit fence AND lease-checked payload fence before issuing POST.
-        match queue.begin_mail_submission(job_id, lease_token, true).await {
-            Ok(true) => {}
-            Ok(false) => {
+        match queue
+            .begin_gmail_submission(
+                job_id,
+                lease_token,
+                ws,
+                acct,
+                auth_gen,
+                &payload.account_grant,
+                &settings.client_id,
+            )
+            .await
+        {
+            Ok(GmailSubmissionFence::Started) => {}
+            Ok(GmailSubmissionFence::IdentityChanged) => {
+                // A rebind during quota wait is a definite pre-submission failure.
+                payload.raw_mime_b64.clear();
+                let _ = self
+                    .persist_job_payload(job_id, lease_token, &payload)
+                    .await;
+                finish_send_job(queue, job_id, lease_token, &identity_changed_outcome(false)).await;
+                return;
+            }
+            Ok(GmailSubmissionFence::NotAcquired) => {
                 // Fence already tripped or lease lost: do not POST.
                 return;
             }
@@ -981,13 +998,14 @@ impl GmailSendProcessor {
                 self.client.clone(),
                 self.token_manager.clone(),
             );
-            sync_engine
+            let changed = sync_engine
                 .persist_message_resource(ws, acct, &account_email, &full)
                 .await
                 .map_err(|_| Some(15))?;
-            if let Some(infra) = self.infra.as_ref() {
-                crate::state::invalidate_mail_scope_with_infra(
+            if changed && let Some(infra) = self.infra.as_ref() {
+                crate::state::invalidate_mail_scope_durable(
                     infra,
+                    &self.pool,
                     &target.app_id,
                     &target.region,
                     &target.account_id,
@@ -1054,8 +1072,7 @@ impl GmailSendProcessor {
                 .store
                 .resolve_account_identity(&target.grant)
                 .await
-                .ok()
-                .flatten()
+                .map_err(|_| Some(15))?
             else {
                 return Err(None);
             };
@@ -1159,8 +1176,9 @@ impl GmailSendProcessor {
             if !confirmed_ids.is_empty()
                 && let Some(ref infra) = self.infra
             {
-                crate::state::invalidate_mail_scope_with_infra(
+                crate::state::invalidate_mail_scope_durable(
                     infra,
+                    &self.pool,
                     &settings.client_id,
                     "google",
                     &target.grant,
@@ -1210,6 +1228,94 @@ impl GmailSendProcessor {
             return Err("lost_lease");
         }
         Ok(())
+    }
+}
+
+/// Read-only preflight admits exactly one 401 refresh against the failed credential.
+pub(crate) async fn read_send_draft_preflight(
+    token_manager: &GmailTokenManager,
+    store: &PostgresGmailStore,
+    client: &GmailClient,
+    settings: &GmailSettings,
+    grant: &str,
+    draft_id: &str,
+    credentials: &mut getrich_db::gmail::StoredGmailCredentials,
+) -> Result<getrich_integrations::gmail::types::DraftResource, GmailError> {
+    let remote = client
+        .get_draft(settings, grant, &credentials.tokens.access_token, draft_id)
+        .await;
+    let remote = match remote {
+        Err(err) if err.status == Some(401) => {
+            let refreshed = token_manager
+                .refresh_after_unauthorized(store, client, settings, credentials)
+                .await?;
+            if refreshed.auth_generation != credentials.auth_generation {
+                return Err(GmailError::new(
+                    GmailErrorKind::AuthRevoked,
+                    "identity_changed_reauth_required",
+                    "Draft authorization changed during validation",
+                ));
+            }
+            *credentials = refreshed;
+            client
+                .get_draft(settings, grant, &credentials.tokens.access_token, draft_id)
+                .await?
+        }
+        other => other?,
+    };
+    if remote.id != draft_id || remote.message.is_none() {
+        return Err(GmailError::new(
+            GmailErrorKind::InvalidResponse,
+            "invalid_response",
+            "Draft preflight returned an invalid resource",
+        ));
+    }
+    Ok(remote)
+}
+
+pub(crate) fn draft_preflight_error_code(err: &GmailError) -> &'static str {
+    if err.code == "identity_changed_reauth_required" {
+        return err.code;
+    }
+    match err.kind {
+        GmailErrorKind::AuthRevoked | GmailErrorKind::InsufficientScope => "provider_auth",
+        GmailErrorKind::NotFound => "mail_draft_not_found",
+        _ => err.code,
+    }
+}
+
+fn database_lookup_retry() -> JobOutcome {
+    JobOutcome::Retry {
+        delay_secs: 15,
+        error_code: "database_unavailable".into(),
+    }
+}
+
+fn identity_changed_outcome(post_submission: bool) -> JobOutcome {
+    if post_submission {
+        JobOutcome::Blocked {
+            error_code: "send_unconfirmed".into(),
+        }
+    } else {
+        JobOutcome::Failed {
+            error_code: "identity_changed_reauth_required".into(),
+        }
+    }
+}
+
+fn draft_preflight_outcome(err: &GmailError) -> JobOutcome {
+    if err.is_retryable_read() {
+        JobOutcome::Retry {
+            delay_secs: err
+                .retry_after
+                .map(|d| d.as_secs().saturating_add(1))
+                .unwrap_or(15),
+            error_code: err.code.into(),
+        }
+    } else {
+        JobOutcome::Failed {
+            error_code: draft_preflight_error_code(err).into(),
+        }
     }
 }
 
@@ -1451,5 +1557,47 @@ pub async fn supervise_gmail_send(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+
+    #[test]
+    fn identity_change_distinguishes_pre_submit_from_uncertain() {
+        assert!(
+            matches!(identity_changed_outcome(false), JobOutcome::Failed { error_code } if error_code == "identity_changed_reauth_required")
+        );
+        assert!(
+            matches!(identity_changed_outcome(true), JobOutcome::Blocked { error_code } if error_code == "send_unconfirmed")
+        );
+        assert!(
+            matches!(database_lookup_retry(), JobOutcome::Retry { error_code, .. } if error_code == "database_unavailable")
+        );
+    }
+
+    #[test]
+    fn draft_preflight_errors_are_not_revision_conflicts() {
+        for (kind, code) in [
+            (GmailErrorKind::AuthRevoked, "provider_auth"),
+            (GmailErrorKind::InsufficientScope, "provider_auth"),
+            (GmailErrorKind::NotFound, "mail_draft_not_found"),
+            (GmailErrorKind::InvalidResponse, "invalid_response"),
+        ] {
+            assert!(
+                matches!(draft_preflight_outcome(&GmailError::new(kind, code, "fixture")),
+                JobOutcome::Failed { error_code } if error_code == code)
+            );
+        }
+        let mut limited = GmailError::new(GmailErrorKind::RateLimited, "provider_limit", "fixture");
+        limited.retry_after = Some(Duration::from_secs(1200));
+        assert!(matches!(
+            draft_preflight_outcome(&limited),
+            JobOutcome::Retry {
+                delay_secs: 1201,
+                ..
+            }
+        ));
     }
 }
