@@ -1,11 +1,7 @@
 import { useState, type KeyboardEvent, type ReactElement } from 'react';
 import { useMailBlockSender } from './useMailBlockSender';
-import { Check, EllipsisVertical } from 'lucide-react';
-import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { WorkspaceMenuContent } from '@/components/common/WorkspaceMenu';
-import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
-import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { mailRowBindings, shortcutHint } from '@/lib/shortcuts/bindings';
 import { matchShortcut } from '@/lib/shortcuts/events';
 import { MailActionMenuItems, MailActionModals } from './MailDetailActions';
@@ -101,6 +97,7 @@ export function MailRowMenu({
     trashShortcut:
       readOnly || message.folder === '废纸篓' ? undefined : shortcutHint(mailRowBindings.trash),
     onUnread: () => onAction('unread', message),
+    onArchive: canDone && !readOnly ? () => onAction('archive', message) : undefined,
     onStar: canSetStar ? () => onAction('star', message) : undefined,
     onCopyLink: canCopyThreadLink
       ? () => onAction(readOnly ? 'copyThreadLink' : 'copyLink', message)
@@ -124,46 +121,6 @@ export function MailRowMenu({
           <MailActionMenuItems {...menuProps} />
         </WorkspaceMenuContent>
       </ContextMenu>
-      <div className="mx-row-actions">
-        {canDone && !readOnly && (
-          <ActionTooltip
-            label="完成（归档）"
-            side="bottom"
-            trigger={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="mx-row-more"
-                aria-label={`完成并归档：${message.name}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onAction('archive', message);
-                }}
-              >
-                <Check aria-hidden="true" />
-              </Button>
-            }
-          />
-        )}
-        <DropdownMenu onOpenChange={(open: boolean) => senderMenu.onOpenChange(open, 'dropdown')}>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="mx-row-more"
-                aria-label={`更多操作：${message.name}`}
-              />
-            }
-          >
-            <EllipsisVertical aria-hidden="true" />
-          </DropdownMenuTrigger>
-          <WorkspaceMenuContent align="end" aria-label="邮件操作" className="mx-action-menu">
-            <MailActionMenuItems {...menuProps} />
-          </WorkspaceMenuContent>
-        </DropdownMenu>
-      </div>
       <MailActionModals
         blockSender={blockTarget}
         canMoveBlockedThread={canMoveBlockedThread}

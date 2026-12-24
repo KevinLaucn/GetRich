@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.56] - 2026-12-25
+
+### 改善
+
+- 简化邮件列表，移除行尾归档与更多操作图标，将归档和其他邮件操作统一放入右键菜单，并保留键盘访问与操作权限。
+
 ## [0.1.55] - 2026-12-25
 
 ### 改善

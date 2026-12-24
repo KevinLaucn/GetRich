@@ -239,6 +239,7 @@ export interface MailActionMenuItemsProps {
   trashDisabled?: boolean;
   trashShortcut?: string;
   onUnread?: () => void;
+  onArchive?: () => void;
   onStar?: () => void;
   onCopyLink?: () => void;
   onCopySubject?: () => void;
@@ -270,6 +271,7 @@ export function MailActionMenuItems({
   trashDisabled = false,
   trashShortcut,
   onUnread,
+  onArchive,
   onStar,
   onCopyLink,
   onCopySubject,
@@ -294,8 +296,8 @@ export function MailActionMenuItems({
   );
   const subjectText = title ?? message?.name ?? '';
 
-  const unreadItems: MenuItemSpec[] = canUnread
-    ? [
+  const stateItems: MenuItemSpec[] = [
+    ...(canUnread ? [
         {
           id: 'unread',
           label: message?.unread ? '标记为已读' : '标记为未读',
@@ -304,8 +306,9 @@ export function MailActionMenuItems({
           disabled: unreadDisabled,
           onClick: onUnread,
         },
-      ]
-    : [];
+      ] : []),
+    ...(onArchive ? [{ id: 'archive', label: '归档', Icon: Archive, onClick: onArchive }] : []),
+  ];
 
   const shareItems: MenuItemSpec[] = [
     ...(onStar ? [{
@@ -396,7 +399,7 @@ export function MailActionMenuItems({
 
   return (
     <>
-      {unreadItems.map(({ id, label, Icon, shortcut, disabled, onClick }) => (
+      {stateItems.map(({ id, label, Icon, shortcut, disabled, onClick }) => (
         <WorkspaceMenuItem
           key={id}
           rowId={id}
@@ -407,7 +410,7 @@ export function MailActionMenuItems({
           onClick={onClick}
         />
       ))}
-      {unreadItems.length > 0 && shareItems.length > 0 && <DropdownMenuSeparator />}
+      {stateItems.length > 0 && shareItems.length > 0 && <DropdownMenuSeparator />}
       {shareItems.map(({ id, label, Icon, shortcut, onClick }) => (
         <WorkspaceMenuItem
           key={id}

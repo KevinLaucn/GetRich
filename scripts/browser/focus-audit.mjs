@@ -57,11 +57,12 @@ audit: try {
   const accountMenuAudit = process.argv.includes('--account-menu-only');
   const rawMimeAudit = process.argv.includes('--mail-raw-mime');
   const blockSenderAudit = process.argv.includes('--mail-block-sender');
+  const rowContextAudit = process.argv.includes('--mail-row-context');
   const sendAudit = process.argv.includes('--mail-send-queue');
   const sendHistoryAudit = process.argv.includes('--mail-send-history');
   const readStateAudit = process.argv.includes('--mail-read-state');
   let readAuditState;
-  const localRefreshAudit = readStateAudit || rawMimeAudit || blockSenderAudit || sendAudit || sendHistoryAudit || process.argv.includes('--mail-local-refresh');
+  const localRefreshAudit = readStateAudit || rawMimeAudit || blockSenderAudit || rowContextAudit || sendAudit || sendHistoryAudit || process.argv.includes('--mail-local-refresh');
   const rawFixture = (id) => id === 'c'.repeat(64)
     ? 'From: newer@example.test\r\nDate: Mon, 14 Dec 2026 02:00:00 GMT\r\nMessage-ID: <newest@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=browser-test\r\n\r\n--browser-test\r\nContent-Disposition: attachment; filename="proof.bin"\r\n\r\noriginal attachment\r\n--browser-test--\r\n'
     : 'MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nolder raw source\r\n';
@@ -72,6 +73,7 @@ audit: try {
   let senderUnavailable = false;
   const fixtureRecipient = { email: 'to-only@example.test', name: '只是收件人' };
   const mailWrites = [];
+  let rowArchived = false;
   const fixturePreferences = {
     mailRemoteImagesEnabled: false, mailRemoteImagesMode: 'manual', mailOpenTrackingEnabled: false,
     mailBlockTrackersEnabled: true, mailNotificationsEnabled: false, mailNotificationScope: 'all',
@@ -146,7 +148,7 @@ audit: try {
         body: Buffer.from(JSON.stringify(response)).toString('base64'),
       }).catch((error) => {
         // Closing the menu or switching routes aborts outstanding fixture reads.
-        if ((!blockSenderAudit && !sendAudit && !sendHistoryAudit && !readStateAudit) || error.message !== 'Invalid InterceptionId.') throw error;
+        if ((!blockSenderAudit && !rowContextAudit && !sendAudit && !sendHistoryAudit && !readStateAudit) || error.message !== 'Invalid InterceptionId.') throw error;
       });
       if (sendHistoryAudit && path === base + 'send-history') {
         const selected = new URL(request.url).searchParams.get('account');
@@ -172,6 +174,9 @@ audit: try {
       if (sendHistoryAudit && path === base + 'send') {
         assert.fail('Reading cross-device history must never submit mail');
       }
+      // This POST performs a task-link lookup only, not a mutation.
+      if (path === '/api/account/tasks/links/lookup' && request.method === 'POST')
+        return void await send({ items: [] });
       if (blockSenderAudit && request.method !== 'GET') {
         mailWrites.push(path);
         if (path === '/api/account/mail-preferences' && request.method === 'PATCH') {
@@ -185,6 +190,11 @@ audit: try {
         if (refuseUnread) return void await send({error:'provider_unavailable'}, 503);
         fixtureUnread = payload.unread;
         return void await send({unread:fixtureUnread});
+      }
+      if (rowContextAudit && request.method === 'POST' && path === base + 'archive') {
+        mailWrites.push({ account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) });
+        rowArchived = true;
+        return void await send({ archived: true });
       }
       if (sendAudit && request.method === 'POST' && path === base + 'send') {
         const payload = { account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) };
@@ -219,7 +229,7 @@ audit: try {
       if (path === '/api/account/session') return void await send({ email: 'dialog-test@example.test', isSuperAdmin: false });
       if ((blockSenderAudit || sendAudit) && path === '/api/account/mail-preferences') return void await send(fixturePreferences);
       if (path === base + 'accounts') return void await send({ accounts: [
-        { id: mailbox, email: 'fixture@example.test', provider: 'google', ...(blockSenderAudit || sendAudit || readStateAudit ? { canWrite: true, aliases: ['alias@example.test'] } : {}), ...(sendAudit ? { signatureHtml: '<p>Signature A</p>' } : {}) },
+        { id: mailbox, email: 'fixture@example.test', provider: 'google', ...(blockSenderAudit || rowContextAudit || sendAudit || readStateAudit ? { canWrite: true, aliases: ['alias@example.test'] } : {}), ...(sendAudit ? { signatureHtml: '<p>Signature A</p>' } : {}) },
         ...(sendAudit ? [
           { id: 'e'.repeat(64), email: 'second@example.test', provider: 'google', canWrite: true, signatureHtml: '<p>Signature B</p>' },
           { id: 'f'.repeat(64), email: 'readonly@example.test', provider: 'google', canWrite: false },
@@ -232,6 +242,8 @@ audit: try {
       }
       if (path === base + 'inbox') {
         const view = new URL(request.url).searchParams.get('view') ?? 'inbox';
+        if (rowContextAudit && (view === 'inbox' && rowArchived || view === 'archive' && !rowArchived))
+          return void await send({ source: 'archive', nextCursor: null, threads: [] });
         // The workspace also prefetches other folders. Only the post-sync
         // request for the foreground folder should be blocked by this fixture.
         const updated = revision > 0 && view === 'inbox';
@@ -720,7 +732,8 @@ audit: try {
     await check("document.querySelector('[role=dialog] [role=checkbox]').getAttribute('aria-checked') === 'true'");
     await escape();
     await check("!document.querySelector('[role=dialog]')");
-    await pointer('.mx-row-more');
+    await evaluate("document.querySelector('.mx-row').focus()");
+    await key('F10', 'F10', 121, 8);
     await check(action('屏蔽发件人'));
     await choose('屏蔽发件人');
     await check(correctSender);
@@ -741,7 +754,33 @@ audit: try {
     assert.equal(await evaluate(action('取消屏蔽')), false);
     assert.equal(await evaluate(action('屏蔽发件人')), false);
     assert.deepEqual(mailWrites, ['/api/account/mail-preferences']);
-    console.log('Block sender: row context, row dropdown and thread menu agree on verified From; no automatic move and cancelled opt-in resets.');
+    console.log('Block sender: row right-click, keyboard context and thread menu agree on verified From; no automatic move and cancelled opt-in resets.');
+    break audit;
+  }
+  if (rowContextAudit) {
+    const archive = '[role=menuitem][data-glide-row="archive"]';
+    const row = '.mx-message-list .mx-row';
+    await check(`!!document.querySelector('${row}')`);
+    assert.equal(await evaluate("document.querySelectorAll('.mx-message-list .mx-row-actions').length"), 0);
+    await pointer(row, 'right');
+    await check(`document.querySelector('${archive}')?.textContent.trim() === '归档'`);
+    assert.deepEqual(mailWrites, [], 'Opening the menu must not archive or open the message');
+    assert.equal(detailReads, 0);
+    await key('Escape', 'Escape', 27);
+    await check("!document.querySelector('[role=menu][data-open]')");
+    await evaluate(`document.querySelector('${row}').focus()`);
+    await key('F10', 'F10', 121, 8);
+    await check(`!!document.querySelector('${archive}')`);
+    await key('Escape', 'Escape', 27);
+    await check("!document.querySelector('[role=menu][data-open]')");
+    await call('Emulation.setDeviceMetricsOverride', { width: 600, height: 900, deviceScaleFactor: 1, mobile: false });
+    await pointer(row, 'right');
+    await check(`!!document.querySelector('${archive}')`);
+    await pointer(archive);
+    await check("document.body.innerText.includes('已完成并归档')");
+    await check(`!document.querySelector('${row}')`);
+    assert.deepEqual(mailWrites, [{ account: 'a'.repeat(64), thread: '709e1111-0000-4000-8000-000000000001' }]);
+    console.log('Mail row context: no trailing actions, right-click and Shift+F10, narrow viewport, and exactly one archive request verified.');
     break audit;
   }
   if (mailListInsetsAudit) {
@@ -769,8 +808,8 @@ audit: try {
       };
     })()`);
     const button = (label) => evaluate(`[...document.querySelectorAll('button, [role=menuitem]')].find(el => el.textContent.trim() === ${JSON.stringify(label)})?.click()`);
-    await check("!!document.querySelector('.mx-row-more')");
-    await pointer('.mx-row-more');
+    await check("!!document.querySelector('.mx-row')");
+    await pointer('.mx-row', 'right');
     await check("[...document.querySelectorAll('[role=menuitem]')].some(el=>el.textContent.includes('查看最新一封邮件原文'))");
     await button('查看最新一封邮件原文');
     await check("document.querySelector('pre')?.textContent.includes('newest@example.test')");

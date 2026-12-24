@@ -916,6 +916,7 @@ export function MailWorkspace({
                       key={x.id}
                       message={withMailWorkflowLabels(threads, x)}
                       unread={unread}
+                      canDone={!workflowView && (folder === '收件箱' || folder === '所有邮件') && inInbox(x)}
                       showUnreadDot={showUnreadCount}
                       showTracking
                       count={threadCount}

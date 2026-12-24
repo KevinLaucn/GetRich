@@ -347,9 +347,6 @@
   align-items: center;
   gap: calc(var(--spacing) * 0.5);
 }
-.mx-row-more {
-  color: var(--color-text-muted);
-}
 @media (hover: hover) {
   .mx-row-actions {
     opacity: 0;

@@ -189,6 +189,7 @@ jobs:
           node scripts/browser/mail-sync.mjs --default-sender-menu-only
           node scripts/browser/integration-settings.mjs
           node scripts/browser/focus-audit.mjs
+          node scripts/browser/focus-audit.mjs --mail-row-context
           node scripts/browser/chat-workspace-unified.mjs
 
   build-amd64:
