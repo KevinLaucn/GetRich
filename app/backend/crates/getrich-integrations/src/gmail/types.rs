@@ -338,6 +338,18 @@ pub struct MessageResource {
     pub raw: Option<String>,
 }
 
+/// Label-only response deliberately distinguishes missing labelIds from an
+/// authoritative empty set. History ID must also be present before applying.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageLabelSnapshot {
+    pub id: String,
+    #[serde(default)]
+    pub label_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_u64")]
+    pub history_id: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadResource {

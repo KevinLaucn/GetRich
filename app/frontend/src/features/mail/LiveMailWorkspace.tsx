@@ -65,6 +65,7 @@ import {
   useWatchMailSyncAccounts,
 } from './MailSyncProvider';
 import { isSyncInProgress, lastSyncTimestamp, syncFreshnessAdvanced, type NormalizedMailSyncStatus } from './mail-sync-status';
+import { refreshCommittedMailReader } from './mail-committed-reader';
 import { MailSyncStatus } from './MailSyncStatus';
 import { invalidateOutboxHistory, MailOutboxHistory, useMailOutboxHistory } from './MailOutboxHistory';
 import {
@@ -784,19 +785,28 @@ function LiveThread({
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
   const { status: syncStatus } = useMailSyncStatus(account);
-  const syncedAt = syncStatus?.enabled ? lastSyncTimestamp(syncStatus) : null;
-  const previousSync = useRef<string | null>(null);
+  const readerScope = JSON.stringify([scope, account, effectiveThreadTarget, effectiveScopeMode]);
+  const latestReaderSync = useRef(syncStatus);
+  latestReaderSync.current = syncStatus;
+  const readerDataMarker = syncStatus?.enabled
+    ? JSON.stringify([syncStatus.dataRevision ?? syncStatus.processedHistoryId ?? lastSyncTimestamp(syncStatus),
+      syncStatus.dataRevision === null ? syncStatus.unresolvedBadMessages : null,
+      syncStatus.dataRevision === null ? syncStatus.lastCompletedAt : null])
+    : '';
+  const previousSync = useRef<{ scope: string; status?: NormalizedMailSyncStatus }>({ scope: '' });
   useEffect(() => {
-    if (!syncedAt) return;
-    const seen = previousSync.current;
-    previousSync.current = syncedAt;
-    if (seen && seen !== syncedAt) {
-      void appQueryClient.invalidateQueries(
-        { queryKey: queryKeys.mail.thread(account, thread.id) },
-        { cancelRefetch: false },
-      );
-    }
-  }, [account, syncedAt, thread.id]);
+    const syncStatus = latestReaderSync.current;
+    const before = previousSync.current;
+    previousSync.current = { scope: readerScope, status: syncStatus };
+    if (before.scope !== readerScope || !syncStatus?.enabled || !syncFreshnessAdvanced(before.status, syncStatus)) return;
+    // A reader may have many historical pages already open. Revalidate only
+    // this exact live query; body and inactive cached revisions are untouched.
+    const key = activeThreadQuery.queryKey;
+    let active = true;
+    void refreshCommittedMailReader(appQueryClient, key, () =>
+      active && scope === getMemoryCacheScope() && previousSync.current.scope === readerScope);
+    return () => { active = false; };
+  }, [readerScope, scope, readerDataMarker, activeThreadQuery.queryKey]);
   useEffect(() => {
     if (!page.refreshing) return;
     const timer = setInterval(() => {

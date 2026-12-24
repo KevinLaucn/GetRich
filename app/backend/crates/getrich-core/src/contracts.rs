@@ -1945,6 +1945,9 @@ pub struct MailSyncStatus {
     pub last_manual_completed_at: Option<String>,
     #[serde(rename = "lastSyncedAt", skip_serializing_if = "Option::is_none")]
     pub last_synced_at: Option<String>,
+    /// Monotonic, mailbox-scoped committed content revision (decimal microseconds).
+    #[serde(rename = "dataRevision", skip_serializing_if = "Option::is_none")]
+    pub data_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(rename = "finishedAt", skip_serializing_if = "Option::is_none")]
@@ -2192,7 +2195,7 @@ fn is_valid_single_email(raw: &str) -> bool {
     let Some((local, domain)) = trimmed.split_once('@') else {
         return false;
     };
-    if local.is_empty()
+    !(local.is_empty()
         || local.len() > 64
         || domain.is_empty()
         || domain.len() > 255
@@ -2200,11 +2203,7 @@ fn is_valid_single_email(raw: &str) -> bool {
         || !domain.contains('.')
         || domain.starts_with('.')
         || domain.ends_with('.')
-        || domain.contains("..")
-    {
-        return false;
-    }
-    true
+        || domain.contains(".."))
 }
 
 impl MailSendRecipient {

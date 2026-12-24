@@ -80,6 +80,7 @@ const groups: Record<string, readonly [keyof typeof load, boolean]> = {
   "frankfurterTest": ['integrations', false],
   "frankfurterUpdate": ['integrations', false],
   "getGmailIntegration": ['integrations', true],
+  "getMailDraft": ['mail', true],
   "googleTranslateConfigGet": ['integrations', true],
   "googleTranslateConfigTest": ['integrations', false],
   "googleTranslateConfigUpdate": ['integrations', false],

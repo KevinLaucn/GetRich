@@ -78,8 +78,25 @@ pub struct MailDraft {
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct MailDraftSummary {
+    id: String,
+    local_id: Option<String>,
+    thread: Option<String>,
+    reply_message: Option<String>,
+    updated_at: Option<i64>,
+    subject: String,
+    to: Vec<MailContact>,
+    cc: Vec<MailContact>,
+    bcc: Vec<MailContact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send_state: Option<MailSendState>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct MailDraftList {
-    drafts: Vec<MailDraft>,
+    /// Header-only rows. Obtain full authoritative content/revision before editing.
+    drafts: Vec<MailDraftSummary>,
     next_cursor: Option<String>,
     /// This page remains authoritative only when all requested details loaded.
     /// Retry the same request cursor before advancing; callers may display the
@@ -387,6 +404,52 @@ fn view(v: &Value, threads: &HashMap<String, String>) -> Option<MailDraft> {
     })
 }
 
+fn draft_summary(draft: &DraftResource, requested_id: &str) -> Option<MailDraftSummary> {
+    if draft.id != requested_id || !valid_id(&draft.id) {
+        return None;
+    }
+    let msg = draft.message.as_ref()?;
+    msg.payload.as_ref()?;
+    let parsed = parse_gmail_message(msg);
+    let local_id = gmail_draft_header(draft, "X-GetRich-Draft-Id")
+        .and_then(|id| Uuid::parse_str(&id).ok())
+        .map(|id| id.to_string());
+    let thread = gmail_draft_header(draft, "X-GetRich-Thread")
+        .filter(|id| getrich_core::navigation::is_mail_thread_id(id));
+    let reply_message = gmail_draft_header(draft, "X-GetRich-Reply-Message")
+        .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let contacts = |rows: Vec<getrich_integrations::gmail::ParsedAddress>| {
+        rows.into_iter()
+            .take(100)
+            .map(|r| MailContact {
+                name: r.name,
+                email: r.email,
+            })
+            .collect()
+    };
+    Some(MailDraftSummary {
+        id: draft.id.clone(),
+        local_id,
+        thread,
+        reply_message,
+        updated_at: (parsed.internal_date_ms / 1000 > 0).then_some(parsed.internal_date_ms / 1000),
+        subject: parsed.subject,
+        to: contacts(parsed.to),
+        cc: contacts(parsed.cc),
+        bcc: contacts(parsed.bcc),
+        send_state: None,
+    })
+}
+
+fn draft_claim_state(claim: &MailDraftSendState) -> MailSendState {
+    match claim.status.as_str() {
+        "pending" => MailSendState::Pending,
+        "running" => MailSendState::Running,
+        "succeeded" => MailSendState::Sent,
+        _ => MailSendState::Unconfirmed,
+    }
+}
+
 #[utoipa::path(get, path = "/api/mail/drafts", operation_id = "listMailDrafts", params(DraftListQuery),
     responses((status = 200, body = MailDraftList), (status = "4XX", body = getrich_core::contracts::ApiErrorResponse), (status = "5XX", body = getrich_core::contracts::ApiErrorResponse)))]
 pub async fn list_drafts(
@@ -456,21 +519,21 @@ pub async fn list_drafts(
         async move {
             let result = state
                 .gmail_client
-                .get_draft(gmail_settings, grant_id, token, &draft_id)
+                .get_draft_metadata(gmail_settings, grant_id, token, &draft_id)
                 .await;
             (draft_id, result)
         }
     }))
-    .buffer_unordered(4)
+    .buffered(4)
     .collect()
     .await;
-    let mut rows = Vec::new();
+    let mut drafts = Vec::new();
     let mut incomplete_draft_ids = Vec::new();
     for (id, res) in fetched {
         match res {
             Ok(d) => {
-                if let Some(val) = gmail_draft_to_value(&d) {
-                    rows.push(val);
+                if let Some(summary) = draft_summary(&d, &id) {
+                    drafts.push(summary);
                 } else {
                     incomplete_draft_ids.push(id);
                 }
@@ -486,10 +549,6 @@ pub async fn list_drafts(
             }
         }
     }
-    let mut drafts: Vec<_> = rows
-        .iter()
-        .filter_map(|v| view(v, &HashMap::new()))
-        .collect();
     let local: Vec<_> = drafts
         .iter()
         .filter_map(|draft| Uuid::parse_str(draft.local_id.as_deref()?).ok())
@@ -499,7 +558,7 @@ pub async fn list_drafts(
         Ok(states) => states,
         Err(response) => return response,
     };
-    drafts.retain_mut(|draft| {
+    for draft in &mut drafts {
         let local_id = draft
             .local_id
             .as_deref()
@@ -508,24 +567,12 @@ pub async fn list_drafts(
             claim.provider_draft_id.as_deref() == Some(draft.id.as_str())
                 || local_id == Some(claim.local_draft_id)
         };
-        if states.iter().filter(matching).any(|claim| {
-            claim.status == "succeeded"
-                && claim.provider_draft_id.as_deref() == Some(draft.id.as_str())
-                && claim.provider_revision.as_deref() == Some(draft.revision.as_str())
-        }) {
-            return false;
-        }
+        // Metadata cannot prove the full-content revision previously sent.
+        // Keep the row but expose its send state; exact decisions require detail.
         if let Some(claim) = states.iter().find(matching) {
-            draft.read_only = true;
-            draft.send_state = Some(match claim.status.as_str() {
-                "pending" => MailSendState::Pending,
-                "running" => MailSendState::Running,
-                "succeeded" => MailSendState::Sent,
-                _ => MailSendState::Unconfirmed,
-            });
+            draft.send_state = Some(draft_claim_state(claim));
         }
-        true
-    });
+    }
     json_ok(
         StatusCode::OK,
         &MailDraftList {
@@ -1137,60 +1184,109 @@ pub async fn read_draft_version(
     uri: Uri,
     Query(q): Query<DraftVersionQuery>,
 ) -> Response {
-    if !valid_id(&q.id) {
-        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_draft");
+    match read_authoritative_draft(&state, &headers, &uri, q).await {
+        Ok((_, value)) => json_ok(
+            StatusCode::OK,
+            &DraftVersion {
+                revision: revision(&value),
+                read_only: !mutable(&value),
+            },
+        ),
+        Err(response) => response,
     }
-    let m = match mailbox(&state, &headers, &uri, "GET", q.account).await {
-        Ok(m) => m,
-        Err(e) => return e,
-    };
-    let (_, gmail_settings) = match crate::gmail_mail_ops::load_gmail_settings(&state) {
+}
+
+#[utoipa::path(get, path = "/api/mail/drafts/detail", operation_id = "getMailDraft", params(DraftVersionQuery),
+    responses((status = 200, body = MailDraft), (status = "4XX", body = getrich_core::contracts::ApiErrorResponse), (status = "5XX", body = getrich_core::contracts::ApiErrorResponse)))]
+pub async fn read_draft(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<DraftVersionQuery>,
+) -> Response {
+    let (m, value) = match read_authoritative_draft(&state, &headers, &uri, q).await {
         Ok(v) => v,
-        Err(code) => return json_error(mail_error_status(code), code),
+        Err(response) => return response,
     };
-    let Some(ref gs) = m.config.gmail_store else {
-        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    let Some(mut draft) = view(&value, &HashMap::new()) else {
+        return json_error(StatusCode::BAD_GATEWAY, "invalid_response");
     };
-    let (ws, account_uuid, _, _) = match gs.resolve_account_scope(&m.account.grant_id).await {
-        Ok(Some(quad)) => quad,
-        Ok(None) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
-        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
-    };
-    let token = match crate::gmail_mail_ops::access_token_for_account(
-        &state,
-        &gmail_settings,
-        ws,
-        account_uuid,
-    )
-    .await
+    let local = local_id(&value).into_iter().collect::<Vec<_>>();
+    let states = match draft_send_states(&state, &m, &local, std::slice::from_ref(&draft.id)).await
     {
-        Ok(t) => t,
-        Err(e) => return json_error(mail_error_status(e.code), e.code),
+        Ok(states) => states,
+        Err(response) => return response,
     };
-    match state
+    if let Some(claim) = states.iter().find(|claim| {
+        claim.provider_draft_id.as_deref() == Some(draft.id.as_str())
+            || local.first() == Some(&claim.local_draft_id)
+    }) {
+        draft.read_only = true;
+        draft.send_state = Some(draft_claim_state(claim));
+    }
+    json_ok(StatusCode::OK, &draft)
+}
+
+async fn read_authoritative_draft(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    q: DraftVersionQuery,
+) -> Result<(DraftMailbox, Value), Response> {
+    if !valid_id(&q.id) {
+        return Err(json_error(StatusCode::BAD_REQUEST, "invalid_mail_draft"));
+    }
+    let m = mailbox(state, headers, uri, "GET", q.account).await?;
+    let (_, gmail_settings) = crate::gmail_mail_ops::load_gmail_settings(state)
+        .map_err(|code| json_error(mail_error_status(code), code))?;
+    let gs = m
+        .config
+        .gmail_store
+        .as_ref()
+        .ok_or_else(|| json_error(StatusCode::CONFLICT, "mail_not_connected"))?;
+    let (ws, account_uuid, _, _) = gs
+        .resolve_account_scope(&m.account.grant_id)
+        .await
+        .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"))?
+        .ok_or_else(|| json_error(StatusCode::CONFLICT, "mail_not_connected"))?;
+    let token =
+        crate::gmail_mail_ops::access_token_for_account(state, &gmail_settings, ws, account_uuid)
+            .await
+            .map_err(|e| json_error(mail_error_status(e.code), e.code))?;
+    let draft = state
         .gmail_client
         .get_draft(&gmail_settings, &m.account.grant_id, &token, &q.id)
         .await
-    {
-        Ok(d) => match gmail_draft_to_value(&d)
-            .filter(|value| field(value, "id") == Some(q.id.as_str()))
-        {
-            Some(value) => json_ok(
-                StatusCode::OK,
-                &DraftVersion {
-                    revision: revision(&value),
-                    read_only: !mutable(&value),
-                },
-            ),
-            None => json_error(StatusCode::BAD_GATEWAY, "invalid_response"),
-        },
-        Err(e) => json_error(mail_error_status(e.code), e.code),
-    }
+        .map_err(|e| json_error(mail_error_status(e.code), e.code))?;
+    let value = gmail_draft_to_value(&draft)
+        .filter(|value| field(value, "id") == Some(q.id.as_str()))
+        .ok_or_else(|| json_error(StatusCode::BAD_GATEWAY, "invalid_response"))?;
+    Ok((m, value))
 }
 
 #[cfg(test)]
 mod draft_lock_regression {
     use super::*;
+
+    #[test]
+    fn metadata_summary_carries_no_content_revision_or_attachment_claim() {
+        let draft: DraftResource = serde_json::from_value(json!({
+            "id":"draft-1",
+            "message":{"id":"msg-1","labelIds":["DRAFT"],"payload":{
+                "headers":[{"name":"Subject","value":"Preview"},
+                {"name":"To","value":"Recipient <recipient@example.test>"}]
+            }}
+        }))
+        .unwrap();
+        let row = draft_summary(&draft, "draft-1").unwrap();
+        let json = serde_json::to_value(row).unwrap();
+        assert_eq!(json["subject"], "Preview");
+        assert_eq!(json["to"][0]["email"], "recipient@example.test");
+        assert!(!json.as_object().unwrap().contains_key("revision"));
+        assert!(!json.as_object().unwrap().contains_key("content"));
+        assert!(!json.as_object().unwrap().contains_key("hasAttachments"));
+        assert!(draft_summary(&draft, "different-draft").is_none());
+    }
 
     #[tokio::test]
     async fn discard_rejects_newer_revision_saved_while_waiting_for_lock() {

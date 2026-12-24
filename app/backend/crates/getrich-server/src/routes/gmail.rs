@@ -651,10 +651,25 @@ pub async fn gmail_oauth_callback(
     let Some(admin) = state.integrations.as_ref() else {
         return redirect_with_outcome("unavailable", pending.return_to.as_deref());
     };
-    // Serialize remote OAuth exchange with disconnect/Watch changes.
-    let _configuration_guard = admin.gmail_write.lock().await;
-    let Some(cfg) = admin.gmail.borrow().clone() else {
-        return redirect_with_outcome("missing_configuration", pending.return_to.as_deref());
+    // The exchange/profile reads can wait on Google's network or quota. Pin the
+    // persisted configuration revision, then release the lifecycle lock while
+    // calling Google. The one-use intent fences intervening mailbox changes.
+    let (config_revision, cfg) = {
+        let _configuration_guard = admin.gmail_write.lock().await;
+        match admin
+            .store
+            .read::<SavedGmailSettings>(Provider::Gmail)
+            .await
+        {
+            Ok(Some(saved)) => saved,
+            Ok(None) => {
+                return redirect_with_outcome(
+                    "missing_configuration",
+                    pending.return_to.as_deref(),
+                );
+            }
+            Err(_) => return redirect_with_outcome("unavailable", pending.return_to.as_deref()),
+        }
     };
     if !cfg.enabled {
         return redirect_with_outcome("disabled", pending.return_to.as_deref());
@@ -712,13 +727,20 @@ pub async fn gmail_oauth_callback(
     };
     let display_name = userinfo.name.clone();
 
-    // The token exchange and profile lookup can take time. Do not commit an
-    // authorization for a client configuration replaced while they were in flight.
-    if !admin.gmail.borrow().as_ref().is_some_and(|current| {
-        current.enabled
-            && current.client_id == cfg.client_id
-            && current.client_secret == cfg.client_secret
-    }) {
+    // Serialize only the local commit with settings writes and lifecycle
+    // operations. Re-reading the durable revision (not just client ID/secret)
+    // catches disable/re-enable and change-then-restore races. The mailbox
+    // intent transaction separately rejects disconnect/rebind during exchange.
+    let _configuration_guard = admin.gmail_write.lock().await;
+    let current = match admin
+        .store
+        .read::<SavedGmailSettings>(Provider::Gmail)
+        .await
+    {
+        Ok(current) => current,
+        Err(_) => return redirect_with_outcome("unavailable", pending.return_to.as_deref()),
+    };
+    if !oauth_configuration_is_current(config_revision, &cfg, current.as_ref()) {
         return redirect_with_outcome("state_mismatch", pending.return_to.as_deref());
     }
 
@@ -787,6 +809,16 @@ pub async fn gmail_oauth_callback(
     redirect_with_outcome(outcome, pending.return_to.as_deref())
 }
 
+fn oauth_configuration_is_current(
+    revision: Uuid,
+    saved: &SavedGmailSettings,
+    current: Option<&(Uuid, SavedGmailSettings)>,
+) -> bool {
+    current.is_some_and(|(current_revision, current_settings)| {
+        *current_revision == revision && current_settings.enabled && current_settings == saved
+    })
+}
+
 fn gmail_oauth_session_binding(token: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"getrich-gmail-oauth-session-v1\0");
@@ -838,8 +870,10 @@ fn valid_oauth_state(state: &str) -> bool {
 
 #[cfg(test)]
 mod mailbox_subject_tests {
-    use super::{valid_oauth_state, verify_google_mailbox_subject};
+    use super::{oauth_configuration_is_current, valid_oauth_state, verify_google_mailbox_subject};
+    use crate::integration_settings::SavedGmailSettings;
     use getrich_integrations::gmail::types::GoogleUserInfo;
+    use uuid::Uuid;
 
     #[test]
     fn requires_verified_matching_gmail_profile_and_stable_subject() {
@@ -871,6 +905,43 @@ mod mailbox_subject_tests {
             verify_google_mailbox_subject(&info, "alice@example.test"),
             Err("userinfo_failed")
         );
+    }
+
+    #[test]
+    fn callback_cannot_commit_after_configuration_round_trip() {
+        let saved = SavedGmailSettings {
+            enabled: true,
+            client_id: "fixture-client".into(),
+            client_secret: "fixture-secret".into(),
+            pubsub_project_id: None,
+            pubsub_topic: None,
+            pubsub_subscription: None,
+            pubsub_audience: None,
+            pubsub_service_account_email: None,
+            pubsub_enabled: false,
+            sync_enabled: true,
+            tracking_enabled: true,
+        };
+        let revision = Uuid::new_v4();
+        assert!(oauth_configuration_is_current(
+            revision,
+            &saved,
+            Some(&(revision, saved.clone()))
+        ));
+        // Even an exactly restored configuration has a new durable revision.
+        assert!(!oauth_configuration_is_current(
+            revision,
+            &saved,
+            Some(&(Uuid::new_v4(), saved.clone()))
+        ));
+        let mut disabled = saved.clone();
+        disabled.enabled = false;
+        assert!(!oauth_configuration_is_current(
+            revision,
+            &saved,
+            Some(&(revision, disabled))
+        ));
+        assert!(!oauth_configuration_is_current(revision, &saved, None));
     }
 
     #[test]

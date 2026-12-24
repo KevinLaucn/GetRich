@@ -356,12 +356,17 @@ async fn gmail_scan_evidence_and_late_revocation_e2e() {
     assert!(!is_deleted(&pool, ws, acct, "newer").await);
     assert!(unresolved().await.unwrap());
 
-    // Even applied same-version metadata cannot clear a failure that arrived
-    // after the request began; a later authoritative read can.
-    store
+    // A same-version fetch started before a newer stored observation is
+    // explicitly fenced: it cannot replace labels/body or clear repair.
+    // A subsequent authoritative read can resolve the pending failure.
+    let stale = store
         .upsert_archived_message(ws, acct, &guarded_msg(105, old_request, lease), Utc::now())
         .await
-        .unwrap();
+        .expect_err("same-history old observation must be fenced");
+    assert!(
+        matches!(stale, getrich_db::pool::DbError::Sqlx(sqlx::Error::Database(ref err))
+        if err.code().as_deref() == Some("40001") && err.message() == "stale_gmail_observation")
+    );
     assert!(unresolved().await.unwrap());
     store
         .upsert_archived_message(ws, acct, &guarded_msg(105, Utc::now(), lease), Utc::now())

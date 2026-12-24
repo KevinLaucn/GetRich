@@ -99,7 +99,7 @@ export function normalizeMailSyncStatus(
     observedLatestHistoryId: historyIdText(value.observedLatestHistoryId),
     lastObservedAt: timestamp(value.lastObservedAt),
     unresolvedBadMessages: count(value.unresolvedBadMessages),
-    dataRevision: timestamp(value.dataRevision),
+    dataRevision: historyIdText(value.dataRevision) ?? timestamp(value.dataRevision),
   };
 }
 
@@ -137,7 +137,12 @@ export function syncFreshnessAdvanced(
   if (!current.enabled) return false;
   if (current.dataRevision !== null) {
     const before = previous?.enabled ? previous.dataRevision : null;
-    return !before || Date.parse(current.dataRevision) > Date.parse(before);
+    if (!before) return true;
+    if (/^\d+$/.test(current.dataRevision)) {
+      if (!/^\d+$/.test(before)) return true; // first canonical revision after updating
+      return BigInt(current.dataRevision) > BigInt(before);
+    }
+    return !/^\d+$/.test(before) && Date.parse(current.dataRevision) > Date.parse(before);
   }
   if (current.processedHistoryId !== null) {
     const before = previous?.enabled ? previous : null;

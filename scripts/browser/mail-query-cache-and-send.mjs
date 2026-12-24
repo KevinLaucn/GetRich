@@ -1,6 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +16,6 @@ const freePort = async () => new Promise((resolve, reject) => {
 });
 const PORT = preview ? Number(preview.port) : Number(process.env.GETRICH_MAIL_BROWSER_PORT ?? await freePort());
 const BASE_URL = preview ? preview.origin : `http://127.0.0.1:${PORT}`;
-const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-p2-'));
 const ACC_1 = '1'.repeat(64);
 const ACC_2 = '2'.repeat(64);
 const CURSOR_P2 = 'c'.repeat(64);
@@ -57,45 +54,15 @@ if (!viteReady) {
   throw new Error('Vite dev server failed to start on ' + BASE_URL);
 }
 
-const chrome = spawn(
-  process.env.CHROME_BINARY ||
-    (process.platform === 'darwin'
-      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-      : 'chromium'),
-  [
-    '--headless',
-    '--no-first-run',
-    '--no-proxy-server',
-    '--disable-background-networking',
-    '--remote-debugging-port=0',
-    '--user-data-dir=' + folder,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
 
 const noUndo = process.argv.includes('--no-undo');
 const chatOnly = process.argv.includes('--chat-only');
 const receipts = [];
 let previewRequests = 0;
-let ws;
+let browser;
 regression: try {
-  let dev;
-  for (let n = 0; n < 50; n++) {
-    try {
-      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await wait(100);
-    }
-  }
-  const [page] = await fetch(`http://127.0.0.1:${dev}/json/list`).then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    ws.addEventListener('open', ok, { once: true });
-    ws.addEventListener('error', fail, { once: true });
-  });
-
+  browser = await startIsolatedChromium({ prefix: 'getrich-mail-p2-' });
+  const ws = browser.socket;
   let id = 0;
   const listeners = new Set();
   ws.addEventListener('message', ({ data }) => {
@@ -1188,9 +1155,6 @@ regression: try {
     domRowCount1000,
   }));
 } finally {
-  ws?.close();
-  chrome.kill('SIGKILL');
-  vite?.kill('SIGKILL');
-  await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+  try { await browser?.close(); } finally { vite?.kill('SIGKILL'); }
 }
 process.exit(0);

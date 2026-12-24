@@ -1,7 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
@@ -13,42 +10,10 @@ const withRecovery = process.argv.includes('--legacy-recovery');
 const withCloseRace = process.argv.includes('--draft-close-race');
 const pendingFixtureKey = '90000000-0000-4000-8000-000000000004';
 const pendingDraftTitle = '这封草稿正在发送';
-const folder = await mkdtemp(join(tmpdir(), 'getrich-hmr-chrome-'));
-const chrome = spawn(
-  process.env.CHROME_BINARY ||
-    (process.platform === 'darwin'
-      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-      : 'chromium'),
-  [
-    '--headless',
-    '--no-first-run',
-    '--no-proxy-server',
-    '--disable-background-networking',
-    '--remote-debugging-port=0',
-    '--remote-debugging-address=127.0.0.1',
-    '--user-data-dir=' + folder,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
-let ws;
+let browser;
 test: try {
-  let dev;
-  for (let n = 0; n < 200; n++) {
-    try {
-      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await wait(100);
-    }
-  }
-  assert.ok(dev, 'Chromium did not start. Check CHROME_BINARY.');
-  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    ws.addEventListener('open', ok, { once: true });
-    ws.addEventListener('error', fail, { once: true });
-  });
+  browser = await startIsolatedChromium({ prefix: 'getrich-hmr-chrome-' });
+  const ws = browser.socket;
   let id = 0;
   const call = (method, params = {}) =>
     new Promise((ok, fail) => {
@@ -689,7 +654,7 @@ test: try {
   if (!withProvider && !withCheckpoint) {
     // A real second Chromium page shares the same IndexedDB database, but
     // does not share the first editor's in-memory state.
-    const otherPage = await fetch('http://127.0.0.1:' + dev + '/json/new?' + encodeURIComponent(new URL('/robots.txt', origin)), { method: 'PUT' }).then((response) => response.json());
+    const otherPage = await fetch(browser.devToolsBase + '/json/new?' + encodeURIComponent(new URL('/robots.txt', origin)), { method: 'PUT' }).then((response) => response.json());
     const otherSocket = new WebSocket(otherPage.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
       otherSocket.addEventListener('open', resolve, { once: true });
@@ -706,7 +671,7 @@ test: try {
       assert.equal(result.result?.result?.value, true, JSON.stringify(result));
     } finally {
       otherSocket.close();
-      await fetch('http://127.0.0.1:' + dev + '/json/close/' + otherPage.id);
+      await fetch(browser.devToolsBase + '/json/close/' + otherPage.id);
     }
     await click(`document.querySelector('[data-slot=dialog-content][data-open] button[aria-label="删除草稿"]')`);
     await check(`${input}?.value === '本地草稿回归' && document.body.innerText.includes('未能放弃草稿')`);
@@ -792,8 +757,5 @@ test: try {
   );
   }
 } finally {
-  ws?.close();
-  chrome.kill();
-  await wait(250);
-  await rm(folder, { recursive: true, force: true }).catch(() => {});
+  await browser?.close();
 }

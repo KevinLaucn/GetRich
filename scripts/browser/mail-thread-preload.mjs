@@ -1,7 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
@@ -12,39 +9,10 @@ const searchPerfOnly = process.argv.includes('--list-search-large');
 const deepOnly = process.argv.includes('--deep-list-only') || cursorOnly || searchPerfOnly;
 assert.notEqual(origin.port, '4178', 'Do not run against the live development server.');
 assert.ok(['localhost', '127.0.0.1'].includes(origin.hostname), 'Use an isolated loopback preview');
-const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-preload-'));
-const chrome = spawn(
-  process.env.CHROME_BINARY ||
-    (process.platform === 'darwin'
-      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-      : 'chromium'),
-  [
-    '--headless',
-    '--no-first-run',
-    '--disable-background-networking',
-    '--remote-debugging-port=0',
-    '--user-data-dir=' + folder,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
-let ws;
+let browser;
 scenarios: try {
-  let dev;
-  for (let n = 0; n < 50; n++) {
-    try {
-      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await wait(100);
-    }
-  }
-  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    ws.addEventListener('open', ok, { once: true });
-    ws.addEventListener('error', fail, { once: true });
-  });
+  browser = await startIsolatedChromium({ prefix: 'getrich-mail-preload-' });
+  const ws = browser.socket;
   let id = 0;
   const call = (method, params = {}) =>
     new Promise((ok, fail) => {
@@ -338,8 +306,5 @@ scenarios: try {
   await evaluate('releaseInbox()');
   console.log('Mail read priority: inbox before other views, zero list-only thread/body reads, selected body dedup and warm reopening passed.');
 } finally {
-  ws?.close();
-  chrome.kill();
-  await new Promise((resolve)=>chrome.once('close',resolve));
-  await rm(folder,{recursive:true,force:true});
+  await browser?.close();
 }

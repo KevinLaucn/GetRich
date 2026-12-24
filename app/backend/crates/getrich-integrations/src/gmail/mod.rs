@@ -287,6 +287,46 @@ impl GmailClient {
         self.decode_response(mailbox_key, res, false).await
     }
 
+    /// Fetch current label state without loading MIME or attachment bytes.
+    /// Gmail may omit historyId in minimal format: the caller must then fetch
+    /// a full resource rather than deriving a version from the event hint.
+    pub async fn get_message_label_snapshot(
+        &self,
+        settings: &GmailSettings,
+        mailbox_key: &str,
+        access_token: &str,
+        message_id: &str,
+        priority: GmailRequestPriority,
+    ) -> Result<types::MessageLabelSnapshot, GmailError> {
+        let url = format!(
+            "{}/users/me/messages/{message_id}",
+            settings.endpoints().gmail_api_base
+        );
+        for format in ["minimal", "metadata"] {
+            self.acquire_request(mailbox_key, GmailQuotaMethod::MessagesGetMinimal, priority)
+                .await?;
+            let res = self
+                .inner
+                .get(&url)
+                .bearer_auth(access_token)
+                .query(&[("format", format), ("fields", "id,historyId,labelIds")])
+                .send()
+                .await
+                .map_err(|e| transport_error(e, false))?;
+            let snapshot: types::MessageLabelSnapshot =
+                self.decode_response(mailbox_key, res, false).await?;
+            // The minimal format officially may omit historyId; try metadata
+            // with explicit fields before the costly full MIME fallback.
+            if format == "metadata"
+                || snapshot.id != message_id
+                || (snapshot.history_id.is_some() && snapshot.label_ids.is_some())
+            {
+                return Ok(snapshot);
+            }
+        }
+        unreachable!("minimal/metadata loop always returns on the final request")
+    }
+
     pub async fn get_attachment(
         &self,
         settings: &GmailSettings,
@@ -826,6 +866,42 @@ impl GmailClient {
         access_token: &str,
         draft_id: &str,
     ) -> Result<DraftResource, GmailError> {
+        let mut draft = self
+            .get_draft_format(settings, mailbox_key, access_token, draft_id, "full")
+            .await?;
+        if let Some(message) = draft.message.as_mut() {
+            self.hydrate_external_body(
+                settings,
+                mailbox_key,
+                access_token,
+                message,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
+        }
+        Ok(draft)
+    }
+
+    /// List rows need headers, not body bytes or an inferred revision.
+    pub async fn get_draft_metadata(
+        &self,
+        settings: &GmailSettings,
+        mailbox_key: &str,
+        access_token: &str,
+        draft_id: &str,
+    ) -> Result<DraftResource, GmailError> {
+        self.get_draft_format(settings, mailbox_key, access_token, draft_id, "metadata")
+            .await
+    }
+
+    async fn get_draft_format(
+        &self,
+        settings: &GmailSettings,
+        mailbox_key: &str,
+        access_token: &str,
+        draft_id: &str,
+        format: &str,
+    ) -> Result<DraftResource, GmailError> {
         self.acquire_request(
             mailbox_key,
             GmailQuotaMethod::DraftsGet,
@@ -840,22 +916,11 @@ impl GmailClient {
             .inner
             .get(&url)
             .bearer_auth(access_token)
-            .query(&[("format", "full")])
+            .query(&[("format", format)])
             .send()
             .await
             .map_err(|e| transport_error(e, false))?;
-        let mut draft: DraftResource = self.decode_response(mailbox_key, res, false).await?;
-        if let Some(message) = draft.message.as_mut() {
-            self.hydrate_external_body(
-                settings,
-                mailbox_key,
-                access_token,
-                message,
-                GmailRequestPriority::Interactive,
-            )
-            .await?;
-        }
-        Ok(draft)
+        self.decode_response(mailbox_key, res, false).await
     }
 
     /// A Gmail text/plain or text/html body can be stored in an attachment.

@@ -66,7 +66,9 @@ function openSocket(url) {
   });
 }
 
-export async function startIsolatedChromium({ prefix = 'getrich-browser-', extraArgs = [] } = {}) {
+export async function startIsolatedChromium({
+  prefix = 'getrich-browser-', extraArgs = [], loopbackFixtureHost, externalNetwork = false,
+} = {}) {
   const profile = await mkdtemp(join(tmpdir(), prefix));
   const binary = resolveChromiumBinary();
   const started = performance.now();
@@ -89,9 +91,13 @@ export async function startIsolatedChromium({ prefix = 'getrich-browser-', extra
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
   try {
+    const fixtureRule = loopbackFixtureHost ? `MAP ${loopbackFixtureHost} 127.0.0.1, ` : '';
+    const isolationArgs = externalNetwork ? [] : [
+      '--disable-background-networking',
+      `--host-resolver-rules=${fixtureRule}MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]`,
+    ];
     child = spawn(binary, [
-      '--headless', '--no-first-run', '--no-proxy-server', '--disable-background-networking',
-      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
+      '--headless', '--no-first-run', '--no-proxy-server', ...isolationArgs,
       '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
       '--enable-logging=stderr', '--window-size=1440,900',
       ...extraArgs, '--user-data-dir=' + profile, 'about:blank',
@@ -101,9 +107,10 @@ export async function startIsolatedChromium({ prefix = 'getrich-browser-', extra
     child.stderr.on('data', bytes => { output = (output + bytes.toString()).slice(-8192); });
     const ready = await waitForDevToolsPage(profile, state);
     socket = await openSocket(ready.url);
-    const version = await fetch(`http://127.0.0.1:${ready.port}/json/version`, { signal: AbortSignal.timeout(5000) }).then(r => r.json());
+    const devToolsBase = `http://127.0.0.1:${ready.port}`;
+    const version = await fetch(`${devToolsBase}/json/version`, { signal: AbortSignal.timeout(5000) }).then(r => r.json());
     console.info(`Isolated Chromium ready: ${version.Browser} (${binary}) in ${ready.elapsedMs}ms`);
-    return { socket, close };
+    return { socket, close, devToolsBase };
   } catch (error) {
     const failure = Error(`${error.message}\n${state().detail}\nChromium stderr (tail):\n${output || '(empty)'}`, {cause: error});
     await close().catch(cleanupError => console.error('Chromium cleanup failed:', cleanupError.message));

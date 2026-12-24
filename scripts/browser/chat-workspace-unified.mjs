@@ -1,19 +1,20 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
 const PORT = Number(process.env.CHAT_TEST_PORT ?? 4191);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
-const folder = await mkdtemp(join(tmpdir(), 'getrich-chat-p2-'));
 const screenshotDir = process.env.CHAT_SCREENSHOT_DIR || '';
 
 const vite = spawn(
-  'npm',
-  ['run', 'dev', '--workspace', '@getrich/frontend', '--', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
+  process.execPath,
+  [fileURLToPath(new URL('../../node_modules/vite/bin/vite.js', import.meta.url)), '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
   {
+    cwd: fileURLToPath(new URL('../../app/frontend/', import.meta.url)),
     env: { ...process.env, GETRICH_PRODUCTION_BUILD: '1', FACAI_ACCOUNT_API_BUILD: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   },
@@ -36,42 +37,11 @@ if (!viteReady) {
   throw new Error('Vite dev server failed to start on ' + BASE_URL);
 }
 
-const chrome = spawn(
-  process.env.CHROME_BINARY ||
-    (process.platform === 'darwin'
-      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-      : 'chromium'),
-  [
-    '--headless',
-    '--no-first-run',
-    '--no-proxy-server',
-    '--disable-background-networking',
-    '--window-size=1440,900',
-    '--remote-debugging-port=0',
-    '--user-data-dir=' + folder,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
 
-let ws;
+let browser;
 audit: try {
-  let dev;
-  for (let n = 0; n < 50; n++) {
-    try {
-      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await wait(100);
-    }
-  }
-  const [page] = await fetch(`http://127.0.0.1:${dev}/json/list`).then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    ws.addEventListener('open', ok, { once: true });
-    ws.addEventListener('error', fail, { once: true });
-  });
-
+  browser = await startIsolatedChromium({ prefix: 'getrich-chat-p2-' });
+  const ws = browser.socket;
   let id = 0;
   const listeners = new Set();
   ws.addEventListener('message', ({ data }) => {
@@ -508,9 +478,6 @@ audit: try {
     mobileOverflow,
   }));
 } finally {
-  ws?.close();
-  chrome.kill('SIGKILL');
-  vite.kill('SIGKILL');
-  await rm(folder, { recursive: true, force: true });
+  try { await browser?.close(); } finally { vite?.kill('SIGKILL'); }
 }
 process.exit(0);

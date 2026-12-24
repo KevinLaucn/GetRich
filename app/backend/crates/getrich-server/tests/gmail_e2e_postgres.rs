@@ -172,7 +172,7 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
             "/gmail/v1/users/me/messages/send",
             post(|State(s): State<Arc<MockGmailState>>, Json(body): Json<Value>| async move {
                 s.send_calls.fetch_add(1, Ordering::SeqCst);
-                if s.reject_send_401_count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                if s.reject_send_401_count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"expired access token"}})));
                 }
                 let raw_str = body["raw"].as_str().unwrap_or("");
@@ -1714,6 +1714,53 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
             .unwrap();
     assert!(!preview_json["messages"].as_array().unwrap().is_empty());
 
+    // The sync-status HTTP contract exposes the same semantic revision as
+    // desktop replication. Repeated checks must not move it; a local label
+    // write should move it without depending on Gmail's History cursor.
+    let revision_request = || {
+        Request::builder()
+            .method("GET")
+            .uri(format!("/api/mail/sync-status?account={acct_opaque}"))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let read_revision = |response: axum::response::Response| async move {
+        assert_eq!(response.status(), StatusCode::OK);
+        let value: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        value["dataRevision"]
+            .as_str()
+            .expect("semantic revision")
+            .parse::<i64>()
+            .unwrap()
+    };
+    let first_revision =
+        read_revision(app.clone().oneshot(revision_request()).await.unwrap()).await;
+    assert!(first_revision > 0);
+    assert_eq!(
+        read_revision(app.clone().oneshot(revision_request()).await.unwrap()).await,
+        first_revision
+    );
+    sqlx::query("SELECT facai.patch_gmail_message_labels($1,$2,$3,$4,$5,$6)")
+        .bind("router-client-id")
+        .bind("google")
+        .bind("gmail:real@example.com")
+        .bind(vec!["gm-role-1"])
+        .bind(vec!["STARRED"])
+        .bind(Vec::<String>::new())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        read_revision(app.clone().oneshot(revision_request()).await.unwrap()).await
+            > first_revision
+    );
+
     // 6. P0-4 & P0-5 Real HTTP POST /api/mail/send -> supervise_gmail_send -> GET /api/mail/send/{jobId}.
     let send_body = serde_json::json!({
         "kind": "new",
@@ -1793,7 +1840,10 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
             let body: Value =
                 serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await.unwrap())
                     .unwrap();
-            if body["state"] == "sent" {
+            // Provider-confirmed send is terminal before the separately
+            // queued local projection. Leave the worker running until the
+            // canonical message is observable too, not stop at acceptance.
+            if body["state"] == "sent" && body["messageId"].as_str().is_some() {
                 break body;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

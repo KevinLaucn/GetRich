@@ -110,3 +110,79 @@ test('Gmail history-only status changes render and no-op successful checks avoid
   assert.match(mailSyncRequestNotice({ requested: false, state: 'syncing' }), /进行中/);
   assert.match(mailSyncRequestNotice({ requested: true, state: 'idle' }), /已完成/);
 });
+
+test('canonical archive revision is compared as an exact integer including microseconds and zero', () => {
+  const old = status('idle', { dataRevision: '1798120000123456', lastSyncedAt: dates[0], processedHistoryId: '10' });
+  assert.equal(old.dataRevision, '1798120000123456');
+  assert.equal(syncFreshnessAdvanced(old, status('idle', { ...old, lastSyncedAt: dates[1], processedHistoryId: '11' })), false);
+  assert.equal(syncFreshnessAdvanced(old, status('idle', { ...old, dataRevision: '1798120000123457' })), true);
+  assert.equal(syncFreshnessAdvanced(old, status('idle', { ...old, dataRevision: '1798120000123455' })), false);
+  assert.equal(syncFreshnessAdvanced(status('idle', { dataRevision: '0' }), status('idle', { dataRevision: '1' })), true);
+  assert.equal(syncFreshnessAdvanced(status('idle', { dataRevision: '0' }), status('idle', { dataRevision: '0' })), false);
+});
+
+test('mailbox polling independently advances while a slow mailbox remains in-flight, and stops when hidden', async () => {
+  const { createMailboxPoller } = await import('../../app/frontend/src/features/mail/mail-sync-poller.ts');
+  const reads = [], timers = new Map();
+  let visible = true, seq = 0, releaseSlow;
+  const poller = createMailboxPoller({
+    ids: ['slow','active','idle'],
+    read: async (id) => {
+      reads.push(id);
+      if (id === 'slow') await new Promise(resolve => { releaseSlow = resolve; });
+      return id === 'active' ? 4_000 : 30_000;
+    },
+    canPoll: () => visible,
+    schedule: (fn, delay) => { timers.set(++seq, { fn, delay }); return seq; },
+    cancel: (key) => timers.delete(key),
+  });
+  poller.resume();
+  await Promise.resolve();
+  assert.deepEqual(reads, ['slow','active','idle']);
+  assert.deepEqual([...timers.values()].map(t => t.delay), [4_000, 30_000]);
+  const fast = [...timers.entries()].find(([,t]) => t.delay === 4_000);
+  timers.delete(fast[0]); fast[1].fn();
+  await Promise.resolve();
+  assert.deepEqual(reads, ['slow','active','idle','active'], 'slow request and active cadence do not trigger idle requests');
+  visible = false; poller.resume();
+  assert.equal(timers.size, 0);
+  releaseSlow(); await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(timers.size, 0, 'hidden completion does not schedule a poll');
+  poller.dispose();
+});
+
+test('semantic commit refreshes exact visible thread after pending initial GET; no-op and unrelated bodies stay untouched', async () => {
+  const { QueryClient, QueryObserver } = await import('@tanstack/react-query');
+  const { refreshCommittedMailReader } = await import('../../app/frontend/src/features/mail/mail-committed-reader.ts');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  const key = ['mail','box','thread','selected','pages','scope','revision','conversation'];
+  const body = ['mail','box','thread','selected','body','scope','one','revision'];
+  const other = ['mail','box','thread','different','pages','scope','revision','conversation'];
+  let release, reads = 0, bodyReads = 0, otherReads = 0;
+  const observer = new QueryObserver(client, { queryKey: key, queryFn: async () => {
+    reads += 1;
+    if (reads === 1) return new Promise(resolve => { release = resolve; });
+    return 'committed';
+  }});
+  const bodyObserver = new QueryObserver(client, { queryKey: body, queryFn: async () => ++bodyReads });
+  const otherObserver = new QueryObserver(client, { queryKey: other, queryFn: async () => ++otherReads });
+  const unsubscribe = [observer.subscribe(()=>{}), bodyObserver.subscribe(()=>{}), otherObserver.subscribe(()=>{})];
+  const old = status('idle', { dataRevision: '100' });
+  const unchanged = status('idle', { dataRevision: '100', lastSyncedAt: dates[1] });
+  if (syncFreshnessAdvanced(old, unchanged)) await refreshCommittedMailReader(client, key, () => true);
+  assert.equal(reads, 1);
+  const committed = status('idle', { dataRevision: '101' });
+  assert.ok(syncFreshnessAdvanced(old, committed));
+  const refresh = refreshCommittedMailReader(client, key, () => true);
+  assert.equal(reads, 1, 'do not start a competing initial request');
+  release('old');
+  await refresh;
+  assert.equal(client.getQueryData(key), 'committed');
+  assert.equal(reads, 2);
+  assert.equal(bodyReads, 1); assert.equal(otherReads, 1);
+  await refreshCommittedMailReader(client, key, () => false);
+  assert.equal(reads, 2, 'obsolete renderer may not refetch');
+  for (const stop of unsubscribe) stop();
+  client.clear();
+});

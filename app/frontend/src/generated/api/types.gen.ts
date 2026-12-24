@@ -1239,7 +1239,10 @@ export type MailDraftDiscarded = {
 };
 
 export type MailDraftList = {
-    drafts: Array<MailDraft>;
+    /**
+     * Header-only rows. Obtain full authoritative content/revision before editing.
+     */
+    drafts: Array<MailDraftSummary>;
     /**
      * This page remains authoritative only when all requested details loaded.
      * Retry the same request cursor before advancing; callers may display the
@@ -1247,6 +1250,19 @@ export type MailDraftList = {
      */
     incompleteDraftIds: Array<string>;
     nextCursor?: string | null;
+};
+
+export type MailDraftSummary = {
+    bcc: Array<MailContact>;
+    cc: Array<MailContact>;
+    id: string;
+    localId?: string | null;
+    replyMessage?: string | null;
+    sendState?: null | MailSendState;
+    subject: string;
+    thread?: string | null;
+    to: Array<MailContact>;
+    updatedAt?: number | null;
 };
 
 export type MailDraftWrite = {
@@ -1566,6 +1582,10 @@ export type MailStarResponse = {
 };
 
 export type MailSyncStatus = {
+    /**
+     * Monotonic, mailbox-scoped committed content revision (decimal microseconds).
+     */
+    dataRevision?: string | null;
     enabled: boolean;
     error?: string | null;
     finishedAt?: string | null;
@@ -6027,6 +6047,29 @@ export type ListMailDraftsResponses = {
 };
 
 export type ListMailDraftsResponse = ListMailDraftsResponses[keyof ListMailDraftsResponses];
+
+export type GetMailDraftData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        id: string;
+    };
+    url: '/api/mail/drafts/detail';
+};
+
+export type GetMailDraftErrors = {
+    '4XX': ApiErrorResponse;
+    '5XX': ApiErrorResponse;
+};
+
+export type GetMailDraftError = GetMailDraftErrors[keyof GetMailDraftErrors];
+
+export type GetMailDraftResponses = {
+    200: MailDraft;
+};
+
+export type GetMailDraftResponse = GetMailDraftResponses[keyof GetMailDraftResponses];
 
 export type DiscardMailDraftData = {
     body: MailDraftDiscard;

@@ -1,57 +1,20 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
 const base = process.env.GETRICH_BROWSER_BASE_URL || process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178';
 const fixtureOrigin = new URL(base);
 const fixtureTls = process.env.GETRICH_BROWSER_FIXTURE_TLS_SPKI;
-const fixtureLoopback =
-  fixtureTls && fixtureOrigin.hostname.endsWith('.example.test')
-    ? [
-        `--host-resolver-rules=MAP ${fixtureOrigin.hostname} 127.0.0.1`,
-        `--ignore-certificate-errors-spki-list=${fixtureTls}`,
-        '--no-proxy-server',
-      ]
-    : [];
-const folder = await mkdtemp(join(tmpdir(), 'getrich-integrations-'));
-const chrome = spawn(
-  process.env.CHROME_BINARY ||
-    (process.platform === 'darwin'
-      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-      : 'chromium'),
-  [
-    '--headless',
-    '--no-first-run',
-    ...fixtureLoopback,
-    '--disable-background-networking',
-    '--no-proxy-server',
-    '--remote-debugging-port=0',
-    '--remote-debugging-address=127.0.0.1',
-    '--user-data-dir=' + folder,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
-let ws;
+const loopbackFixtureHost = fixtureTls && fixtureOrigin.hostname.endsWith('.example.test')
+  ? fixtureOrigin.hostname
+  : undefined;
+const fixtureLoopback = loopbackFixtureHost
+  ? [`--ignore-certificate-errors-spki-list=${fixtureTls}`]
+  : [];
+let browser;
 integrationAudit: try {
-  let dev;
-  for (let n = 0; n < 200; n++) {
-    try {
-      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await wait(100);
-    }
-  }
-  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    ws.addEventListener('open', ok, { once: true });
-    ws.addEventListener('error', fail, { once: true });
-  });
+  browser = await startIsolatedChromium({ prefix: 'getrich-integrations-', extraArgs: fixtureLoopback, loopbackFixtureHost });
+  const ws = browser.socket;
   let id = 0;
   const call = (method, params = {}) =>
     new Promise((ok, fail) => {
@@ -648,8 +611,5 @@ integrationAudit: try {
     'Verified channel tabs, explicit credential reveal, Gmail and Zernio guides, Frankfurter, and sample mode.',
   );
 } finally {
-  ws?.close();
-  chrome.kill();
-  await wait(250);
-  await rm(folder, { recursive: true, force: true }).catch(() => {});
+  await browser?.close();
 }

@@ -810,6 +810,11 @@ export const revealGmailSecret = (revision: string) =>
 export const listProviderMailDrafts = (account: string, cursor?: string, signal?: AbortSignal) =>
   requestGeneratedOperation('listMailDrafts', { query: { account, cursor }, signal });
 
+// Provider lists contain summaries only. Explicitly load the current
+// authoritative MIME/version before resuming or mutating a remote draft.
+export const getProviderMailDraft = (account: string, id: string, signal?: AbortSignal) =>
+  requestGeneratedOperation('getMailDraft', { query: { account, id }, signal });
+
 export const saveProviderMailDraft = (
   account: string,
   body: import('@/generated/api/types.gen').MailDraftWrite,

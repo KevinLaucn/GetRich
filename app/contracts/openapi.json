@@ -6421,6 +6421,61 @@
         }
       }
     },
+    "/api/mail/drafts/detail": {
+      "get": {
+        "operationId": "getMailDraft",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDraft"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mail/drafts/discard": {
       "post": {
         "operationId": "discardMailDraft",
@@ -12958,8 +13013,9 @@
           "drafts": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MailDraft"
-            }
+              "$ref": "#/components/schemas/MailDraftSummary"
+            },
+            "description": "Header-only rows. Obtain full authoritative content/revision before editing."
           },
           "incompleteDraftIds": {
             "type": "array",
@@ -12973,6 +13029,77 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "MailDraftSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "subject",
+          "to",
+          "cc",
+          "bcc"
+        ],
+        "properties": {
+          "bcc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "localId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replyMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sendState": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailSendState"
+              }
+            ]
+          },
+          "subject": {
+            "type": "string"
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailContact"
+            }
+          },
+          "updatedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -14336,6 +14463,13 @@
           "syncedCount"
         ],
         "properties": {
+          "dataRevision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Monotonic, mailbox-scoped committed content revision (decimal microseconds)."
+          },
           "enabled": {
             "type": "boolean"
           },

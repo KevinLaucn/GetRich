@@ -19,8 +19,11 @@ use sha2::{Digest, Sha256};
 use crate::gmail_auth::GmailTokenManager;
 use crate::integration_settings::SavedGmailSettings;
 
-const BOOTSTRAP_PAGE_SIZE: u32 = 100;
-const BOOTSTRAP_SLICE_PAGES: usize = 10;
+// Bound each backfill slice so live history and other mailboxes can run
+// even when one mailbox is large or quota-paced.
+const BOOTSTRAP_PAGE_SIZE: u32 = 25;
+const BOOTSTRAP_SLICE_PAGES: usize = 1;
+const BOOTSTRAP_LIVE_HISTORY_PAGE_SIZE: u32 = 25;
 const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(300);
 const PUBSUB_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const WATCH_RENEW_BEFORE_SECS: i64 = 24 * 3600;
@@ -31,6 +34,7 @@ const FALLBACK_CONCURRENCY: usize = 4;
 #[derive(Clone, PartialEq, Eq)]
 enum HistoryOp {
     FullFetch { added: bool },
+    LabelSnapshot,
     Delete,
 }
 
@@ -318,12 +322,31 @@ impl GmailSyncEngine {
             acct,
             lease_token,
         };
-        let result = match self.store.get_sync_state(ws, acct).await {
-            Ok(latest) => {
+        let result = {
+            let work = async {
+                let latest = self
+                    .store
+                    .get_sync_state(ws, acct)
+                    .await
+                    .map_err(|_| db_err("get_sync_state"))?;
                 self.sync_account_with_lease(saved, override_origin, account, lease, latest)
                     .await
+            };
+            tokio::pin!(work);
+            loop {
+                tokio::select! {
+                    result = &mut work => break result,
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                        // Provider calls and quota waits can take longer than a
+                        // row-count renewal. Cancel I/O on loss of ownership.
+                        match self.store.renew_sync_lease(ws, acct, lease_token, SYNC_LEASE_SECS).await {
+                            Ok(true) => {},
+                            Ok(false) => break Err(stale_lease_err()),
+                            Err(_) => break Err(db_err("renew_sync_lease")),
+                        }
+                    }
+                }
             }
-            Err(_) => Err(db_err("get_sync_state")),
         };
 
         let _ = self.store.release_sync_lease(ws, acct, lease_token).await;
@@ -409,7 +432,7 @@ impl GmailSyncEngine {
             self.invalidate_scope(&settings, account).await;
         }
         let cursor = sync_state
-            .filter(|s| s.baseline_history_id.is_none())
+            .filter(|s| s.baseline_history_id.is_none() && !s.manual_resync_requested)
             .and_then(|s| s.history_id);
         let result = match cursor {
             None => {
@@ -428,7 +451,7 @@ impl GmailSyncEngine {
                         &settings,
                         access_token,
                         start_history_id,
-                        false,
+                        None,
                     )
                     .await
                 {
@@ -454,7 +477,7 @@ impl GmailSyncEngine {
                         )
                         .await
                     }
-                    other => other.map(|_| true),
+                    other => other.map(|proof| proof.is_some()),
                 }
             }
         };
@@ -569,7 +592,7 @@ impl GmailSyncEngine {
         let mut scan_gen = existing_sync.as_ref().map_or(0, |s| s.scan_generation);
         let resume = existing_sync
             .as_ref()
-            .filter(|s| s.scan_started_at.is_some());
+            .filter(|s| s.scan_started_at.is_some() && !s.manual_resync_requested);
         let mut list_complete = resume.is_some_and(|s| s.bootstrap_list_complete);
         let baseline_hid = if let Some(persisted) = resume.and_then(|s| s.baseline_history_id) {
             persisted
@@ -612,6 +635,24 @@ impl GmailSyncEngine {
             hid
         };
 
+        let lease = SyncLeaseTarget {
+            ws,
+            acct,
+            lease_token,
+        };
+        // Resume live History before the next historical page. It has its own
+        // durable cursor; the original baseline remains immutable for absence.
+        if resume.is_some() && !list_complete {
+            self.bootstrap_live_history(
+                lease,
+                scan_gen,
+                account,
+                settings,
+                access_token,
+                baseline_hid,
+            )
+            .await?;
+        }
         let mut pages_in_slice: usize = 0;
         while !list_complete {
             if !self
@@ -728,30 +769,20 @@ impl GmailSyncEngine {
             }
         }
 
-        // Replay history before using absence from the completed list. Do not
-        // advance the processed cursor yet: the scan and its evidence are still open.
-        let lease = SyncLeaseTarget {
-            ws,
-            acct,
-            lease_token,
-        };
-        let next_history_id = match self
-            .sync_history(lease, account, settings, access_token, baseline_hid, true)
-            .await
-        {
-            Ok(cursor) => cursor,
-            Err(err) if err.kind == GmailErrorKind::HistoryExpired => {
-                if !self
-                    .store
-                    .save_scan_baseline_cas(ws, acct, lease_token, None, false)
-                    .await
-                    .map_err(|_| db_err("reset_scan_baseline"))?
-                {
-                    return Err(stale_lease_err());
-                }
-                return Err(err);
-            }
-            Err(err) => return Err(err),
+        // Complete live History after the final list page. A yielded History
+        // page never authorizes absence sweep or processed cursor advancement.
+        let Some(next_history_id) = self
+            .bootstrap_live_history(
+                lease,
+                scan_gen,
+                account,
+                settings,
+                access_token,
+                baseline_hid,
+            )
+            .await?
+        else {
+            return Ok(false);
         };
 
         self.reconcile_scan_absence(lease, scan_gen, account, settings, access_token)
@@ -766,6 +797,59 @@ impl GmailSyncEngine {
         }
         self.invalidate_scope(settings, account).await;
         Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn bootstrap_live_history(
+        &self,
+        lease: SyncLeaseTarget,
+        scan_gen: i64,
+        account: &StoredGmailAccount,
+        settings: &GmailSettings,
+        access_token: &str,
+        baseline_hid: u64,
+    ) -> Result<Option<u64>, GmailError> {
+        let SyncLeaseTarget {
+            ws,
+            acct,
+            lease_token,
+        } = lease;
+        let current = self
+            .store
+            .get_sync_state(ws, acct)
+            .await
+            .map_err(|_| db_err("get_sync_state"))?
+            .filter(|state| {
+                state.scan_generation == scan_gen && state.baseline_history_id == Some(baseline_hid)
+            })
+            .ok_or_else(stale_lease_err)?;
+        let start = current.bootstrap_live_history_id.unwrap_or(baseline_hid);
+        match self
+            .sync_history(
+                lease,
+                account,
+                settings,
+                access_token,
+                start,
+                Some(scan_gen),
+            )
+            .await
+        {
+            Err(err) if err.kind == GmailErrorKind::HistoryExpired => {
+                if !self
+                    .store
+                    .save_scan_baseline_cas(ws, acct, lease_token, None, false)
+                    .await
+                    .map_err(|_| db_err("reset_scan_baseline"))?
+                {
+                    return Err(stale_lease_err());
+                }
+                // Keep historical archive and previous processed cursor. A new
+                // full baseline is required because this proof has expired.
+                Err(err)
+            }
+            other => other,
+        }
     }
 
     /// A Gmail listing may change while paginating. Never tombstone solely
@@ -874,8 +958,8 @@ impl GmailSyncEngine {
         settings: &GmailSettings,
         access_token: &str,
         start_history_id: u64,
-        full_sync_after_bootstrap: bool,
-    ) -> Result<u64, GmailError> {
+        bootstrap_gen: Option<i64>,
+    ) -> Result<Option<u64>, GmailError> {
         let SyncLeaseTarget {
             ws,
             acct,
@@ -883,7 +967,18 @@ impl GmailSyncEngine {
         } = lease;
         let _ = self
             .store
-            .set_sync_status_cas(ws, acct, lease_token, "syncing", None, None)
+            .set_sync_status_cas(
+                ws,
+                acct,
+                lease_token,
+                if bootstrap_gen.is_some() {
+                    "bootstrapping"
+                } else {
+                    "syncing"
+                },
+                None,
+                None,
+            )
             .await;
 
         let existing_sync = self
@@ -891,11 +986,20 @@ impl GmailSyncEngine {
             .get_sync_state(ws, acct)
             .await
             .map_err(|_| db_err("get_sync_state"))?;
-        let mut page_token: Option<String> = existing_sync
-            .as_ref()
-            .and_then(|s| s.history_page_token.clone());
-        let mut latest_history_id: Option<u64> =
-            existing_sync.as_ref().and_then(|s| s.history_target_id);
+        let mut page_token: Option<String> = existing_sync.as_ref().and_then(|s| {
+            if bootstrap_gen.is_some() {
+                s.bootstrap_live_page_token.clone()
+            } else {
+                s.history_page_token.clone()
+            }
+        });
+        let mut latest_history_id: Option<u64> = existing_sync.as_ref().and_then(|s| {
+            if bootstrap_gen.is_some() {
+                None
+            } else {
+                s.history_target_id
+            }
+        });
         let mut used_persisted_page_token = page_token.is_some();
 
         loop {
@@ -918,7 +1022,11 @@ impl GmailSyncEngine {
                     ListHistoryParams {
                         start_history_id,
                         page_token: page_token.as_deref(),
-                        max_results: 100,
+                        max_results: if bootstrap_gen.is_some() {
+                            BOOTSTRAP_LIVE_HISTORY_PAGE_SIZE
+                        } else {
+                            100
+                        },
                     },
                     RequestPriority::BackgroundSync,
                 )
@@ -935,12 +1043,25 @@ impl GmailSyncEngine {
                     used_persisted_page_token = false;
                     page_token = None;
                     latest_history_id = None;
-                    if !self
-                        .store
-                        .save_history_page_token_cas(ws, acct, lease_token, None, None)
-                        .await
-                        .map_err(|_| db_err("reset_history_page_token"))?
-                    {
+                    let reset = if let Some(scan_gen) = bootstrap_gen {
+                        self.store
+                            .save_bootstrap_live_history_cas(
+                                ws,
+                                acct,
+                                lease_token,
+                                scan_gen,
+                                start_history_id,
+                                None,
+                                None,
+                            )
+                            .await
+                    } else {
+                        self.store
+                            .save_history_page_token_cas(ws, acct, lease_token, None, None)
+                            .await
+                    }
+                    .map_err(|_| db_err("reset_history_page_token"))?;
+                    if !reset {
                         return Err(stale_lease_err());
                     }
                     continue;
@@ -991,11 +1112,14 @@ impl GmailSyncEngine {
                     )
                 {
                     if page_ops.get(&id).is_none_or(|(prev, _)| event_id >= *prev) {
-                        let added = matches!(
-                            page_ops.get(&id),
-                            Some((_, HistoryOp::FullFetch { added: true }))
-                        );
-                        page_ops.insert(id, (event_id, HistoryOp::FullFetch { added }));
+                        let op = match page_ops.get(&id) {
+                            Some((_, HistoryOp::FullFetch { added })) => {
+                                HistoryOp::FullFetch { added: *added }
+                            }
+                            Some((_, HistoryOp::Delete)) => HistoryOp::FullFetch { added: false },
+                            _ => HistoryOp::LabelSnapshot,
+                        };
+                        page_ops.insert(id, (event_id, op));
                     }
                 }
                 for del in rec.messages_deleted {
@@ -1022,7 +1146,11 @@ impl GmailSyncEngine {
                     }
                     match op {
                         HistoryOp::FullFetch { added } => {
-                            let notify = added && !full_sync_after_bootstrap;
+                            // History messagesAdded is independent evidence of a new
+                            // arrival after the observed baseline, even if a
+                            // concurrent first list page archived it earlier.
+                            // persist enforces the fresh/human inbound cutoff.
+                            let notify = added;
                             may_notify |= notify;
                             self.fetch_and_store_message_with_lease(
                                 ws,
@@ -1036,6 +1164,18 @@ impl GmailSyncEngine {
                             )
                             .await?;
                             page_mutated = true;
+                        }
+                        HistoryOp::LabelSnapshot => {
+                            page_mutated |= self
+                                .refresh_labels_or_full(
+                                    lease,
+                                    account,
+                                    settings,
+                                    access_token,
+                                    &msg_id,
+                                    event_id,
+                                )
+                                .await?;
                         }
                         HistoryOp::Delete => {
                             self.store
@@ -1067,19 +1207,37 @@ impl GmailSyncEngine {
             page_result?;
             match page.next_page_token {
                 Some(tok) if !tok.is_empty() => {
-                    let saved_tok = self
-                        .store
-                        .save_history_page_token_cas(
-                            ws,
-                            acct,
-                            lease_token,
-                            Some(&tok),
-                            latest_history_id,
-                        )
-                        .await
-                        .map_err(|_| db_err("save_history_page_token_cas"))?;
+                    let saved_tok = if let Some(scan_gen) = bootstrap_gen {
+                        self.store
+                            .save_bootstrap_live_history_cas(
+                                ws,
+                                acct,
+                                lease_token,
+                                scan_gen,
+                                start_history_id,
+                                Some(&tok),
+                                None,
+                            )
+                            .await
+                    } else {
+                        self.store
+                            .save_history_page_token_cas(
+                                ws,
+                                acct,
+                                lease_token,
+                                Some(&tok),
+                                latest_history_id,
+                            )
+                            .await
+                    }
+                    .map_err(|_| db_err("save_history_page_token_cas"))?;
                     if !saved_tok {
                         return Err(stale_lease_err());
+                    }
+                    if bootstrap_gen.is_some() {
+                        // Retain absolute baseline and resume exactly this
+                        // History page on next slice; leave room for backfill.
+                        return Ok(None);
                     }
                     page_token = Some(tok);
                 }
@@ -1107,25 +1265,127 @@ impl GmailSyncEngine {
                 "Gmail History has no checkpoint",
             )
         })?;
-        if full_sync_after_bootstrap {
-            return Ok(next_cursor);
+        if let Some(scan_gen) = bootstrap_gen {
+            if !self
+                .store
+                .save_bootstrap_live_history_cas(
+                    ws,
+                    acct,
+                    lease_token,
+                    scan_gen,
+                    start_history_id,
+                    None,
+                    Some(next_cursor),
+                )
+                .await
+                .map_err(|_| db_err("save_bootstrap_live_history"))?
+            {
+                return Err(stale_lease_err());
+            }
+            return Ok(Some(next_cursor));
         }
         let committed = self
             .store
-            .advance_processed_history_cas(
-                ws,
-                acct,
-                lease_token,
-                next_cursor,
-                full_sync_after_bootstrap,
-            )
+            .advance_processed_history_cas(ws, acct, lease_token, next_cursor, false)
             .await
             .map_err(|_| db_err("advance_processed_history_cas"))?;
         if !committed {
             return Err(stale_lease_err());
         }
 
-        Ok(next_cursor)
+        Ok(Some(next_cursor))
+    }
+
+    /// Gmail History is an event hint, never a label snapshot. Only an
+    /// authoritative, versioned current response can patch an already archived
+    /// message. Unknown rows and ambiguous/incomplete results use full repair.
+    async fn refresh_labels_or_full(
+        &self,
+        lease: SyncLeaseTarget,
+        account: &StoredGmailAccount,
+        settings: &GmailSettings,
+        access_token: &str,
+        message_id: &str,
+        event_id: u64,
+    ) -> Result<bool, GmailError> {
+        let SyncLeaseTarget {
+            ws,
+            acct,
+            lease_token,
+        } = lease;
+        if self
+            .store
+            .has_active_archived_message(ws, acct, message_id)
+            .await
+            .map_err(|_| db_err("has_active_archived_message"))?
+        {
+            let started = Utc::now();
+            match self
+                .client
+                .get_message_label_snapshot(
+                    settings,
+                    &account.grant_id,
+                    access_token,
+                    message_id,
+                    RequestPriority::BackgroundSync,
+                )
+                .await
+            {
+                Ok(snapshot) if snapshot.id == message_id => {
+                    if let (Some(history_id), Some(labels)) =
+                        (snapshot.history_id, snapshot.label_ids)
+                        && history_id >= event_id
+                        && history_id > 0
+                        && labels.iter().all(|l| !l.is_empty() && l.len() <= 1024)
+                    {
+                        let result = self
+                            .store
+                            .apply_label_snapshot_guarded(
+                                ws,
+                                acct,
+                                lease_token,
+                                message_id,
+                                history_id,
+                                started,
+                                &labels,
+                            )
+                            .await
+                            .map_err(|_| db_err("apply_label_snapshot_guarded"))?;
+                        match result.as_str() {
+                            "applied" => return Ok(true),
+                            "unchanged" => return Ok(false),
+                            "stale_lease" => return Err(stale_lease_err()),
+                            "full_required" => {}
+                            _ => return Err(db_err("invalid_label_snapshot_result")),
+                        }
+                    }
+                }
+                Err(err)
+                    if err.is_auth_failure()
+                        || matches!(
+                            err.kind,
+                            GmailErrorKind::RateLimited
+                                | GmailErrorKind::QuotaExceeded
+                                | GmailErrorKind::InsufficientScope
+                        ) =>
+                {
+                    return Err(err);
+                }
+                _ => {}
+            }
+        }
+        self.fetch_and_store_message_with_lease(
+            ws,
+            acct,
+            lease_token,
+            account,
+            settings,
+            access_token,
+            message_id,
+            false,
+        )
+        .await?;
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]

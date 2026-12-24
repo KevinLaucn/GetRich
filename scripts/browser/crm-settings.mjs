@@ -1,44 +1,12 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
-const folder = await mkdtemp(join(tmpdir(), 'getrich-crm-'));
 const origin = (process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178').replace(/\/$/, '');
-const chrome = spawn(
-  process.env.CHROME_BINARY ||
-    (process.platform === 'darwin'
-      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-      : 'chromium'),
-  [
-    '--headless',
-    '--no-first-run',
-    '--disable-background-networking',
-    '--remote-debugging-port=0',
-    '--user-data-dir=' + folder,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
-let ws;
+let browser;
 try {
-  let dev;
-  for (let n = 0; n < 50; n++) {
-    try {
-      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await wait(100);
-    }
-  }
-  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    ws.addEventListener('open', ok, { once: true });
-    ws.addEventListener('error', fail, { once: true });
-  });
+  browser = await startIsolatedChromium({ prefix: 'getrich-crm-' });
+  const ws = browser.socket;
   let id = 0;
   const call = (method, params = {}) =>
     new Promise((ok, fail) => {
@@ -218,8 +186,5 @@ try {
     'CRM fixture: source renaming persists across refresh, referenced deletion is disabled, contact search opens editable live-data sheet on desktop and narrow repeat selection.',
   );
 } finally {
-  ws?.close();
-  chrome.kill();
-  await wait(250);
-  await rm(folder, { recursive: true, force: true }).catch(() => {});
+  await browser?.close();
 }

@@ -1,3 +1,4 @@
+type LabelRequestLog = std::sync::Arc<tokio::sync::Mutex<Vec<(String, String)>>>;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -268,5 +269,298 @@ async fn gmail_incoming_batches_fair_scheduler_and_notice_e2e() {
         .await
         .unwrap()
         .unwrap();
+    provider.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_bootstrap_live_lane_resumes_without_advancing_full_checkpoint() {
+    use axum::extract::Query;
+    use getrich_server::gmail_sync::SyncAttemptOutcome;
+    use std::collections::HashMap;
+
+    const EMAIL: &str = "bootstrap-live-fixture@example.test";
+    const NOTICE_OWNER: &str = "local-preview:bootstrap-live-fixture@example.test";
+    let pool = PgPool::connect(
+        &std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture"),
+    )
+    .await
+    .unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let (ws, acct) = bind(
+        &store,
+        EMAIL,
+        "bootstrap-live-fixture-sub",
+        "bootstrap-live-token",
+    )
+    .await;
+    let account = store
+        .list_accounts()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.account_id == acct)
+        .unwrap();
+    let generation = store
+        .resolve_account_identity(&account.grant_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .5;
+    assert!(
+        !store
+            .request_manual_resync(ws, acct, generation + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .request_manual_resync(ws, acct, generation)
+            .await
+            .unwrap()
+    );
+
+    let router = Router::new()
+        .route("/gmail/v1/users/me/profile",get(|| async { Json(json!({"emailAddress":EMAIL,"historyId":"110"})) }))
+        .route("/gmail/v1/users/me/messages",get(|Query(q): Query<HashMap<String,String>>| async move {
+            match q.get("pageToken").map(String::as_str) {
+                None => Json(json!({"messages":[{"id":"bootstrap-live-overlap","threadId":"thread-overlap"}],"nextPageToken":"old-p2"})),
+                Some("old-p2") => Json(json!({"messages":[{"id":"bootstrap-old-2","threadId":"thread-old-2"}],"nextPageToken":"old-p3"})),
+                Some("old-p3") => Json(json!({"messages":[{"id":"bootstrap-live-new","threadId":"thread-new"}]})),
+                _ => panic!("unexpected list cursor"),
+            }
+        }))
+        .route("/gmail/v1/users/me/history",get(|Query(q): Query<HashMap<String,String>>| async move {
+            match (q.get("startHistoryId").map(String::as_str),q.get("pageToken").map(String::as_str)) {
+                (Some("110"),None) => Json(json!({"historyId":"112","nextPageToken":"live-next","history":
+                    [{"id":"111","messagesAdded":[{"message":{"id":"bootstrap-live-overlap","threadId":"thread-overlap"}}]}]})),
+                (Some("110"),Some("live-next")) => Json(json!({"historyId":"112","history":
+                    [{"id":"112","messagesAdded":[{"message":{"id":"bootstrap-live-new","threadId":"thread-new"}}]}]})),
+                (Some("112"),None) => Json(json!({"historyId":"112","history":[]})),
+                _ => panic!("unexpected live history cursor"),
+            }
+        }))
+        .route("/gmail/v1/users/me/messages/{id}",get(|Path(id):Path<String>| async move {
+            let when = if id=="bootstrap-old-2" {1700000000000} else {chrono::Utc::now().timestamp_millis()-2000};
+            Json(json!({"id":id,"threadId":format!("thread-{id}"),"historyId":"112",
+                "labelIds":["INBOX","UNREAD"],"internalDate":when.to_string(),
+                "snippet":"fixture","payload":{"mimeType":"text/plain","headers":[
+                    {"name":"From","value":"sender@example.test"},
+                    {"name":"To","value":EMAIL},{"name":"Subject","value":id}],
+                    "body":{"data":"dGVzdA"}}}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let saved = SavedGmailSettings {
+        enabled: true,
+        client_id: CLIENT.into(),
+        client_secret: "fixture".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
+        sync_enabled: true,
+        tracking_enabled: false,
+    };
+    let fresh_engine = || {
+        GmailSyncEngine::new(store.clone(), GmailClient::new(), GmailTokenManager::new())
+            .with_notification_context("local-preview", NOTICE_OWNER)
+    };
+
+    assert!(matches!(
+        fresh_engine()
+            .sync_account_outcome(&saved, Some(&origin), &account)
+            .await
+            .unwrap(),
+        SyncAttemptOutcome::SliceYielded
+    ));
+    let st = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(
+        st.history_id,
+        Some(100),
+        "manual rebuild must preserve previous coverage"
+    );
+    assert_eq!(st.baseline_history_id, Some(110));
+    assert!(!st.manual_resync_requested);
+    assert_eq!(st.bootstrap_page_token.as_deref(), Some("old-p2"));
+    let titles = || {
+        sqlx::query_scalar::<_,String>("SELECT title_label FROM facai.notification_events WHERE recipient_subject=$1 AND kind='mail_new' ORDER BY title_label")
+        .bind(NOTICE_OWNER).fetch_all(&pool)
+    };
+    assert!(
+        titles().await.unwrap().is_empty(),
+        "historical list is not notification evidence"
+    );
+
+    // New engine = restart after partial scan. Live History runs before page 2
+    // and overlap still notifies exactly once from real messagesAdded evidence.
+    assert!(matches!(
+        fresh_engine()
+            .sync_account_outcome(&saved, Some(&origin), &account)
+            .await
+            .unwrap(),
+        SyncAttemptOutcome::SliceYielded
+    ));
+    let st = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(st.history_id, Some(100));
+    assert_eq!(st.bootstrap_live_history_id, None);
+    assert_eq!(st.bootstrap_live_page_token.as_deref(), Some("live-next"));
+    assert_eq!(st.bootstrap_page_token.as_deref(), Some("old-p3"));
+    assert_eq!(titles().await.unwrap(), vec!["bootstrap-live-overlap"]);
+
+    assert!(matches!(
+        fresh_engine()
+            .sync_account_outcome(&saved, Some(&origin), &account)
+            .await
+            .unwrap(),
+        SyncAttemptOutcome::Completed
+    ));
+    let st = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(st.history_id, Some(112));
+    assert_eq!(st.baseline_history_id, None);
+    assert_eq!(st.bootstrap_live_page_token, None);
+    assert_eq!(st.bootstrap_live_history_id, None);
+    assert_eq!(
+        titles().await.unwrap(),
+        vec!["bootstrap-live-new", "bootstrap-live-overlap"]
+    );
+    for id in [
+        "bootstrap-live-overlap",
+        "bootstrap-old-2",
+        "bootstrap-live-new",
+    ] {
+        let present:bool=sqlx::query_scalar("SELECT message_exists AND deleted_at IS NULL FROM facai.gmail_message_sync_snapshot($1,$2,$3)")
+            .bind(ws).bind(acct).bind(id).fetch_one(&pool).await.unwrap();
+        assert!(present, "missing {id}");
+    }
+    provider.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_label_only_history_uses_authoritative_minimal_or_full_fallback() {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+    const EMAIL: &str = "minimal-label-fixture@example.test";
+    let pool = PgPool::connect(
+        &std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture"),
+    )
+    .await
+    .unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let (ws, acct) = bind(&store, EMAIL, "minimal-label-sub", "minimal-label-token").await;
+    let account = store
+        .list_accounts()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.account_id == acct)
+        .unwrap();
+    for id in ["label-known", "label-missing-field"] {
+        store
+            .upsert_archived_message(
+                ws,
+                acct,
+                &json!({
+                    "id":id,"thread_id":format!("thread-{id}"),"date":1700000000,
+                    "direction":"inbound","label_ids":["INBOX","UNREAD"],"unread":true,
+                    "gmail_history_id":"100","body_text":"kept original body","subject":id,
+                    "from":[{"email":"sender@example.test"}],"to":[{"email":EMAIL}]
+                }),
+                chrono::Utc::now() - chrono::Duration::seconds(1),
+            )
+            .await
+            .unwrap();
+    }
+    let seen = Arc::new(tokio::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let router=Router::new()
+        .route("/gmail/v1/users/me/history",get(|| async {
+            Json(json!({"historyId":"105","history":[{"id":"105","labelsRemoved":[
+                {"message":{"id":"label-known","threadId":"thread-label-known"},"labelIds":["UNREAD"]},
+                {"message":{"id":"label-missing-field","threadId":"thread-label-missing-field"},"labelIds":["UNREAD"]},
+                {"message":{"id":"label-unknown","threadId":"thread-label-unknown"},"labelIds":["UNREAD"]}
+            ]}]}))
+        }))
+        .route("/gmail/v1/users/me/messages/{id}",get(|State(seen):State<LabelRequestLog>,Path(id):Path<String>,Query(q):Query<HashMap<String,String>>| async move {
+            let format=q.get("format").cloned().unwrap_or_default();
+            seen.lock().await.push((id.clone(),format.clone()));
+            if format=="minimal" || format=="metadata" {
+                if id=="label-known" {
+                    // The current provider labels include STARRED, which the
+                    // History delta did not mention. Snapshot wins over delta.
+                    return Json(json!({"id":id,"historyId":"105","labelIds":["INBOX","STARRED"]}));
+                }
+                // Missing labelIds must NOT be interpreted as an empty set.
+                return Json(json!({"id":id,"historyId":"105"}));
+            }
+            Json(json!({"id":id,"threadId":format!("thread-{id}"),"historyId":"105",
+                "labelIds":["INBOX"],"internalDate":"1700000000000",
+                "payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"sender@example.test"},
+                {"name":"To","value":EMAIL},{"name":"Subject","value":id}],"body":{"data":"dGVzdA"}}}))
+        })).with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let saved = SavedGmailSettings {
+        enabled: true,
+        client_id: CLIENT.into(),
+        client_secret: "fixture".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
+        sync_enabled: true,
+        tracking_enabled: false,
+    };
+    GmailSyncEngine::new(store.clone(), GmailClient::new(), GmailTokenManager::new())
+        .sync_account(&saved, Some(&origin), &account)
+        .await
+        .unwrap();
+    let mut got = seen.lock().await.clone();
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            (String::from("label-known"), String::from("minimal")),
+            ("label-missing-field".into(), "full".into()),
+            ("label-missing-field".into(), "metadata".into()),
+            ("label-missing-field".into(), "minimal".into()),
+            ("label-unknown".into(), "full".into()),
+        ],
+        "known complete rows should avoid full MIME fetch, unknown/missing use full"
+    );
+    let labels: Vec<String> = sqlx::query_scalar(
+        "SELECT gmail_label_ids FROM facai.gmail_message_sync_snapshot($1,$2,'label-known')",
+    )
+    .bind(ws)
+    .bind(acct)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(labels, vec!["INBOX", "STARRED"]);
+    assert_eq!(
+        store
+            .get_sync_state(ws, acct)
+            .await
+            .unwrap()
+            .unwrap()
+            .history_id,
+        Some(105)
+    );
     provider.abort();
 }

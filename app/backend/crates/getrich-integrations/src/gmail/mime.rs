@@ -394,32 +394,143 @@ pub struct OutboundMimeSpec {
 fn sanitize_header_text(value: &str) -> String {
     value
         .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
         .filter(|&c| c != '\r' && c != '\n' && !c.is_control())
         .collect()
 }
 
+// RFC 2047 encoded-words are at most 75 ASCII bytes. Each word
+// contains a complete sequence of UTF-8 characters (never split a codepoint).
 fn encode_rfc2047_if_needed(value: &str) -> String {
     let clean = sanitize_header_text(value);
-    if clean.is_ascii() {
-        clean
-    } else {
-        format!("=?UTF-8?B?{}?=", B64_STD.encode(clean.as_bytes()))
+    if clean.is_ascii()
+        && !clean.contains("=?")
+        && clean.split(' ').all(|word| word.len() <= 58)
+        && !clean
+            .as_bytes()
+            .windows(48)
+            .any(|window| window.iter().all(|b| *b == b' '))
+    {
+        return clean;
     }
+    encode_rfc2047_words(&clean)
+}
+
+fn encode_rfc2047_words(clean: &str) -> String {
+    let mut words = Vec::new();
+    let mut start = 0;
+    let mut len = 0;
+    for (idx, ch) in clean.char_indices() {
+        let width = ch.len_utf8();
+        if len + width > 42 {
+            words.push(format!(
+                "=?UTF-8?B?{}?=",
+                B64_STD.encode(&clean.as_bytes()[start..idx])
+            ));
+            start = idx;
+            len = 0;
+        }
+        len += width;
+    }
+    if start < clean.len() {
+        words.push(format!(
+            "=?UTF-8?B?{}?=",
+            B64_STD.encode(&clean.as_bytes()[start..])
+        ));
+    }
+    words.join(" ")
+}
+
+fn quote_parameter(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 fn format_mailbox(name: Option<&str>, email: &str) -> String {
     let clean_email = sanitize_header_text(email.trim());
     match name.map(str::trim).filter(|s| !s.is_empty()) {
         Some(n) => {
-            let clean_name = sanitize_header_text(n).replace('"', "'");
-            if clean_name.is_ascii() {
-                format!("\"{clean_name}\" <{clean_email}>")
+            let name = sanitize_header_text(n);
+            if name.is_ascii() && name.len() <= 48 && !name.contains("=?") {
+                format!("\"{}\" <{clean_email}>", quote_parameter(&name))
             } else {
-                format!("{} <{clean_email}>", encode_rfc2047_if_needed(&clean_name))
+                // Encode a long display name as a phrase, not as a quoted
+                // string containing encoded words (forbidden by RFC 2047).
+                let encoded = encode_rfc2047_words(&name);
+                format!("{encoded} <{clean_email}>")
             }
         }
         None => clean_email,
     }
+}
+
+/// RFC 5322 folding can add CRLF only before existing whitespace. Never
+/// split an address, message-id, encoded-word, or MIME parameter token.
+fn write_header(out: &mut String, name: &str, value: &str) -> Result<(), GmailError> {
+    let invalid = || {
+        GmailError::new(
+            GmailErrorKind::InvalidResponse,
+            "invalid_mail_input",
+            "MIME header cannot be represented",
+        )
+    };
+    if name.is_empty()
+        || !name.bytes().all(|c| (33..=126).contains(&c) && c != b':')
+        || value.contains(['\r', '\n'])
+    {
+        return Err(invalid());
+    }
+    out.push_str(name);
+    out.push(':');
+    let value_with_separator = format!(" {value}");
+    let bytes = value_with_separator.as_bytes();
+    let mut column = name.len() + 1;
+    let mut start = 0;
+    while start < bytes.len() {
+        let whitespace_end = bytes[start..]
+            .iter()
+            .position(|b| *b != b' ' && *b != b'\t')
+            .map_or(bytes.len(), |offset| start + offset);
+        let token_end = bytes[whitespace_end..]
+            .iter()
+            .position(|b| *b == b' ' || *b == b'\t')
+            .map_or(bytes.len(), |offset| whitespace_end + offset);
+        let piece = &value_with_separator[start..token_end];
+        if column + piece.len() > 76 && whitespace_end > start {
+            out.push_str("\r\n");
+            column = 0;
+        }
+        if column + piece.len() > 998 {
+            return Err(invalid());
+        }
+        out.push_str(piece);
+        column += piece.len();
+        start = token_end;
+    }
+    out.push_str("\r\n");
+    Ok(())
+}
+
+/// RFC 2231 parameters, not RFC 2047 words in quoted-string parameters.
+/// Segment long/Unicode filenames on complete percent-encoded bytes.
+fn filename_parameter(name: &str, filename: &str) -> String {
+    let clean = sanitize_header_text(filename);
+    if clean.is_ascii() && clean.len() <= 40 {
+        return format!("{name}=\"{}\"", quote_parameter(&clean));
+    }
+    clean
+        .as_bytes()
+        .chunks(12)
+        .enumerate()
+        .map(|(i, bytes)| {
+            let prefix = if i == 0 { "UTF-8''" } else { "" };
+            let encoded = bytes
+                .iter()
+                .map(|b| format!("%{b:02X}"))
+                .collect::<String>();
+            format!("{name}*{i}*={prefix}{encoded}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn format_address_header(list: &[(Option<String>, String)]) -> String {
@@ -461,41 +572,43 @@ pub fn build_outbound_mime_with_headers(
         let clean_name = sanitize_header_text(name.trim());
         let clean_val = sanitize_header_text(value.trim());
         if !clean_name.is_empty() && !clean_val.is_empty() {
-            out.push_str(&format!("{clean_name}: {clean_val}\r\n"));
+            write_header(&mut out, &clean_name, &clean_val)?;
         }
     }
-    out.push_str(&format!(
-        "From: {}\r\n",
-        format_mailbox(spec.from_name.as_deref(), &spec.from_email)
-    ));
+    write_header(
+        &mut out,
+        "From",
+        &format_mailbox(spec.from_name.as_deref(), &spec.from_email),
+    )?;
     if !spec.to.is_empty() {
-        out.push_str(&format!("To: {}\r\n", format_address_header(&spec.to)));
+        write_header(&mut out, "To", &format_address_header(&spec.to))?;
     }
     if !spec.cc.is_empty() {
-        out.push_str(&format!("Cc: {}\r\n", format_address_header(&spec.cc)));
+        write_header(&mut out, "Cc", &format_address_header(&spec.cc))?;
     }
     if !spec.bcc.is_empty() {
-        out.push_str(&format!("Bcc: {}\r\n", format_address_header(&spec.bcc)));
+        write_header(&mut out, "Bcc", &format_address_header(&spec.bcc))?;
     }
     if let Some(ref rt) = spec.reply_to {
         let clean = sanitize_header_text(rt.trim());
         if !clean.is_empty() {
-            out.push_str(&format!("Reply-To: {clean}\r\n"));
+            write_header(&mut out, "Reply-To", &clean)?;
         }
     }
-    out.push_str(&format!(
-        "Subject: {}\r\n",
-        encode_rfc2047_if_needed(&spec.subject)
-    ));
+    write_header(
+        &mut out,
+        "Subject",
+        &encode_rfc2047_if_needed(&spec.subject),
+    )?;
     let clean_msg_id = spec
         .rfc_message_id
         .trim()
         .trim_matches(|c| c == '<' || c == '>');
-    out.push_str(&format!(
-        "Message-ID: <{}>\r\n",
-        sanitize_header_text(clean_msg_id)
-    ));
-
+    write_header(
+        &mut out,
+        "Message-ID",
+        &format!("<{}>", sanitize_header_text(clean_msg_id)),
+    )?;
     if let Some(ref irt) = spec.in_reply_to {
         let clean = sanitize_header_text(irt.trim());
         if !clean.is_empty() {
@@ -504,13 +617,13 @@ pub fn build_outbound_mime_with_headers(
             } else {
                 format!("<{clean}>")
             };
-            out.push_str(&format!("In-Reply-To: {formatted}\r\n"));
+            write_header(&mut out, "In-Reply-To", &formatted)?;
         }
     }
     if let Some(ref refs) = spec.references {
         let clean = sanitize_header_text(refs.trim());
         if !clean.is_empty() {
-            out.push_str(&format!("References: {clean}\r\n"));
+            write_header(&mut out, "References", &clean)?;
         }
     }
 
@@ -558,16 +671,23 @@ pub fn build_outbound_mime_with_headers(
         for att in inline_atts {
             rel.push_str(&format!("--{rel_boundary}\r\n"));
             let cid = sanitize_header_text(att.content_id.as_deref().unwrap_or_default());
-            let fname = encode_rfc2047_if_needed(&att.filename);
-            rel.push_str(&format!(
-                "Content-Type: {}; name=\"{fname}\"\r\n",
-                sanitize_header_text(&att.content_type)
-            ));
+            write_header(
+                &mut rel,
+                "Content-Type",
+                &format!(
+                    "{}; {}",
+                    sanitize_header_text(&att.content_type),
+                    filename_parameter("name", &att.filename)
+                ),
+            )?;
             rel.push_str("Content-Transfer-Encoding: base64\r\n");
-            rel.push_str(&format!("Content-ID: <{cid}>\r\n"));
-            rel.push_str(&format!(
-                "Content-Disposition: inline; filename=\"{fname}\"\r\n\r\n"
-            ));
+            write_header(&mut rel, "Content-ID", &format!("<{cid}>"))?;
+            write_header(
+                &mut rel,
+                "Content-Disposition",
+                &format!("inline; {}", filename_parameter("filename", &att.filename)),
+            )?;
+            rel.push_str("\r\n");
             rel.push_str(&wrap_base64(&att.bytes));
         }
         rel.push_str(&format!("--{rel_boundary}--\r\n"));
@@ -585,15 +705,25 @@ pub fn build_outbound_mime_with_headers(
         out.push_str(&content_block);
         for att in regular_atts {
             out.push_str(&format!("--{mixed_boundary}\r\n"));
-            let fname = encode_rfc2047_if_needed(&att.filename);
-            out.push_str(&format!(
-                "Content-Type: {}; name=\"{fname}\"\r\n",
-                sanitize_header_text(&att.content_type)
-            ));
+            write_header(
+                &mut out,
+                "Content-Type",
+                &format!(
+                    "{}; {}",
+                    sanitize_header_text(&att.content_type),
+                    filename_parameter("name", &att.filename)
+                ),
+            )?;
             out.push_str("Content-Transfer-Encoding: base64\r\n");
-            out.push_str(&format!(
-                "Content-Disposition: attachment; filename=\"{fname}\"\r\n\r\n"
-            ));
+            write_header(
+                &mut out,
+                "Content-Disposition",
+                &format!(
+                    "attachment; {}",
+                    filename_parameter("filename", &att.filename)
+                ),
+            )?;
+            out.push_str("\r\n");
             out.push_str(&wrap_base64(&att.bytes));
         }
         out.push_str(&format!("--{mixed_boundary}--\r\n"));

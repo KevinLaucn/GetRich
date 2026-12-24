@@ -259,6 +259,7 @@ pub fn build_openapi_router(
             .routes(routes!(mail::get_thread))
             .routes(routes!(mail::get_thread_route))
             .routes(routes!(mail_drafts::list_drafts))
+            .routes(routes!(mail_drafts::read_draft))
             .routes(routes!(mail_drafts::read_draft_version))
             .routes(routes!(mail_drafts::save_draft))
             .routes(routes!(mail_drafts::discard_draft))

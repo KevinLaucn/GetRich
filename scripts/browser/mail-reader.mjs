@@ -1,7 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { createServer, request } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
@@ -34,39 +31,10 @@ if (readerCsp) {
   await new Promise((resolve, reject) => cspServer.once('error', reject).listen(0, '127.0.0.1', resolve));
   origin = new URL('http://127.0.0.1:' + cspServer.address().port);
 }
-const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-reader-'));
-const chrome = spawn(
-  process.env.CHROME_BINARY ||
-    (process.platform === 'darwin'
-      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-      : 'chromium'),
-  [
-    '--headless',
-    '--no-first-run',
-    '--disable-background-networking',
-    '--remote-debugging-port=0',
-    '--user-data-dir=' + folder,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
-let ws;
+let browser;
 regression: try {
-  let dev;
-  for (let n = 0; n < 50; n++) {
-    try {
-      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await wait(100);
-    }
-  }
-  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    ws.addEventListener('open', ok, { once: true });
-    ws.addEventListener('error', fail, { once: true });
-  });
+  browser = await startIsolatedChromium({ prefix: 'getrich-mail-reader-' });
+  const ws = browser.socket;
   let id = 0;
   const call = (method, params = {}) =>
     new Promise((ok, fail) => {
@@ -1652,7 +1620,7 @@ regression: try {
     })()`);
     await call('Input.dispatchMouseEvent', { type:'mousePressed', ...point, button:'left', clickCount:1 });
     await call('Input.dispatchMouseEvent', { type:'mouseReleased', ...point, button:'left', clickCount:1 });
-    const devtools = 'http://127.0.0.1:' + dev;
+    const devtools = browser.devToolsBase;
     let pdfTab, tabs;
     for (let n = 0; n < 50 && !pdfTab; n++) {
       tabs = await fetch(devtools + '/json/list').then((response) => response.json());
@@ -2117,9 +2085,5 @@ regression: try {
     'Verified live mailbox fixture: sender/contact/own/sidebar/composer avatars, dark/narrow menus, authored styles, responsive rules, CID, remote-image preference, and isolated layout.',
   );
 } finally {
-  ws?.close();
-  chrome.kill();
-  cspServer?.close();
-  await wait(250);
-  await rm(folder, { recursive: true, force: true }).catch(() => {});
+  try { await browser?.close(); } finally { cspServer?.close(); }
 }

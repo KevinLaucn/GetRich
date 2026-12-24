@@ -492,3 +492,149 @@ async fn external_text_body_restores_bytes_and_charset_or_reports_failure() {
         }
     }
 }
+
+#[test]
+fn outbound_mime_folds_long_headers_without_changing_values() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let subject = format!("{} {}", "跨境订单 😀 ".repeat(30), "A".repeat(200));
+    let sender_name = "凯文, \"印刷\" ☀ ".repeat(12);
+    let recipients = (0..50)
+        .map(|i| {
+            (
+                Some(format!("Contact {i}, region")),
+                format!("recipient{i}@example.test"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let references = (0..100)
+        .map(|i| format!("<message-{i}@example.test>"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let filename = format!("{}.pdf", "设计稿".repeat(20));
+    let spec = OutboundMimeSpec {
+        from_email: "sender@example.test".into(),
+        from_name: Some(sender_name.clone()),
+        to: recipients.clone(),
+        cc: vec![(
+            Some("quote\" and slash\\ name".into()),
+            "copy@example.test".into(),
+        )],
+        bcc: vec![(None, "secret@example.test".into())],
+        reply_to: Some("reply@example.test".into()),
+        subject: subject.clone(),
+        body_html: "<p>Hello</p>".into(),
+        body_text: None,
+        rfc_message_id: "new@example.test".into(),
+        in_reply_to: Some("message-99@example.test".into()),
+        references: Some(references.clone()),
+        attachments: vec![OutboundAttachment {
+            filename: filename.clone(),
+            content_type: "application/pdf".into(),
+            bytes: b"fixture".to_vec(),
+            content_id: None,
+            is_inline: false,
+        }],
+    };
+    let (raw, _) = build_outbound_mime(&spec).unwrap();
+    let text = String::from_utf8(raw).unwrap();
+    assert!(text.split("\r\n").all(|line| line.len() <= 998));
+    let headers = text.split("\r\n\r\n").next().unwrap().replace("\r\n ", " ");
+    let header = |name: &str| {
+        headers
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap()
+            .trim_start()
+            .to_owned()
+    };
+    let decode_words = |value: &str| -> String {
+        value
+            .split_whitespace()
+            .map(|word| {
+                assert!(word.len() <= 75);
+                let data = word
+                    .strip_prefix("=?UTF-8?B?")
+                    .unwrap()
+                    .strip_suffix("?=")
+                    .unwrap();
+                // Each word must independently decode complete UTF-8 characters.
+                String::from_utf8(STANDARD.decode(data).unwrap()).unwrap()
+            })
+            .collect()
+    };
+    assert_eq!(decode_words(&header("Subject:")), subject);
+    let from = header("From:");
+    let (display, address) = from.rsplit_once(" <").unwrap();
+    assert_eq!(decode_words(display), sender_name.trim());
+    assert_eq!(address, "sender@example.test>");
+    assert_eq!(header("References:"), references);
+    let to = header("To:");
+    assert_eq!(to.matches("@example.test").count(), recipients.len());
+    for (_, email) in &recipients {
+        assert!(to.contains(&format!("<{email}>")));
+    }
+    assert!(header("Cc:").contains(r#""quote\" and slash\\ name" <copy@example.test>"#));
+    let unfolded = text.replace("\r\n ", " ");
+    let disposition = unfolded
+        .lines()
+        .find(|line| line.starts_with("Content-Disposition: attachment;"))
+        .unwrap();
+    let encoded = disposition
+        .split(';')
+        .skip(1)
+        .map(|part| {
+            let (_, data) = part.trim().split_once('=').unwrap();
+            data.strip_prefix("UTF-8''").unwrap_or(data)
+        })
+        .collect::<String>();
+    let bytes = encoded
+        .as_bytes()
+        .chunks(3)
+        .map(|chunk| {
+            assert_eq!(chunk.first(), Some(&b'%'));
+            u8::from_str_radix(std::str::from_utf8(&chunk[1..]).unwrap(), 16).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(String::from_utf8(bytes).unwrap(), filename);
+}
+
+#[tokio::test]
+async fn draft_metadata_get_never_downloads_body_attachment() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let task = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+            let mut chunk = [0u8; 1024];
+            let n = peer.read(&mut chunk).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        let request = String::from_utf8(bytes).unwrap();
+        assert!(
+            request
+                .lines()
+                .next()
+                .unwrap()
+                .contains("/drafts/d1?format=metadata"),
+            "{request}"
+        );
+        // Deliberately include an external-body descriptor: metadata path
+        // must never attempt to hydrate it even if a fixture returns one.
+        let json = r#"{"id":"d1","message":{"id":"m1","payload":{"mimeType":"text/plain","headers":[{"name":"Subject","value":"Fixture"}],"body":{"attachmentId":"body1","size":100}}}}"#;
+        write!(peer,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",json.len(),json).unwrap();
+    });
+    let client = super::GmailClient::new();
+    let draft = client
+        .get_draft_metadata(&sample_settings(Some(origin)), "fixture", "fixture", "d1")
+        .await
+        .unwrap();
+    task.join().unwrap();
+    let parsed = parse_gmail_message(draft.message.as_ref().unwrap());
+    assert_eq!(parsed.subject, "Fixture");
+    assert!(parsed.body_text.is_none());
+    assert_eq!(parsed.external_body_parts.len(), 1);
+}

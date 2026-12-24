@@ -10,10 +10,11 @@ import {
   type ReactNode,
 } from 'react';
 import { notify } from '@/components/common/notifications';
-import { getActiveCacheScopeKey, getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
+import { appQueryClient, getActiveCacheScopeKey, getMemoryCacheScope, queryKeys, subscribeCacheScope } from '@/lib/query-client';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { createMailSendQueue, type MailSendQueue } from './mail-send-queue';
+import { createMailboxPoller } from './mail-sync-poller';
 import {
   readMailHealthSummary,
   readMailSync,
@@ -99,7 +100,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
   const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const [accounts, setAccounts] = useState<SyncAccountEntry[]>([]);
   const [entries, setEntries] = useState<Record<string, MailSyncEntryState>>({});
-  const [pollRevision, setPollRevision] = useState(0);
+  const resumeMailboxPoll = useRef<(id: string) => void>(() => {});
   const integrationSnapshot = useSyncExternalStore(
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,
@@ -175,17 +176,27 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
 
   const apply = useCallback(({ id }: SyncAccountEntry, payload: MailSyncStatusInput) => {
     if (scope !== getMemoryCacheScope()) return;
+    const last = latest.current.get(id) ?? previousStatus(id);
     const next = normalizeMailSyncStatus(payload);
     if (!next) {
       setEntries((current) => ({ ...current, [id]: { ...current[id], unavailable: requestStatus } }));
       return;
     }
-    const last = latest.current.get(id) ?? previousStatus(id);
+    // A response lacking the semantic revision cannot reset an already
+    // observed revision, e.g. a suspended mailbox's partial status.
+    if (next.enabled && last?.enabled && next.dataRevision === null && last.dataRevision !== null) {
+      next.dataRevision = last.dataRevision;
+    }
     latest.current.set(id, next);
     const changed = mailSyncStatusChanged(last, next);
     if (changed) rememberStatus(id, next);
-    if (isDesktopRuntime() && syncFreshnessAdvanced(last, next)) {
-      void desktopPlatform.triggerMailSync(id).catch(() => {});
+    if (syncFreshnessAdvanced(last, next)) {
+      if (isDesktopRuntime()) void desktopPlatform.triggerMailSync(id).catch(() => {});
+      // A view can be closed while mail changes. Mark its cached data stale
+      // so opening it later isn't dependent on seeing this event personally.
+      for (const key of [queryKeys.mail.lists(id), queryKeys.mail.threads(id), queryKeys.mail.totalCount(id), queryKeys.mail.unreadCount(id)]) {
+        void appQueryClient.invalidateQueries({ queryKey: key, type: 'inactive', refetchType: 'none' });
+      }
     }
     setEntries((current) =>
       !changed && current[id]?.status && !current[id]?.unavailable
@@ -198,60 +209,50 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     if (!accounts.length) return;
     const controller = new AbortController();
     const { signal } = controller;
-    let timer: number | undefined;
-    let inFlight = false;
-    async function poll(): Promise<void> {
-      if (inFlight || signal.aborted || scope !== getMemoryCacheScope() || document.visibilityState !== 'visible') return;
-      window.clearTimeout(timer);
-      inFlight = true;
-      await Promise.all(
-        accounts.map(async (account) => {
-          const { id } = account;
-          if (retryRequests.current.has(id)) return;
-          const start = version.current.get(id);
-          try {
-            const value = await readMailSync(id, signal);
-            if (!signal.aborted && scope === getMemoryCacheScope() && start === version.current.get(id)) apply(account, value);
-          } catch (error: unknown) {
-            if (signal.aborted || scope !== getMemoryCacheScope() || start !== version.current.get(id)) return;
-            const code =
-              typeof error === 'object' && error !== null && 'code' in error
-                ? String((error as { code?: unknown }).code)
-                : '';
+    const poller = createMailboxPoller({
+      ids: accounts.map(({ id }) => id),
+      canPoll: () => !signal.aborted && scope === getMemoryCacheScope() &&
+        document.visibilityState === 'visible' && navigator.onLine,
+      schedule: (callback, delay) => window.setTimeout(callback, delay),
+      cancel: (timer) => window.clearTimeout(timer),
+      read: async (id) => {
+        const account = accounts.find((entry) => entry.id === id);
+        if (!account) return null;
+        if (retryRequests.current.has(id)) return activePollInterval;
+        const start = version.current.get(id);
+        const current = () => !signal.aborted && scope === getMemoryCacheScope() && start === version.current.get(id);
+        try {
+          const value = await readMailSync(id, signal);
+          if (current()) apply(account, value);
+        } catch (error: unknown) {
+          if (current()) {
+            const code = typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as { code?: unknown }).code) : '';
             if (['mail_not_connected', 'mail_sync_unavailable'].includes(code)) {
               apply(account, { enabled: false });
             } else {
-              setEntries((current) => ({
-                ...current,
-                [id]: { ...current[id], unavailable: requestStatus },
-              }));
+              setEntries((entries) => ({ ...entries, [id]: { ...entries[id], unavailable: requestStatus } }));
             }
           }
-        }),
-      );
-      inFlight = false;
-      if (signal.aborted || scope !== getMemoryCacheScope()) return;
-      const anyEnabled = accounts.some(({ id }) => latest.current.get(id)?.enabled !== false);
-      if (!anyEnabled) return;
-      const fast = accounts.some(({ id }) => {
+        }
         const status = latest.current.get(id);
-        return !status || (status.enabled && isSyncInProgress(status));
-      });
-      timer = window.setTimeout(poll, fast ? activePollInterval : inactivePollInterval);
-    }
-    const resume = () => {
-      if (document.visibilityState === 'visible') void poll();
-    };
+        if (status?.enabled === false) return null;
+        return !status || isSyncInProgress(status) ? activePollInterval : inactivePollInterval;
+      },
+    });
+    const resume = () => poller.resume();
+    resumeMailboxPoll.current = (id) => { void poller.kick(id); };
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('online', resume);
-    void poll();
+    poller.resume();
     return () => {
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('online', resume);
-      window.clearTimeout(timer);
+      resumeMailboxPoll.current = () => {};
       controller.abort();
+      poller.dispose();
     };
-  }, [accounts, apply, pollRevision, mailSyncEnabled, scope]);
+  }, [accounts, apply, mailSyncEnabled, scope]);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -338,7 +339,6 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         if (!controller.signal.aborted && scope === getMemoryCacheScope()) {
           apply(account, value);
           if (action === 'resync') {
-            setPollRevision((current) => current + 1);
             if (value.requested)
               notify.success({ event: 'syncCompleted', source: 'sync', title: mailSyncRequestNotice(value) });
             else
@@ -378,6 +378,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
             ...current,
             [id]: { ...current[id], pending: false },
           }));
+          resumeMailboxPoll.current(id);
         }
       }
     },

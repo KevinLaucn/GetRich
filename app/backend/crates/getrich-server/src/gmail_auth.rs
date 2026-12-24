@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 use uuid::Uuid;
 
@@ -12,7 +12,7 @@ use crate::integration_settings::SavedGmailSettings;
 /// Per-account single-flight OAuth token manager.
 /// Guarantees concurrent requests for the same mailbox share one refresh call,
 /// supports refresh token rotation, and atomically persists via `token_version` CAS.
-type AccountLockMap = Arc<Mutex<HashMap<(Uuid, Uuid), Arc<Mutex<()>>>>>;
+type AccountLockMap = Arc<Mutex<HashMap<(Uuid, Uuid), Weak<Mutex<()>>>>>;
 
 #[derive(Clone, Default)]
 pub struct GmailTokenManager {
@@ -61,11 +61,20 @@ impl GmailTokenManager {
     }
 
     async fn account_lock(&self, workspace_id: Uuid, account_id: Uuid) -> Arc<Mutex<()>> {
-        let mut guard = self.locks.lock().await;
-        guard
-            .entry((workspace_id, account_id))
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
+        let mut entries = self.locks.lock().await;
+        // A waiter, owned lifecycle guard or in-flight refresh owns an Arc.
+        // Remove only idle Weak entries while holding the map lock, so neither
+        // a queued waiter nor a concurrent caller can get a second mutex.
+        entries.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = entries
+            .get(&(workspace_id, account_id))
+            .and_then(Weak::upgrade)
+        {
+            return existing;
+        }
+        let created = Arc::new(Mutex::new(()));
+        entries.insert((workspace_id, account_id), Arc::downgrade(&created));
+        created
     }
 
     /// Returns a valid access token for `(workspace_id, account_id)`, refreshing
@@ -364,4 +373,45 @@ fn credential_db_error() -> GmailError {
         "database_unavailable",
         "Failed to read or update Gmail credentials",
     )
+}
+
+#[cfg(test)]
+mod lifecycle_lock_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn weak_locks_keep_active_and_queued_owners_but_evict_idle_entries() {
+        let manager = GmailTokenManager::new();
+        let workspace = Uuid::new_v4();
+        let account = Uuid::new_v4();
+        let active = manager.account_lock(workspace, account).await;
+        let active_guard = active.clone().lock_owned().await;
+        let waiter = manager.account_lock(workspace, account).await;
+        let mut queued = Box::pin(waiter.clone().lock_owned());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(1), &mut queued)
+                .await
+                .is_err()
+        );
+        drop(active_guard);
+        let guard = queued.await;
+        let current = manager.account_lock(workspace, account).await;
+        assert!(Arc::ptr_eq(&active, &current));
+        drop(active);
+        drop(guard);
+        drop(waiter);
+        drop(current);
+        let next_account = Uuid::new_v4();
+        let next = manager.account_lock(workspace, next_account).await;
+        let entries = manager.locks.lock().await;
+        assert!(!entries.contains_key(&(workspace, account)));
+        assert!(Arc::ptr_eq(
+            &next,
+            &entries
+                .get(&(workspace, next_account))
+                .unwrap()
+                .upgrade()
+                .unwrap()
+        ));
+    }
 }

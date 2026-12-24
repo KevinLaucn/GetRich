@@ -1,7 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { workspacePaths } from '../../app/contracts/navigation/page-paths.mjs';
@@ -10,43 +7,10 @@ import { workspacePaths } from '../../app/contracts/navigation/page-paths.mjs';
 const origin = new URL(process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178');
 assert.ok(['localhost', '127.0.0.1'].includes(origin.hostname), 'Use an isolated loopback preview');
 const theme = process.env.GETRICH_FOCUS_THEME === 'dark' ? 'dark' : 'light';
-const binary =
-  process.env.CHROME_BINARY ||
-  (process.platform === 'darwin'
-    ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-    : 'chromium');
-const folder = await mkdtemp(join(tmpdir(), 'getrich-hmr-chrome-'));
-const chrome = spawn(
-  binary,
-  [
-    '--headless',
-    '--no-first-run',
-    '--no-proxy-server',
-    '--disable-background-networking',
-    '--remote-debugging-port=0',
-    '--remote-debugging-address=127.0.0.1',
-    '--user-data-dir=' + folder,
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
-let ws;
+let browser;
 audit: try {
-  let dev;
-  for (let n = 0; n < 200; n++) {
-    try {
-      dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await wait(100);
-    }
-  }
-  const [page] = await fetch('http://127.0.0.1:' + dev + '/json/list').then((r) => r.json());
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    ws.addEventListener('open', ok, { once: true });
-    ws.addEventListener('error', fail, { once: true });
-  });
+  browser = await startIsolatedChromium({ prefix: 'getrich-hmr-chrome-' });
+  const ws = browser.socket;
   let id = 0,
     hmr;
   ws.addEventListener('message', ({ data }) => {
@@ -1409,8 +1373,5 @@ audit: try {
   await ok('mobile navigation Sheet');
   console.log(JSON.stringify(record, null, 2));
 } finally {
-  ws?.close();
-  chrome.kill();
-  await wait(250);
-  await rm(folder, { recursive: true, force: true }).catch(() => {});
+  await browser?.close();
 }

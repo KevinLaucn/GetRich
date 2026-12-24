@@ -1303,14 +1303,17 @@ pub async fn disconnect_gmail_account(
     // Serialize unlink with authorization callback, provider settings and
     // Watch renewal. Unlink is intentionally local-only: remote revoke/stop
     // may finish after a timeout and invalidate a newly authorized Google grant.
-    let _lifecycle = match state.integrations.as_ref() {
-        Some(admin) => Some(admin.gmail_write.lock().await),
-        None => None,
-    };
+    // Wait for this mailbox's refresh outside the global configuration lock.
+    // Watch also obtains credentials before taking the configuration lock;
+    // callback commit never waits for a mailbox refresh lock.
     let _refresh = state
         .gmail_token_manager
         .lock_account_lifecycle(ws, account_uuid)
         .await;
+    let _lifecycle = match state.integrations.as_ref() {
+        Some(admin) => Some(admin.gmail_write.lock().await),
+        None => None,
+    };
 
     let Some((current_ws, current_acct, _, _, _, generation)) = store
         .resolve_account_identity(&account.grant_id)

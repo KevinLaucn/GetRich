@@ -1,19 +1,11 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { startIsolatedChromium } from './isolated-chromium.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { generateVAPIDKeys, sendNotification } from 'web-push';
 
 const useNetwork = process.argv.includes('--network');
 const origin = process.env.GETRICH_BROWSER_ORIGIN ?? 'http://localhost:4178';
-const directory = await mkdtemp(join(tmpdir(), 'getrich-push-chrome-'));
-const chrome = spawn(process.env.CHROME_BINARY ||
-  (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium'),
-['--headless','--no-first-run',...(useNetwork ? [] : ['--disable-background-networking']),'--remote-debugging-port=0',
-  '--user-data-dir='+directory,'about:blank'], { stdio:'ignore' });
-let ws;
+let browser;
 async function until(fn) {
   for (let i=0;i<100;i++) {
     const value=await fn().catch(() => undefined);
@@ -23,10 +15,8 @@ async function until(fn) {
   throw new Error('Browser operation did not finish');
 }
 try {
-  const port=await until(async () => (await readFile(join(directory,'DevToolsActivePort'),'utf8')).split('\n')[0]);
-  const [page]=await fetch('http://127.0.0.1:'+port+'/json/list').then(r=>r.json());
-  ws=new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve,reject) => { ws.addEventListener('open',resolve,{once:true}); ws.addEventListener('error',reject,{once:true}); });
+  browser = await startIsolatedChromium({ prefix: 'getrich-push-chrome-', externalNetwork: useNetwork });
+  const ws = browser.socket;
   let serial=0;
   const registrations=new Map();
   const pending=new Map();
@@ -131,7 +121,5 @@ try {
   console.log(useNetwork ? 'Chrome received a synthetic notification through the real browser push service.' :
     'Chrome delivered a synthetic push event to the real service worker with no application page open; correct thread URL was retained.');
 } finally {
-  ws?.close(); chrome.kill();
-  await wait(300);
-  await rm(directory,{recursive:true,force:true,maxRetries:5});
+  await browser?.close();
 }

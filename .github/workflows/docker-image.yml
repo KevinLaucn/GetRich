@@ -130,6 +130,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Locate the browser executable on the runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! CHROME_BINARY="$(command -v google-chrome || command -v chromium)"; then
+            echo 'Chrome or Chromium is required for the browser regression gate' >&2
+            exit 1
+          fi
+          "$CHROME_BINARY" --version
+          printf 'CHROME_BINARY=%s\n' "$CHROME_BINARY" >> "$GITHUB_ENV"
       - name: Run core Gmail browser gate (every change)
         shell: bash
         run: |
