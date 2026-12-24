@@ -2771,34 +2771,80 @@ pub async fn get_webhook_status(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    let (_mail, _cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
+    let (account, _) = match resolve_scoped_account(&state, &mail, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let gmail_cfg = state
         .integrations
         .as_ref()
         .and_then(|admin| admin.gmail.borrow().clone());
-    let pubsub_enabled = gmail_cfg
-        .as_ref()
-        .is_some_and(|cfg| cfg.enabled && cfg.pubsub_enabled && cfg.full_topic_name().is_some());
+    let Some(gmail_cfg) = gmail_cfg else {
+        return json_ok(
+            StatusCode::OK,
+            &MailWebhookStatusResponse {
+                state: "not_configured".to_owned(),
+                message_events: Vec::new(),
+            },
+        );
+    };
+    let registration = if !gmail_cfg.enabled || !gmail_cfg.sync_enabled || !gmail_cfg.pubsub_enabled
+    {
+        "inactive"
+    } else if !gmail_cfg.pubsub_push_config_complete() {
+        "not_configured"
+    } else if account.auth_status != "active" {
+        "inactive"
+    } else if let Some(store) = state.gmail_store.as_ref() {
+        match store.resolve_account_scope(&account.grant_id).await {
+            Ok(Some((ws, acct, _, _))) => match store.get_sync_state(ws, acct).await {
+                Ok(Some(sync)) => {
+                    if sync.watch_last_error.is_some() {
+                        "failing"
+                    } else if sync.watch_expiration.is_some_and(|exp| exp <= Utc::now()) {
+                        "failed"
+                    } else if sync.watch_expiration.is_some()
+                        && sync.watch_renewed_at.is_some()
+                        && sync.watch_topic == gmail_cfg.full_topic_name()
+                        && sync.watch_client_id.as_deref() == Some(gmail_cfg.client_id.as_str())
+                    {
+                        "active"
+                    } else {
+                        "unknown"
+                    }
+                }
+                Ok(None) => "unknown",
+                Err(_) => "unavailable",
+            },
+            Ok(None) => "unknown",
+            Err(_) => "unavailable",
+        }
+    } else {
+        "unavailable"
+    };
     json_ok(
         StatusCode::OK,
         &MailWebhookStatusResponse {
-            state: if pubsub_enabled {
-                "active".to_string()
-            } else {
-                "disabled".to_string()
-            },
-            message_events: if pubsub_enabled {
-                vec![
-                    "messagesAdded".to_string(),
-                    "labelsAdded".to_string(),
-                    "labelsRemoved".to_string(),
+            // 'active' is proof of registration, not guaranteed delivery; polling
+            // remains authoritative. Never claim active just from config settings.
+            state: registration.to_owned(),
+            message_events: if registration == "active" {
+                [
+                    "messagesAdded",
+                    "messagesDeleted",
+                    "labelsAdded",
+                    "labelsRemoved",
                 ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
             } else {
                 Vec::new()
             },

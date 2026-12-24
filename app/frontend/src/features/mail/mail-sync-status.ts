@@ -54,6 +54,7 @@ const stateAliases: Record<string, MailSyncState> = {
 };
 const errorHints: Record<string, string> = {
   provider_auth: '请重新授权邮箱后再重试。',
+  provider_configuration_invalid: 'Google Cloud 应用凭据配置有误，请检查集成设置。',
   provider_limit: '邮箱服务暂时限流，请稍后重试。',
   provider_rejected: '邮箱服务拒绝了同步请求，请检查授权后重试。',
   refresh_revoked: 'Google OAuth 授权已过期或被撤销，请重新授权邮箱。',

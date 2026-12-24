@@ -508,7 +508,7 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     let admin = IntegrationAdministration {
         store: IntegrationSettingsStore::new(pool, crypto.clone()),
         gmail: tx,
-        gmail_write: Mutex::default(),
+        gmail_write: Default::default(),
         zernio_write: Mutex::default(),
         google_translate_write: Mutex::default(),
         amazon_sp_write: Mutex::default(),

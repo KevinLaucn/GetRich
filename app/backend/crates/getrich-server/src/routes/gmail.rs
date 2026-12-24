@@ -670,6 +670,8 @@ pub async fn gmail_oauth_callback(
     let Some(admin) = state.integrations.as_ref() else {
         return redirect_with_outcome("unavailable", pending.return_to.as_deref());
     };
+    // Serialize remote OAuth exchange with disconnect/Watch changes.
+    let _configuration_guard = admin.gmail_write.lock().await;
     let Some(cfg) = admin.gmail.borrow().clone() else {
         return redirect_with_outcome("missing_configuration", pending.return_to.as_deref());
     };
@@ -735,7 +737,6 @@ pub async fn gmail_oauth_callback(
 
     // The token exchange and profile lookup can take time. Do not commit an
     // authorization for a client configuration replaced while they were in flight.
-    let _configuration_guard = admin.gmail_write.lock().await;
     if !admin.gmail.borrow().as_ref().is_some_and(|current| {
         current.enabled
             && current.client_id == cfg.client_id
@@ -784,6 +785,8 @@ pub async fn gmail_oauth_callback(
         return redirect_with_outcome(code, pending.return_to.as_deref());
     }
 
+    // New account is durable; wake bounded sync/Watch scheduler immediately.
+    admin.gmail.send_modify(|_| {});
     redirect_with_outcome("connected", pending.return_to.as_deref())
 }
 

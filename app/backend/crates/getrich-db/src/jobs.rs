@@ -567,7 +567,11 @@ impl BackgroundJobQueue {
                                THEN 'pending' ELSE 'failed' END,
                  next_run_at = COALESCE($5::timestamptz, next_run_at),
                  payload = CASE WHEN $5::timestamptz IS NOT NULL AND attempts < max_attempts
-                   THEN jsonb_set(payload, '{submissionPhase}', to_jsonb('pending'::text))
+                   THEN jsonb_set(
+                     CASE WHEN $4 = 'provider_auth_retry'
+                          THEN jsonb_set(payload, '{authRetryUsed}', 'true'::jsonb)
+                          ELSE payload END,
+                     '{submissionPhase}', to_jsonb('pending'::text))
                    ELSE jsonb_set(payload - 'rawMimeB64' - 'payload' - 'archive_snapshot',
                                   '{submissionPhase}', to_jsonb('failed'::text)) END,
                  mail_submission_started = false, mail_evidence_attempt = 0,

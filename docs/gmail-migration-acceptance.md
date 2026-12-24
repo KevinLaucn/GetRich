@@ -109,3 +109,11 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 - [ ] **真实 Pub/Sub Push & `users.watch`**：在独立测试项目配置同项目 Topic + `gmail-api-push@system.gserviceaccount.com` Publisher + OIDC Push Subscription，验证 `watch` 即刻通知入库与增量同步。
 - [ ] **最小手工双向发件对账**：测试邮箱 A → B 与 B → A 各发 1 封（含 1 个允许的 `sendAs` 别名与 1 个内联 CID 图片），双方记录精确 `RFC Message-ID` 与 Gmail `SENT`/`INBOX` 只读比对，确认无重复发送、无遗漏归档。
 - [ ] **真实 Windows 桌面客户端实机联调**：验证新版 Windows 安装包升级、版本协商、SQLite 缓存隔离与收发/同步。
+
+### E. OAuth / Token / Watch 生命周期专项（0111–0112）
+
+- Access Token 仅在即将过期或 Gmail 明确返回 HTTP 401 时刷新；按账号单飞，刷新结果按版本及授权身份比较后写入加密凭据。不将 `invalid_client`、`unauthorized_client` 或不明确的 OAuth 错误当作邮箱撤销。仅当前授权的明确 `invalid_grant` 可标记失效；旧刷新结果不能恢复已撤销的凭据。
+- “删除邮箱连接”是 GetRich 本地解绑，删除本地加密凭据、停止该连接的处理，不会向 Google 执行项目级 grant revoke。Google 项目中的撤销可能使同一项目下的其他 OAuth 客户端失效；如需撤销 Google 授权，由用户在 Google 账号安全设置中单独管理。旧 Watch 至其上游到期前可能继续推送，已验证且确定属于旧/停用连接的通知直接安全确认，不再入队。停用实时推送不等于删除邮箱或关闭 History 补偿同步。
+- Gmail Watch 记录实际成功续期时间及到期时间，按每日续期；只接受仍属于当前配置、授权和同步租约的响应，不能用 Watch 的 historyId 直接推进已处理游标。新授权与配置改变无需等下一次周期。真实 Watch/Pub/Sub 不健康时显示降级，History 周期补偿继续承担收件保障。
+- 明确 HTTP 401 拒绝发送后，刷新该次请求所用授权，原子记录一次安全重试及原 MIME；连续 401 终止，不自动重复提交。HTTP 超时、网络中断、5xx 与不明确响应仍只进入 SENT 核对，不走这条重试路径。
+- 隔离验收覆盖撤销后迟到的刷新写入、解绑/重新授权、配置错误、401 一次成功和连续 401 拒绝、Watch 续期/配置改变并行、失效通知及健康邮箱隔离。真实外部验收必须使用独立 Google Cloud **项目**和测试邮箱，不能仅更换同一项目的 OAuth Client ID；不要对生产授权执行撤销测试。

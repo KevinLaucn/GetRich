@@ -85,6 +85,8 @@ pub struct GmailMailboxSyncState {
     pub observed_latest_history_id: Option<u64>,
     pub last_observed_at: Option<DateTime<Utc>>,
     pub watch_expiration: Option<DateTime<Utc>>,
+    pub watch_renewed_at: Option<DateTime<Utc>>,
+    pub watch_last_error: Option<String>,
     pub watch_topic: Option<String>,
     pub watch_client_id: Option<String>,
     pub watch_generation: i32,
@@ -637,7 +639,8 @@ impl PostgresGmailStore {
                AND account_id = $2
                AND token_version = $4
                AND auth_generation = $5
-               AND oauth_client_id IS NOT DISTINCT FROM $6",
+               AND oauth_client_id IS NOT DISTINCT FROM $6
+               AND auth_state = 'active'",
         )
         .bind(workspace_id)
         .bind(account_id)
@@ -648,76 +651,6 @@ impl PostgresGmailStore {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
-    }
-
-    /// Atomically updates tokens only if `expected_version` matches, preventing
-    /// concurrent refresh races from clobbering a rotated refresh token.
-    pub async fn compare_and_swap_tokens(
-        &self,
-        workspace_id: Uuid,
-        account_id: Uuid,
-        expected_version: i64,
-        new_tokens: &GmailOAuthTokens,
-    ) -> Result<bool, DbError> {
-        let sealed = self.encrypt_tokens(workspace_id, account_id, new_tokens)?;
-        let res = sqlx::query(
-            "UPDATE facai.gmail_oauth_credentials
-             SET encrypted_tokens = $3,
-                 token_version = token_version + 1,
-                 auth_state = 'active',
-                 last_error = NULL,
-                 updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND account_id = $2 AND token_version = $4",
-        )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(sealed)
-        .bind(expected_version)
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected() == 1)
-    }
-
-    pub async fn mark_auth_revoked(
-        &self,
-        workspace_id: Uuid,
-        account_id: Uuid,
-        state: &str,
-        reason: &str,
-    ) -> Result<(), DbError> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "UPDATE facai.gmail_oauth_credentials
-             SET auth_state = $3, last_error = $4, updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND account_id = $2",
-        )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(state)
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query("SELECT facai.gmail_set_account_auth_status($1, $2, $3)")
-            .bind(account_id)
-            .bind("revoked")
-            .bind(reason)
-            .execute(&mut *tx)
-            .await?;
-
-        sqlx::query(
-            "UPDATE facai.gmail_mailbox_sync
-             SET sync_status = 'auth_blocked', last_error = $3, updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND account_id = $2",
-        )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -731,105 +664,53 @@ impl PostgresGmailStore {
         state: &str,
         reason: &str,
     ) -> Result<bool, DbError> {
-        let mut tx = self.pool.begin().await?;
-        let res = sqlx::query(
-            "UPDATE facai.gmail_oauth_credentials
-             SET auth_state = $6, last_error = $7, updated_at = clock_timestamp()
-             WHERE workspace_id = $1
-               AND account_id = $2
-               AND token_version = $3
-               AND auth_generation = $4
-               AND oauth_client_id IS NOT DISTINCT FROM $5",
-        )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(expected_version)
-        .bind(expected_auth_generation)
-        .bind(expected_client_id)
-        .bind(state)
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?;
-        if res.rows_affected() == 0 {
-            return Ok(false);
-        }
-
-        sqlx::query("SELECT facai.gmail_set_account_auth_status($1, $2, $3)")
+        Ok(
+            sqlx::query_scalar(
+                "SELECT facai.gmail_mark_auth_revoked_guarded($1,$2,$3,$4,$5,$6,$7)",
+            )
+            .bind(workspace_id)
             .bind(account_id)
-            .bind("revoked")
+            .bind(expected_version)
+            .bind(expected_auth_generation)
+            .bind(expected_client_id)
+            .bind(state)
             .bind(reason)
-            .execute(&mut *tx)
-            .await?;
-
-        sqlx::query(
-            "UPDATE facai.gmail_mailbox_sync
-             SET sync_status = 'auth_blocked', last_error = $3, updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND account_id = $2",
+            .fetch_one(&self.pool)
+            .await?,
         )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-        Ok(true)
     }
 
-    pub async fn mark_auth_revoked_if_version(
+    pub async fn disconnect_account_guarded(
         &self,
+        grant_id: &str,
         workspace_id: Uuid,
         account_id: Uuid,
-        expected_version: i64,
-        state: &str,
-        reason: &str,
+        expected_auth_generation: i32,
+        expected_token_version: Option<i64>,
     ) -> Result<bool, DbError> {
-        let mut tx = self.pool.begin().await?;
-        let res = sqlx::query(
-            "UPDATE facai.gmail_oauth_credentials
-             SET auth_state = $4, last_error = $5, updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND account_id = $2 AND token_version = $3",
+        Ok(
+            sqlx::query_scalar("SELECT facai.gmail_disconnect_account_guarded($1,$2,$3,$4,$5)")
+                .bind(grant_id)
+                .bind(workspace_id)
+                .bind(account_id)
+                .bind(expected_auth_generation)
+                .bind(expected_token_version)
+                .fetch_one(&self.pool)
+                .await?,
         )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(expected_version)
-        .bind(state)
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?;
-        if res.rows_affected() == 0 {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-
-        sqlx::query("SELECT facai.gmail_set_account_auth_status($1, $2, $3)")
-            .bind(account_id)
-            .bind("revoked")
-            .bind(reason)
-            .execute(&mut *tx)
-            .await?;
-
-        sqlx::query(
-            "UPDATE facai.gmail_mailbox_sync
-             SET sync_status = 'auth_blocked', last_error = $3, updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND account_id = $2",
-        )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-        Ok(true)
     }
 
     pub async fn disconnect_account(&self, grant_id: &str) -> Result<bool, DbError> {
-        let ok: bool = sqlx::query_scalar("SELECT facai.gmail_disconnect_account($1)")
-            .bind(grant_id)
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(ok)
+        let Some((ws, acct, _, _, _, generation)) = self.resolve_account_identity(grant_id).await?
+        else {
+            return Ok(false);
+        };
+        let version = self
+            .read_credentials(ws, acct)
+            .await?
+            .map(|creds| creds.token_version);
+        self.disconnect_account_guarded(grant_id, ws, acct, generation, version)
+            .await
     }
 
     pub async fn set_sender_name(&self, grant_id: &str, name: &str) -> Result<String, DbError> {
@@ -879,6 +760,7 @@ impl PostgresGmailStore {
                     s.observed_latest_history_id::text AS observed_text,
                     s.last_observed_at,
                     s.watch_expiration, s.watch_topic, s.watch_client_id, s.watch_generation,
+                    s.watch_renewed_at, s.watch_last_error,
                     s.last_history_sync_at,
                     s.last_full_sync_at, s.sync_status, s.last_error, s.cooldown_until,
                     s.bootstrap_page_token, s.baseline_history_id::text AS baseline_text,
@@ -911,6 +793,8 @@ impl PostgresGmailStore {
             observed_latest_history_id: obs_str.and_then(|s| s.parse::<u64>().ok()),
             last_observed_at: r.try_get("last_observed_at")?,
             watch_expiration: r.try_get("watch_expiration")?,
+            watch_renewed_at: r.try_get("watch_renewed_at")?,
+            watch_last_error: r.try_get("watch_last_error")?,
             watch_topic: r.try_get("watch_topic")?,
             watch_client_id: r.try_get("watch_client_id")?,
             watch_generation: r.try_get("watch_generation").unwrap_or(1),
@@ -1153,6 +1037,32 @@ impl PostgresGmailStore {
         Ok(res.rows_affected() == 1)
     }
 
+    // All worker observations are fenced by the current sync lease.  The
+    // public ingress uses its own immutable binding transaction instead.
+    pub async fn record_observed_history_id_cas(
+        &self,
+        workspace_id: Uuid,
+        account_id: Uuid,
+        lease_token: Uuid,
+        observed_history_id: u64,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE facai.gmail_mailbox_sync SET
+              observed_latest_history_id = GREATEST(observed_latest_history_id, $4::numeric(20,0)),
+              last_observed_at = clock_timestamp()
+             WHERE workspace_id=$1 AND account_id=$2 AND sync_lease_token=$3
+               AND sync_lease_until > clock_timestamp()",
+        )
+        .bind(workspace_id)
+        .bind(account_id)
+        .bind(lease_token)
+        .bind(observed_history_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_watch_state_with_client_cas(
         &self,
         workspace_id: Uuid,
@@ -1161,70 +1071,42 @@ impl PostgresGmailStore {
         expiration: DateTime<Utc>,
         topic: &str,
         client_id: &str,
+        observed_history_id: u64,
     ) -> Result<bool, DbError> {
         let res = sqlx::query(
             "UPDATE facai.gmail_mailbox_sync
              SET watch_expiration = $4, watch_topic = $5, watch_client_id = $6,
-                 updated_at = clock_timestamp()
+                 watch_renewed_at = clock_timestamp(), watch_last_error = NULL,
+                 observed_latest_history_id = GREATEST(observed_latest_history_id, $7::numeric(20,0)),
+                 last_observed_at = clock_timestamp(), updated_at = clock_timestamp()
              WHERE workspace_id = $1 AND account_id = $2
                AND sync_lease_token = $3 AND sync_lease_until > clock_timestamp()",
+        )
+        .bind(workspace_id).bind(account_id).bind(lease_token)
+        .bind(expiration).bind(topic).bind(client_id).bind(observed_history_id.to_string())
+        .execute(&self.pool).await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    pub async fn set_watch_error_cas(
+        &self,
+        workspace_id: Uuid,
+        account_id: Uuid,
+        lease_token: Uuid,
+        error: &str,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE facai.gmail_mailbox_sync SET watch_last_error=$4, updated_at=clock_timestamp()
+             WHERE workspace_id=$1 AND account_id=$2 AND sync_lease_token=$3
+               AND sync_lease_until > clock_timestamp()",
         )
         .bind(workspace_id)
         .bind(account_id)
         .bind(lease_token)
-        .bind(expiration)
-        .bind(topic)
-        .bind(client_id)
+        .bind(error)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
-    }
-
-    pub async fn update_watch_state_with_client(
-        &self,
-        workspace_id: Uuid,
-        account_id: Uuid,
-        expiration: DateTime<Utc>,
-        topic: &str,
-        client_id: &str,
-    ) -> Result<(), DbError> {
-        sqlx::query(
-            "UPDATE facai.gmail_mailbox_sync
-             SET watch_expiration = $3,
-                 watch_topic = $4,
-                 watch_client_id = $5,
-                 updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND account_id = $2",
-        )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(expiration)
-        .bind(topic)
-        .bind(client_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn update_watch_state(
-        &self,
-        workspace_id: Uuid,
-        account_id: Uuid,
-        expiration: DateTime<Utc>,
-        topic: &str,
-    ) -> Result<(), DbError> {
-        sqlx::query(
-            "UPDATE facai.gmail_mailbox_sync
-             SET watch_expiration = $3, watch_topic = $4, updated_at = clock_timestamp()
-             WHERE workspace_id = $1 AND account_id = $2",
-        )
-        .bind(workspace_id)
-        .bind(account_id)
-        .bind(expiration)
-        .bind(topic)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 
     pub async fn set_sync_status_cas(

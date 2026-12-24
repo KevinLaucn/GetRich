@@ -409,6 +409,18 @@ https://${pixelHost} {
   };
   requireStatus(await call(pubsubPath, { method: 'POST', body: pushEnvelope }), 401, 'Unsigned Pub/Sub push');
   const jwt = signPubSubJwt();
+  const invalidPush = structuredClone(pushEnvelope);
+  delete invalidPush.message.publishTime;
+  requireStatus(await call(pubsubPath, {
+    method: 'POST', body: invalidPush, headers: { Authorization: 'Bearer ' + jwt },
+  }), 400, 'Signed push missing publishTime');
+  const unknownPush = structuredClone(pushEnvelope);
+  unknownPush.message.messageId = 'fixture-obsolete-mailbox';
+  unknownPush.message.data = Buffer.from(JSON.stringify({ emailAddress: 'unknown@example.test', historyId: 105 })).toString('base64url');
+  requireStatus(await call(pubsubPath, {
+    method: 'POST', body: unknownPush, headers: { Authorization: 'Bearer ' + jwt },
+  }), 204, 'Signed obsolete mailbox push ACK');
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.gmail_pubsub_notifications WHERE message_id='fixture-obsolete-mailbox'"), '0');
   const baselineEnvelope = {
     subscription: pubsubSubscription,
     message: {

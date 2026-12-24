@@ -29,6 +29,7 @@ struct MockGmailState {
     refresh_calls: AtomicUsize,
     send_calls: AtomicUsize,
     fail_send_500_once: AtomicBool,
+    reject_send_401_count: AtomicUsize,
     history_404_once: AtomicBool,
     sent_messages: Mutex<Vec<Value>>,
     last_query_msgid: Mutex<Option<String>>,
@@ -171,6 +172,9 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
             "/gmail/v1/users/me/messages/send",
             post(|State(s): State<Arc<MockGmailState>>, Json(body): Json<Value>| async move {
                 s.send_calls.fetch_add(1, Ordering::SeqCst);
+                if s.reject_send_401_count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"expired access token"}})));
+                }
                 let raw_str = body["raw"].as_str().unwrap_or("");
                 let rfc_id = if let Ok(bytes) = URL_SAFE_NO_PAD.decode(raw_str) {
                     let text = String::from_utf8_lossy(&bytes);
@@ -626,9 +630,9 @@ async fn gmail_incremental_sync_hardening_e2e() {
         client_secret: "secret".to_string(),
         pubsub_project_id: Some("proj".to_string()),
         pubsub_topic: Some("topic".to_string()),
-        pubsub_subscription: None,
-        pubsub_audience: None,
-        pubsub_service_account_email: None,
+        pubsub_subscription: Some("sub".to_string()),
+        pubsub_audience: Some("https://fixture.test/webhooks/gmail/pubsub".to_string()),
+        pubsub_service_account_email: Some("push@fixture.test".to_string()),
         pubsub_enabled: true,
         sync_enabled: true,
         tracking_enabled: true,
@@ -2935,4 +2939,165 @@ async fn gmail_second_round_closure_e2e() {
         Some(true),
         "U8 empty Gmail mailbox after full sync must report archiveReady=true"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_definite_401_refreshes_once_and_never_blindly_resends() {
+    let db_url = std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL")
+        .or_else(|_| std::env::var("FACAI_TEST_DB_URL"))
+        .expect("isolated test database");
+    let pool = PgPool::connect(&db_url).await.unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let saved = SavedGmailSettings {
+        enabled: true,
+        client_id: "test-401-client".into(),
+        client_secret: "test-401-secret".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
+        sync_enabled: true,
+        tracking_enabled: false,
+    };
+    let queue = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, "mail_send").unwrap();
+    for reject_count in [1, 2] {
+        let mock = Arc::new(MockGmailState {
+            reject_send_401_count: AtomicUsize::new(reject_count),
+            ..Default::default()
+        });
+        let base_url = start_mock_gmail_server(mock.clone()).await;
+        let email = format!("send-401-{reject_count}@example.com");
+        let grant = format!("gmail:{email}");
+        let (ws, acct) = store
+            .upsert_account_with_tokens(
+                &saved.client_id,
+                &grant,
+                &email,
+                Some(&format!("sub-401-{reject_count}")),
+                None,
+                &GmailOAuthTokens {
+                    access_token: "old-access".into(),
+                    refresh_token: "old-refresh".into(),
+                    expires_at_ms: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                    scopes: vec!["https://www.googleapis.com/auth/gmail.modify".into()],
+                    token_type: "Bearer".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let processor = GmailSendProcessor::new(
+            pool.clone(),
+            store.clone(),
+            GmailClient::new(),
+            GmailTokenManager::new(),
+        );
+        let message_id = format!("send-401-{reject_count}@getrich.mail");
+        let raw = URL_SAFE_NO_PAD.encode(format!(
+            "From: {email}\r\nTo: recipient@example.com\r\nMessage-ID: <{message_id}>\r\n\r\nTest"
+        ));
+        let payload = GmailSendJobPayload {
+            provider: "gmail".into(),
+            account_grant: grant.clone(),
+            request_key: format!("req-401-{reject_count}"),
+            rfc_message_id: message_id,
+            raw_mime_b64: raw.clone(),
+            submission_phase: "pending".into(),
+            account_uuid: Some(acct),
+            auth_generation: Some(
+                store
+                    .read_credentials(ws, acct)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .auth_generation,
+            ),
+            ..Default::default()
+        };
+        let job_id = JobQueueStore::enqueue(
+            &queue,
+            &JobSubmission {
+                kind: "mail.send".into(),
+                subject_ref: format!("gmail:{acct}"),
+                dedupe_key: format!("gmail-401:{reject_count}"),
+                run_at: chrono::Utc::now(),
+                max_attempts: 6,
+                correlation: Default::default(),
+            },
+        )
+        .await
+        .unwrap()
+        .job
+        .id;
+        let lease = Uuid::new_v4();
+        let val = serde_json::to_value(payload).unwrap();
+        sqlx::query("UPDATE facai.background_jobs SET status = 'running', mail_submission_started = false, lease_token = $2, lease_until = clock_timestamp() + interval '2 minutes', payload = $3 WHERE id = $1")
+            .bind(job_id).bind(lease).bind(&val).execute(&pool).await.unwrap();
+        processor
+            .process_job(&queue, job_id, lease, Some(val), &saved, Some(&base_url))
+            .await;
+        let (phase, fence, next): (String, bool, Value) = sqlx::query_as(
+            "SELECT status,mail_submission_started,payload FROM facai.background_jobs WHERE id=$1",
+        )
+        .bind(job_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(phase, "pending");
+        assert!(!fence);
+        assert_eq!(next["authRetryUsed"], true);
+        assert_eq!(next["rawMimeB64"], raw);
+        assert_eq!(mock.refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.send_calls.load(Ordering::SeqCst), 1);
+        assert!(mock.sent_messages.lock().await.is_empty());
+        assert_eq!(
+            store
+                .read_credentials(ws, acct)
+                .await
+                .unwrap()
+                .unwrap()
+                .tokens
+                .access_token,
+            "access-tok-0"
+        );
+        let lease = Uuid::new_v4();
+        sqlx::query("UPDATE facai.background_jobs SET status='running', lease_token=$2, lease_until=clock_timestamp()+interval '2 minutes' WHERE id=$1")
+            .bind(job_id).bind(lease).execute(&pool).await.unwrap();
+        // New processor represents restart; durable one-time marker still governs.
+        let processor = GmailSendProcessor::new(
+            pool.clone(),
+            store.clone(),
+            GmailClient::new(),
+            GmailTokenManager::new(),
+        );
+        processor
+            .process_job(&queue, job_id, lease, Some(next), &saved, Some(&base_url))
+            .await;
+        let (state, final_payload): (String, Value) =
+            sqlx::query_as("SELECT status,payload FROM facai.background_jobs WHERE id=$1")
+                .bind(job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            state,
+            if reject_count == 1 {
+                "succeeded"
+            } else {
+                "failed"
+            }
+        );
+        assert!(final_payload.get("rawMimeB64").is_none());
+        assert_eq!(mock.refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.send_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            mock.sent_messages.lock().await.len(),
+            if reject_count == 1 { 1 } else { 0 }
+        );
+    }
 }

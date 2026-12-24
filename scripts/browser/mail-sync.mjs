@@ -895,7 +895,7 @@ regression: try {
       await check("document.querySelector('[role=dialog]')?.textContent.includes('10 / 10 封')");
       points.push(await measure());
       await evaluate("window.finishDetails('webhook')");
-      const statusText = width === 390 ? '接收已启用' : 'Gmail 已启用';
+      const statusText = width === 390 ? '接收已启用' : 'Gmail 监听已注册';
       await check(`document.querySelector('[role=dialog]')?.textContent.includes(${JSON.stringify(statusText)})`);
       assert.equal(await evaluate(`(() => {
         const row = document.querySelector('[role=dialog] [aria-label=服务状态]').lastElementChild;
@@ -958,7 +958,7 @@ regression: try {
   })()`;
   const scopeButton = '[role=dialog][data-open] button[data-slot=collapsible-trigger]';
   await chooseMailboxAction('连接详情');
-  await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail 已启用')");
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail 监听已注册')");
   await check("document.querySelector('[role=dialog]')?.textContent.includes('新邮件')");
   await check(
     "document.querySelector('[role=dialog]')?.textContent.includes('Gmail / Google Workspace')",
@@ -996,7 +996,7 @@ regression: try {
   await check(`${testTimestamp} === '2026-12-14T04:50:00.000Z'`);
   await closeDialog();
   await chooseMailboxAction('连接详情');
-  await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail 已启用')");
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail 监听已注册')");
   assert.equal(await evaluate(testTimestamp), '2026-12-14T04:50:00.000Z');
   assert.equal(await evaluate('window.mailConnectionTestCalls'), 1);
   await evaluate(

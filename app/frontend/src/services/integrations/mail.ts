@@ -78,6 +78,7 @@ const errorText: Record<string, string> = {
   invalid_mail_reply_to: '请输入有效的回复地址（Reply-To）。',
   invalid_mail_signature: '签名内容过长或包含无效字符，请缩短后保存。',
   provider_auth: 'Gmail 拒绝了凭据。请重新授权邮箱或检查 Google Cloud 配置。',
+  provider_configuration_invalid: 'Google Cloud 应用凭据配置有误，请检查 Gmail 集成设置。',
   mail_mutation_pending: '邮件操作已受理，等待同步。',
   mail_mutation_partial: '部分邮件操作尚未完成，请核对同步后的状态。',
   provider_limit: 'Gmail API 限流，请稍后再试。',

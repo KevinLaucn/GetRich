@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 use uuid::Uuid;
 
 use getrich_db::gmail::{GmailOAuthTokens, PostgresGmailStore, StoredGmailCredentials};
 use getrich_integrations::gmail::types::{GmailError, GmailErrorKind, GmailSettings};
 use getrich_integrations::gmail::{GmailClient, refresh_access_token};
+
+use crate::integration_settings::SavedGmailSettings;
 
 /// Per-account single-flight OAuth token manager.
 /// Guarantees concurrent requests for the same mailbox share one refresh call,
@@ -15,11 +17,47 @@ type AccountLockMap = Arc<Mutex<HashMap<(Uuid, Uuid), Arc<Mutex<()>>>>>;
 #[derive(Clone, Default)]
 pub struct GmailTokenManager {
     locks: AccountLockMap,
+    configuration: Option<watch::Receiver<Option<SavedGmailSettings>>>,
 }
 
 impl GmailTokenManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_configuration(
+        configuration: Option<watch::Receiver<Option<SavedGmailSettings>>>,
+    ) -> Self {
+        Self {
+            configuration,
+            ..Self::default()
+        }
+    }
+
+    fn ensure_current_configuration(&self, settings: &GmailSettings) -> Result<(), GmailError> {
+        if self.configuration.as_ref().is_some_and(|configuration| {
+            !configuration.borrow().as_ref().is_some_and(|current| {
+                current.enabled
+                    && current.client_id == settings.client_id
+                    && current.client_secret == settings.client_secret
+            })
+        }) {
+            return Err(stale_credentials_error());
+        }
+        Ok(())
+    }
+
+    /// Serialize local credential deletion with any in-flight token refresh, so
+    /// disconnect can use an exact credential-version fence and avoid resurrection.
+    pub async fn lock_account_lifecycle(
+        &self,
+        workspace_id: Uuid,
+        account_id: Uuid,
+    ) -> OwnedMutexGuard<()> {
+        self.account_lock(workspace_id, account_id)
+            .await
+            .lock_owned()
+            .await
     }
 
     async fn account_lock(&self, workspace_id: Uuid, account_id: Uuid) -> Arc<Mutex<()>> {
@@ -111,6 +149,7 @@ impl GmailTokenManager {
         force_refresh: bool,
         failed: Option<&StoredGmailCredentials>,
     ) -> Result<StoredGmailCredentials, GmailError> {
+        self.ensure_current_configuration(settings)?;
         let now_ms = chrono::Utc::now().timestamp_millis();
         let creds = store
             .read_credentials(workspace_id, account_id)
@@ -130,6 +169,7 @@ impl GmailTokenManager {
                 )
             })?;
 
+        self.ensure_current_configuration(settings)?;
         validate_credentials(&creds, settings)?;
         if let Some(failed) = failed {
             if !same_authorization(&creds, failed) {
@@ -169,6 +209,7 @@ impl GmailTokenManager {
                 )
             })?;
 
+        self.ensure_current_configuration(settings)?;
         validate_credentials(&latest, settings)?;
         if failed.is_some_and(|failed| !same_authorization(&latest, failed)) {
             return Err(stale_credentials_error());
@@ -192,32 +233,35 @@ impl GmailTokenManager {
             ));
         }
 
-        let refreshed =
-            match refresh_access_token(client.http(), settings, &latest.tokens.refresh_token).await
-            {
-                Ok(tok) => tok,
-                Err(err) if err.is_auth_failure() => {
-                    let revoked = store
-                        .mark_auth_revoked_guarded(
-                            workspace_id,
-                            account_id,
-                            latest.token_version,
-                            latest.auth_generation,
-                            latest.oauth_client_id.as_deref(),
-                            "revoked",
-                            "refresh_revoked",
-                        )
-                        .await
-                        .map_err(|_| credential_db_error())?;
-                    if !revoked {
-                        return Err(stale_credentials_error());
-                    }
-                    return Err(err);
+        let refresh_result =
+            refresh_access_token(client.http(), settings, &latest.tokens.refresh_token).await;
+        // A worker that completed using obsolete OAuth settings cannot revoke or
+        // overwrite a credential based on the superseded configuration.
+        self.ensure_current_configuration(settings)?;
+        let refreshed = match refresh_result {
+            Ok(tok) => tok,
+            Err(err) if err.is_auth_failure() => {
+                let revoked = store
+                    .mark_auth_revoked_guarded(
+                        workspace_id,
+                        account_id,
+                        latest.token_version,
+                        latest.auth_generation,
+                        latest.oauth_client_id.as_deref(),
+                        "revoked",
+                        "refresh_revoked",
+                    )
+                    .await
+                    .map_err(|_| credential_db_error())?;
+                if !revoked {
+                    return Err(stale_credentials_error());
                 }
-                Err(err) => return Err(err),
-            };
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        };
 
-        let expires_in_secs = refreshed.expires_in.unwrap_or(3600).max(60);
+        let expires_in_secs = refreshed.expires_in.unwrap_or(3600);
         let new_tokens = GmailOAuthTokens {
             access_token: refreshed.access_token.clone(),
             refresh_token: refreshed
@@ -258,6 +302,7 @@ impl GmailTokenManager {
                 .await
                 .map_err(|_| credential_db_error())?
                 .ok_or_else(stale_credentials_error)?;
+            self.ensure_current_configuration(settings)?;
             validate_credentials(&winner, settings)?;
             if winner.auth_generation != latest.auth_generation
                 || winner.oauth_client_id != latest.oauth_client_id
@@ -269,6 +314,7 @@ impl GmailTokenManager {
             return Ok(winner);
         }
 
+        self.ensure_current_configuration(settings)?;
         Ok(StoredGmailCredentials {
             tokens: new_tokens,
             token_version: latest.token_version + 1,

@@ -315,7 +315,9 @@ async fn main() {
         )),
         _ => None,
     };
-    let gmail_token_manager = getrich_server::gmail_auth::GmailTokenManager::new();
+    let gmail_token_manager = getrich_server::gmail_auth::GmailTokenManager::with_configuration(
+        integrations.as_ref().map(|a| a.gmail.subscribe()),
+    );
 
     let state = Arc::new(AppState {
         integrations,
@@ -374,7 +376,8 @@ async fn main() {
                         gmail_client.clone(),
                         gmail_token_manager.clone(),
                     )
-                    .with_notification_config(&config),
+                    .with_notification_config(&config)
+                    .with_watch_lifecycle(admin.gmail_write.clone(), admin.gmail.subscribe()),
                 );
                 Some(tokio::spawn(
                     getrich_server::gmail_sync::supervise_gmail_sync(

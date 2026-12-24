@@ -55,7 +55,7 @@ async fn handle_pubsub_push(
     }
 
     let snapshot = state.settings.borrow().clone();
-    let Some(saved) = snapshot.filter(|s| s.enabled && s.pubsub_enabled) else {
+    let Some(saved) = snapshot else {
         return plain_reply(StatusCode::NOT_FOUND, "");
     };
 
@@ -94,13 +94,19 @@ async fn handle_pubsub_push(
         return plain_reply(StatusCode::UNAUTHORIZED, "missing_bearer_token");
     };
     let settings = saved.settings(state.override_origin.clone());
-    if state
+    if let Err(err) = state
         .client
         .verify_pubsub_jwt(&settings, bearer, expected_aud, expected_sa)
         .await
-        .is_err()
     {
-        return plain_reply(StatusCode::UNAUTHORIZED, "invalid_pubsub_jwt");
+        return if err.is_auth_failure() {
+            plain_reply(StatusCode::UNAUTHORIZED, "invalid_pubsub_jwt")
+        } else {
+            plain_reply(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "pubsub_verification_unavailable",
+            )
+        };
     }
 
     let Ok(envelope) = serde_json::from_slice::<PubSubPushEnvelope>(&body) else {
@@ -131,12 +137,24 @@ async fn handle_pubsub_push(
         return plain_reply(StatusCode::BAD_REQUEST, "invalid_push_fields");
     }
 
-    let publish_time = envelope
+    let Some(publish_time) = envelope
         .message
         .publish_time
         .as_deref()
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc));
+        .map(|dt| dt.with_timezone(&Utc))
+    else {
+        return plain_reply(StatusCode::BAD_REQUEST, "missing_or_invalid_publish_time");
+    };
+    // Only after signature, subscription and event validation. Disabled or
+    // superseded settings must not enqueue; periodic History catch-up remains.
+    if !saved.enabled
+        || !saved.sync_enabled
+        || !saved.pubsub_enabled
+        || state.settings.borrow().as_ref() != Some(&saved)
+    {
+        return plain_reply(StatusCode::NO_CONTENT, "");
+    }
 
     // Resolve/bind immutable identity, enqueue and update the observed target in
     // one transaction before ACK. Duplicate or old-binding delivery has no
@@ -147,14 +165,13 @@ async fn handle_pubsub_push(
             &email,
             history_id,
             envelope.message.message_id.trim(),
-            publish_time,
+            Some(publish_time),
             &saved.client_id,
         )
         .await
     {
-        Ok(status) if status == "unknown_mailbox" => {
-            plain_reply(StatusCode::FORBIDDEN, "unknown_mailbox")
-        }
+        // Unknown/disconnected/rebound mailbox is an obsolete authenticated
+        // delivery, not a reason for Pub/Sub to retry indefinitely.
         Ok(_) => plain_reply(StatusCode::NO_CONTENT, ""),
         Err(_) => plain_reply(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable"),
     }

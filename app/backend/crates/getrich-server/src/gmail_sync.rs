@@ -47,12 +47,18 @@ pub enum SyncAttemptOutcome {
     Busy,
 }
 
+type WatchLifecycle = (
+    Arc<tokio::sync::Mutex<()>>,
+    watch::Receiver<Option<SavedGmailSettings>>,
+);
+
 #[derive(Clone)]
 pub struct GmailSyncEngine {
     pub store: PostgresGmailStore,
     pub client: GmailClient,
     pub token_manager: GmailTokenManager,
     notice_context: Option<(String, String)>,
+    watch_lifecycle: Option<WatchLifecycle>,
 }
 
 impl GmailSyncEngine {
@@ -66,7 +72,151 @@ impl GmailSyncEngine {
             client,
             token_manager,
             notice_context: None,
+            watch_lifecycle: None,
         }
+    }
+
+    pub fn with_watch_lifecycle(
+        mut self,
+        lock: Arc<tokio::sync::Mutex<()>>,
+        settings: watch::Receiver<Option<SavedGmailSettings>>,
+    ) -> Self {
+        self.watch_lifecycle = Some((lock, settings));
+        self
+    }
+
+    // Remote users.watch is serialized with OAuth replacement and
+    // configuration commits in this single-app runtime, not with History I/O.
+    async fn maintain_watch(
+        &self,
+        saved: &SavedGmailSettings,
+        settings: &GmailSettings,
+        account: &StoredGmailAccount,
+        lease: SyncLeaseTarget,
+        access_token: &str,
+    ) -> Result<(), GmailError> {
+        let _guard = if let Some((lock, current)) = &self.watch_lifecycle {
+            let guard = lock.lock().await;
+            if current.borrow().as_ref() != Some(saved) {
+                return Err(GmailError::new(
+                    GmailErrorKind::Unavailable,
+                    "stale_gmail_configuration",
+                    "Gmail configuration changed",
+                ));
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        let SyncLeaseTarget {
+            ws,
+            acct,
+            lease_token,
+        } = lease;
+        let st = self
+            .store
+            .get_sync_state(ws, acct)
+            .await
+            .map_err(|_| db_err("get_watch_state"))?
+            .ok_or_else(stale_lease_err)?;
+        if st.sync_lease_token != Some(lease_token)
+            || st.sync_lease_until.is_none_or(|until| until <= Utc::now())
+        {
+            return Err(stale_lease_err());
+        }
+        let desired = if saved.enabled
+            && saved.sync_enabled
+            && saved.pubsub_enabled
+            && saved.pubsub_push_config_complete()
+        {
+            saved.full_topic_name()
+        } else {
+            None
+        };
+        let now = Utc::now();
+        if let Some(topic) = desired {
+            let needs_watch = st.watch_topic.as_deref() != Some(topic.as_str())
+                || st.watch_client_id.as_deref() != Some(settings.client_id.as_str())
+                || st.watch_last_error.is_some()
+                || st
+                    .watch_renewed_at
+                    .is_none_or(|when| now - when >= ChronoDuration::days(1))
+                || st.watch_expiration.is_none_or(|exp| {
+                    exp - now <= ChronoDuration::seconds(WATCH_RENEW_BEFORE_SECS)
+                });
+            if !needs_watch {
+                return Ok(());
+            }
+            // Persist attempt before the remote side effect: a lost response or
+            // crash still leaves a stop/renew obligation. Preserve last proof.
+            if !self
+                .store
+                .set_watch_error_cas(ws, acct, lease_token, "watch_renewing")
+                .await
+                .map_err(|_| db_err("mark_watch_attempt"))?
+            {
+                return Err(stale_lease_err());
+            }
+            let result = self
+                .client
+                .watch(settings, &account.grant_id, access_token, &topic)
+                .await;
+            let error = match result {
+                Ok(watch) => match (
+                    watch.expiration.and_then(DateTime::from_timestamp_millis),
+                    watch.history_id.filter(|hid| *hid > 0),
+                ) {
+                    (Some(exp), Some(hid)) if exp > Utc::now() => {
+                        if !self
+                            .store
+                            .update_watch_state_with_client_cas(
+                                ws,
+                                acct,
+                                lease_token,
+                                exp,
+                                &topic,
+                                &settings.client_id,
+                                hid,
+                            )
+                            .await
+                            .map_err(|_| db_err("commit_watch_state"))?
+                        {
+                            return Err(stale_lease_err());
+                        }
+                        return Ok(());
+                    }
+                    _ => "invalid_watch_response",
+                },
+                Err(err) => {
+                    tracing::warn!(code=err.code, kind=?err.kind, "Gmail watch renewal failed; History polling continues");
+                    err.code
+                }
+            };
+            if !self
+                .store
+                .set_watch_error_cas(ws, acct, lease_token, error)
+                .await
+                .map_err(|_| db_err("mark_watch_error"))?
+            {
+                return Err(stale_lease_err());
+            }
+        } else if (st.watch_expiration.is_some() || st.watch_last_error.is_some())
+            && st.watch_last_error.as_deref() != Some("watch_disabled")
+        {
+            // Locally disable immediately; no grant-wide remote stop whose
+            // ambiguous timeout could cancel a subsequently rebound Watch.
+            // Existing provider registration expires naturally, and signed
+            // disabled notifications are acknowledged without enqueue.
+            if !self
+                .store
+                .set_watch_error_cas(ws, acct, lease_token, "watch_disabled")
+                .await
+                .map_err(|_| db_err("mark_watch_disabled"))?
+            {
+                return Err(stale_lease_err());
+            }
+        }
+        Ok(())
     }
 
     pub fn with_notification_context(
@@ -109,7 +259,7 @@ impl GmailSyncEngine {
         override_origin: Option<&str>,
         account: &StoredGmailAccount,
     ) -> Result<SyncAttemptOutcome, GmailError> {
-        if !saved.enabled || !saved.sync_enabled || account.auth_status != "active" {
+        if account.auth_status != "active" {
             return Ok(SyncAttemptOutcome::Completed);
         }
 
@@ -127,6 +277,15 @@ impl GmailSyncEngine {
             .get_sync_state(ws, acct)
             .await
             .map_err(|_| db_err("get_sync_state"))?;
+
+        if (!saved.enabled || !saved.sync_enabled)
+            && sync_state.as_ref().is_none_or(|s| {
+                (s.watch_expiration.is_none() && s.watch_last_error.is_none())
+                    || s.watch_last_error.as_deref() == Some("watch_disabled")
+            })
+        {
+            return Ok(SyncAttemptOutcome::Completed);
+        }
 
         if let Some(ref st) = sync_state
             && let Some(cooldown) = st.cooldown_until
@@ -176,15 +335,11 @@ impl GmailSyncEngine {
             lease_token,
         } = lease;
         let settings = saved.settings(override_origin.map(str::to_string));
-        // Independent DB reconciliation: a worker may crash after marking
-        // an email sent but before correlating a previously persisted DSN.
-        sqlx::query_scalar::<_, i32>("SELECT facai.correlate_pending_gmail_dsns($1, $2, $3)")
-            .bind(&settings.client_id)
-            .bind("google")
-            .bind(&account.grant_id)
-            .fetch_one(self.store.pool())
-            .await
-            .map_err(|_| db_err("correlate_pending_gmail_dsns"))?;
+        if !saved.enabled || !saved.sync_enabled {
+            return self
+                .maintain_watch(saved, &settings, account, lease, "")
+                .await;
+        }
         let credentials = match self
             .token_manager
             .get_valid_credentials(&self.store, &self.client, &settings, ws, acct, false)
@@ -212,58 +367,17 @@ impl GmailSyncEngine {
             return Err(stale_lease_err());
         }
 
-        // Renew Pub/Sub watch if enabled and within 24h of expiry, or if topic/client changed.
-        // Watch returns a historyId which only updates observed_latest_history_id, never skipping processed_history_id.
-        if saved.pubsub_enabled
-            && let Some(topic) = saved.full_topic_name()
-        {
-            let needs_watch = sync_state.as_ref().is_none_or(|s| {
-                s.watch_topic.as_deref() != Some(topic.as_str())
-                    || s.watch_client_id.as_deref() != Some(settings.client_id.as_str())
-                    || s.watch_expiration.is_none_or(|exp| {
-                        exp - Utc::now() < ChronoDuration::seconds(WATCH_RENEW_BEFORE_SECS)
-                    })
-            });
-            if needs_watch {
-                match self
-                    .client
-                    .watch(&settings, &account.grant_id, access_token, &topic)
-                    .await
-                {
-                    Ok(watch_res) => {
-                        if let Some(exp_ms) = watch_res.expiration
-                            && let Some(exp_dt) = DateTime::from_timestamp_millis(exp_ms)
-                        {
-                            let _ = self
-                                .store
-                                .update_watch_state_with_client_cas(
-                                    ws,
-                                    acct,
-                                    lease_token,
-                                    exp_dt,
-                                    &topic,
-                                    &settings.client_id,
-                                )
-                                .await;
-                        }
-                        if let Some(obs_hid) = watch_res.history_id {
-                            let _ = self
-                                .store
-                                .record_observed_history_id(ws, acct, obs_hid)
-                                .await;
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            code = err.code,
-                            kind = ?err.kind,
-                            "Gmail watch renewal failed; continuing incremental sync via polling"
-                        );
-                    }
-                }
-            }
-        }
-
+        self.maintain_watch(saved, &settings, account, lease, access_token)
+            .await?;
+        // Independent DB reconciliation: a worker may crash after marking
+        // an email sent but before correlating a previously persisted DSN.
+        sqlx::query_scalar::<_, i32>("SELECT facai.correlate_pending_gmail_dsns($1, $2, $3)")
+            .bind(&settings.client_id)
+            .bind("google")
+            .bind(&account.grant_id)
+            .fetch_one(self.store.pool())
+            .await
+            .map_err(|_| db_err("correlate_pending_gmail_dsns"))?;
         let cursor = sync_state
             .filter(|s| s.baseline_history_id.is_none())
             .and_then(|s| s.history_id);
@@ -434,7 +548,14 @@ impl GmailSyncEngine {
                     "Gmail profile did not return a baseline history ID",
                 )
             })?;
-            let _ = self.store.record_observed_history_id(ws, acct, hid).await;
+            if !self
+                .store
+                .record_observed_history_id_cas(ws, acct, lease_token, hid)
+                .await
+                .map_err(|_| db_err("record_observed_history"))?
+            {
+                return Err(stale_lease_err());
+            }
             let saved = self
                 .store
                 .save_scan_baseline_cas(ws, acct, lease_token, Some(hid), true)
@@ -761,7 +882,14 @@ impl GmailSyncEngine {
 
             if let Some(hid) = page.history_id {
                 latest_history_id = Some(latest_history_id.map_or(hid, |cur| cur.max(hid)));
-                let _ = self.store.record_observed_history_id(ws, acct, hid).await;
+                if !self
+                    .store
+                    .record_observed_history_id_cas(ws, acct, lease_token, hid)
+                    .await
+                    .map_err(|_| db_err("record_observed_history"))?
+                {
+                    return Err(stale_lease_err());
+                }
             }
 
             let mut page_ops: HashMap<String, (u64, HistoryOp)> = HashMap::new();
@@ -872,11 +1000,30 @@ impl GmailSyncEngine {
                     }
                     page_token = Some(tok);
                 }
-                _ => break,
+                _ => {
+                    latest_history_id = Some(
+                        page.history_id
+                            .filter(|id| *id >= start_history_id && *id > 0)
+                            .ok_or_else(|| {
+                                GmailError::new(
+                                    GmailErrorKind::InvalidResponse,
+                                    "gmail_missing_history_id",
+                                    "Final Gmail History page has no valid checkpoint",
+                                )
+                            })?,
+                    );
+                    break;
+                }
             }
         }
 
-        let next_cursor = latest_history_id.unwrap_or(start_history_id);
+        let next_cursor = latest_history_id.ok_or_else(|| {
+            GmailError::new(
+                GmailErrorKind::InvalidResponse,
+                "gmail_missing_history_id",
+                "Gmail History has no checkpoint",
+            )
+        })?;
         if full_sync_after_bootstrap {
             return Ok(next_cursor);
         }
@@ -1441,6 +1588,7 @@ pub async fn supervise_gmail_sync(
     let mut tasks = tokio::task::JoinSet::new();
     let mut active = HashSet::new();
     let mut active_tasks = HashMap::new();
+    let mut settings_changed_while_active = HashSet::new();
     // Alternate ready sources so a continuous push queue cannot starve the
     // periodic catch-up backlog, nor a long bootstrap block new other mail.
     let mut prefer_push = true;
@@ -1450,10 +1598,11 @@ pub async fn supervise_gmail_sync(
             return;
         }
         let snapshot = settings_rx.borrow_and_update().clone();
-        let Some(saved) = snapshot.filter(|s| s.enabled && s.sync_enabled) else {
+        let Some(saved) = snapshot else {
             tasks.shutdown().await;
             active.clear();
             active_tasks.clear();
+            settings_changed_while_active.clear();
             pending_fallback.clear();
             last_fallback_poll = std::time::Instant::now() - FALLBACK_POLL_INTERVAL;
             tokio::select! {
@@ -1485,7 +1634,9 @@ pub async fn supervise_gmail_sync(
             }
         }
 
-        let mut push_empty = false;
+        // Previously accepted durable jobs can be safely drained by History even
+        // when push is now disabled; new authenticated pushes are discarded.
+        let mut push_empty = !saved.enabled || !saved.sync_enabled;
         while tasks.len() < FALLBACK_CONCURRENCY && !*stopping.borrow() {
             let fallback_ready = !pending_fallback.is_empty();
             let try_push = !push_empty && (prefer_push || !fallback_ready);
@@ -1544,7 +1695,14 @@ pub async fn supervise_gmail_sync(
         tokio::select! {
             biased;
             _ = async { let _ = stopping.wait_for(|v| *v).await; } => { tasks.shutdown().await; return; },
-            res = settings_rx.changed() => if res.is_err() { tasks.shutdown().await; return; },
+            res = settings_rx.changed() => {
+                if res.is_err() { tasks.shutdown().await; return; }
+                // OAuth completion/config updates should not wait five minutes.
+                // Active accounts rerun after their current lease exits.
+                last_fallback_poll = std::time::Instant::now() - FALLBACK_POLL_INTERVAL;
+                pending_fallback.clear();
+                settings_changed_while_active.extend(active.iter().copied());
+            },
             completed = tasks.join_next_with_id(), if !tasks.is_empty() => {
                 let task_id = match completed {
                     Some(Ok((id,()))) => Some(id),
@@ -1556,6 +1714,9 @@ pub async fn supervise_gmail_sync(
                 };
                 if let Some(id) = task_id.and_then(|id| active_tasks.remove(&id)) {
                     active.remove(&id);
+                    if settings_changed_while_active.remove(&id) {
+                        last_fallback_poll = std::time::Instant::now() - FALLBACK_POLL_INTERVAL;
+                    }
                 }
             }
             _ = tokio::time::sleep(PUBSUB_POLL_INTERVAL) => {}

@@ -143,9 +143,9 @@ const webhookStates: StateMap = {
   receiver_disabled: ['接收已关闭', 'secondary'],
   pending_secret: ['待填签名密钥', 'warning-light'],
   receiver_enabled: ['接收已启用', 'success-light'],
-  active: ['Gmail 已启用', 'success-light'],
-  failing: ['投递异常', 'warning-light'],
-  failed: ['投递失败', 'destructive-light'],
+  active: ['Gmail 监听已注册', 'success-light'],
+  failing: ['监听续期异常', 'warning-light'],
+  failed: ['监听已过期', 'destructive-light'],
   inactive: ['已暂停', 'secondary'],
   unknown: ['未确认', 'secondary'],
   unavailable: ['暂时无法查询', 'warning-light'],
@@ -160,6 +160,10 @@ const eventLabels: Record<string, string | undefined> = {
   'message.created': '新邮件',
   'message.updated': '邮件更新',
   'message.deleted': '邮件删除',
+  messagesAdded: '新邮件',
+  messagesDeleted: '邮件删除',
+  labelsAdded: '标签添加',
+  labelsRemoved: '标签移除',
 };
 
 const permissionIcons: Record<string, LucideIcon | undefined> = {
@@ -498,9 +502,11 @@ function ConnectionReport({
                 icon={Webhook}
                 label="实时同步（Webhook）"
                 description={
-                  webhook?.state === 'receiver_enabled'
-                    ? ''
-                    : events || (!webhook ? '' : undefined)
+                  webhook?.state === 'active'
+                    ? ['已注册监听，实际同步由 History 校验', events].filter(Boolean).join(' · ')
+                    : webhook?.state === 'receiver_enabled'
+                      ? ''
+                      : events || (!webhook ? '' : undefined)
                 }
                 states={webhookStates}
                 value={webhook?.state}
@@ -594,7 +600,7 @@ function DisconnectMailboxDialog({
             <AlertDialogDescription>
               {sample
                 ? '只会移除此示例邮箱连接。'
-                : '将撤销此邮箱的 Gmail 授权并停止同步。原邮箱里的邮件和本地归档都会保留。'}
+                : '将移除搞钱办保存的 Gmail 凭据并停止同步，原邮箱和本地归档保留。如需彻底撤销 Google 端授权，请在 Google 账号的第三方应用访问权限中移除。'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <label className="grid gap-2 text-sm">

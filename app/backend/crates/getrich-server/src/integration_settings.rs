@@ -22,7 +22,7 @@ fn default_true() -> bool {
 }
 
 // Secret-bearing types deliberately do not implement Debug.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedGmailSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -413,7 +413,7 @@ impl<T: Clone> CommerceVerificationFlight<T> {
 pub struct IntegrationAdministration {
     pub store: IntegrationSettingsStore,
     pub gmail: watch::Sender<Option<SavedGmailSettings>>,
-    pub gmail_write: Mutex<()>,
+    pub gmail_write: Arc<Mutex<()>>,
     pub zernio_write: Mutex<()>,
     pub google_translate_write: Mutex<()>,
     pub amazon_sp_write: Mutex<()>,
@@ -469,7 +469,7 @@ impl IntegrationAdministration {
         Ok(Self {
             store,
             gmail: watch::channel(gmail).0,
-            gmail_write: Mutex::new(()),
+            gmail_write: Arc::new(Mutex::new(())),
             zernio_write: Mutex::new(()),
             google_translate_write: Mutex::new(()),
             amazon_sp_write: Mutex::new(()),

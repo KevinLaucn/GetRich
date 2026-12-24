@@ -57,6 +57,9 @@ pub struct GmailSendJobPayload {
     pub baseline_last_message_id: Option<String>,
     #[serde(default)]
     pub submission_phase: String,
+    /// Durable one-time retry after Google definitively rejected a send with HTTP 401.
+    #[serde(default)]
+    pub auth_retry_used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gmail_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,9 +288,9 @@ impl GmailSendProcessor {
         }
 
         let settings = saved.settings(override_origin.map(str::to_string));
-        let access_token = match self
+        let credentials = match self
             .token_manager
-            .get_valid_access_token(&self.store, &self.client, &settings, ws, acct, false)
+            .get_valid_credentials(&self.store, &self.client, &settings, ws, acct, false)
             .await
         {
             Ok(tok) => tok,
@@ -323,6 +326,31 @@ impl GmailSendProcessor {
             }
         };
 
+        // Reauthorization may have raced the identity lookup while obtaining credentials.
+        // Never send or reconcile with a token from a different authorization generation.
+        if credentials.auth_generation != auth_gen {
+            payload.raw_mime_b64.clear();
+            let _ = self
+                .persist_job_payload(job_id, lease_token, &payload)
+                .await;
+            finish_send_job(
+                queue,
+                job_id,
+                lease_token,
+                &JobOutcome::Blocked {
+                    error_code: if post_submission {
+                        "send_unconfirmed"
+                    } else {
+                        "identity_changed_reauth_required"
+                    }
+                    .to_string(),
+                },
+            )
+            .await;
+            return;
+        }
+        let access_token = credentials.tokens.access_token.as_str();
+
         // If submission was already started, uncertain, or accepted, NEVER re-submit.
         // Only perform read-only reconciliation via known ID / rfc822msgid in SENT.
         if post_submission {
@@ -332,7 +360,7 @@ impl GmailSendProcessor {
                 lease_token,
                 &mut payload,
                 &settings,
-                &access_token,
+                access_token,
             )
             .await;
             return;
@@ -344,7 +372,7 @@ impl GmailSendProcessor {
         if let Some(ref draft_id) = payload.draft_id {
             match self
                 .client
-                .get_draft(&settings, &payload.account_grant, &access_token, draft_id)
+                .get_draft(&settings, &payload.account_grant, access_token, draft_id)
                 .await
             {
                 Ok(remote) => {
@@ -444,7 +472,7 @@ impl GmailSendProcessor {
             .send_admitted(
                 &settings,
                 &payload.account_grant,
-                &access_token,
+                access_token,
                 payload.draft_id.as_deref(),
                 &payload.raw_mime_b64,
                 payload.thread_id.as_deref(),
@@ -474,7 +502,7 @@ impl GmailSendProcessor {
                     lease_token,
                     &mut payload,
                     &settings,
-                    &access_token,
+                    access_token,
                 )
                 .await;
             }
@@ -500,6 +528,28 @@ impl GmailSendProcessor {
                     },
                 )
                 .await;
+            }
+            Err(err) if err.status == Some(401) && !payload.auth_retry_used => {
+                // A definitive HTTP 401 is a rejection, not an ambiguous transport failure.
+                // Refresh only the exact failed authorization; persist the one-time retry
+                // flag atomically with the cleared fence and preserved approved MIME.
+                let refresh = self
+                    .token_manager
+                    .refresh_after_unauthorized(&self.store, &self.client, &settings, &credentials)
+                    .await;
+                let (code, retry_at) = match refresh {
+                    Ok(_) => ("provider_auth_retry", Some(chrono::Utc::now())),
+                    Err(refresh_error) => {
+                        tracing::warn!(%job_id, code = refresh_error.code, "Gmail rejected send and token refresh failed");
+                        (refresh_error.code, None)
+                    }
+                };
+                if let Err(db_err) = queue
+                    .finish_gmail_rejection(job_id, lease_token, code, retry_at)
+                    .await
+                {
+                    tracing::warn!(%job_id, error = %db_err, "Failed to persist definite Gmail 401 rejection");
+                }
             }
             Err(err)
                 if matches!(

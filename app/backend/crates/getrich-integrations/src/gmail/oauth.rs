@@ -72,7 +72,6 @@ pub fn build_authorization_url(
 #[derive(Debug, Deserialize)]
 struct GoogleTokenErrorBody {
     error: Option<String>,
-    error_description: Option<String>,
 }
 
 fn map_oauth_token_error(status: u16, body: &str) -> GmailError {
@@ -81,25 +80,44 @@ fn map_oauth_token_error(status: u16, body: &str) -> GmailError {
         .as_ref()
         .and_then(|p| p.error.as_deref())
         .unwrap_or("");
-    let desc = parsed
-        .as_ref()
-        .and_then(|p| p.error_description.as_deref())
-        .unwrap_or(body);
-
-    let (kind, code) = match err_code {
-        "invalid_grant" => (GmailErrorKind::AuthRevoked, "provider_auth"),
-        "invalid_client" | "unauthorized_client" => (GmailErrorKind::AuthRevoked, "provider_auth"),
-        "invalid_scope" => (GmailErrorKind::InsufficientScope, "provider_auth"),
-        _ if status == 401 || status == 403 => (GmailErrorKind::AuthRevoked, "provider_auth"),
-        _ if status == 429 => (GmailErrorKind::RateLimited, "provider_limit"),
-        _ if status >= 500 => (GmailErrorKind::Unavailable, "provider_unavailable"),
-        _ => (GmailErrorKind::BadRequest, "provider_rejected"),
+    // Only invalid_grant proves this particular OAuth grant failed. Misconfigured
+    // client credentials, proxy HTTP errors and token-endpoint failures must
+    // never permanently revoke otherwise valid mailbox credentials.
+    let (kind, code, message) = match err_code {
+        "invalid_grant" => (
+            GmailErrorKind::AuthRevoked,
+            "provider_auth",
+            "Google OAuth grant is no longer valid",
+        ),
+        "invalid_client" | "unauthorized_client" => (
+            GmailErrorKind::Unavailable,
+            "provider_configuration_invalid",
+            "Google OAuth client configuration is invalid",
+        ),
+        "invalid_scope" => (
+            GmailErrorKind::InsufficientScope,
+            "provider_auth",
+            "Google OAuth scope is invalid",
+        ),
+        _ if status == 429 => (
+            GmailErrorKind::RateLimited,
+            "provider_limit",
+            "Google OAuth rate limited",
+        ),
+        _ if status >= 500 || status == 401 || status == 403 => (
+            GmailErrorKind::Unavailable,
+            "provider_unavailable",
+            "Google OAuth endpoint unavailable",
+        ),
+        _ => (
+            GmailErrorKind::BadRequest,
+            "provider_rejected",
+            "Google OAuth request rejected",
+        ),
     };
-    let mut err = GmailError::new(
-        kind,
-        code,
-        format!("Google OAuth token error ({err_code}): {desc}"),
-    );
+    // Do not propagate arbitrary OAuth response bodies or descriptions to logs,
+    // which may contain reflected request parameters or credentials.
+    let mut err = GmailError::new(kind, code, message);
     err.status = Some(status);
     err
 }
@@ -138,13 +156,7 @@ pub async fn exchange_code(
         return Err(map_oauth_token_error(status, &text));
     }
 
-    serde_json::from_str::<OAuthTokenResponse>(&text).map_err(|_| {
-        GmailError::new(
-            GmailErrorKind::InvalidResponse,
-            "invalid_response",
-            "Malformed Google OAuth token response",
-        )
-    })
+    parse_token_response(&text)
 }
 
 pub async fn refresh_access_token(
@@ -177,13 +189,30 @@ pub async fn refresh_access_token(
         return Err(map_oauth_token_error(status, &text));
     }
 
-    serde_json::from_str::<OAuthTokenResponse>(&text).map_err(|_| {
+    parse_token_response(&text)
+}
+
+fn parse_token_response(body: &str) -> Result<OAuthTokenResponse, GmailError> {
+    let invalid = || {
         GmailError::new(
             GmailErrorKind::InvalidResponse,
             "invalid_response",
-            "Malformed Google OAuth refresh response",
+            "Malformed Google OAuth token response",
         )
-    })
+    };
+    let token: OAuthTokenResponse = serde_json::from_str(body).map_err(|_| invalid())?;
+    if token.access_token.trim().is_empty()
+        || token
+            .expires_in
+            .is_some_and(|expires| !(1..=86_400).contains(&expires))
+        || token
+            .token_type
+            .as_deref()
+            .is_some_and(|kind| !kind.eq_ignore_ascii_case("bearer"))
+    {
+        return Err(invalid());
+    }
+    Ok(token)
 }
 
 pub async fn revoke_token(
@@ -462,4 +491,38 @@ fn parse_cache_max_age(header: &str) -> Option<u64> {
             None
         }
     })
+}
+
+#[cfg(test)]
+mod token_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn only_invalid_grant_revokes_and_error_text_is_redacted() {
+        for (status, code, revoked) in [
+            (400, "invalid_grant", true),
+            (401, "invalid_client", false),
+            (400, "unauthorized_client", false),
+            (403, "", false),
+            (429, "", false),
+            (503, "", false),
+        ] {
+            let body = serde_json::json!({"error": code, "error_description": "SECRET_VALUE"});
+            let err = map_oauth_token_error(status, &body.to_string());
+            assert_eq!(err.is_auth_failure(), revoked);
+            assert!(!err.to_string().contains("SECRET_VALUE"));
+        }
+    }
+
+    #[test]
+    fn reject_invalid_credentials_and_redact_debug() {
+        assert!(parse_token_response(r#"{"access_token":"", "expires_in":3600}"#).is_err());
+        assert!(parse_token_response(r#"{"access_token":"secret", "expires_in":-1}"#).is_err());
+        assert!(
+            parse_token_response(r#"{"access_token":"secret", "expires_in":9223372036854775807}"#)
+                .is_err()
+        );
+        let tok = parse_token_response(r#"{"access_token":"ACCESS_SECRET","refresh_token":"REFRESH_SECRET","id_token":"ID_SECRET","expires_in":3600}"#).unwrap();
+        assert!(!format!("{tok:?}").contains("SECRET"));
+    }
 }

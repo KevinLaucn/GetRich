@@ -12,7 +12,6 @@ use getrich_db::jobs::{BackgroundJobQueue, SYSTEM_WORKSPACE_ID};
 use getrich_integrations::gmail::types::{GmailError, GmailErrorKind, GmailSettings};
 use getrich_integrations::gmail::{
     OutboundAttachment, OutboundMimeSpec, RequestPriority, build_outbound_mime, decode_base64url,
-    revoke_token,
 };
 
 use crate::gmail_send::GmailSendJobPayload;
@@ -1272,24 +1271,48 @@ pub async fn disconnect_gmail_account(
     let Some(ref store) = state.gmail_store else {
         return Err("database_unavailable");
     };
-    if let Ok((_, settings)) = load_gmail_settings(state)
-        && let Ok(Some(creds)) = store.read_credentials(ws, account_uuid).await
-    {
-        let _ = state
-            .gmail_client
-            .stop_watch(&settings, &account.grant_id, &creds.tokens.access_token)
-            .await;
-        let _ = revoke_token(
-            state.gmail_client.http(),
-            &settings,
-            &creds.tokens.refresh_token,
-        )
+    // Serialize unlink with authorization callback, provider settings and
+    // Watch renewal. Unlink is intentionally local-only: remote revoke/stop
+    // may finish after a timeout and invalidate a newly authorized Google grant.
+    let _lifecycle = match state.integrations.as_ref() {
+        Some(admin) => Some(admin.gmail_write.lock().await),
+        None => None,
+    };
+    let _refresh = state
+        .gmail_token_manager
+        .lock_account_lifecycle(ws, account_uuid)
         .await;
-    }
-    store
-        .disconnect_account(&account.grant_id)
+
+    let Some((current_ws, current_acct, _, _, _, generation)) = store
+        .resolve_account_identity(&account.grant_id)
         .await
-        .map_err(|_| "database_unavailable")
+        .map_err(|_| "database_unavailable")?
+    else {
+        return Ok(false);
+    };
+    if current_ws != ws || current_acct != account_uuid {
+        return Ok(false);
+    }
+    // A missing/decryption-failed credential must not prevent a user from
+    // unlinking a mailbox locally. In that case we cannot revoke it remotely.
+    let creds = store
+        .read_credentials(ws, account_uuid)
+        .await
+        .ok()
+        .flatten();
+    let version = creds.as_ref().map(|creds| creds.token_version);
+    if !store
+        .disconnect_account_guarded(&account.grant_id, ws, account_uuid, generation, version)
+        .await
+        .map_err(|_| "database_unavailable")?
+    {
+        return Ok(false);
+    }
+
+    // The account has no credentials and no runnable local jobs. Old Watch
+    // deliveries are ignored, and Google's Watch expires naturally. Explicit
+    // project-wide revocation is a separate action in Google Account settings.
+    Ok(true)
 }
 
 pub struct GmailSendEnqueueContext<'a> {
@@ -1627,6 +1650,7 @@ pub async fn enqueue_gmail_send(
         frozen_inbox_message_ids,
         baseline_last_message_id,
         submission_phase: "pending".to_string(),
+        auth_retry_used: false,
         gmail_message_id: None,
         gmail_thread_id: None,
         provider_message_id: None,
@@ -1701,13 +1725,17 @@ pub async fn trigger_gmail_sync_for_account(
     let Some(ref store) = state.gmail_store else {
         return Err("database_unavailable");
     };
+    let Some(admin) = state.integrations.as_ref() else {
+        return Err("database_unavailable");
+    };
     let engine = Arc::new(
         GmailSyncEngine::new(
             store.clone(),
             state.gmail_client.clone(),
             state.gmail_token_manager.clone(),
         )
-        .with_notification_config(&state.config),
+        .with_notification_config(&state.config)
+        .with_watch_lifecycle(admin.gmail_write.clone(), admin.gmail.subscribe()),
     );
     let override_origin = state
         .integrations
@@ -1728,13 +1756,17 @@ pub async fn trigger_gmail_sync_now(state: &AppState) -> Result<(), &'static str
         .list_accounts()
         .await
         .map_err(|_| "database_unavailable")?;
+    let Some(admin) = state.integrations.as_ref() else {
+        return Err("database_unavailable");
+    };
     let engine = Arc::new(
         GmailSyncEngine::new(
             store.clone(),
             state.gmail_client.clone(),
             state.gmail_token_manager.clone(),
         )
-        .with_notification_config(&state.config),
+        .with_notification_config(&state.config)
+        .with_watch_lifecycle(admin.gmail_write.clone(), admin.gmail.subscribe()),
     );
     let override_origin = state
         .integrations

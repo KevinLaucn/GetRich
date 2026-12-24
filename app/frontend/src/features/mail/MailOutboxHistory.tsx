@@ -28,6 +28,8 @@ let reviewedGeneration = -1;
 
 function detail(row: Entry): string | null {
   if (row.state === 'unconfirmed') return '请与邮箱的「已发送」核对。这条记录不会自动重发。';
+  if (row.state === 'pending' && row.errorCode === 'provider_auth_retry') return '邮箱凭据已刷新，等待安全重试一次。';
+  if (row.state === 'failed' && row.errorCode === 'provider_configuration_invalid') return 'Google Cloud 应用凭据配置有误，邮件未发送。';
   if (row.state === 'failed' && row.errorCode === 'provider_limit') return '邮箱服务限流，未发送。';
   if (row.state === 'failed' && row.errorCode === 'mail_draft_conflict') return '邮箱草稿无法核对，邮件未发送。';
   if (row.state === 'failed' && row.errorCode === 'mail_draft_check_unavailable') return '邮箱服务暂时无法核对草稿，邮件未发送。';
