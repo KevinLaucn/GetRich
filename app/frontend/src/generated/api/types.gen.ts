@@ -1038,14 +1038,6 @@ export type IntegrationZernioUpdateRequest = {
     revision: string | null;
 };
 
-export type LegacyMailboxNotice = {
-    accountId: string;
-    authStatus: string;
-    email: string;
-    reauthReason?: string | null;
-    reboundGmailAccountId?: string | null;
-};
-
 export type LinkedTaskSummaryItem = {
     entityRef: string;
     openCount: number;
@@ -1248,6 +1240,12 @@ export type MailDraftDiscarded = {
 
 export type MailDraftList = {
     drafts: Array<MailDraft>;
+    /**
+     * This page remains authoritative only when all requested details loaded.
+     * Retry the same request cursor before advancing; callers may display the
+     * successful drafts and deduplicate by draft id.
+     */
+    incompleteDraftIds: Array<string>;
     nextCursor?: string | null;
 };
 
@@ -1345,11 +1343,6 @@ export type MailMessageQuery = {
 
 export type MailMessageResponse = {
     message: MailMessageDetail;
-};
-
-export type MailMigrationReportResponse = {
-    blockedLegacySendJobs: number;
-    legacyAccounts: Array<LegacyMailboxNotice>;
 };
 
 export type MailNotificationHealthSummary = {
@@ -2052,7 +2045,6 @@ export type SystemCapabilitiesResponse = {
     capabilities: Array<string>;
     mailEnabled: boolean;
     minDesktopVersion: string;
-    nylasEnabled?: boolean;
     recommendedDesktopVersion: string;
     serverVersion: string;
 };
@@ -6188,22 +6180,6 @@ export type MailMessageResponses = {
 };
 
 export type MailMessageResponse2 = MailMessageResponses[keyof MailMessageResponses];
-
-export type GetMailMigrationReportData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/mail/migration-report';
-};
-
-export type GetMailMigrationReportResponses = {
-    /**
-     * Legacy Nylas migration status report
-     */
-    200: MailMigrationReportResponse;
-};
-
-export type GetMailMigrationReportResponse = GetMailMigrationReportResponses[keyof GetMailMigrationReportResponses];
 
 export type MailNotificationPreviewData = {
     body?: never;

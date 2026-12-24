@@ -1029,6 +1029,152 @@ async fn gmail_send_fence_commits_phase_and_recovers_without_reopening_submit() 
         .unwrap();
     assert_eq!(queue.latest_error_code(send.id).await.unwrap(), None);
     assert!(queue.claim_mail_send(lease_ms).await.unwrap().is_none());
+
+    // Long read-back recovery has a budget independent of the preflight
+    // attempts, and the fence still forbids a second external POST.
+    let long_payload = serde_json::json!({"provider":"gmail","submissionPhase":"pending",
+        "rawMimeB64":"RklYVFVSRQ","accountGrant":"long-mailbox","queryErrorCount":0});
+    let long = queue
+        .enqueue_with_payload(
+            "mail.send",
+            "long",
+            "long-window",
+            due,
+            1,
+            Some(&long_payload),
+        )
+        .await
+        .unwrap()
+        .job;
+    let claim = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+    let token = claim.lease_token.unwrap();
+    assert!(
+        queue
+            .begin_mail_submission(long.id, token, true)
+            .await
+            .unwrap()
+    );
+    for _ in 0..24 {
+        let claim = queue
+            .find_mail_send(Some(long.id), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.status, "running");
+        // find_mail_send returns the active lease, including during read-back.
+        let lease = claim.lease_token.unwrap();
+        queue
+            .finish(long.id, lease, "failed", Some("provider_limit"), Some(due))
+            .await
+            .unwrap();
+        let recovered = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+        assert_eq!(recovered.id, long.id);
+        assert!(
+            !queue
+                .begin_mail_submission(long.id, recovered.lease_token.unwrap(), true)
+                .await
+                .unwrap()
+        );
+    }
+    let claim = queue
+        .find_mail_send(Some(long.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let projection = serde_json::json!({"account_id":"long-mailbox","message_id":"sent-late"});
+    assert!(
+        queue
+            .record_mail_accept_with_followups(
+                long.id,
+                claim.lease_token.unwrap(),
+                "sent-late",
+                None,
+                None,
+                None,
+                Some(&projection)
+            )
+            .await
+            .unwrap()
+    );
+    let work = queue.claim_mail_followup(lease_ms).await.unwrap().unwrap();
+    assert_eq!(work.kind, "mail.send_projection");
+    assert_eq!(work.payload, Some(projection));
+    queue
+        .finish(
+            work.id,
+            work.lease_token.unwrap(),
+            "failed",
+            Some("provider_unavailable"),
+            Some(due),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        queue
+            .find_mail_send(Some(long.id), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "succeeded"
+    );
+    let retry = queue.claim_mail_followup(lease_ms).await.unwrap().unwrap();
+    assert_eq!(retry.id, work.id);
+    queue
+        .finish(
+            retry.id,
+            retry.lease_token.unwrap(),
+            "succeeded",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    for (key, mailbox) in [
+        ("fair-a1", "fair-a"),
+        ("fair-a2", "fair-a"),
+        ("fair-b1", "fair-b"),
+    ] {
+        let body = serde_json::json!({"provider":"gmail","submissionPhase":"pending","accountGrant":mailbox});
+        queue
+            .enqueue_with_payload("mail.send", key, key, due, 5, Some(&body))
+            .await
+            .unwrap();
+    }
+    let (first, second) = tokio::join!(
+        queue.claim_mail_send(lease_ms),
+        queue.claim_mail_send(lease_ms)
+    );
+    let first = first.unwrap().unwrap();
+    let second = second.unwrap().unwrap();
+    assert_ne!(
+        first.payload.as_ref().unwrap()["accountGrant"],
+        second.payload.as_ref().unwrap()["accountGrant"]
+    );
+    assert!(queue.claim_mail_send(lease_ms).await.unwrap().is_none());
+    for claimed in [first, second] {
+        queue
+            .finish(
+                claimed.id,
+                claimed.lease_token.unwrap(),
+                "failed",
+                Some("provider_not_found"),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let rest = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+    queue
+        .finish(
+            rest.id,
+            rest.lease_token.unwrap(),
+            "failed",
+            Some("provider_not_found"),
+            None,
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1078,6 +1224,11 @@ async fn mail_mutations_resume_exact_cursor_and_preserve_mailbox_order() {
             .await
             .unwrap()
     );
+    let duplicated = queue
+        .enqueue_mail_mutation(&a, &key(), &payload)
+        .await
+        .unwrap();
+    assert_eq!(duplicated.id, first.id);
     let claimed_b = queue
         .claim(&["mail.mutate"], 120_000)
         .await

@@ -614,19 +614,13 @@ pub(crate) async fn submit_mutation(
     let key = Uuid::new_v4().to_string();
     let payload = serde_json::to_value(&intent).map_err(|_| mutation_error("storage_error"))?;
     let job = queue
-        .enqueue_with_payload(
-            MUTATION_KIND,
-            &intent.account_id.to_string(),
-            &key,
-            chrono::Utc::now(),
-            8,
-            Some(&payload),
-        )
+        .enqueue_mail_mutation(&intent.account_id.to_string(), &key, &payload)
         .await
-        .map_err(|_| mutation_error("storage_error"))?
-        .job;
+        .map_err(|_| mutation_error("storage_error"))?;
     let _ = queue.notify_due().await;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut signals = state.infra.subscribe_signals();
+    let mut backoff_ms = 250u64;
     loop {
         if tokio::time::Instant::now() >= deadline {
             return Err(mutation_error("mail_mutation_pending"));
@@ -646,7 +640,32 @@ pub(crate) async fn submit_mutation(
             Ok(Some(_)) => {}
             _ => return Err(mutation_error("mail_mutation_pending")),
         }
-        tokio::time::sleep(std::time::Duration::from_millis(125)).await;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(mutation_error("mail_mutation_pending"));
+        }
+        let wait = std::time::Duration::from_millis(backoff_ms).min(remaining);
+        let completed = tokio::time::timeout(wait, async {
+            loop {
+                match signals.recv().await {
+                    Ok(getrich_infra::InfraSignal::JobCompleted { queue, job_id })
+                        if queue == MUTATION_QUEUE && job_id == job.id.to_string() =>
+                    {
+                        return true;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        tokio::time::sleep(wait).await;
+                        return false;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if !completed {
+            backoff_ms = (backoff_ms * 2).min(1_000);
+        }
     }
 }
 
@@ -856,7 +875,17 @@ async fn execute_mutation_job(
     } else {
         ("failed", Some("mail_mutation_partial"))
     };
-    let _ = queue.finish(job.id, lease, status, error, None).await;
+    if matches!(
+        queue.finish(job.id, lease, status, error, None).await,
+        Ok(Some(_))
+    ) {
+        let signal = getrich_infra::InfraSignal::JobCompleted {
+            queue: MUTATION_QUEUE.to_owned(),
+            job_id: job.id.to_string(),
+        };
+        state.infra.emit_local_signal(signal.clone());
+        let _ = state.infra.events.publish(&signal).await;
+    }
 }
 
 /// Multiple lanes share the same durable queue. Claiming enforces FIFO within
@@ -1658,6 +1687,7 @@ pub async fn enqueue_gmail_send(
         sent_copy_confirmed_at: None,
         archive_error: None,
         reconcile_attempt: 0,
+        query_error_count: 0,
     };
 
     let queue = BackgroundJobQueue::new(store.pool().clone(), SYSTEM_WORKSPACE_ID, "mail_send")
@@ -1720,7 +1750,7 @@ pub async fn enqueue_gmail_send(
 pub async fn trigger_gmail_sync_for_account(
     state: &AppState,
     account: &StoredGmailAccount,
-) -> Result<(), &'static str> {
+) -> Result<crate::gmail_sync::SyncAttemptOutcome, &'static str> {
     let (saved, _) = load_gmail_settings(state)?;
     let Some(ref store) = state.gmail_store else {
         return Err("database_unavailable");
@@ -1734,6 +1764,7 @@ pub async fn trigger_gmail_sync_for_account(
             state.gmail_client.clone(),
             state.gmail_token_manager.clone(),
         )
+        .with_infra(state.infra.clone())
         .with_notification_config(&state.config)
         .with_watch_lifecycle(admin.gmail_write.clone(), admin.gmail.subscribe()),
     );
@@ -1742,7 +1773,7 @@ pub async fn trigger_gmail_sync_for_account(
         .as_ref()
         .and_then(|a| a.gmail_origin_override.clone());
     engine
-        .sync_account(&saved, override_origin.as_deref(), account)
+        .sync_account_outcome(&saved, override_origin.as_deref(), account)
         .await
         .map_err(|e| e.code)
 }
@@ -1765,6 +1796,7 @@ pub async fn trigger_gmail_sync_now(state: &AppState) -> Result<(), &'static str
             state.gmail_client.clone(),
             state.gmail_token_manager.clone(),
         )
+        .with_infra(state.infra.clone())
         .with_notification_config(&state.config)
         .with_watch_lifecycle(admin.gmail_write.clone(), admin.gmail.subscribe()),
     );

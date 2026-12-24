@@ -14,3 +14,10 @@ test('OAuth result is transient and preserves other URL parameters', () => {
   assert.equal(readMailAuthOutcome('?category=mail'), null);
   assert.equal(readMailAuthOutcome('?gmail=unsupported'), null);
 });
+
+test('Gmail OAuth distinguishes read-only success from consent that left the grant unchanged', () => {
+  const partial = new URL('https://example.test/app/settings/mailbox?gmail_oauth=connected_read_only');
+  assert.equal(readMailAuthOutcome(partial.search), 'connected_read_only');
+  assert.equal(clearMailAuthOutcome(partial), '/app/settings/mailbox');
+  assert.equal(readMailAuthOutcome('?gmail_oauth=insufficient_scope'), 'insufficient_scope');
+});

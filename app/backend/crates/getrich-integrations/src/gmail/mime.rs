@@ -291,15 +291,16 @@ fn collect_parts(
             return;
         }
         if let Some(ref encoded) = body.data {
+            let content_type = header_value(part, "Content-Type");
             if mime == "text/html" && body_html.is_none() {
                 if let Some(bytes) = decode_base64url(encoded) {
-                    *body_html = Some(String::from_utf8_lossy(&bytes).into_owned());
+                    *body_html = Some(decode_mime_text(&bytes, content_type));
                 }
             } else if mime == "text/plain"
                 && body_text.is_none()
                 && let Some(bytes) = decode_base64url(encoded)
             {
-                *body_text = Some(String::from_utf8_lossy(&bytes).into_owned());
+                *body_text = Some(decode_mime_text(&bytes, content_type));
             }
         }
     }
@@ -610,10 +611,85 @@ pub fn build_outbound_mime_with_headers(
     Ok((raw_bytes, b64))
 }
 
+fn decode_mime_text(bytes: &[u8], content_type: Option<&str>) -> String {
+    let charset = content_type
+        .and_then(|ct| {
+            ct.split(';').skip(1).find_map(|param| {
+                let (k, v) = param.split_once('=')?;
+                k.trim().eq_ignore_ascii_case("charset").then(|| {
+                    v.trim()
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .to_ascii_lowercase()
+                })
+            })
+        })
+        .unwrap_or_default();
+
+    if charset.is_empty() || charset == "utf-8" || charset == "utf8" {
+        return String::from_utf8(bytes.to_vec())
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    }
+    if charset == "iso-8859-1" || charset == "latin1" || charset == "iso8859-1" {
+        return bytes.iter().map(|&b| char::from(b)).collect();
+    }
+    let encoding = match charset.as_str() {
+        "gbk" | "gb2312" | "x-gbk" | "cp936" | "ms936" => Some(encoding_rs::GBK),
+        "gb18030" => Some(encoding_rs::GB18030),
+        "big5" | "big5-hkscs" | "x-big5" => Some(encoding_rs::BIG5),
+        "windows-1252" | "cp1252" => Some(encoding_rs::WINDOWS_1252),
+        "shift_jis" | "shift-jis" | "sjis" | "ms932" | "cp932" | "x-sjis" => {
+            Some(encoding_rs::SHIFT_JIS)
+        }
+        other => encoding_rs::Encoding::for_label(other.as_bytes()),
+    };
+    if let Some(enc) = encoding {
+        let (decoded, _, had_errors) = enc.decode(bytes);
+        if !had_errors || std::str::from_utf8(bytes).is_err() {
+            return decoded.into_owned();
+        }
+    }
+    String::from_utf8(bytes.to_vec())
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 fn strip_html_fallback(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
+    let mut cleaned = String::with_capacity(html.len());
+    let mut idx = 0;
+    while idx < html.len() {
+        let rest = &html[idx..];
+        if rest.len() >= 6
+            && (rest.as_bytes()[..6].eq_ignore_ascii_case(b"<style")
+                && matches!(
+                    rest.as_bytes().get(6),
+                    Some(b'>' | b' ' | b'\t' | b'\r' | b'\n')
+                ))
+            && let Some(end) = find_ascii_ci(rest, "</style>")
+        {
+            cleaned.push(' ');
+            idx += end + "</style>".len();
+            continue;
+        }
+        if rest.len() >= 7
+            && (rest.as_bytes()[..7].eq_ignore_ascii_case(b"<script")
+                && matches!(
+                    rest.as_bytes().get(7),
+                    Some(b'>' | b' ' | b'\t' | b'\r' | b'\n')
+                ))
+            && let Some(end) = find_ascii_ci(rest, "</script>")
+        {
+            cleaned.push(' ');
+            idx += end + "</script>".len();
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        cleaned.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    let mut out = String::with_capacity(cleaned.len());
     let mut in_tag = false;
-    for ch in html.chars() {
+    for ch in cleaned.chars() {
         match ch {
             '<' => in_tag = true,
             '>' => {
@@ -624,5 +700,22 @@ fn strip_html_fallback(html: &str) -> String {
             _ => {}
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return None;
+    }
+    (0..=h.len() - n.len())
+        .find(|&i| haystack.is_char_boundary(i) && h[i..i + n.len()].eq_ignore_ascii_case(n))
 }

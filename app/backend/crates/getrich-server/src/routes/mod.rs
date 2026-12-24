@@ -114,7 +114,6 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(gmail::test_gmail_integration))
             .routes(routes!(gmail::authorize_gmail))
-            .routes(routes!(gmail::get_mail_migration_report))
             .routes(routes!(
                 integration_settings::get_zernio,
                 integration_settings::put_zernio

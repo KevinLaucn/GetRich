@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InfraSignal {
     QueueDue { queue: String },
+    JobCompleted { queue: String, job_id: String },
     MailInvalidated { scope: String },
     NotificationReady { workspace_id: String },
 }

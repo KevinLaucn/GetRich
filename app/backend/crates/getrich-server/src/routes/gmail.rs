@@ -5,7 +5,7 @@ use axum::response::Response;
 use getrich_core::contracts::{
     GmailAuthorizeRequest, GmailAuthorizeResponse, GmailIntegrationConfigurationResponse,
     GmailIntegrationTestResponse, IntegrationGmailTestRequest, IntegrationGmailTestState,
-    IntegrationGmailUpdateRequest, LegacyMailboxNotice, MailMigrationReportResponse,
+    IntegrationGmailUpdateRequest,
 };
 use getrich_db::gmail::GmailOAuthTokens;
 use getrich_db::integration_settings::Provider;
@@ -13,6 +13,7 @@ use getrich_integrations::gmail::{
     GMAIL_REQUIRED_SCOPES, RequestPriority, build_authorization_url, exchange_code, fetch_userinfo,
     generate_pkce_challenge,
 };
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -23,7 +24,7 @@ use crate::routes::{
     account::require_admin_access_session, apply_api_headers, is_json_content_type, json_error,
     json_ok,
 };
-use crate::state::{AppState, PendingGmailOAuthState};
+use crate::state::AppState;
 
 pub(crate) const GMAIL_CALLBACK_PATH: &str = "/api/integrations/gmail/callback";
 const GMAIL_OAUTH_COOKIE: &str = "fcj_gmail_state";
@@ -465,9 +466,11 @@ pub async fn authorize_gmail(
         .sessions
         .as_ref()
         .and_then(|s| s.read_session_cookie(&headers));
-    let session = match require_admin_access_session(&state, tok.as_deref()).await {
-        Ok(s) => s,
-        Err(err) => return err,
+    if let Err(err) = require_admin_access_session(&state, tok.as_deref()).await {
+        return err;
+    }
+    let Some(token) = tok.as_deref() else {
+        return json_error(StatusCode::UNAUTHORIZED, "login_required");
     };
 
     let req: GmailAuthorizeRequest = if body.is_empty() {
@@ -494,47 +497,30 @@ pub async fn authorize_gmail(
     let redirect_uri = gmail_callback_url(&origin);
     let pkce = generate_pkce_challenge();
     let oauth_state = Uuid::new_v4().to_string();
-    let now_ms = chrono::Utc::now().timestamp_millis();
-
     let expected_email = req
         .reauthorize_email
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
 
-    if let Some(ref store) = state.gmail_store {
-        if store
-            .create_oauth_state(
-                &oauth_state,
-                &origin,
-                &session.email,
-                &cfg.client_id,
-                expected_email.as_deref(),
-                &pkce.code_verifier,
-                req.return_to.as_deref(),
-                (OAUTH_TTL_MS / 1000) as i32,
-            )
-            .await
-            .is_err()
-        {
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable");
-        }
-    } else {
-        let mut pending = state.gmail_oauth_states.lock().await;
-        pending.retain(|_, v| v.expires_ms >= now_ms);
-        pending.insert(
-            oauth_state.clone(),
-            PendingGmailOAuthState {
-                state: oauth_state.clone(),
-                origin: origin.clone(),
-                session_id: Some(session.email.clone()),
-                client_id: cfg.client_id.clone(),
-                expected_email,
-                code_verifier: pkce.code_verifier,
-                expires_ms: now_ms + OAUTH_TTL_MS,
-                return_to: req.return_to,
-            },
-        );
+    let Some(store) = state.gmail_store.as_ref() else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable");
+    };
+    if store
+        .create_oauth_intent(
+            &oauth_state,
+            &origin,
+            &gmail_oauth_session_binding(token),
+            &cfg.client_id,
+            expected_email.as_deref(),
+            &pkce.code_verifier,
+            req.return_to.as_deref(),
+            (OAUTH_TTL_MS / 1000) as i32,
+        )
+        .await
+        .is_err()
+    {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable");
     }
 
     let Ok(auth_url) = build_authorization_url(
@@ -635,37 +621,32 @@ pub async fn gmail_oauth_callback(
         .sessions
         .as_ref()
         .and_then(|s| s.read_session_cookie(&headers));
-    let Ok(session) = require_admin_access_session(&state, tok.as_deref()).await else {
+    if tok.is_none() && !params.contains_key("finish") {
+        // A top-level Google redirect sends the Lax transaction cookie but not
+        // the Strict administrator cookie. Return a same-origin document, not
+        // a 302 (which keeps the original cross-site redirect chain).
+        return gmail_oauth_same_origin_finish();
+    }
+    if require_admin_access_session(&state, tok.as_deref())
+        .await
+        .is_err()
+    {
+        return redirect_with_outcome("login_required", None);
+    }
+    let Some(token) = tok.as_deref() else {
         return redirect_with_outcome("login_required", None);
     };
-
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let pending = if let Some(ref store) = state.gmail_store {
-        match store.consume_oauth_state(state_param).await {
-            Ok(Some(row)) => PendingGmailOAuthState {
-                state: row.state,
-                origin: row.origin,
-                session_id: Some(row.session_email),
-                client_id: row.client_id,
-                expected_email: row.expected_email,
-                code_verifier: row.code_verifier,
-                expires_ms: now_ms + OAUTH_TTL_MS,
-                return_to: row.return_to,
-            },
-            Ok(None) => return redirect_with_outcome("expired", None),
-            Err(_) => return redirect_with_outcome("unavailable", None),
-        }
-    } else {
-        let mut map = state.gmail_oauth_states.lock().await;
-        map.retain(|_, v| v.expires_ms >= now_ms);
-        let Some(entry) = map.remove(state_param) else {
-            return redirect_with_outcome("expired", None);
-        };
-        entry
+    let Some(gmail_store) = state.gmail_store.as_ref() else {
+        return redirect_with_outcome("unavailable", None);
     };
-    if pending.session_id.as_deref() != Some(&session.email) || pending.origin != origin {
-        return redirect_with_outcome("session_mismatch", pending.return_to.as_deref());
-    }
+    let pending = match gmail_store
+        .consume_oauth_intent(state_param, &origin, &gmail_oauth_session_binding(token))
+        .await
+    {
+        Ok(Some(pending)) => pending,
+        Ok(None) => return redirect_with_outcome("expired", None),
+        Err(_) => return redirect_with_outcome("unavailable", None),
+    };
 
     let Some(admin) = state.integrations.as_ref() else {
         return redirect_with_outcome("unavailable", pending.return_to.as_deref());
@@ -731,10 +712,6 @@ pub async fn gmail_oauth_callback(
     };
     let display_name = userinfo.name.clone();
 
-    let Some(ref gmail_store) = state.gmail_store else {
-        return redirect_with_outcome("unavailable", pending.return_to.as_deref());
-    };
-
     // The token exchange and profile lookup can take time. Do not commit an
     // authorization for a client configuration replaced while they were in flight.
     if !admin.gmail.borrow().as_ref().is_some_and(|current| {
@@ -745,6 +722,15 @@ pub async fn gmail_oauth_callback(
         return redirect_with_outcome("state_mismatch", pending.return_to.as_deref());
     }
 
+    // Re-check the original administrator session after remote consent exchange.
+    // A session revoked during the provider request cannot commit a new grant.
+    if require_admin_access_session(&state, Some(token))
+        .await
+        .is_err()
+    {
+        return redirect_with_outcome("login_required", pending.return_to.as_deref());
+    }
+
     // Google may omit a refresh token on re-consent. The store may preserve the
     // existing one only under the canonical identity/credential transaction lock.
     let refresh_token = token_res.refresh_token.unwrap_or_default();
@@ -753,7 +739,7 @@ pub async fn gmail_oauth_callback(
     let tokens = GmailOAuthTokens {
         access_token: token_res.access_token,
         refresh_token,
-        expires_at_ms: now_ms + expires_in * 1000,
+        expires_at_ms: chrono::Utc::now().timestamp_millis() + expires_in * 1000,
         scopes: token_res
             .scope
             .map(|s| s.split_whitespace().map(str::to_string).collect())
@@ -763,11 +749,11 @@ pub async fn gmail_oauth_callback(
 
     let grant_ref = format!("gmail:{verified_email}");
     if let Err(err) = gmail_store
-        .upsert_account_with_tokens(
-            &cfg.client_id,
+        .commit_oauth_intent(
+            &pending,
             &grant_ref,
             &verified_email,
-            Some(&google_sub),
+            &google_sub,
             display_name.as_deref(),
             &tokens,
         )
@@ -780,6 +766,12 @@ pub async fn gmail_oauth_callback(
             getrich_db::pool::DbError::InvalidInput(msg) if msg == "missing_refresh_token" => {
                 "missing_refresh_token"
             }
+            getrich_db::pool::DbError::InvalidInput(msg) if msg == "stale_oauth_intent" => {
+                "expired"
+            }
+            getrich_db::pool::DbError::InvalidInput(msg) if msg == "insufficient_scope" => {
+                "insufficient_scope"
+            }
             _ => "storage_error",
         };
         return redirect_with_outcome(code, pending.return_to.as_deref());
@@ -787,7 +779,40 @@ pub async fn gmail_oauth_callback(
 
     // New account is durable; wake bounded sync/Watch scheduler immediately.
     admin.gmail.send_modify(|_| {});
-    redirect_with_outcome("connected", pending.return_to.as_deref())
+    let outcome = if tokens.can_send_mail() {
+        "connected"
+    } else {
+        "connected_read_only"
+    };
+    redirect_with_outcome(outcome, pending.return_to.as_deref())
+}
+
+fn gmail_oauth_session_binding(token: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"getrich-gmail-oauth-session-v1\0");
+    hash.update(token.as_bytes());
+    hex::encode(hash.finalize())
+}
+
+fn gmail_oauth_same_origin_finish() -> Response {
+    let nonce = Uuid::new_v4().simple().to_string();
+    let document = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Finishing Gmail authorization</title><script nonce="{nonce}">const url = new URL(window.location.href); url.searchParams.set('finish', '1'); window.location.replace(url.pathname + url.search);</script><noscript>Gmail authorization requires JavaScript. Return to GetRich and start the connection again.</noscript></html>"#
+    );
+    let mut response = Response::new(axum::body::Body::from(document));
+    apply_api_headers(response.headers_mut());
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_str(&format!(
+            "default-src 'none'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        ))
+        .expect("UUID nonce is a valid header value"),
+    );
+    response
 }
 
 fn verify_google_mailbox_subject(
@@ -855,74 +880,4 @@ mod mailbox_subject_tests {
             assert!(!valid_oauth_state(state));
         }
     }
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/mail/migration-report",
-    operation_id = "getMailMigrationReport",
-    tag = "mail",
-    responses(
-        (status = 200, description = "Legacy Nylas migration status report", body = MailMigrationReportResponse),
-    )
-)]
-pub async fn get_mail_migration_report(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    let Some(origin) = resolve_allowed_origin(&headers, &state.config) else {
-        return json_error(StatusCode::FORBIDDEN, "forbidden");
-    };
-    if !check_same_origin(&headers, "GET", &origin)
-        || headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) != Some("same-origin")
-    {
-        return json_error(StatusCode::FORBIDDEN, "forbidden");
-    }
-    let tok = state
-        .sessions
-        .as_ref()
-        .and_then(|s| s.read_session_cookie(&headers));
-    if let Err(err) = require_admin_access_session(&state, tok.as_deref()).await {
-        return err;
-    }
-
-    let Some(ref gmail_store) = state.gmail_store else {
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable");
-    };
-
-    let legacy = match gmail_store.list_legacy_accounts().await {
-        Ok(list) => list,
-        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable"),
-    };
-    let blocked_jobs: i64 = match sqlx::query_scalar(
-        "SELECT count(*) FROM facai.background_jobs
-         WHERE queue = 'mail_send'
-           AND status = 'blocked'
-           AND COALESCE(payload->>'provider', 'nylas') <> 'gmail'",
-    )
-    .fetch_one(gmail_store.pool())
-    .await
-    {
-        Ok(count) => count,
-        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable"),
-    };
-
-    let legacy_accounts = legacy
-        .into_iter()
-        .map(|a| LegacyMailboxNotice {
-            account_id: a.account_id.to_string(),
-            email: a.email,
-            auth_status: a.auth_status,
-            reauth_reason: a.reauth_reason,
-            rebound_gmail_account_id: a.rebound_gmail_account_id.map(|id| id.to_string()),
-        })
-        .collect();
-
-    json_ok(
-        StatusCode::OK,
-        &MailMigrationReportResponse {
-            legacy_accounts,
-            blocked_legacy_send_jobs: blocked_jobs,
-        },
-    )
 }

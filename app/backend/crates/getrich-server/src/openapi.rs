@@ -36,8 +36,6 @@ use utoipa::OpenApi;
         GmailIntegrationTestResponse,
         GmailAuthorizeRequest,
         GmailAuthorizeResponse,
-        LegacyMailboxNotice,
-        MailMigrationReportResponse,
         IntegrationWebhookState,
         IntegrationZernioDraft,
         IntegrationZernioUpdateRequest,

@@ -6800,26 +6800,6 @@
         }
       }
     },
-    "/api/mail/migration-report": {
-      "get": {
-        "tags": [
-          "mail"
-        ],
-        "operationId": "getMailMigrationReport",
-        "responses": {
-          "200": {
-            "description": "Legacy Nylas migration status report",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MailMigrationReportResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/mail/notification-preview": {
       "get": {
         "operationId": "mailNotificationPreview",
@@ -12169,38 +12149,6 @@
         },
         "additionalProperties": false
       },
-      "LegacyMailboxNotice": {
-        "type": "object",
-        "required": [
-          "accountId",
-          "email",
-          "authStatus"
-        ],
-        "properties": {
-          "accountId": {
-            "type": "string"
-          },
-          "authStatus": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string"
-          },
-          "reauthReason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "reboundGmailAccountId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
-      },
       "LinkedTaskSummaryItem": {
         "type": "object",
         "required": [
@@ -13003,7 +12951,8 @@
       "MailDraftList": {
         "type": "object",
         "required": [
-          "drafts"
+          "drafts",
+          "incompleteDraftIds"
         ],
         "properties": {
           "drafts": {
@@ -13011,6 +12960,13 @@
             "items": {
               "$ref": "#/components/schemas/MailDraft"
             }
+          },
+          "incompleteDraftIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "This page remains authoritative only when all requested details loaded.\nRetry the same request cursor before advancing; callers may display the\nsuccessful drafts and deduplicate by draft id."
           },
           "nextCursor": {
             "type": [
@@ -13434,26 +13390,6 @@
         "properties": {
           "message": {
             "$ref": "#/components/schemas/MailMessageDetail"
-          }
-        },
-        "additionalProperties": false
-      },
-      "MailMigrationReportResponse": {
-        "type": "object",
-        "required": [
-          "legacyAccounts",
-          "blockedLegacySendJobs"
-        ],
-        "properties": {
-          "blockedLegacySendJobs": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "legacyAccounts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LegacyMailboxNotice"
-            }
           }
         },
         "additionalProperties": false
@@ -16463,9 +16399,6 @@
           },
           "minDesktopVersion": {
             "type": "string"
-          },
-          "nylasEnabled": {
-            "type": "boolean"
           },
           "recommendedDesktopVersion": {
             "type": "string"

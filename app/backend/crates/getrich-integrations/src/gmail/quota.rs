@@ -163,6 +163,13 @@ impl GmailQuotaLimiter {
             let inner = &mut *guard;
             let now = Instant::now();
             inner.app_bucket.refill(APP_RATE_PER_SEC, APP_CAPACITY, now);
+            if inner.per_mailbox.len() > 64 {
+                inner.per_mailbox.retain(|k, b| {
+                    k == mailbox_key
+                        || b.cooldown_until.is_some_and(|u| u > now)
+                        || now.saturating_duration_since(b.last_refill) < Duration::from_secs(3600)
+                });
+            }
 
             let mb = inner
                 .per_mailbox

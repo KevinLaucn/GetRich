@@ -136,12 +136,7 @@ pub async fn get_conversation_meta(
         .get_meta(&cfg.app_id, cfg.region, &acc.grant_id, &target)
         .await
     {
-        Ok(Some(val)) => {
-            state
-                .invalidate_mail_scope(&cfg.app_id, cfg.region, &acc.grant_id)
-                .await;
-            json_ok(StatusCode::OK, &parse_conversation_meta(&val))
-        }
+        Ok(Some(val)) => json_ok(StatusCode::OK, &parse_conversation_meta(&val)),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
     }

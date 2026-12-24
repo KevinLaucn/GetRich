@@ -1566,7 +1566,7 @@ pub(super) async fn load_scoped_message(
         crate::gmail_mail_ops::access_token_for_account(state, &gmail_settings, ws, account_uuid)
             .await
             .map_err(|e| MailError::new(e.code, e.retry_after.map(|d| d.as_secs())))?;
-    let msg = state
+    let mut msg = state
         .gmail_client
         .get_message(
             &gmail_settings,
@@ -1581,30 +1581,20 @@ pub(super) async fn load_scoped_message(
     if msg.id != provider_id || msg.thread_id.as_deref() != Some(provider_thread) {
         return Err(MailError::new("provider_not_found", None));
     }
-    let mut parsed = getrich_integrations::gmail::mime::parse_gmail_message(&msg);
-    for (mime_type, att_id) in &parsed.external_body_parts {
-        let att = state
-            .gmail_client
-            .get_attachment(
-                &gmail_settings,
-                &acc.grant_id,
-                &token,
-                provider_id,
-                att_id,
-                getrich_integrations::gmail::RequestPriority::Interactive,
-            )
-            .await
-            .map_err(|e| MailError::new(e.code, e.retry_after.map(|d| d.as_secs())))?;
-        if let Some(ref data) = att.data
-            && let Some(bytes) = getrich_integrations::gmail::decode_base64url(data)
-        {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            if mime_type == "text/html" && parsed.body_html.is_none() {
-                parsed.body_html = Some(text);
-            } else if mime_type == "text/plain" && parsed.body_text.is_none() {
-                parsed.body_text = Some(text);
-            }
-        }
+    state
+        .gmail_client
+        .hydrate_external_body(
+            &gmail_settings,
+            &acc.grant_id,
+            &token,
+            &mut msg,
+            getrich_integrations::gmail::RequestPriority::Interactive,
+        )
+        .await
+        .map_err(|e| MailError::new(e.code, e.retry_after.map(|d| d.as_secs())))?;
+    let parsed = getrich_integrations::gmail::mime::parse_gmail_message(&msg);
+    if !parsed.external_body_parts.is_empty() {
+        return Err(MailError::new("provider_body_incomplete", None));
     }
     let body = parsed
         .body_html
@@ -2219,48 +2209,61 @@ pub async fn get_notification_preview(
     if let Err(err) = require_mail_enabled(&cfg) {
         return err;
     }
-    let mut messages = Vec::new();
-    if let Some(ref archive) = mail.archive
-        && let Ok(rows) =
-            sqlx::query_as::<_, (String, String, Option<String>, Option<i64>, Option<Value>)>(
-                "SELECT external_id, subject, snippet, ts, sender
-             FROM facai.read_local_mail_notification_preview($1, $2, $3)",
-            )
-            .bind(&cfg.app_id)
-            .bind(cfg.region)
-            .bind(&acc.grant_id)
-            .fetch_all(archive.pool())
-            .await
+    let Some(ref archive) = mail.archive else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
+    };
+    let rows = match sqlx::query_as::<
+        _,
+        (
+            String,
+            uuid::Uuid,
+            String,
+            Option<String>,
+            Option<i64>,
+            Option<Value>,
+        ),
+    >(
+        "SELECT external_message_id, local_thread_id, subject, snippet, ts, sender
+         FROM facai.read_gmail_notification_preview($1, $2, $3)",
+    )
+    .bind(&cfg.app_id)
+    .bind(cfg.region)
+    .bind(&acc.grant_id)
+    .fetch_all(archive.pool())
+    .await
     {
-        for (tid, subject, snippet, ts, sender_val) in rows {
-            let sender = sender_val
-                .as_ref()
-                .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
-                .and_then(|p| {
-                    p.get("name")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                })
-                .unwrap_or("")
-                .to_string();
-            let sender_email = sender_val
-                .as_ref()
-                .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
-                .and_then(|p| p.get("email").and_then(|v| v.as_str()))
-                .unwrap_or("")
-                .to_string();
-            messages.push(MailPreviewItem {
-                id: mail.opaque_handle(&["preview", &scope, &tid]),
-                timestamp: ts.unwrap_or(0).max(0) as u64,
-                sender,
-                sender_email,
-                subject,
-                snippet: snippet.unwrap_or_default(),
-                thread_id: None,
-            });
-        }
+        Ok(rows) => rows,
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+    };
+    let mut messages = Vec::with_capacity(rows.len());
+    for (mid, thread_id, subject, snippet, ts, sender_val) in rows {
+        let sender = sender_val
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|p| {
+                p.get("name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("")
+            .to_string();
+        let sender_email = sender_val
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|p| p.get("email").and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .to_string();
+        messages.push(MailPreviewItem {
+            id: mail.opaque_handle(&["preview-message", &scope, &mid]),
+            timestamp: ts.unwrap_or(0).max(0) as u64,
+            sender,
+            sender_email,
+            subject,
+            snippet: snippet.unwrap_or_default(),
+            thread_id: Some(thread_id.to_string()),
+        });
     }
     json_ok(
         StatusCode::OK,
@@ -2460,20 +2463,50 @@ pub async fn post_sync_retry(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    if let Err(r) = guard_mail_request(&state, &headers, "POST", &uri).await {
-        return r;
-    }
+    let (_, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
     if let Ok(Some((acct, ws, account_uuid))) =
         crate::gmail_mail_ops::resolve_gmail_account_by_opaque_id(&state, &q.account).await
     {
-        if let Err(code) =
-            crate::gmail_mail_ops::trigger_gmail_sync_for_account(&state, &acct).await
-        {
-            return json_error(mail_error_status(code), code);
+        if !cfg.sync_enabled || acct.auth_status != "active" {
+            return json_ok(
+                StatusCode::OK,
+                &MailSyncStatus {
+                    enabled: cfg.sync_enabled,
+                    state: if cfg.sync_enabled {
+                        acct.auth_status.clone()
+                    } else {
+                        "disabled".to_owned()
+                    },
+                    synced_count: 0,
+                    total_count: None,
+                    last_completed_at: None,
+                    last_manual_completed_at: None,
+                    last_synced_at: None,
+                    processed_history_id: None,
+                    observed_latest_history_id: None,
+                    last_observed_at: None,
+                    unresolved_bad_messages: None,
+                    error: if cfg.sync_enabled {
+                        Some("provider_auth".to_owned())
+                    } else {
+                        None
+                    },
+                    finished_at: None,
+                    requested: Some(false),
+                },
+            );
         }
+        let outcome =
+            match crate::gmail_mail_ops::trigger_gmail_sync_for_account(&state, &acct).await {
+                Ok(outcome) => outcome,
+                Err(code) => return json_error(mail_error_status(code), code),
+            };
         let sync_state = state
             .gmail_store
             .as_ref()
@@ -2482,12 +2515,30 @@ pub async fn post_sync_retry(
             .await
             .ok()
             .flatten();
+        let (state_str, requested, error) = match outcome {
+            crate::gmail_sync::SyncAttemptOutcome::Completed => (
+                sync_state
+                    .as_ref()
+                    .map(|s| s.sync_status.clone())
+                    .unwrap_or_else(|| acct.auth_status.clone()),
+                Some(true),
+                sync_state.as_ref().and_then(|s| s.last_error.clone()),
+            ),
+            crate::gmail_sync::SyncAttemptOutcome::SliceYielded => {
+                ("bootstrapping".to_string(), Some(true), None)
+            }
+            crate::gmail_sync::SyncAttemptOutcome::Busy => {
+                ("syncing".to_string(), Some(false), None)
+            }
+            crate::gmail_sync::SyncAttemptOutcome::Cooldown(_) => (
+                "rate_limited".to_string(),
+                Some(false),
+                Some("provider_limit".to_string()),
+            ),
+        };
         let status = MailSyncStatus {
             enabled: true,
-            state: sync_state
-                .as_ref()
-                .map(|s| s.sync_status.clone())
-                .unwrap_or_else(|| acct.auth_status.clone()),
+            state: state_str,
             synced_count: 0,
             total_count: None,
             last_completed_at: sync_state
@@ -2509,9 +2560,9 @@ pub async fn post_sync_retry(
             unresolved_bad_messages: sync_state
                 .as_ref()
                 .map(|s| s.unresolved_bad_messages.max(0) as u64),
-            error: sync_state.and_then(|s| s.last_error),
+            error,
             finished_at: None,
-            requested: Some(true),
+            requested,
         };
         return json_ok(StatusCode::OK, &status);
     }
@@ -2532,20 +2583,50 @@ pub async fn post_resync(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    if let Err(r) = guard_mail_request(&state, &headers, "POST", &uri).await {
-        return r;
-    }
+    let (_, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
     if let Ok(Some((acct, ws, account_uuid))) =
         crate::gmail_mail_ops::resolve_gmail_account_by_opaque_id(&state, &q.account).await
     {
-        if let Err(code) =
-            crate::gmail_mail_ops::trigger_gmail_sync_for_account(&state, &acct).await
-        {
-            return json_error(mail_error_status(code), code);
+        if !cfg.sync_enabled || acct.auth_status != "active" {
+            return json_ok(
+                StatusCode::OK,
+                &MailSyncStatus {
+                    enabled: cfg.sync_enabled,
+                    state: if cfg.sync_enabled {
+                        acct.auth_status.clone()
+                    } else {
+                        "disabled".to_owned()
+                    },
+                    synced_count: 0,
+                    total_count: None,
+                    last_completed_at: None,
+                    last_manual_completed_at: None,
+                    last_synced_at: None,
+                    processed_history_id: None,
+                    observed_latest_history_id: None,
+                    last_observed_at: None,
+                    unresolved_bad_messages: None,
+                    error: if cfg.sync_enabled {
+                        Some("provider_auth".to_string())
+                    } else {
+                        None
+                    },
+                    finished_at: None,
+                    requested: Some(false),
+                },
+            );
         }
+        let outcome =
+            match crate::gmail_mail_ops::trigger_gmail_sync_for_account(&state, &acct).await {
+                Ok(outcome) => outcome,
+                Err(code) => return json_error(mail_error_status(code), code),
+            };
         let sync_state = state
             .gmail_store
             .as_ref()
@@ -2554,12 +2635,30 @@ pub async fn post_resync(
             .await
             .ok()
             .flatten();
+        let (state_str, requested, error) = match outcome {
+            crate::gmail_sync::SyncAttemptOutcome::Completed => (
+                sync_state
+                    .as_ref()
+                    .map(|s| s.sync_status.clone())
+                    .unwrap_or_else(|| acct.auth_status.clone()),
+                Some(true),
+                sync_state.as_ref().and_then(|s| s.last_error.clone()),
+            ),
+            crate::gmail_sync::SyncAttemptOutcome::SliceYielded => {
+                ("bootstrapping".to_string(), Some(true), None)
+            }
+            crate::gmail_sync::SyncAttemptOutcome::Busy => {
+                ("syncing".to_string(), Some(false), None)
+            }
+            crate::gmail_sync::SyncAttemptOutcome::Cooldown(_) => (
+                "rate_limited".to_string(),
+                Some(false),
+                Some("provider_limit".to_string()),
+            ),
+        };
         let status = MailSyncStatus {
             enabled: true,
-            state: sync_state
-                .as_ref()
-                .map(|s| s.sync_status.clone())
-                .unwrap_or_else(|| acct.auth_status.clone()),
+            state: state_str,
             synced_count: 0,
             total_count: None,
             last_completed_at: sync_state
@@ -2581,9 +2680,9 @@ pub async fn post_resync(
             unresolved_bad_messages: sync_state
                 .as_ref()
                 .map(|s| s.unresolved_bad_messages.max(0) as u64),
-            error: sync_state.and_then(|s| s.last_error),
+            error,
             finished_at: None,
-            requested: Some(true),
+            requested,
         };
         return json_ok(StatusCode::OK, &status);
     }
@@ -2935,7 +3034,7 @@ pub async fn get_health_summary(
                 .oldest_due_at
                 .is_some_and(|due| Utc::now() - due >= chrono::Duration::minutes(2))
     });
-    let webhook_overdue = if cfg.sync_enabled && (webhook_pending > 0 || webhook_retrying > 0) {
+    let webhook_overdue = if cfg.sync_enabled {
         match archive.has_overdue_webhooks(&cfg.app_id, cfg.region).await {
             Ok(overdue) => overdue,
             Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
@@ -2944,18 +3043,32 @@ pub async fn get_health_summary(
         false
     };
     let has_error = send_failed_7d > 0
-        || accounts
-            .iter()
-            .any(|a| !a.connected || a.sync_state == "failed");
+        || accounts.iter().any(|a| {
+            !a.connected
+                || matches!(
+                    a.sync_state.as_str(),
+                    "failed" | "error" | "revoked" | "reauth_required" | "auth_blocked"
+                )
+        });
     let has_degraded = !cfg.sync_enabled
         || notification_delayed
         || webhook_overdue
         || webhook_retrying > 0
         || webhook_unresolved_errors > 0
         || send_unconfirmed > 0
-        || accounts
-            .iter()
-            .any(|a| a.sync_error.is_some() || a.sync_attempts > 0);
+        || accounts.iter().any(|a| {
+            a.sync_error.is_some()
+                || a.sync_attempts > 0
+                || matches!(
+                    a.sync_state.as_str(),
+                    "repair_needed"
+                        | "repair_pending"
+                        | "rate_limited"
+                        | "retrying"
+                        | "history_expired"
+                        | "bootstrapping"
+                )
+        });
     let overall_status = if has_error {
         "error"
     } else if has_degraded {

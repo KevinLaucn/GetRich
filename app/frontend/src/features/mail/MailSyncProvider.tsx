@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { notify } from '@/components/common/notifications';
+import { getActiveCacheScopeKey, getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { createMailSendQueue, type MailSendQueue } from './mail-send-queue';
@@ -21,6 +22,8 @@ import {
 } from '@/services/integrations/mail';
 import {
   isSyncInProgress,
+  mailSyncStatusChanged,
+  mailSyncRequestNotice,
   normalizeMailSyncStatus,
   syncCountLabel,
   syncFailureHint,
@@ -61,7 +64,7 @@ const requestStatus = '暂时无法读取同步进度';
 
 function previousStatus(id: string): NormalizedMailSyncStatus | null {
   try {
-    const raw = sessionStorage.getItem(seenKey + id);
+    const raw = sessionStorage.getItem(seenKey + JSON.stringify([getActiveCacheScopeKey(), id]));
     if (!raw) return null;
     return normalizeMailSyncStatus(JSON.parse(raw) as MailSyncStatusInput);
   } catch {
@@ -71,29 +74,10 @@ function previousStatus(id: string): NormalizedMailSyncStatus | null {
 
 function rememberStatus(id: string, status: NormalizedMailSyncStatus): void {
   try {
-    sessionStorage.setItem(seenKey + id, JSON.stringify(status));
+    sessionStorage.setItem(seenKey + JSON.stringify([getActiveCacheScopeKey(), id]), JSON.stringify(status));
   } catch {
     /* storage unavailable */
   }
-}
-
-function statusChanged(
-  last: NormalizedMailSyncStatus | null,
-  next: NormalizedMailSyncStatus,
-): boolean {
-  if (!last) return true;
-  if (last.enabled !== next.enabled) return true;
-  if (!last.enabled || !next.enabled) return last.lastSyncedAt !== next.lastSyncedAt;
-  return (
-    last.state !== next.state ||
-    last.syncedCount !== next.syncedCount ||
-    last.totalCount !== next.totalCount ||
-    last.finishedAt !== next.finishedAt ||
-    last.lastCompletedAt !== next.lastCompletedAt ||
-    last.lastManualCompletedAt !== next.lastManualCompletedAt ||
-    last.lastSyncedAt !== next.lastSyncedAt ||
-    last.error !== next.error
-  );
 }
 
 export function MailSyncProvider({ children }: { children: ReactNode }) {
@@ -112,6 +96,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     };
   }, [sendQueue]);
 
+  const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const [accounts, setAccounts] = useState<SyncAccountEntry[]>([]);
   const [entries, setEntries] = useState<Record<string, MailSyncEntryState>>({});
   const [pollRevision, setPollRevision] = useState(0);
@@ -164,6 +149,18 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  useLayoutEffect(() => {
+    latest.current.clear();
+    version.current.clear();
+    for (const request of retryRequests.current.values()) request.abort();
+    retryRequests.current.clear();
+    notifiedAlerts.current.clear();
+    for (const keys of activeToastIds.current.values()) for (const key of keys) notify.dismiss(key);
+    activeToastIds.current.clear();
+    setEntries({});
+    setAccounts([]);
+  }, [scope]);
+
   const watchAccounts = useCallback((mailboxes: SyncAccountEntry[]) => {
     const next = mailboxes
       .filter(({ id }) => typeof id === 'string' && Boolean(id))
@@ -174,14 +171,18 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         ? current
         : next,
     );
-  }, []);
+  }, [scope]);
 
   const apply = useCallback(({ id }: SyncAccountEntry, payload: MailSyncStatusInput) => {
+    if (scope !== getMemoryCacheScope()) return;
     const next = normalizeMailSyncStatus(payload);
-    if (!next) return;
+    if (!next) {
+      setEntries((current) => ({ ...current, [id]: { ...current[id], unavailable: requestStatus } }));
+      return;
+    }
     const last = latest.current.get(id) ?? previousStatus(id);
     latest.current.set(id, next);
-    const changed = statusChanged(last, next);
+    const changed = mailSyncStatusChanged(last, next);
     if (changed) rememberStatus(id, next);
     if (isDesktopRuntime() && syncFreshnessAdvanced(last, next)) {
       void desktopPlatform.triggerMailSync(id).catch(() => {});
@@ -191,7 +192,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         ? current
         : { ...current, [id]: { status: next } },
     );
-  }, []);
+  }, [scope]);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -200,7 +201,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     let timer: number | undefined;
     let inFlight = false;
     async function poll(): Promise<void> {
-      if (inFlight || signal.aborted || document.visibilityState !== 'visible') return;
+      if (inFlight || signal.aborted || scope !== getMemoryCacheScope() || document.visibilityState !== 'visible') return;
       window.clearTimeout(timer);
       inFlight = true;
       await Promise.all(
@@ -210,9 +211,9 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
           const start = version.current.get(id);
           try {
             const value = await readMailSync(id, signal);
-            if (!signal.aborted && start === version.current.get(id)) apply(account, value);
+            if (!signal.aborted && scope === getMemoryCacheScope() && start === version.current.get(id)) apply(account, value);
           } catch (error: unknown) {
-            if (signal.aborted || start !== version.current.get(id)) return;
+            if (signal.aborted || scope !== getMemoryCacheScope() || start !== version.current.get(id)) return;
             const code =
               typeof error === 'object' && error !== null && 'code' in error
                 ? String((error as { code?: unknown }).code)
@@ -229,12 +230,12 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         }),
       );
       inFlight = false;
-      if (signal.aborted) return;
+      if (signal.aborted || scope !== getMemoryCacheScope()) return;
       const anyEnabled = accounts.some(({ id }) => latest.current.get(id)?.enabled !== false);
       if (!anyEnabled) return;
       const fast = accounts.some(({ id }) => {
         const status = latest.current.get(id);
-        return !status || (status.enabled && (status.state === 'idle' || isSyncInProgress(status)));
+        return !status || (status.enabled && isSyncInProgress(status));
       });
       timer = window.setTimeout(poll, fast ? activePollInterval : inactivePollInterval);
     }
@@ -242,13 +243,15 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       if (document.visibilityState === 'visible') void poll();
     };
     document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', resume);
     void poll();
     return () => {
       document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', resume);
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [accounts, apply, pollRevision, mailSyncEnabled]);
+  }, [accounts, apply, pollRevision, mailSyncEnabled, scope]);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -258,12 +261,12 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     let inFlight = false;
 
     async function checkHealth(): Promise<void> {
-      if (inFlight || signal.aborted || document.visibilityState !== 'visible') return;
+      if (inFlight || signal.aborted || scope !== getMemoryCacheScope() || document.visibilityState !== 'visible') return;
       window.clearTimeout(timer);
       inFlight = true;
       try {
         const summary = await readMailHealthSummary(signal);
-        if (signal.aborted) return;
+        if (signal.aborted || scope !== getMemoryCacheScope()) return;
         for (const item of summary.accounts ?? []) {
           if (!item.connected) {
             emitErrorToast(
@@ -306,7 +309,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [accounts, dismissAlerts, emitErrorToast]);
+  }, [accounts, dismissAlerts, emitErrorToast, scope]);
 
   useEffect(
     () => () => {
@@ -332,21 +335,18 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
           id,
           controller.signal,
         );
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && scope === getMemoryCacheScope()) {
           apply(account, value);
           if (action === 'resync') {
             setPollRevision((current) => current + 1);
             if (value.requested)
-              notify.success({ event: 'syncCompleted', source: 'sync', title: '已开始重新同步' });
+              notify.success({ event: 'syncCompleted', source: 'sync', title: mailSyncRequestNotice(value) });
             else
-              notify.info({
-                source: 'sync',
-                title: value.state === 'failed' ? '同步已暂停，请先重试。' : '同步正在进行中',
-              });
+              notify.info({ source: 'sync', title: mailSyncRequestNotice(value) });
           }
         }
       } catch (error: unknown) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && scope === getMemoryCacheScope()) {
           const code =
             typeof error === 'object' && error !== null && 'code' in error
               ? String((error as { code?: unknown }).code)
@@ -372,8 +372,8 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
           }));
         }
       } finally {
-        retryRequests.current.delete(id);
-        if (!controller.signal.aborted) {
+        if (retryRequests.current.get(id) === controller) retryRequests.current.delete(id);
+        if (!controller.signal.aborted && scope === getMemoryCacheScope()) {
           setEntries((current) => ({
             ...current,
             [id]: { ...current[id], pending: false },
@@ -381,7 +381,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [accounts, apply],
+    [accounts, apply, scope],
   );
 
   return (

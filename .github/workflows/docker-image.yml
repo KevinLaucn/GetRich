@@ -3,7 +3,7 @@ name: Server / Docker Image
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, migration/gmail-native]
   workflow_dispatch:
     inputs:
       publish_image:
@@ -177,7 +177,7 @@ jobs:
     name: Build linux/amd64
     needs: [validate, browser-regression]
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/migration/gmail-native')) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_image)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -225,6 +225,8 @@ jobs:
 
   publish:
     needs: build-amd64
+    # Review branch publishes only the immutable native platform SHA tag.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

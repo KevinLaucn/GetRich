@@ -402,7 +402,7 @@ impl BackgroundJobQueue {
             }
             return Err(DbError::InvalidInput("mail send queue kind".to_owned()));
         }
-        self.claim_inner(kinds, lease_ms, true, None).await
+        self.claim_inner(kinds, lease_ms, true, None, None).await
     }
 
     pub async fn claim_notification(
@@ -418,6 +418,7 @@ impl BackgroundJobQueue {
             lease_ms,
             true,
             Some(critical),
+            None,
         )
         .await
     }
@@ -426,16 +427,39 @@ impl BackgroundJobQueue {
         &self,
         lease_ms: i64,
     ) -> Result<Option<BackgroundJob>, DbError> {
+        self.claim_mail_followup_excluding(lease_ms, &[]).await
+    }
+
+    pub async fn claim_mail_followup_excluding(
+        &self,
+        lease_ms: i64,
+        excluded_accounts: &[String],
+    ) -> Result<Option<BackgroundJob>, DbError> {
         if self.queue != "mail_send" {
             return Err(DbError::InvalidInput("mail send queue".to_owned()));
         }
-        self.claim_inner(&["mail.send_followup"], lease_ms, true, None)
-            .await
+        let excluded = (!excluded_accounts.is_empty()).then_some(excluded_accounts);
+        self.claim_inner(
+            &["mail.send_followup", "mail.send_projection"],
+            lease_ms,
+            true,
+            None,
+            excluded,
+        )
+        .await
     }
 
     /// Resume an expired claim only when the durable submission fence proves no
     /// provider send started. Unknown (legacy) claims remain conservative.
     pub async fn claim_mail_send(&self, lease_ms: i64) -> Result<Option<BackgroundJob>, DbError> {
+        self.claim_mail_send_excluding(lease_ms, &[]).await
+    }
+
+    pub async fn claim_mail_send_excluding(
+        &self,
+        lease_ms: i64,
+        excluded_accounts: &[String],
+    ) -> Result<Option<BackgroundJob>, DbError> {
         if self.queue != "mail_send" {
             return Err(DbError::InvalidInput("mail send queue".to_owned()));
         }
@@ -488,7 +512,8 @@ impl BackgroundJobQueue {
         .bind(&self.queue)
         .execute(&self.pool)
         .await?;
-        self.claim_inner(&["mail.send"], lease_ms, false, None)
+        let excluded = (!excluded_accounts.is_empty()).then_some(excluded_accounts);
+        self.claim_inner(&["mail.send"], lease_ms, false, None, excluded)
             .await
     }
 
@@ -607,6 +632,7 @@ impl BackgroundJobQueue {
         lease_ms: i64,
         recover_expired: bool,
         notification_critical: Option<bool>,
+        excluded_mail_accounts: Option<&[String]>,
     ) -> Result<Option<BackgroundJob>, DbError> {
         if kinds.is_empty() || kinds.iter().any(|k| !NAME_RE.is_match(k)) {
             return Err(DbError::InvalidInput("kinds".to_string()));
@@ -615,17 +641,50 @@ impl BackgroundJobQueue {
             return Err(DbError::InvalidInput("lease_ms".to_string()));
         }
         let kinds_vec: Vec<String> = kinds.iter().map(|s| (*s).to_string()).collect();
+        let excluded_vec: Option<Vec<String>> = excluded_mail_accounts.map(|s| s.to_vec());
         let lease_token = Uuid::new_v4();
+        // Serialize only the claim transaction across processes. No external
+        // request runs under this lock. The subsequent SQL snapshot sees all
+        // committed running rows, including rows claimed by another instance.
+        let mut tx = self.pool.begin().await?;
+        if self.queue == "mail_send" {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 62487))")
+                .bind(format!("mail_send:{}", self.workspace_id))
+                .execute(&mut *tx)
+                .await?;
+        }
 
         let row = sqlx::query(
             "WITH next AS (
-               SELECT j.id, j.status, j.attempts, j.max_attempts FROM facai.background_jobs j
+               SELECT j.id, j.status, j.attempts,
+                 CASE WHEN j.job_type = 'mail.send' AND j.payload->>'provider' = 'gmail'
+                   AND j.payload ? 'queryErrorCount' AND j.mail_submission_started IS TRUE
+                   THEN 64 ELSE j.max_attempts END AS max_attempts
+                 FROM facai.background_jobs j
                WHERE j.workspace_id = $1 AND j.queue = $2 AND j.job_type = ANY($3::text[])
                  AND ($2 <> 'mail_mutations' OR NOT EXISTS (
                    SELECT 1 FROM facai.background_jobs older
                    WHERE older.workspace_id=j.workspace_id AND older.queue=j.queue
                      AND older.subject_ref=j.subject_ref AND older.status IN ('pending','running')
                      AND (older.created_at, older.id) < (j.created_at, j.id)
+                 ))
+                 AND ($2 <> 'mail_send' OR NOT EXISTS (
+                   SELECT 1 FROM facai.background_jobs older
+                   WHERE older.workspace_id = j.workspace_id
+                     AND older.queue = 'mail_send'
+                     AND older.id <> j.id
+                     AND older.status = 'running'
+                     AND older.lease_until > statement_timestamp()
+                     AND COALESCE(NULLIF(older.payload->>'accountGrant', ''), NULLIF(older.payload->>'account_id', ''), older.payload->'archive_target'->>'grant', '')
+                       = COALESCE(NULLIF(j.payload->>'accountGrant', ''), NULLIF(j.payload->>'account_id', ''), j.payload->'archive_target'->>'grant', '')
+                 ))
+                 AND ($8::text[] IS NULL OR NOT (
+                   COALESCE(
+                     NULLIF(j.payload->>'accountGrant', ''),
+                     NULLIF(j.payload->>'account_id', ''),
+                     j.payload->'archive_target'->>'grant',
+                     ''
+                   ) = ANY($8::text[])
                  ))
                  AND ($7::boolean IS NULL OR (
                        dedupe_key LIKE 'mail_health:send_failed:%'
@@ -692,10 +751,57 @@ impl BackgroundJobQueue {
         .bind(lease_ms)
         .bind(recover_expired)
         .bind(notification_critical)
-        .fetch_optional(&self.pool)
+        .bind(excluded_vec)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         Ok(row.map(|r| row_to_job(&r)))
+    }
+
+    /// Reuse an identical unresolved operation, even after its progress
+    /// cursor advances; completed operations may legitimately be repeated.
+    pub async fn enqueue_mail_mutation(
+        &self,
+        subject: &str,
+        key: &str,
+        payload: &serde_json::Value,
+    ) -> Result<BackgroundJob, DbError> {
+        if self.queue != "mail_mutations" || !REF_RE.is_match(subject) || !REF_RE.is_match(key) {
+            return Err(DbError::InvalidInput("mail mutation reference".to_owned()));
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 62488))")
+            .bind(format!("mail_mutation:{}:{subject}", self.workspace_id))
+            .execute(&mut *tx)
+            .await?;
+        let existing = sqlx::query(
+            "SELECT id,workspace_id,queue,job_type,subject_ref,status,attempts,max_attempts,
+                next_run_at,lease_token,lease_until,mail_submission_started,payload
+             FROM facai.background_jobs WHERE workspace_id=$1 AND queue=$2 AND job_type='mail.mutate'
+                AND subject_ref=$3 AND status IN ('pending','running')
+                AND payload-'nextStep'-'failedSteps' = $4::jsonb-'nextStep'-'failedSteps'
+             ORDER BY created_at,id LIMIT 1",
+        ).bind(self.workspace_id).bind(&self.queue).bind(subject).bind(payload)
+         .fetch_optional(&mut *tx).await?;
+        let job = if let Some(row) = existing {
+            row_to_job(&row)
+        } else {
+            let row = sqlx::query(INSERT_BACKGROUND_JOB_SQL)
+                .bind(self.workspace_id)
+                .bind(&self.queue)
+                .bind("mail.mutate")
+                .bind(subject)
+                .bind(key)
+                .bind(Utc::now())
+                .bind(8_i16)
+                .bind(payload)
+                .fetch_one(&mut *tx)
+                .await?;
+            row_to_job(&row)
+        };
+        tx.commit().await?;
+        Ok(job)
     }
 
     /// Do not derive new inverse targets from a mailbox whose previous
@@ -782,7 +888,10 @@ impl BackgroundJobQueue {
             "WITH changed AS (
                UPDATE facai.background_jobs SET
                  status = CASE
-                   WHEN $5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts < max_attempts THEN 'pending'
+                   WHEN $5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts <
+                     CASE WHEN job_type='mail.send' AND payload->>'provider'='gmail'
+                       AND payload ? 'queryErrorCount' AND mail_submission_started IS TRUE
+                       THEN 64 ELSE max_attempts END THEN 'pending'
                    WHEN job_type = 'mail.send' AND (
                      mail_submission_started IS TRUE
                      OR COALESCE(NULLIF(payload->>'submissionPhase', ''), payload->>'submission_phase', 'pending') IN ('submitting', 'submitted_uncertain', 'accepted')
@@ -790,7 +899,9 @@ impl BackgroundJobQueue {
                    ELSE $5 END,
                  next_run_at = COALESCE($7::timestamptz, next_run_at),
                  payload = CASE WHEN job_type = 'mail.send' AND NOT
-                   ($5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts < max_attempts)
+                   ($5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts <
+                     CASE WHEN payload->>'provider'='gmail' AND payload ? 'queryErrorCount'
+                       AND mail_submission_started IS TRUE THEN 64 ELSE max_attempts END)
                    THEN payload - 'rawMimeB64' - 'payload' - 'archive_snapshot' ELSE payload END,
                  mail_submission_started = CASE WHEN job_type = 'mail.send'
                    AND (payload->>'provider' IS DISTINCT FROM 'gmail' OR mail_submission_started IS NOT TRUE)
@@ -798,7 +909,9 @@ impl BackgroundJobQueue {
                    AND $5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts < max_attempts
                    THEN NULL ELSE mail_submission_started END,
                  mail_evidence_next_at = CASE
-                   WHEN job_type = 'mail.send' AND $5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts < max_attempts
+                   WHEN job_type = 'mail.send' AND $5 = 'failed' AND $7::timestamptz IS NOT NULL AND attempts <
+                     CASE WHEN payload->>'provider'='gmail' AND payload ? 'queryErrorCount'
+                       AND mail_submission_started IS TRUE THEN 64 ELSE max_attempts END
                      AND ((payload->>'provider' = 'gmail' AND mail_submission_started IS TRUE)
                        OR COALESCE(NULLIF(payload->>'submissionPhase', ''), payload->>'submission_phase', 'pending') IN ('submitting', 'submitted_uncertain', 'accepted'))
                      THEN $7::timestamptz
@@ -877,6 +990,29 @@ impl BackgroundJobQueue {
         followup_warning: Option<&str>,
         followup_payload: Option<&serde_json::Value>,
     ) -> Result<bool, DbError> {
+        self.record_mail_accept_with_followups(
+            id,
+            lease_token,
+            message_id,
+            thread_id,
+            followup_warning,
+            followup_payload,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_mail_accept_with_followups(
+        &self,
+        id: Uuid,
+        lease_token: Uuid,
+        message_id: &str,
+        thread_id: Option<&str>,
+        followup_warning: Option<&str>,
+        followup_payload: Option<&serde_json::Value>,
+        projection_payload: Option<&serde_json::Value>,
+    ) -> Result<bool, DbError> {
         let recorded = sqlx::query_scalar::<_, Uuid>(
             "WITH accepted AS (
                 UPDATE facai.background_jobs SET
@@ -902,6 +1038,13 @@ impl BackgroundJobQueue {
                 FROM accepted
                 WHERE $8::jsonb IS NOT NULL
                 ON CONFLICT (workspace_id, queue, job_type, dedupe_key) DO NOTHING
+              ), enqueued_projection AS (
+                INSERT INTO facai.background_jobs
+                  (workspace_id, queue, job_type, subject_ref, dedupe_key, status, max_attempts, payload)
+                SELECT $1, $2, 'mail.send_projection', accepted.subject_ref,
+                  'projection:' || accepted.id::text, 'pending', 12, $9::jsonb
+                FROM accepted WHERE $9::jsonb IS NOT NULL
+                ON CONFLICT (workspace_id, queue, job_type, dedupe_key) DO NOTHING
               ) SELECT id FROM accepted",
         )
         .bind(self.workspace_id)
@@ -912,6 +1055,7 @@ impl BackgroundJobQueue {
         .bind(thread_id)
         .bind(followup_warning)
         .bind(followup_payload)
+        .bind(projection_payload)
         .fetch_optional(&self.pool)
         .await?;
         Ok(recorded.is_some())

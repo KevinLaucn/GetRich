@@ -99,10 +99,11 @@ pub async fn translate_with(
     text: &str,
     target: &str,
 ) -> Result<String, AiTranslationError> {
-    translate_at(ENDPOINT, api_key, model, text, target).await
+    translate_at(&CLIENT, ENDPOINT, api_key, model, text, target).await
 }
 
 async fn translate_at(
+    client: &reqwest::Client,
     endpoint: &str,
     api_key: &str,
     model: &str,
@@ -117,7 +118,7 @@ async fn translate_at(
         return Err(AiTranslationError::permanent("invalid_request"));
     }
     let unavailable = |_| AiTranslationError::transient("provider_unavailable");
-    let mut response = CLIENT
+    let mut response = client
         .post(endpoint)
         .bearer_auth(api_key)
         .json(&payload(model, text, target))
@@ -245,7 +246,14 @@ mod tests {
                 );
                 socket.write_all(reply.as_bytes()).await.unwrap();
             });
+            // The loopback fixture must never use a host system proxy. Keep the production client unchanged.
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap();
             let result = translate_at(
+                &client,
                 &endpoint,
                 "sk-test-not-a-real-secret",
                 DEFAULT_MODEL,
@@ -253,7 +261,14 @@ mod tests {
                 "zh-CN",
             )
             .await;
-            server.await.unwrap();
+            let mut server = server;
+            match tokio::time::timeout(std::time::Duration::from_secs(5), &mut server).await {
+                Ok(joined) => joined.unwrap(),
+                Err(_) => {
+                    server.abort();
+                    panic!("Loopback translation fixture did not receive/finish the request");
+                }
+            }
             if status == "200 OK" {
                 assert_eq!(result.unwrap(), "这是一封测试邮件。");
             } else {

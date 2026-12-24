@@ -14,6 +14,7 @@ export interface MailSyncStatusInput {
   observedLatestHistoryId?: string | null;
   lastObservedAt?: string | null;
   unresolvedBadMessages?: number | null;
+  dataRevision?: string | null;
 }
 
 export type NormalizedMailSyncStatus =
@@ -32,6 +33,7 @@ export type NormalizedMailSyncStatus =
       observedLatestHistoryId: string | null;
       lastObservedAt: string | null;
       unresolvedBadMessages: number | null;
+      dataRevision: string | null;
     };
 
 const states = new Set<string>(['idle', 'running', 'retrying', 'complete', 'failed']);
@@ -43,6 +45,7 @@ const stateAliases: Record<string, MailSyncState> = {
   syncing: 'running',
   retrying: 'retrying',
   rate_limited: 'retrying',
+  repair_needed: 'retrying',
   repair_pending: 'retrying',
   history_expired: 'retrying',
   complete: 'complete',
@@ -73,8 +76,12 @@ export function normalizeMailSyncStatus(
     const lastSyncedAt = lastSyncTimestamp(value);
     return lastSyncedAt ? { enabled: false, lastSyncedAt } : { enabled: false };
   }
-  const mappedState = value?.state ? (stateAliases[value.state] ?? (states.has(value.state) ? (value.state as MailSyncState) : null)) : null;
-  if (!value || !mappedState) return null;
+  if (!value) return null;
+  const mappedState = value.state
+    ? (Object.hasOwn(stateAliases, value.state) ? stateAliases[value.state] :
+      (states.has(value.state) ? (value.state as MailSyncState) : null))
+    : null;
+  if (!mappedState) return null;
   return {
     enabled: true,
     state: mappedState,
@@ -92,7 +99,25 @@ export function normalizeMailSyncStatus(
     observedLatestHistoryId: historyIdText(value.observedLatestHistoryId),
     lastObservedAt: timestamp(value.lastObservedAt),
     unresolvedBadMessages: count(value.unresolvedBadMessages),
+    dataRevision: timestamp(value.dataRevision),
   };
+}
+
+export function mailSyncStatusChanged(last: NormalizedMailSyncStatus | null, next: NormalizedMailSyncStatus): boolean {
+  if (!last || last.enabled !== next.enabled) return true;
+  if (!last.enabled || !next.enabled) return last.lastSyncedAt !== next.lastSyncedAt;
+  return (Object.keys(next) as Array<keyof typeof next>).some((key) => last[key] !== next[key]);
+}
+
+export function mailSyncRequestNotice(value: MailSyncStatusInput & { requested?: boolean | null }) {
+  if (value.requested) return value.state === 'bootstrapping' || value.state === 'syncing'
+    ? '已开始重新同步' : '同步检查已完成';
+  if (value.state === 'rate_limited') return '邮箱服务暂时限流，请稍后重试。';
+  if (['auth_blocked', 'revoked', 'reauth_required'].includes(value.state ?? '') || value.error === 'provider_auth')
+    return '邮箱授权已失效，请重新授权。';
+  if (value.state === 'syncing') return '同步正在进行中';
+  if (value.enabled === false) return '自动同步已关闭。';
+  return '尚未启动同步，请稍后重试。';
 }
 
 export const isSyncInProgress = ({ state }: { state?: string } = {}): boolean =>
@@ -110,6 +135,18 @@ export function syncFreshnessAdvanced(
   current: NormalizedMailSyncStatus,
 ): boolean {
   if (!current.enabled) return false;
+  if (current.dataRevision !== null) {
+    const before = previous?.enabled ? previous.dataRevision : null;
+    return !before || Date.parse(current.dataRevision) > Date.parse(before);
+  }
+  if (current.processedHistoryId !== null) {
+    const before = previous?.enabled ? previous : null;
+    if (!before || before.processedHistoryId === null) return true;
+    return BigInt(current.processedHistoryId) > BigInt(before.processedHistoryId) ||
+      (current.unresolvedBadMessages !== null && before.unresolvedBadMessages !== null &&
+       current.unresolvedBadMessages < before.unresolvedBadMessages) ||
+      (current.lastCompletedAt !== null && current.lastCompletedAt !== before.lastCompletedAt);
+  }
   const next = lastSyncTimestamp(current);
   const before = lastSyncTimestamp(previous);
   return next !== null && (before === null || Date.parse(next) > Date.parse(before));

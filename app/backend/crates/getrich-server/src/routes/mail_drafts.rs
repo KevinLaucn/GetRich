@@ -81,6 +81,10 @@ pub struct MailDraft {
 pub struct MailDraftList {
     drafts: Vec<MailDraft>,
     next_cursor: Option<String>,
+    /// This page remains authoritative only when all requested details loaded.
+    /// Retry the same request cursor before advancing; callers may display the
+    /// successful drafts and deduplicate by draft id.
+    incomplete_draft_ids: Vec<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -436,22 +440,50 @@ pub async fn list_drafts(
         Ok(v) => v,
         Err(e) => return json_error(mail_error_status(e.code), e.code),
     };
-    let fetched = futures::future::join_all(listed.drafts.iter().map(|item| {
-        state
-            .gmail_client
-            .get_draft(&gmail_settings, &m.account.grant_id, &token, &item.id)
+    use futures::stream::{self, StreamExt};
+    let mut seen = std::collections::HashSet::new();
+    let draft_ids: Vec<String> = listed
+        .drafts
+        .iter()
+        .map(|item| item.id.clone())
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+    let fetched: Vec<_> = stream::iter(draft_ids.into_iter().map(|draft_id| {
+        let state = &state;
+        let gmail_settings = &gmail_settings;
+        let grant_id = &m.account.grant_id;
+        let token = &token;
+        async move {
+            let result = state
+                .gmail_client
+                .get_draft(gmail_settings, grant_id, token, &draft_id)
+                .await;
+            (draft_id, result)
+        }
     }))
+    .buffer_unordered(4)
+    .collect()
     .await;
     let mut rows = Vec::new();
-    for res in fetched {
+    let mut incomplete_draft_ids = Vec::new();
+    for (id, res) in fetched {
         match res {
             Ok(d) => {
                 if let Some(val) = gmail_draft_to_value(&d) {
                     rows.push(val);
+                } else {
+                    incomplete_draft_ids.push(id);
                 }
             }
-            Err(e) if e.code == "provider_not_found" => continue,
-            Err(e) => return json_error(mail_error_status(e.code), e.code),
+            // A deleted draft has no content to retry.
+            Err(e) if e.kind == getrich_integrations::gmail::types::GmailErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::debug!(
+                    code = e.code,
+                    "Incomplete draft detail fetch in list_drafts"
+                );
+                incomplete_draft_ids.push(id);
+            }
         }
     }
     let mut drafts: Vec<_> = rows
@@ -498,7 +530,12 @@ pub async fn list_drafts(
         StatusCode::OK,
         &MailDraftList {
             drafts,
-            next_cursor: listed.next_page_token,
+            next_cursor: if incomplete_draft_ids.is_empty() {
+                listed.next_page_token
+            } else {
+                None
+            },
+            incomplete_draft_ids,
         },
     )
 }

@@ -321,3 +321,174 @@ async fn gmail_long_cooldown_does_not_block_healthy_mailbox_admission() {
     // No request to the deliberately unreachable endpoint occurred.
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn mime_decodes_multibyte_and_legacy_charsets_and_malformed_declarations() {
+    use crate::gmail::types::{MessageHeader, MessagePart, MessagePartBody, MessageResource};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let make_msg = |content_type: &str, raw: &[u8]| -> MessageResource {
+        MessageResource {
+            id: "m1".to_string(),
+            thread_id: Some("t1".to_string()),
+            label_ids: vec!["INBOX".to_string()],
+            snippet: None,
+            history_id: Some(1),
+            internal_date: Some(1_700_000_000_000),
+            size_estimate: None,
+            payload: Some(MessagePart {
+                part_id: Some("0".to_string()),
+                mime_type: Some("text/plain".to_string()),
+                filename: None,
+                headers: vec![MessageHeader {
+                    name: "Content-Type".to_string(),
+                    value: content_type.to_string(),
+                }],
+                body: Some(MessagePartBody {
+                    attachment_id: None,
+                    size: Some(raw.len() as i64),
+                    data: Some(URL_SAFE_NO_PAD.encode(raw)),
+                }),
+                parts: Vec::new(),
+            }),
+            raw: None,
+        }
+    };
+
+    // 1. UTF-8
+    let utf8_parsed = crate::gmail::mime::parse_gmail_message(&make_msg(
+        "text/plain; charset=utf-8",
+        "你好世界 €".as_bytes(),
+    ));
+    assert_eq!(utf8_parsed.body_text.as_deref(), Some("你好世界 €"));
+
+    // 2. GBK / GB2312
+    let (gbk_bytes, _, _) = encoding_rs::GBK.encode("搞钱办邮件测试");
+    let gbk_parsed = crate::gmail::mime::parse_gmail_message(&make_msg(
+        "text/plain; charset=\"gb2312\"",
+        &gbk_bytes,
+    ));
+    assert_eq!(gbk_parsed.body_text.as_deref(), Some("搞钱办邮件测试"));
+
+    // 3. GB18030
+    let (gb18030_bytes, _, _) = encoding_rs::GB18030.encode("简体中文€扩展");
+    let gb18030_parsed = crate::gmail::mime::parse_gmail_message(&make_msg(
+        "text/plain; charset=GB18030",
+        &gb18030_bytes,
+    ));
+    assert_eq!(gb18030_parsed.body_text.as_deref(), Some("简体中文€扩展"));
+
+    // 4. Big5
+    let (big5_bytes, _, _) = encoding_rs::BIG5.encode("繁體中文測試");
+    let big5_parsed = crate::gmail::mime::parse_gmail_message(&make_msg(
+        "text/plain; charset='big5'",
+        &big5_bytes,
+    ));
+    assert_eq!(big5_parsed.body_text.as_deref(), Some("繁體中文測試"));
+
+    // 5. Windows-1252
+    let cp1252_parsed = crate::gmail::mime::parse_gmail_message(&make_msg(
+        "text/plain; charset=windows-1252",
+        &[0x80, 0x20, 0x43, 0x61, 0x66, 0xE9],
+    ));
+    assert_eq!(cp1252_parsed.body_text.as_deref(), Some("€ Café"));
+
+    // 6. ISO-8859-1
+    let latin1_parsed = crate::gmail::mime::parse_gmail_message(&make_msg(
+        "text/plain; charset=iso-8859-1",
+        &[0x43, 0x61, 0x66, 0xE9],
+    ));
+    assert_eq!(latin1_parsed.body_text.as_deref(), Some("Café"));
+
+    // 7. Shift-JIS
+    let (sjis_bytes, _, _) = encoding_rs::SHIFT_JIS.encode("日本語テスト");
+    let sjis_parsed = crate::gmail::mime::parse_gmail_message(&make_msg(
+        "text/plain; charset=shift_jis",
+        &sjis_bytes,
+    ));
+    assert_eq!(sjis_parsed.body_text.as_deref(), Some("日本語テスト"));
+
+    // 8. Malformed / unknown charset declaration falls back cleanly to UTF-8
+    let malformed_parsed = crate::gmail::mime::parse_gmail_message(&make_msg(
+        "text/plain; charset=\"bogus-charset-999\"",
+        "正常回退UTF8".as_bytes(),
+    ));
+    assert_eq!(malformed_parsed.body_text.as_deref(), Some("正常回退UTF8"));
+}
+
+#[tokio::test]
+async fn external_text_body_restores_bytes_and_charset_or_reports_failure() {
+    use std::io::{Read, Write};
+    for valid in [true, false] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut received = Vec::new();
+            while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+                let mut buffer = [0_u8; 1024];
+                let size = peer.read(&mut buffer).unwrap();
+                assert!(size > 0);
+                received.extend_from_slice(&buffer[..size]);
+            }
+            assert!(String::from_utf8_lossy(&received).contains("/messages/m1/attachments/a1"));
+            let json = if valid {
+                r#"{"size":4,"data":"Q2Fm6Q"}"#
+            } else {
+                r#"{"size":4,"data":"%%%"}"#
+            };
+            write!(peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json).unwrap();
+        });
+        let mut msg = MessageResource {
+            id: "m1".into(),
+            thread_id: Some("t1".into()),
+            label_ids: vec!["INBOX".into()],
+            snippet: None,
+            history_id: Some(1),
+            internal_date: Some(1),
+            size_estimate: None,
+            raw: None,
+            payload: Some(MessagePart {
+                part_id: Some("0".into()),
+                mime_type: Some("text/plain".into()),
+                filename: None,
+                headers: vec![MessageHeader {
+                    name: "Content-Type".into(),
+                    value: "text/plain; charset=iso-8859-1".into(),
+                }],
+                body: Some(MessagePartBody {
+                    attachment_id: Some("a1".into()),
+                    size: Some(4),
+                    data: None,
+                }),
+                parts: vec![],
+            }),
+        };
+        assert_eq!(parse_gmail_message(&msg).external_body_parts.len(), 1);
+        let client = super::GmailClient::new();
+        let res = client
+            .hydrate_external_body(
+                &sample_settings(Some(origin)),
+                "fixture",
+                "fixture",
+                &mut msg,
+                GmailRequestPriority::Interactive,
+            )
+            .await;
+        task.join().unwrap();
+        if valid {
+            res.unwrap();
+            let parsed = parse_gmail_message(&msg);
+            assert_eq!(parsed.body_text.as_deref(), Some("Café"));
+            assert!(parsed.external_body_parts.is_empty());
+            assert!(parsed.attachments.is_empty());
+        } else {
+            assert!(res.is_err());
+            let parsed = parse_gmail_message(&msg);
+            assert!(parsed.body_text.is_none());
+            assert_eq!(parsed.external_body_parts.len(), 1);
+        }
+    }
+}

@@ -84,3 +84,29 @@ test('mail sync toasts report new terminal results but not initial loads or repe
   assert.equal(syncNotification(manual, manual), null);
   assert.equal(syncNotification(null, manual), null);
 });
+
+test('Gmail history-only status changes render and no-op successful checks avoid desktop reads', async () => {
+  const { mailSyncStatusChanged, mailSyncRequestNotice } = await import('../../app/frontend/src/features/mail/mail-sync-status.ts');
+  const old = status('idle', {
+    processedHistoryId: '9007199254740993', observedLatestHistoryId: '9007199254740993',
+    unresolvedBadMessages: 0, lastSyncedAt: dates[0],
+  });
+  const lag = status('idle', { ...old, observedLatestHistoryId: '9007199254740994', lastObservedAt: dates[1] });
+  assert.equal(mailSyncStatusChanged(old, lag), true);
+  assert.equal(syncFreshnessAdvanced(old, lag), false);
+  assert.equal(syncFreshnessAdvanced(old, status('idle', { ...old, lastSyncedAt: dates[1] })), false);
+  const processed = status('idle', { ...lag, processedHistoryId: '9007199254740994' });
+  assert.ok(syncFreshnessAdvanced(old, processed));
+  const bad = status('repair_needed', { ...processed, state: 'repair_needed', unresolvedBadMessages: 2 });
+  const repaired = status('idle', { ...processed, unresolvedBadMessages: 1 });
+  assert.equal(mailSyncStatusChanged(bad, repaired), true);
+  assert.equal(syncFreshnessAdvanced(bad, repaired), true);
+  assert.equal(syncFreshnessAdvanced(
+    status('idle', { ...old, dataRevision: dates[0] }),
+    status('idle', { ...old, dataRevision: dates[1] }),
+  ), true);
+  assert.match(mailSyncRequestNotice({ requested: false, state: 'reauth_required' }), /授权/);
+  assert.match(mailSyncRequestNotice({ requested: false, state: 'rate_limited' }), /限流/);
+  assert.match(mailSyncRequestNotice({ requested: false, state: 'syncing' }), /进行中/);
+  assert.match(mailSyncRequestNotice({ requested: true, state: 'idle' }), /已完成/);
+});

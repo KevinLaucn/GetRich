@@ -64,7 +64,7 @@ import {
   useMailSyncStatus,
   useWatchMailSyncAccounts,
 } from './MailSyncProvider';
-import { isSyncInProgress, lastSyncTimestamp } from './mail-sync-status';
+import { isSyncInProgress, lastSyncTimestamp, syncFreshnessAdvanced, type NormalizedMailSyncStatus } from './mail-sync-status';
 import { MailSyncStatus } from './MailSyncStatus';
 import { invalidateOutboxHistory, MailOutboxHistory, useMailOutboxHistory } from './MailOutboxHistory';
 import {
@@ -1623,9 +1623,9 @@ function LiveInbox({
   const classifiedFolder = isClassifiedMailFolder(folder);
   const syncInProgress = Boolean(syncStatus?.enabled && isSyncInProgress(syncStatus));
   const syncMarker = syncStatus?.enabled
-    ? `${lastSyncTimestamp(syncStatus) ?? ''}:${syncStatus.syncedCount ?? ''}:${syncStatus.state}`
+    ? `${syncStatus.dataRevision ?? syncStatus.processedHistoryId ?? lastSyncTimestamp(syncStatus) ?? ''}:${syncStatus.lastCompletedAt ?? ''}:${syncStatus.unresolvedBadMessages ?? ''}:${syncStatus.syncedCount ?? ''}:${syncStatus.state}`
     : '';
-  const lastSyncMarker = useRef({ scope: '', marker: '' });
+  const lastSyncMarker = useRef<{ scope: string; marker: string; status?: NormalizedMailSyncStatus }>({ scope: '', marker: '' });
   const navigation = useMailNavigationKeys(opened?.id, closeThread);
   const readerScroll = useRef<HTMLDivElement>(null);
   useScrollTopFade(navigation.list, opened?.id);
@@ -1792,12 +1792,13 @@ function LiveInbox({
     if (!syncMarker) return;
     const scope = `${account}:${view}`;
     if (lastSyncMarker.current.scope !== scope) {
-      lastSyncMarker.current = { scope, marker: syncMarker };
+      lastSyncMarker.current = { scope, marker: syncMarker, status: syncStatus };
       return;
     }
     if (lastSyncMarker.current.marker === syncMarker || page.pending) return;
-    lastSyncMarker.current = { scope, marker: syncMarker };
-    const completed = syncStatus?.enabled && syncStatus.state === 'complete';
+    const before = lastSyncMarker.current.status;
+    lastSyncMarker.current = { scope, marker: syncMarker, status: syncStatus };
+    const completed = syncStatus?.enabled && syncFreshnessAdvanced(before, syncStatus);
     if (completed) {
       void appQueryClient.invalidateQueries({
         queryKey: queryKeys.mail.threads(account),
@@ -1806,7 +1807,8 @@ function LiveInbox({
       });
     }
     // Do not replay a long pagination chain on every progress tick.
-    if (completed || (syncInProgress && page.pages <= 1)) {
+    const progressChanged = before?.enabled && syncStatus?.enabled && before.syncedCount !== syncStatus.syncedCount;
+    if (completed || (syncInProgress && page.pages <= 1 && progressChanged)) {
       void page.refresh();
       void refreshTotal();
     }

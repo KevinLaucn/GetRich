@@ -22,15 +22,6 @@ pub struct StoredGmailAccount {
     pub default_reply_signature: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoredLegacyNylasAccount {
-    pub account_id: Uuid,
-    pub email: String,
-    pub auth_status: String,
-    pub reauth_reason: Option<String>,
-    pub rebound_gmail_account_id: Option<Uuid>,
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GmailOAuthTokens {
     pub access_token: String,
@@ -38,6 +29,40 @@ pub struct GmailOAuthTokens {
     pub expires_at_ms: i64,
     pub scopes: Vec<String>,
     pub token_type: String,
+}
+
+impl GmailOAuthTokens {
+    const READ: u8 = 1;
+    const SEND: u8 = 2;
+    const MODIFY: u8 = 4;
+    const COMPOSE: u8 = 8;
+    const SETTINGS: u8 = 16;
+    const SHARING: u8 = 32;
+
+    fn mail_capabilities(&self) -> u8 {
+        self.scopes.iter().fold(0, |capabilities, scope| {
+            let granted = match scope.as_str() {
+                "https://mail.google.com/" | "https://www.googleapis.com/auth/gmail.modify" => {
+                    Self::READ | Self::SEND | Self::MODIFY | Self::COMPOSE
+                }
+                "https://www.googleapis.com/auth/gmail.readonly" => Self::READ,
+                "https://www.googleapis.com/auth/gmail.send" => Self::SEND,
+                "https://www.googleapis.com/auth/gmail.compose" => Self::SEND | Self::COMPOSE,
+                "https://www.googleapis.com/auth/gmail.settings.basic" => Self::SETTINGS,
+                "https://www.googleapis.com/auth/gmail.settings.sharing" => Self::SHARING,
+                _ => 0,
+            };
+            capabilities | granted
+        })
+    }
+
+    pub fn can_read_mail(&self) -> bool {
+        self.mail_capabilities() & Self::READ != 0
+    }
+
+    pub fn can_send_mail(&self) -> bool {
+        self.mail_capabilities() & Self::SEND != 0
+    }
 }
 
 impl std::fmt::Debug for GmailOAuthTokens {
@@ -68,13 +93,12 @@ pub struct StoredGmailCredentials {
 
 #[derive(Debug, Clone)]
 pub struct StoredOAuthPendingState {
-    pub state: String,
-    pub origin: String,
-    pub session_email: String,
     pub client_id: String,
     pub expected_email: Option<String>,
     pub code_verifier: String,
     pub return_to: Option<String>,
+    pub issued_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone)]
@@ -186,29 +210,81 @@ impl PostgresGmailStore {
         sender_name: Option<&str>,
         tokens: &GmailOAuthTokens,
     ) -> Result<(Uuid, Uuid), DbError> {
+        self.store_account_tokens(
+            client_id,
+            account_grant,
+            verified_email,
+            google_sub,
+            sender_name,
+            tokens,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn commit_oauth_intent(
+        &self,
+        intent: &StoredOAuthPendingState,
+        account_grant: &str,
+        verified_email: &str,
+        google_sub: &str,
+        sender_name: Option<&str>,
+        tokens: &GmailOAuthTokens,
+    ) -> Result<(Uuid, Uuid), DbError> {
+        if !tokens.can_read_mail() {
+            return Err(DbError::InvalidInput("insufficient_scope".into()));
+        }
+        self.store_account_tokens(
+            &intent.client_id,
+            account_grant,
+            verified_email,
+            Some(google_sub),
+            sender_name,
+            tokens,
+            Some(intent),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn store_account_tokens(
+        &self,
+        client_id: &str,
+        account_grant: &str,
+        verified_email: &str,
+        google_sub: Option<&str>,
+        sender_name: Option<&str>,
+        tokens: &GmailOAuthTokens,
+        intent: Option<&StoredOAuthPendingState>,
+    ) -> Result<(Uuid, Uuid), DbError> {
         let sub = google_sub
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| DbError::InvalidInput("missing_google_sub".into()))?;
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query(
+        let statement = if intent.is_some() {
             "SELECT workspace_id, account_id, auth_generation, identity_reset
-             FROM facai.gmail_upsert_account_with_sub($1, $2, $3, $4, $5)",
-        )
-        .bind(client_id)
-        .bind(account_grant)
-        .bind(verified_email)
-        .bind(sub)
-        .bind(sender_name)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| {
-            if e.as_database_error()
-                .is_some_and(|db_err| db_err.message().contains("identity_mismatch"))
-            {
-                DbError::InvalidInput("identity_mismatch".into())
-            } else {
-                DbError::from(e)
+             FROM facai.gmail_commit_oauth_intent($1, $2, $3, $4, $5, $6, $7)"
+        } else {
+            "SELECT workspace_id, account_id, auth_generation, identity_reset
+             FROM facai.gmail_upsert_account_with_sub($1, $2, $3, $4, $5)"
+        };
+        let mut query = sqlx::query(statement)
+            .bind(client_id)
+            .bind(account_grant)
+            .bind(verified_email)
+            .bind(sub)
+            .bind(sender_name);
+        if let Some(intent) = intent {
+            query = query.bind(intent.issued_at).bind(intent.expires_at);
+        }
+        let row = query.fetch_one(&mut *tx).await.map_err(|e| {
+            let message = e.as_database_error().map(|error| error.message());
+            match message {
+                Some("identity_mismatch") => DbError::InvalidInput("identity_mismatch".into()),
+                Some("stale_oauth_intent") => DbError::InvalidInput("stale_oauth_intent".into()),
+                _ => DbError::from(e),
             }
         })?;
 
@@ -241,15 +317,19 @@ impl PostgresGmailStore {
                 return Err(DbError::InvalidInput("identity_mismatch".into()));
             }
             client_changed |= existing_client.as_deref() != Some(client_id);
-            if effective_tokens.refresh_token.trim().is_empty()
-                && !client_changed
-                && existing_sub.as_deref() == Some(sub)
-                && existing_state == "active"
-            {
+            if existing_sub.as_deref() == Some(sub) && existing_state == "active" {
                 let sealed: String = ex.try_get("encrypted_tokens")?;
-                effective_tokens.refresh_token = self
-                    .decrypt_tokens(workspace_id, account_id, &sealed)?
-                    .refresh_token;
+                let prior = self.decrypt_tokens(workspace_id, account_id, &sealed)?;
+                // A partial/reduced consent may not silently degrade a working mailbox.
+                // Compare only Gmail capabilities; OpenID aliases are not Gmail permissions.
+                if intent.is_some()
+                    && prior.mail_capabilities() & !effective_tokens.mail_capabilities() != 0
+                {
+                    return Err(DbError::InvalidInput("insufficient_scope".into()));
+                }
+                if effective_tokens.refresh_token.trim().is_empty() && !client_changed {
+                    effective_tokens.refresh_token = prior.refresh_token;
+                }
             }
         }
         if effective_tokens.refresh_token.trim().is_empty() {
@@ -344,28 +424,6 @@ impl PostgresGmailStore {
                     aliases: r.try_get("aliases")?,
                     default_new_signature: r.try_get("default_new_signature")?,
                     default_reply_signature: r.try_get("default_reply_signature")?,
-                })
-            })
-            .collect::<Result<Vec<_>, sqlx::Error>>()
-            .map_err(DbError::from)
-    }
-
-    pub async fn list_legacy_accounts(&self) -> Result<Vec<StoredLegacyNylasAccount>, DbError> {
-        let rows = sqlx::query(
-            "SELECT account_id, email, auth_status, reauth_reason, rebound_gmail_account_id
-             FROM facai.gmail_legacy_accounts_status()",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        rows.into_iter()
-            .map(|r| {
-                Ok(StoredLegacyNylasAccount {
-                    account_id: r.try_get("account_id")?,
-                    email: r.try_get("email")?,
-                    auth_status: r.try_get("auth_status")?,
-                    reauth_reason: r.try_get("reauth_reason")?,
-                    rebound_gmail_account_id: r.try_get("rebound_gmail_account_id")?,
                 })
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()
@@ -566,21 +624,22 @@ impl PostgresGmailStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn create_oauth_state(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_oauth_intent(
         &self,
         state: &str,
         origin: &str,
-        session_email: &str,
+        session_binding: &str,
         client_id: &str,
         expected_email: Option<&str>,
         code_verifier: &str,
         return_to: Option<&str>,
         ttl_seconds: i32,
     ) -> Result<(), DbError> {
-        sqlx::query("SELECT facai.gmail_create_oauth_state($1, $2, $3, $4, $5, $6, $7, $8)")
+        sqlx::query("SELECT facai.gmail_create_oauth_intent($1, $2, $3, $4, $5, $6, $7, $8)")
             .bind(state)
             .bind(origin)
-            .bind(session_email)
+            .bind(session_binding)
             .bind(client_id)
             .bind(expected_email)
             .bind(code_verifier)
@@ -591,26 +650,29 @@ impl PostgresGmailStore {
         Ok(())
     }
 
-    pub async fn consume_oauth_state(
+    pub async fn consume_oauth_intent(
         &self,
         state: &str,
+        origin: &str,
+        session_binding: &str,
     ) -> Result<Option<StoredOAuthPendingState>, DbError> {
         let row = sqlx::query(
-            "SELECT state, origin, session_email, client_id, expected_email, code_verifier, return_to
-             FROM facai.gmail_consume_oauth_state($1)",
+            "SELECT client_id, expected_email, code_verifier, return_to, issued_at, expires_at
+             FROM facai.gmail_consume_oauth_intent($1, $2, $3)",
         )
         .bind(state)
+        .bind(origin)
+        .bind(session_binding)
         .fetch_optional(&self.pool)
         .await?;
         row.map(|r| {
             Ok(StoredOAuthPendingState {
-                state: r.try_get("state")?,
-                origin: r.try_get("origin")?,
-                session_email: r.try_get("session_email")?,
                 client_id: r.try_get("client_id")?,
                 expected_email: r.try_get("expected_email")?,
                 code_verifier: r.try_get("code_verifier")?,
                 return_to: r.try_get("return_to")?,
+                issued_at: r.try_get("issued_at")?,
+                expires_at: r.try_get("expires_at")?,
             })
         })
         .transpose()
@@ -1240,6 +1302,21 @@ impl PostgresGmailStore {
             .collect()
     }
 
+    /// Keep the bounded claim alive while its mailbox worker yields to I/O.
+    pub async fn renew_pubsub_batch_lease(&self, lease_token: Uuid) -> Result<bool, DbError> {
+        Ok(sqlx::query(
+            "UPDATE facai.gmail_pubsub_notifications
+             SET lease_until = clock_timestamp() + interval '2 minutes'
+             WHERE lease_token = $1 AND status = 'processing'
+               AND lease_until > clock_timestamp()",
+        )
+        .bind(lease_token)
+        .execute(&self.pool)
+        .await?
+        .rows_affected()
+            > 0)
+    }
+
     /// Finish all rows in a claimed batch in one update. A completed provider
     /// request proves only notifications covered by the durable cursor.
     pub async fn finish_pubsub_batch(
@@ -1262,6 +1339,9 @@ impl PostgresGmailStore {
              UPDATE facai.gmail_pubsub_notifications n
              SET status=o.next_status, lease_token=NULL, lease_until=NULL,
                  available_at=COALESCE($4,n.available_at),
+                 attempts=CASE WHEN $2='covered' AND o.next_status='pending' THEN 0
+                   WHEN $2='pending' AND $5 IN ('rate_limited_cooldown','sync_lease_busy') THEN greatest(0,n.attempts-1)
+                   ELSE n.attempts END,
                  processed_at=CASE WHEN o.next_status IN ('done','ignored','failed')
                    THEN clock_timestamp() ELSE NULL END,
                  last_error=CASE WHEN o.next_status='done' THEN NULL ELSE $5 END

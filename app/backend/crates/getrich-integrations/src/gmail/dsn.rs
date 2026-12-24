@@ -121,17 +121,16 @@ fn collect_dsn_parts(
     if mime == "message/delivery-status" {
         if let Some(data) = part.body.as_ref().and_then(|b| b.data.as_deref())
             && let Some(bytes) = decode_base64url(data)
-            && let Ok(text) = String::from_utf8(bytes)
         {
-            status_texts.push(text);
+            status_texts.push(String::from_utf8_lossy(&bytes).into_owned());
         }
     } else if (mime == "message/rfc822" || mime == "text/rfc822-headers")
         && embedded_msg_id.is_none()
     {
         if let Some(data) = part.body.as_ref().and_then(|b| b.data.as_deref())
             && let Some(bytes) = decode_base64url(data)
-            && let Ok(text) = String::from_utf8(bytes)
         {
+            let text = String::from_utf8_lossy(&bytes);
             *embedded_msg_id = extract_message_id_from_headers(&text);
         }
         for sub in &part.parts {

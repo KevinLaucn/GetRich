@@ -55,7 +55,6 @@ import { clearMailAuthOutcome, readMailAuthOutcome } from '@/features/mail/mailb
 import {
   authorizeGmailMailbox,
   canUseMailEndpoint,
-  readMailMigrationReport,
 } from '@/services/integrations/mail';
 
 const remoteImageModeOptions = [
@@ -120,6 +119,8 @@ export interface MailboxSettingsProps {
 
 const notices: Record<string, string | undefined> = {
   cancelled: '已取消授权，原有邮箱不受影响。',
+  connected_read_only: '邮箱已连接，但只授权了读取邮件。需要发件时，请重新授权。',
+  insufficient_scope: '此次授权缺少必要的 Gmail 权限，原有连接没有改动。',
   expired: '授权已过期，请重新添加邮箱。',
   failed: '未能保存邮箱授权，请重新试一次。',
 };
@@ -288,7 +289,11 @@ export function MailboxSettings({
     setBusyProvider(provider);
     setError('');
     try {
-      await authorizeGmailMailbox('mail', reauthorizeEmail ?? '');
+      const result = await authorizeGmailMailbox(undefined, reauthorizeEmail ?? '');
+      if (result === 'browser_settings') {
+        notify.info({ title: '请在浏览器登录后，打开邮箱设置完成 Google 授权。' });
+        setBusyProvider(null);
+      }
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : '暂时无法发起 Google OAuth 授权。');
       setBusyProvider(null);

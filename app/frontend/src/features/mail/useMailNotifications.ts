@@ -1,8 +1,8 @@
-import { useEffect, useRef, type MutableRefObject } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type MutableRefObject } from 'react';
 import { NOTIFICATION_INTERACTION_POLICY, notify } from '@/components/common/notifications';
 import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath, taskDetailPath } from '@/config/page-paths';
 import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
-import { appQueryClient, broadcastQueryInvalidation, queryKeys } from '@/lib/query-client';
+import { appQueryClient, broadcastQueryInvalidation, queryKeys, getActiveCacheScopeKey, getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 import { invalidatePagedListHeads } from '@/lib/list/head-refresh';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
@@ -31,6 +31,7 @@ import type {
   WorkspaceNotificationPayload,
 } from '@/services/http-client';
 import { usesWebAccountApi } from '@/services/auth/account-session';
+import { advanceNotificationPreview, type PreviewWatermark } from './mail-notification-preview';
 
 const interval = 60_000;
 
@@ -157,9 +158,11 @@ function reportOnce(
   signal: AbortSignal,
   usesPush: () => boolean,
 ): Promise<void> {
-  const key = 'getrich-notified:' + accountId;
+  const scope = getMemoryCacheScope();
+  const current = () => !signal.aborted && scope === getMemoryCacheScope();
+  const key = 'getrich-notified:v3:' + JSON.stringify([getActiveCacheScopeKey(), accountId]);
   const deliver = async (): Promise<void> => {
-    if (signal.aborted || usesPush() || !canNotify(latest.current, accountId)) return;
+    if (!current() || usesPush() || !canNotify(latest.current, accountId)) return;
     const foreground = isMailForeground();
     if (!foreground) {
       if (latest.current.browserNotificationsEnabled !== true) return;
@@ -186,7 +189,7 @@ function reportOnce(
         .then((res) => res?.url || undefined)
         .catch(() => undefined);
     }
-    if (signal.aborted || usesPush() || !canNotify(latest.current, accountId)) return;
+    if (!current() || usesPush() || !canNotify(latest.current, accountId)) return;
     const inApp = isMailForeground();
     if (!inApp && latest.current.browserNotificationsEnabled !== true) return;
     try {
@@ -196,7 +199,11 @@ function reportOnce(
     } catch {
       /* This tab can still notify if storage is blocked. */
     }
-    if (!inApp) {
+    if (!inApp && isDesktopRuntime()) {
+      const { title, body } = mailNotificationContent(latest.current, message);
+      const shown = await desktopPlatform.notifyNative({ eventId: message.id, title, body, path }).catch(() => false);
+      if (shown || !current() || !isMailForeground()) return;
+    } else if (!inApp) {
       notifyNewMail(
         { ...latest.current, mailNotificationSound: false },
         { ...message, accountId, path },
@@ -207,6 +214,8 @@ function reportOnce(
     const showContent = latest.current.mailNotificationPreview !== false;
     showMailCard({
       id: message.id,
+      accountId,
+      allowPreview: showContent,
       ...mailNotificationContent(latest.current, message),
       path,
       email: showContent ? message.senderEmail : '',
@@ -218,6 +227,7 @@ function reportOnce(
 }
 
 export function useMailNotifications(active: boolean, profile: MailNotificationProfile): void {
+  const scopeKey = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const latest = useRef(profile);
   const mailEnabled = profile.mailNotificationsEnabled !== false;
   const enabled =
@@ -239,7 +249,8 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
     if (!enabled) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const baselines = new Map<string, { time: number; ids: Set<string> }>();
+    const current = () => !signal.aborted && scopeKey === getMemoryCacheScope();
+    const baselines = new Map<string, PreviewWatermark>();
     let pending = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let push = false;
@@ -269,10 +280,14 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         )
         .catch(() => {});
     };
-    const invalidateAccountMail = (accountId: string) => {
+    const invalidateAccountMail = (accountId: string, threadIds: readonly string[] = []) => {
+      if (!current()) return;
       refreshDesktopMailbox(accountId);
       void invalidatePagedListHeads(appQueryClient, queryKeys.mail.lists(accountId));
-      void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.threads(accountId) });
+      for (const thread of new Set(threadIds.filter(isMailThreadId))) {
+        void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.thread(accountId, thread) });
+        void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.conversationMeta(accountId, thread) });
+      }
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.unreadCount(accountId) });
       void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.totalCount(accountId) });
       broadcastQueryInvalidation(queryKeys.mail.unreadCount(accountId));
@@ -296,9 +311,10 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       ) {
         return;
       }
-      if (signal.aborted || !isMailForeground()) return;
+      if (!current() || !isMailForeground()) return;
       if (typeof account === 'string' && account) {
-        invalidateAccountMail(account);
+        const id = mailThreadIdFromLocation('/app/mail', path.slice('/app/mail'.length));
+        invalidateAccountMail(account, id ? [id] : []);
       }
       if (!canNotify(latest.current, account)) {
         void acknowledgeForegroundMail(receipt);
@@ -306,7 +322,8 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       }
       const claimed = await reserveForegroundMail(id);
       if (claimed === null) return;
-      if (signal.aborted || !isMailForeground()) {
+      if (!current()) return;
+      if (!isMailForeground()) {
         if (claimed) void reserveForegroundMail(id, 'release');
         else void acknowledgeForegroundMail(receipt);
         return;
@@ -320,13 +337,13 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         if (latest.current.mailNotificationSound === true) playNotificationSound();
         await reserveForegroundMail(id, 'commit');
       }
-      void acknowledgeForegroundMail(receipt);
+      if (current()) void acknowledgeForegroundMail(receipt);
     };
     const onNotification = async (event: WorkspaceNotificationPayload) => {
-      if (signal.aborted || !isMailForeground()) return;
+      if (!current() || !isMailForeground()) return;
       const isSendFailure = event.kind === 'mail_new' && event.path === mailSendFailedPath;
-      if (event.kind === 'mail_new' && !isSendFailure) {
-        invalidateAccountMail(event.sourceAccountId);
+      if (event.kind === 'mail_new' && !isSendFailure && event.path !== '/app/settings/mail') {
+        invalidateAccountMail(event.sourceAccountId, event.target.type === 'mail_thread' ? [event.target.threadId] : []);
       } else if (event.kind === 'chat_message') {
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
         broadcastQueryInvalidation(queryKeys.social.all);
@@ -350,7 +367,8 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       }
       const claimed = await reserveForegroundMail(event.id);
       if (claimed === null) return;
-      if (signal.aborted || !isMailForeground()) {
+      if (!current()) return;
+      if (!isMailForeground()) {
         if (claimed) void reserveForegroundMail(event.id, 'release');
         else void acknowledgeForegroundMail(event.receipt);
         return;
@@ -417,7 +435,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         if (latest.current.mailNotificationSound === true) playNotificationSound();
         await reserveForegroundMail(event.id, 'commit');
       }
-      void acknowledgeForegroundMail(event.receipt);
+      if (current()) void acknowledgeForegroundMail(event.receipt);
     };
     async function reconcile(): Promise<void> {
       const version = ++generation;
@@ -428,7 +446,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       }
       const next =
         latest.current.browserNotificationsEnabled === true && (await activeMailPush());
-      if (signal.aborted || version !== generation) return;
+      if (!current() || version !== generation) return;
       if (push !== next) baselines.clear();
       push = next;
       if (usesWebAccountApi && isMailForeground()) {
@@ -440,12 +458,12 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (mailEnabled && !push) void poll();
     }
     async function poll(): Promise<void> {
-      if (pending || signal.aborted || push) return;
+      if (pending || !current() || push) return;
       pending = true;
       clearTimeout(timer);
       try {
         const { accounts } = await readMailAccounts(signal);
-        if (signal.aborted) return;
+        if (!current()) return;
         await Promise.allSettled(
           accounts.map(async ({ id }) => {
             const scope = latest.current.mailNotificationScope;
@@ -464,24 +482,10 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
                 threadId?: string | null;
               }>;
             };
-            if (signal.aborted) return;
-            const prior = baselines.get(id);
-            const newest = Math.max(
-              prior?.time ?? (messages.length ? 0 : Math.floor(Date.now() / 1000)),
-              ...messages.map(({ timestamp }) => timestamp),
-            );
-            const ids = new Set(prior?.time === newest ? prior.ids : []);
-            for (const message of messages) {
-              if (message.timestamp === newest) ids.add(message.id);
-            }
-            baselines.set(id, { time: newest, ids });
-            if (!prior) return;
-            const fresh = messages
-              .filter(
-                ({ id: msgId, timestamp }) =>
-                  timestamp > prior.time || (timestamp === prior.time && !prior.ids.has(msgId)),
-              )
-              .sort((a, b) => a.timestamp - b.timestamp);
+            if (!current()) return;
+            const { watermark, fresh } = advanceNotificationPreview(baselines.get(id), messages);
+            baselines.set(id, watermark);
+            if (fresh.length) invalidateAccountMail(id, fresh.flatMap((message) => message.threadId ? [message.threadId] : []));
             for (const message of fresh) {
               await reportOnce(id, message, latest, signal, usesPush);
             }
@@ -494,17 +498,19 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
         if (!signal.aborted) timer = setTimeout(poll, interval);
       }
     }
-    const events = ['focus', 'blur', mailPushChange] as const;
+    const events = ['focus', 'blur', 'online', mailPushChange] as const;
     for (const event of events) window.addEventListener(event, reconcile);
     document.addEventListener('visibilitychange', reconcile);
     void reconcile();
     return () => {
       controller.abort();
+      for (const bucket of mailBurstBuckets.values()) window.clearTimeout(bucket.timer);
+      mailBurstBuckets.clear();
       stream?.();
       focusLock?.abort();
       clearTimeout(timer);
       for (const event of events) window.removeEventListener(event, reconcile);
       document.removeEventListener('visibilitychange', reconcile);
     };
-  }, [enabled, mailEnabled, profile.mailNotificationScope, profile.browserNotificationsEnabled]);
+  }, [enabled, mailEnabled, profile.mailNotificationScope, profile.browserNotificationsEnabled, scopeKey]);
 }

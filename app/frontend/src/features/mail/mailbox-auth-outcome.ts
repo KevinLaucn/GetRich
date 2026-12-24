@@ -1,4 +1,10 @@
-export type MailAuthOutcome = 'connected' | 'expired' | 'cancelled' | 'failed';
+export type MailAuthOutcome =
+  | 'connected'
+  | 'connected_read_only'
+  | 'insufficient_scope'
+  | 'expired'
+  | 'cancelled'
+  | 'failed';
 
 const failureOutcomes = new Set<string>([
   'failed',
@@ -23,7 +29,13 @@ export function readMailAuthOutcome(search: string): MailAuthOutcome | null {
   const params = new URLSearchParams(search);
   const result = params.get('gmail_oauth') ?? params.get('gmail') ?? params.get('mail');
   if (!result) return null;
-  if (result === 'connected' || result === 'expired' || result === 'cancelled') {
+  if (
+    result === 'connected' ||
+    result === 'connected_read_only' ||
+    result === 'insufficient_scope' ||
+    result === 'expired' ||
+    result === 'cancelled'
+  ) {
     return result;
   }
   if (result === 'denied') return 'cancelled';

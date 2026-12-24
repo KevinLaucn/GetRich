@@ -1,4 +1,9 @@
-import { desktopPlatform, isDesktopRuntime, withDesktopCache } from '../../lib/platform/index.ts';
+import {
+  desktopPlatform,
+  getActiveDesktopServer,
+  isDesktopRuntime,
+  withDesktopCache,
+} from '../../lib/platform/index.ts';
 import {
   requestAccountOperation,
   requestApi,
@@ -41,6 +46,7 @@ import {
   appQueryClient,
   broadcastQueryInvalidation,
   getActiveCacheScopeKey,
+  getMemoryCacheScope,
   queryKeys,
   removePersistentIdbAccountEntries,
 } from '../../lib/query-client.ts';
@@ -57,6 +63,7 @@ interface MailErrorPayload {
 }
 
 interface AccountDirectorySlot {
+  scope: string;
   controller: AbortController;
   expiresAt: number;
   consumers: number;
@@ -182,10 +189,12 @@ export function invalidateMailAccountDirectory(): void {
 
 export function readMailAccounts(signal?: AbortSignal): Promise<MailAccountsResponse> {
   if (signal?.aborted) return Promise.reject(signal.reason);
+  const scope = getMemoryCacheScope();
+  if (accountDirectory && accountDirectory.scope !== scope) invalidateMailAccountDirectory();
   if (!accountDirectory || accountDirectory.expiresAt <= Date.now()) {
     const controller = new AbortController();
     const slot: AccountDirectorySlot = {
-      controller,
+      scope, controller,
       expiresAt: Infinity,
       consumers: 0,
       pending: true,
@@ -194,6 +203,7 @@ export function readMailAccounts(signal?: AbortSignal): Promise<MailAccountsResp
     slot.promise = request<MailAccountsResponse>('mailAccounts', undefined, null, controller.signal)
       .then((value) => {
         controller.signal.throwIfAborted();
+        if (scope !== getMemoryCacheScope()) throw new DOMException('Mailbox session changed', 'AbortError');
         slot.expiresAt = Date.now() + 3000;
         return value;
       })
@@ -220,7 +230,8 @@ export function readMailAccounts(signal?: AbortSignal): Promise<MailAccountsResp
       (value) => {
         if (!signal?.aborted) {
           done();
-          resolve(value);
+          if (scope !== getMemoryCacheScope()) reject(new DOMException('Mailbox session changed', 'AbortError'));
+          else resolve(value);
         }
       },
       (error: unknown) => {
@@ -751,7 +762,15 @@ export const disconnectMailbox = async (
 export async function authorizeGmailMailbox(
   returnTo?: string,
   reauthorizeEmail?: string,
-): Promise<void> {
+): Promise<'browser_settings' | 'navigated'> {
+  if (isDesktopRuntime()) {
+    // The external system browser cannot use the desktop's private session
+    // cookie jar. Begin the OAuth transaction in the browser that will finish it.
+    const server = getActiveDesktopServer();
+    if (!server) throw new Error('未连接到搞钱办服务器。');
+    await desktopPlatform.openExternalUrl(new URL('/app/settings/mailbox', server).href);
+    return 'browser_settings';
+  }
   const { url } = await requestGeneratedOperation('authorizeGmail', {
     body: {
       ...(returnTo ? { returnTo } : {}),
@@ -765,11 +784,8 @@ export async function authorizeGmailMailbox(
   ) {
     throw new Error('授权地址无效。');
   }
-  if (isDesktopRuntime()) {
-    await desktopPlatform.openExternalUrl(target.href);
-  } else {
-    window.location.assign(target.href);
-  }
+  window.location.assign(target.href);
+  return 'navigated';
 }
 
 export const readGmailConfig = (signal?: AbortSignal) =>
@@ -790,9 +806,6 @@ export const revealGmailSecret = (revision: string) =>
       revision,
     },
   });
-
-export const readMailMigrationReport = (signal?: AbortSignal) =>
-  requestGeneratedOperation('getMailMigrationReport', { signal });
 
 export const listProviderMailDrafts = (account: string, cursor?: string, signal?: AbortSignal) =>
   requestGeneratedOperation('listMailDrafts', { query: { account, cursor }, signal });

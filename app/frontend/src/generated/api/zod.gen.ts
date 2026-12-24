@@ -788,14 +788,6 @@ export const zIntegrationZernioUpdateRequest = z.object({
     revision: z.string().nullable()
 });
 
-export const zLegacyMailboxNotice = z.object({
-    accountId: z.string(),
-    authStatus: z.string(),
-    email: z.string(),
-    reauthReason: z.string().nullish(),
-    reboundGmailAccountId: z.string().nullish()
-});
-
 export const zLoginRequest = z.object({
     email: z.string(),
     password: z.string()
@@ -1053,11 +1045,6 @@ export const zMailMessageQuery = z.object({
     thread: z.string()
 });
 
-export const zMailMigrationReportResponse = z.object({
-    blockedLegacySendJobs: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    legacyAccounts: z.array(zLegacyMailboxNotice)
-});
-
 export const zMailNotificationHealthSummary = z.object({
     activeSubscriptions: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     failedJobs7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
@@ -1163,6 +1150,7 @@ export const zMailDraft = z.object({
 
 export const zMailDraftList = z.object({
     drafts: z.array(zMailDraft),
+    incompleteDraftIds: z.array(z.string()),
     nextCursor: z.string().nullish()
 });
 
@@ -2011,7 +1999,6 @@ export const zSystemCapabilitiesResponse = z.object({
     capabilities: z.array(z.string()),
     mailEnabled: z.boolean(),
     minDesktopVersion: z.string(),
-    nylasEnabled: z.boolean().optional(),
     recommendedDesktopVersion: z.string(),
     serverVersion: z.string()
 });
@@ -3605,11 +3592,6 @@ export const zMailMessageQuery2 = z.object({
  * mailMessage
  */
 export const zMailMessageResponse2 = zMailMessageResponse;
-
-/**
- * Legacy Nylas migration status report
- */
-export const zGetMailMigrationReportResponse = zMailMigrationReportResponse;
 
 export const zMailNotificationPreviewQuery = z.object({
     account: z.string()

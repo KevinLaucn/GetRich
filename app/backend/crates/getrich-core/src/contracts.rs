@@ -477,23 +477,6 @@ pub struct GmailAuthorizeResponse {
     pub url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LegacyMailboxNotice {
-    pub account_id: String,
-    pub email: String,
-    pub auth_status: String,
-    pub reauth_reason: Option<String>,
-    pub rebound_gmail_account_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MailMigrationReportResponse {
-    pub legacy_accounts: Vec<LegacyMailboxNotice>,
-    pub blocked_legacy_send_jobs: i64,
-}
-
 #[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrationZernioDraft {
@@ -1598,8 +1581,6 @@ pub struct SystemCapabilitiesResponse {
     pub account_api_enabled: bool,
     #[serde(rename = "mailEnabled")]
     pub mail_enabled: bool,
-    #[serde(rename = "nylasEnabled", default)]
-    pub nylas_enabled: bool,
     pub capabilities: Vec<String>,
 }
 

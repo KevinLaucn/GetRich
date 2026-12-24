@@ -166,7 +166,6 @@ pub async fn get_system_capabilities(State(state): State<Arc<AppState>>) -> Resp
             recommended_desktop_version: env!("CARGO_PKG_VERSION").to_string(),
             account_api_enabled,
             mail_enabled,
-            nylas_enabled: false,
             capabilities,
         },
     )

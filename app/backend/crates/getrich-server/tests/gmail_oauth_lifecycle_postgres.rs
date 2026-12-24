@@ -163,3 +163,165 @@ async fn stale_refresh_and_disconnect_cannot_revoke_or_resurrect_reauthorization
         None
     );
 }
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn oauth_intents_are_session_bound_and_preserve_working_mailbox_grants() {
+    let db_url = std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL")
+        .or_else(|_| std::env::var("FACAI_TEST_DB_URL"))
+        .expect("isolated postgres test database URL");
+    let pool = PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE getrich_mail_app")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&db_url)
+        .await
+        .unwrap();
+    let crypto = CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        .expect("fixture crypto");
+    let store = PostgresGmailStore::new(pool, crypto);
+    let client_id = "oauth-intent-fixture";
+    let origin = "https://getrich.example.test";
+    let email = format!("oauth-intent-{}@example.test", uuid::Uuid::new_v4());
+    let grant = format!("gmail:{email}");
+    let sub = format!("sub-{email}");
+    let mut tokens = GmailOAuthTokens {
+        access_token: "fixture-access".into(),
+        refresh_token: "fixture-refresh".into(),
+        expires_at_ms: 0,
+        scopes: vec!["https://www.googleapis.com/auth/gmail.readonly".into()],
+        token_type: "Bearer".into(),
+    };
+
+    let issue = |state: &'static str| {
+        let store = store.clone();
+        let email = email.clone();
+        async move {
+            let state = format!("{state}-{}", uuid::Uuid::new_v4());
+            store
+                .create_oauth_intent(
+                    &state,
+                    origin,
+                    "admin-session-A",
+                    client_id,
+                    Some(&email),
+                    "fixture-verifier",
+                    None,
+                    300,
+                )
+                .await
+                .unwrap();
+            state
+        }
+    };
+    let first = issue("initial").await;
+    assert!(
+        store
+            .consume_oauth_intent(&first, origin, "admin-session-B")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let first = store
+        .consume_oauth_intent(&first, origin, "admin-session-A")
+        .await
+        .unwrap()
+        .unwrap();
+    let (workspace, account) = store
+        .commit_oauth_intent(&first, &grant, &email, &sub, None, &tokens)
+        .await
+        .unwrap();
+    let saved = store
+        .read_credentials(workspace, account)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.tokens.can_read_mail());
+    assert!(!saved.tokens.can_send_mail());
+
+    let old_consent = issue("old-overlapping-consent").await;
+    let upgrade = issue("newer-consent").await;
+    let pending = store
+        .consume_oauth_intent(&upgrade, origin, "admin-session-A")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .consume_oauth_intent(&upgrade, origin, "admin-session-A")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tokens.scopes = vec!["https://www.googleapis.com/auth/gmail.modify".into()];
+    store
+        .commit_oauth_intent(&pending, &grant, &email, &sub, None, &tokens)
+        .await
+        .unwrap();
+    let old = store
+        .consume_oauth_intent(&old_consent, origin, "admin-session-A")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(store.commit_oauth_intent(&old, &grant, &email, &sub, None, &tokens).await,
+            Err(getrich_db::pool::DbError::InvalidInput(message)) if message == "stale_oauth_intent"
+        )
+    );
+
+    let downgraded = issue("downgrade").await;
+    let pending = store
+        .consume_oauth_intent(&downgraded, origin, "admin-session-A")
+        .await
+        .unwrap()
+        .unwrap();
+    let before = store
+        .read_credentials(workspace, account)
+        .await
+        .unwrap()
+        .unwrap();
+    tokens.scopes = vec!["https://www.googleapis.com/auth/gmail.readonly".into()];
+    assert!(
+        matches!(store.commit_oauth_intent(&pending, &grant, &email, &sub, None, &tokens).await,
+            Err(getrich_db::pool::DbError::InvalidInput(message)) if message == "insufficient_scope"
+        )
+    );
+    let after = store
+        .read_credentials(workspace, account)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.token_version, after.token_version);
+    assert!(after.tokens.can_send_mail());
+
+    let unfinished = issue("before-disconnect").await;
+    assert!(store.disconnect_account(&grant).await.unwrap());
+    let pending = store
+        .consume_oauth_intent(&unfinished, origin, "admin-session-A")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(store.commit_oauth_intent(&pending, &grant, &email, &sub, None, &tokens).await,
+            Err(getrich_db::pool::DbError::InvalidInput(message)) if message == "stale_oauth_intent"
+        )
+    );
+    let fresh = issue("after-disconnect").await;
+    let pending = store
+        .consume_oauth_intent(&fresh, origin, "admin-session-A")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .commit_oauth_intent(&pending, &grant, &email, &sub, None, &tokens)
+            .await
+            .unwrap(),
+        (workspace, account)
+    );
+}

@@ -376,6 +376,7 @@ async fn main() {
                         gmail_client.clone(),
                         gmail_token_manager.clone(),
                     )
+                    .with_infra(state.infra.clone())
                     .with_notification_config(&config)
                     .with_watch_lifecycle(admin.gmail_write.clone(), admin.gmail.subscribe()),
                 );
@@ -392,12 +393,15 @@ async fn main() {
         };
         let gmail_send_worker = match (worker_pool.as_ref(), state.crypto.as_ref()) {
             (Some(pool), Some(c)) => {
-                let processor = Arc::new(getrich_server::gmail_send::GmailSendProcessor::new(
-                    pool.clone(),
-                    getrich_db::gmail::PostgresGmailStore::new(pool.clone(), c.clone()),
-                    gmail_client.clone(),
-                    gmail_token_manager.clone(),
-                ));
+                let processor = Arc::new(
+                    getrich_server::gmail_send::GmailSendProcessor::new(
+                        pool.clone(),
+                        getrich_db::gmail::PostgresGmailStore::new(pool.clone(), c.clone()),
+                        gmail_client.clone(),
+                        gmail_token_manager.clone(),
+                    )
+                    .with_infra(state.infra.clone()),
+                );
                 Some(tokio::spawn(
                     getrich_server::gmail_send::supervise_gmail_send(
                         processor,

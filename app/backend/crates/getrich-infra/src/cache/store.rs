@@ -59,9 +59,17 @@ redis.call('SET', KEYS[1], tostring(next_val), 'EX', ARGV[2])
 return next_val
 "#;
 
+#[derive(Clone, Debug)]
+struct FenceEntry {
+    domain: String,
+    scope: String,
+    seq: u64,
+    until: Instant,
+}
+
 type InflightMap = Arc<Mutex<HashMap<String, watch::Sender<bool>>>>;
 type FallbackGateMap = Arc<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>>;
-type FenceMap = Arc<RwLock<HashMap<String, (String, String, Instant)>>>;
+type FenceMap = Arc<RwLock<HashMap<String, FenceEntry>>>;
 
 struct InflightGuard {
     key: String,
@@ -96,6 +104,7 @@ pub struct CacheStore {
     fallback_gates: FallbackGateMap,
     failed_invalidations: FenceMap,
     last_epoch_floor: Arc<AtomicU64>,
+    fence_seq: Arc<AtomicU64>,
     backfill_gate: Arc<tokio::sync::Semaphore>,
 }
 
@@ -110,8 +119,13 @@ impl CacheStore {
             fallback_gates: Arc::new(Mutex::new(HashMap::new())),
             failed_invalidations: Arc::new(RwLock::new(HashMap::new())),
             last_epoch_floor: Arc::new(AtomicU64::new(0)),
+            fence_seq: Arc::new(AtomicU64::new(0)),
             backfill_gate: Arc::new(tokio::sync::Semaphore::new(MAX_BACKFILL_CONCURRENCY)),
         }
+    }
+
+    fn next_fence_seq(&self) -> u64 {
+        self.fence_seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     fn next_monotonic_floor(&self) -> u64 {
@@ -150,15 +164,15 @@ impl CacheStore {
         let now = Instant::now();
         {
             let map = self.failed_invalidations.read().await;
-            if let Some(&(_, _, until)) = map.get(epoch_key)
-                && until > now
+            if let Some(entry) = map.get(epoch_key)
+                && entry.until > now
             {
                 return true;
             }
         }
         let mut map = self.failed_invalidations.write().await;
-        if let Some(&(_, _, until)) = map.get(epoch_key) {
-            if until > now {
+        if let Some(entry) = map.get(epoch_key) {
+            if entry.until > now {
                 return true;
             }
             map.remove(epoch_key);
@@ -166,39 +180,42 @@ impl CacheStore {
         false
     }
 
-    async fn record_invalidation_fence(&self, epoch_key: &str, domain: &str, scope: &str) {
+    // Fence before issuing Redis I/O. A reader arriving after a DB commit
+    // must not use the old key while the epoch bump is still in flight.
+    async fn begin_invalidation(&self, epoch_key: &str, domain: &str, scope: &str) -> u64 {
         let now = Instant::now();
         let mut map = self.failed_invalidations.write().await;
         if map.len() >= MAX_FENCE_ENTRIES {
-            map.retain(|_, (_, _, until)| *until > now);
-            if map.len() >= MAX_FENCE_ENTRIES
-                && let Some(oldest_key) = map
-                    .iter()
-                    .min_by_key(|(_, (_, _, until))| *until)
-                    .map(|(k, _)| k.clone())
-            {
-                map.remove(&oldest_key);
-            }
+            map.retain(|_, entry| entry.until > now);
         }
+        // Do not evict an active fence: that could resurrect an old cache
+        // entry. Active scopes are pruned after their bounded lifetime.
+        let seq = self.next_fence_seq();
         map.insert(
             epoch_key.to_string(),
-            (
-                domain.to_string(),
-                scope.to_string(),
-                now + INVALIDATION_FENCE_DURATION,
-            ),
+            FenceEntry {
+                domain: domain.to_string(),
+                scope: scope.to_string(),
+                seq,
+                until: now + INVALIDATION_FENCE_DURATION,
+            },
         );
+        seq
     }
 
-    async fn clear_invalidation_fence(&self, epoch_key: &str) {
+    async fn clear_invalidation_fence(&self, epoch_key: &str, op_seq: u64) {
         let mut map = self.failed_invalidations.write().await;
-        map.remove(epoch_key);
+        if let Some(existing) = map.get(epoch_key)
+            && existing.seq <= op_seq
+        {
+            map.remove(epoch_key);
+        }
     }
 
     pub async fn prune_expired_fences(&self) {
         let now = Instant::now();
         let mut map = self.failed_invalidations.write().await;
-        map.retain(|_, (_, _, until)| *until > now);
+        map.retain(|_, entry| entry.until > now);
     }
 
     pub async fn flush_pending_invalidations(&self) {
@@ -209,8 +226,8 @@ impl CacheStore {
             let now = Instant::now();
             let map = self.failed_invalidations.read().await;
             map.values()
-                .filter(|(_, _, until)| *until > now)
-                .map(|(d, s, _)| (d.clone(), s.clone()))
+                .filter(|entry| entry.until > now)
+                .map(|entry| (entry.domain.clone(), entry.scope.clone()))
                 .collect()
         };
         for (domain, scope) in pending {
@@ -389,46 +406,53 @@ impl CacheStore {
     }
 
     pub async fn bump_epoch(&self, domain: &str, scope: &str) -> Option<u64> {
+        let key = self.keys.epoch_key(domain, scope);
+        self.bump_epoch_with(domain, scope, || async {
+            let floor = self.next_monotonic_floor();
+            self.client
+                .exec(|mut conn| {
+                    let k = key.clone();
+                    async move {
+                        redis::Script::new(BUMP_EPOCH_LUA)
+                            .key(k)
+                            .arg(floor)
+                            .arg(EPOCH_TTL_SECS)
+                            .invoke_async::<u64>(&mut conn)
+                            .await
+                    }
+                })
+                .await
+        })
+        .await
+    }
+
+    async fn bump_epoch_with<F, Fut>(&self, domain: &str, scope: &str, bump: F) -> Option<u64>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<u64, RedisInfraError>>,
+    {
         if !self.client.config().mode.cache_enabled() {
             return None;
         }
         let key = self.keys.epoch_key(domain, scope);
-        if !self.is_enabled() {
-            self.record_invalidation_fence(&key, domain, scope).await;
-            self.client
-                .metrics()
-                .cache_invalidation_failures
-                .fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(epoch_key = %key, "Redis unavailable during cache invalidation; bypassing stale cache");
-            return None;
-        }
-        let floor = self.next_monotonic_floor();
-        let res = tokio::time::timeout(
-            CACHE_WRITE_BUDGET,
-            self.client.exec(|mut conn| {
-                let k = key.clone();
-                async move {
-                    redis::Script::new(BUMP_EPOCH_LUA)
-                        .key(k)
-                        .arg(floor)
-                        .arg(EPOCH_TTL_SECS)
-                        .invoke_async::<u64>(&mut conn)
-                        .await
-                }
-            }),
-        )
-        .await;
+        let op_seq = self.begin_invalidation(&key, domain, scope).await;
+        let res = if self.is_enabled() {
+            tokio::time::timeout(CACHE_WRITE_BUDGET, bump()).await
+        } else {
+            Ok(Err(RedisInfraError::CircuitOpen))
+        };
         match res {
             Ok(Ok(val)) => {
-                self.clear_invalidation_fence(&key).await;
+                self.clear_invalidation_fence(&key, op_seq).await;
                 self.client
                     .metrics()
                     .cache_invalidations
                     .fetch_add(1, Ordering::Relaxed);
                 Some(val)
             }
+            // A failure or cancellation leaves the fence installed. Never
+            // reinsert an older failure after a newer operation has succeeded.
             Ok(Err(err)) => {
-                self.record_invalidation_fence(&key, domain, scope).await;
                 self.client
                     .metrics()
                     .cache_invalidation_failures
@@ -437,7 +461,6 @@ impl CacheStore {
                 None
             }
             Err(_) => {
-                self.record_invalidation_fence(&key, domain, scope).await;
                 self.client
                     .metrics()
                     .cache_invalidation_failures
@@ -484,11 +507,9 @@ impl CacheStore {
                 .cache_fallbacks
                 .fetch_add(1, Ordering::Relaxed);
             let _permit = self.acquire_fallback_permit(&logical_key).await;
-            let result = loader().await;
-            if result.is_ok() {
-                let _ = self.bump_epoch(policy.domain, scope).await;
-            }
-            return result;
+            // The periodic invalidation flusher retries fenced scopes.
+            // A read during an active bump must not start another bump.
+            return loader().await;
         }
 
         let (prefix, suffix) = self
@@ -531,7 +552,7 @@ impl CacheStore {
         .await;
 
         let (epoch, key) = match read_probe {
-            Ok(Ok((_, _, Some(hit)))) => {
+            Ok(Ok((_, _, Some(hit)))) if !self.has_invalidation_fence(&epoch_key).await => {
                 self.client
                     .metrics()
                     .cache_hits
@@ -539,7 +560,7 @@ impl CacheStore {
                 return Ok(hit);
             }
             Ok(Ok((epoch, key, None))) => (epoch, key),
-            Ok(Err(_)) | Err(_) => {
+            Ok(Ok((_, _, Some(_)))) | Ok(Err(_)) | Err(_) => {
                 self.client
                     .metrics()
                     .cache_fallbacks
@@ -565,9 +586,18 @@ impl CacheStore {
         if !is_leader {
             let _ =
                 tokio::time::timeout(Duration::from_millis(1500), done_rx.wait_for(|d| *d)).await;
+            // A follower may have waited across an epoch change. Recheck
+            // the current epoch before returning the old singleflight key.
             if !self.has_invalidation_fence(&epoch_key).await
-                && let Ok(Ok(Some(hit))) =
-                    tokio::time::timeout(CACHE_READ_BUDGET, self.get::<T>(&key)).await
+                && let Ok(Ok(Some(hit))) = tokio::time::timeout(CACHE_READ_BUDGET, async {
+                    let current = self.get_epoch(policy.domain, scope).await?;
+                    if current != epoch {
+                        return Ok(None);
+                    }
+                    self.get::<T>(&key).await
+                })
+                .await
+                && !self.has_invalidation_fence(&epoch_key).await
             {
                 self.client
                     .metrics()
@@ -642,5 +672,175 @@ impl CacheStore {
         }
 
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::redis::metrics::InfraMetrics;
+
+    fn test_cache_store() -> CacheStore {
+        let client = RedisClient::disabled(Arc::new(InfraMetrics::default()));
+        CacheStore::new(client)
+    }
+
+    #[tokio::test]
+    async fn stale_success_does_not_clear_newer_invalidation_fence() {
+        let store = test_cache_store();
+        let epoch_key = store.keys().epoch_key("mail_inbox", "acct_a");
+
+        // Older op A starts first, newer op B starts and fails, recording a fence.
+        let op_a = store
+            .begin_invalidation(&epoch_key, "mail_inbox", "acct_a")
+            .await;
+        let op_b = store
+            .begin_invalidation(&epoch_key, "mail_inbox", "acct_a")
+            .await;
+        assert!(op_b > op_a);
+        assert!(store.has_invalidation_fence(&epoch_key).await);
+
+        // Older op A completes late and attempts to clear the fence: must NOT clear op_b's fence.
+        store.clear_invalidation_fence(&epoch_key, op_a).await;
+        assert!(
+            store.has_invalidation_fence(&epoch_key).await,
+            "stale success must not clear a newer invalidation fence"
+        );
+
+        // Other mailbox scopes remain unaffected.
+        let other_key = store.keys().epoch_key("mail_inbox", "acct_b");
+        assert!(!store.has_invalidation_fence(&other_key).await);
+
+        // Newer op C succeeds after op_b and clears the fence.
+        let op_c = store
+            .begin_invalidation(&epoch_key, "mail_inbox", "acct_a")
+            .await;
+        assert!(op_c > op_b);
+        store.clear_invalidation_fence(&epoch_key, op_c).await;
+        assert!(!store.has_invalidation_fence(&epoch_key).await);
+    }
+
+    #[tokio::test]
+    async fn live_redis_fences_pending_failure_and_late_success() {
+        use crate::redis::config::{RedisConfig, RedisMode};
+
+        let require_live = std::env::var("GETRICH_REQUIRE_LIVE_REDIS").as_deref() == Ok("1");
+        let url = match std::env::var("GETRICH_TEST_REDIS_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ if require_live => panic!("GETRICH_TEST_REDIS_URL is required"),
+            _ => return,
+        };
+        let cfg = RedisConfig {
+            mode: RedisMode::CacheOnly,
+            url: Some(url),
+            environment: format!("test_{}", uuid::Uuid::new_v4().simple()),
+            ..Default::default()
+        };
+        let store = CacheStore::new(
+            RedisClient::connect(cfg.clone(), Arc::new(InfraMetrics::default()))
+                .await
+                .unwrap(),
+        );
+        let scope = "acct_a";
+        let other = "acct_b";
+        let policy = CachePolicyId::MailTotalCount;
+        let domain = CachePolicy::resolve(policy).domain;
+        let ek = store.keys().epoch_key(domain, scope);
+        let old_epoch = store.get_epoch(domain, scope).await.unwrap();
+
+        // Install a known warm value without racing asynchronous backfill.
+        for (s, value) in [(scope, 10u64), (other, 50)] {
+            let epoch = store.get_epoch(domain, s).await.unwrap();
+            let (prefix, suffix) = store.keys().data_key_parts(domain, s, "total", "default");
+            let key = format!(
+                "{prefix}{epoch}{suffix}:runtime:{}",
+                store.runtime_namespace
+            );
+            store
+                .set(&key, &value, Duration::from_secs(60))
+                .await
+                .unwrap();
+        }
+        let cached = |s, v| {
+            store.get_or_load::<u64, (), _, _>(policy, s, "total", "default", move || async move {
+                Ok(v)
+            })
+        };
+        assert_eq!(cached(scope, 99).await.unwrap(), 10);
+        assert_eq!(cached(other, 99).await.unwrap(), 50);
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        // Simulate the late delivery of an older Redis success response.
+        // Keep the warm epoch unchanged until the second operation completes.
+        let a = store.bump_epoch_with(domain, scope, || async {
+            started_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            Ok(old_epoch)
+        });
+        let b = async {
+            started_rx.await.unwrap();
+            // The epoch is unchanged but pending invalidation must bypass old values.
+            assert_eq!(cached(scope, 20).await.unwrap(), 20);
+            assert_eq!(cached(other, 99).await.unwrap(), 50);
+            // Actual Redis failure: epoch key has the wrong type. All keys
+            // are isolated by the unique test environment prefix.
+            let mut conn = store.client.connection_manager().unwrap();
+            let _: () = redis::cmd("DEL")
+                .arg(&ek)
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+            let _: i64 = redis::cmd("HSET")
+                .arg(&ek)
+                .arg("test")
+                .arg("wrongtype")
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(store.bump_epoch(domain, scope).await, None);
+            // Simulate Redis recovery with the old epoch and warm cached data retained.
+            let _: () = redis::cmd("SET")
+                .arg(&ek)
+                .arg(old_epoch)
+                .arg("EX")
+                .arg(EPOCH_TTL_SECS)
+                .query_async(&mut conn)
+                .await
+                .unwrap();
+            release_tx.send(()).unwrap();
+        };
+        let (a_result, ()) = tokio::join!(a, b);
+        assert_eq!(a_result, Some(old_epoch));
+        assert!(store.has_invalidation_fence(&ek).await);
+        assert_eq!(cached(scope, 30).await.unwrap(), 30);
+        assert_eq!(cached(other, 99).await.unwrap(), 50);
+
+        // A new runtime must not see the old value even though Redis is warm.
+        let restarted = CacheStore::new(
+            RedisClient::connect(cfg, Arc::new(InfraMetrics::default()))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            restarted
+                .get_or_load::<u64, (), _, _>(policy, scope, "total", "default", || async {
+                    Ok(30)
+                },)
+                .await
+                .unwrap(),
+            30
+        );
+        assert!(store.bump_epoch(domain, scope).await.is_some());
+        assert!(!store.has_invalidation_fence(&ek).await);
+        assert_eq!(cached(scope, 30).await.unwrap(), 30);
+        assert_eq!(cached(other, 99).await.unwrap(), 50);
+    }
+
+    #[test]
+    fn each_cache_store_instance_gets_unique_runtime_namespace() {
+        let a = test_cache_store();
+        let b = test_cache_store();
+        assert_ne!(a.runtime_namespace.as_ref(), b.runtime_namespace.as_ref());
     }
 }

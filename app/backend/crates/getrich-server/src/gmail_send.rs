@@ -14,7 +14,8 @@ use getrich_integrations::gmail::{GmailClient, RequestPriority};
 use crate::gmail_auth::GmailTokenManager;
 use crate::integration_settings::SavedGmailSettings;
 
-const RECONCILE_DELAYS_SECS: &[u64] = &[3, 5, 15, 60];
+const RECONCILE_DELAYS_SECS: &[u64] = &[3, 5, 15, 60, 300, 900, 1800, 3600, 21600, 86400];
+const SEND_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +87,8 @@ pub struct GmailSendJobPayload {
     pub archive_error: Option<String>,
     #[serde(default)]
     pub reconcile_attempt: usize,
+    #[serde(default)]
+    pub query_error_count: usize,
 }
 
 #[derive(Clone)]
@@ -94,6 +97,7 @@ pub struct GmailSendProcessor {
     pub store: PostgresGmailStore,
     pub client: GmailClient,
     pub token_manager: GmailTokenManager,
+    pub infra: Option<Arc<getrich_infra::InfraRuntime>>,
 }
 
 impl GmailSendProcessor {
@@ -108,11 +112,17 @@ impl GmailSendProcessor {
             store,
             client,
             token_manager,
+            infra: None,
         }
     }
 
+    pub fn with_infra(mut self, infra: Arc<getrich_infra::InfraRuntime>) -> Self {
+        self.infra = Some(infra);
+        self
+    }
+
     /// Executes one claimed `mail_send` job.
-    /// Legacy Nylas jobs (`provider != "gmail"`) are immediately blocked without sending.
+    /// Non-Gmail or malformed legacy jobs (`provider != "gmail"`) are immediately blocked without sending.
     pub async fn process_job(
         &self,
         queue: &BackgroundJobQueue,
@@ -625,68 +635,32 @@ impl GmailSendProcessor {
                 {
                     return;
                 }
+                let projection = serde_json::json!({
+                    "account_id": payload.account_grant,
+                    "account_uuid": payload.account_uuid,
+                    "auth_generation": payload.auth_generation,
+                    "app_id": payload.app_id,
+                    "region": payload.region,
+                    "message_id": payload.gmail_message_id,
+                    "thread_id": payload.gmail_thread_id,
+                    "tracking_digest": payload.tracking_token_digest,
+                });
                 if !matches!(
                     queue
-                        .record_mail_accept_with_followup(
+                        .record_mail_accept_with_followups(
                             job_id,
                             lease_token,
                             payload.gmail_message_id.as_deref().unwrap_or(""),
                             payload.gmail_thread_id.as_deref(),
                             followup.as_ref().map(|_| "mail_sent_archive_pending"),
                             followup.as_ref(),
+                            Some(&projection),
                         )
                         .await,
                     Ok(true)
                 ) {
-                    return;
+                    tracing::warn!(%job_id, "Gmail SENT confirmation could not finalize under current lease; durable reconciliation will recover");
                 }
-                if let Some(ref digest) = payload.tracking_token_digest {
-                    let archive =
-                        getrich_db::mail_archive::MailArchiveStore::new(self.pool.clone());
-                    let _ = archive
-                        .confirm_receipt(
-                            &payload.app_id,
-                            &payload.region,
-                            &payload.account_grant,
-                            digest,
-                            payload.gmail_message_id.as_deref().unwrap_or(""),
-                            payload.gmail_thread_id.as_deref(),
-                        )
-                        .await;
-                }
-                if let Ok(Some((ws, acct, account_email, _))) = self
-                    .store
-                    .resolve_account_scope(&payload.account_grant)
-                    .await
-                    && let Ok(full_msg) = self
-                        .client
-                        .get_message(
-                            settings,
-                            &payload.account_grant,
-                            access_token,
-                            payload.gmail_message_id.as_deref().unwrap_or(""),
-                            "full",
-                            RequestPriority::Interactive,
-                        )
-                        .await
-                {
-                    let sync_engine = crate::gmail_sync::GmailSyncEngine::new(
-                        self.store.clone(),
-                        self.client.clone(),
-                        self.token_manager.clone(),
-                    );
-                    let _ = sync_engine
-                        .persist_message_resource(ws, acct, &account_email, &full_msg)
-                        .await;
-                }
-                let _ = sqlx::query_scalar::<_, i32>(
-                    "SELECT facai.correlate_pending_gmail_dsns($1, $2, $3)",
-                )
-                .bind(&payload.app_id)
-                .bind(&payload.region)
-                .bind(&payload.account_grant)
-                .fetch_one(&self.pool)
-                .await;
             }
             Ok(None) => {
                 if payload.reconcile_attempt < RECONCILE_DELAYS_SECS.len() {
@@ -729,11 +703,41 @@ impl GmailSendProcessor {
                 }
             }
             Err(err) => {
-                if payload.reconcile_attempt < RECONCILE_DELAYS_SECS.len() {
-                    payload.reconcile_attempt += 1;
-                    let _ = self.persist_job_payload(job_id, lease_token, payload).await;
-                    let secs = err.retry_after.map(|d| d.as_secs()).unwrap_or(15);
-                    tracing::warn!(%job_id, code = err.code, retry_after_secs = secs, "Gmail send reconciliation query failed; retrying");
+                // Transient query failures (429 / 5xx / network timeout) must NOT consume
+                // normal SENT reconciliation attempts; track them separately with a generous cap.
+                const MAX_QUERY_ERRORS: usize = 24;
+                if payload.query_error_count < MAX_QUERY_ERRORS {
+                    payload.query_error_count += 1;
+                    if self
+                        .persist_job_payload(job_id, lease_token, payload)
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let backoff = 15_u64
+                        .saturating_mul(1_u64 << (payload.query_error_count - 1).min(8))
+                        .min(3600);
+                    let secs = err
+                        .retry_after
+                        .map(|d| d.as_secs().saturating_add(1))
+                        .unwrap_or(0)
+                        .max(backoff);
+                    // An extremely long provider cooling period is not a
+                    // license to schedule unbounded recovery or to resend.
+                    if secs > 86_400 {
+                        finish_send_job(
+                            queue,
+                            job_id,
+                            lease_token,
+                            &JobOutcome::Blocked {
+                                error_code: "send_unconfirmed".to_string(),
+                            },
+                        )
+                        .await;
+                        return;
+                    }
+                    tracing::warn!(%job_id, code = err.code, query_errors = payload.query_error_count, retry_after_secs = secs, "Gmail send reconciliation query failed; retrying without consuming send confirmation window");
                     finish_send_job(
                         queue,
                         job_id,
@@ -833,6 +837,180 @@ impl GmailSendProcessor {
         }
 
         Ok(sent_msg)
+    }
+
+    /// All post-send projection work is retriable without any send endpoint.
+    async fn process_projection_followup(
+        &self,
+        queue: &BackgroundJobQueue,
+        job_id: Uuid,
+        lease_token: Uuid,
+        raw: Option<serde_json::Value>,
+        saved: &SavedGmailSettings,
+        override_origin: Option<&str>,
+    ) {
+        #[derive(Deserialize)]
+        struct Target {
+            account_id: String,
+            account_uuid: Option<Uuid>,
+            auth_generation: Option<i32>,
+            app_id: String,
+            region: String,
+            message_id: String,
+            thread_id: Option<String>,
+            tracking_digest: Option<String>,
+        }
+        let target = raw.and_then(|v| serde_json::from_value::<Target>(v).ok());
+        let result = async {
+            let Some(target) = target else {
+                return Err(None);
+            };
+            let identity = self
+                .store
+                .resolve_account_identity(&target.account_id)
+                .await
+                .map_err(|_| Some(15))?;
+            let Some((ws, acct, account_email, status, _, generation)) = identity else {
+                return Err(None);
+            };
+            if status != "active"
+                || target.account_uuid != Some(acct)
+                || target.auth_generation != Some(generation)
+                || target.app_id != saved.client_id
+                || target.region != "google"
+            {
+                return Err(None);
+            }
+            let settings = saved.settings(override_origin.map(str::to_owned));
+            if let Some(delay) = self
+                .client
+                .quota()
+                .cooldown_remaining(&target.account_id)
+                .await
+            {
+                return Err(Some(delay.as_secs().saturating_add(1)));
+            }
+            let credentials = self
+                .token_manager
+                .get_valid_credentials(&self.store, &self.client, &settings, ws, acct, false)
+                .await
+                .map_err(|e| {
+                    e.is_retryable_read().then(|| {
+                        e.retry_after
+                            .map(|d| d.as_secs().saturating_add(1))
+                            .unwrap_or(15)
+                    })
+                })?;
+            if credentials.auth_generation != generation {
+                return Err(None);
+            }
+            let token = &credentials.tokens.access_token;
+            let archive = getrich_db::mail_archive::MailArchiveStore::new(self.pool.clone());
+            // DSN and receipt association have independent idempotent DB writes.
+            // A failed body read does not roll either back or affect accepted send.
+            if let Some(digest) = target.tracking_digest.as_deref() {
+                archive
+                    .confirm_receipt(
+                        &target.app_id,
+                        &target.region,
+                        &target.account_id,
+                        digest,
+                        &target.message_id,
+                        target.thread_id.as_deref(),
+                    )
+                    .await
+                    .map_err(|_| Some(15))?;
+            }
+            sqlx::query_scalar::<_, i32>("SELECT facai.correlate_pending_gmail_dsns($1, $2, $3)")
+                .bind(&target.app_id)
+                .bind(&target.region)
+                .bind(&target.account_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| Some(15))?;
+            let mut full = self
+                .client
+                .get_message(
+                    &settings,
+                    &target.account_id,
+                    token,
+                    &target.message_id,
+                    "full",
+                    RequestPriority::Interactive,
+                )
+                .await
+                .map_err(|e| {
+                    e.is_retryable_read().then(|| {
+                        e.retry_after
+                            .map(|d| d.as_secs().saturating_add(1))
+                            .unwrap_or(15)
+                    })
+                })?;
+            if full.id != target.message_id {
+                return Err(None);
+            }
+            self.client
+                .hydrate_external_body(
+                    &settings,
+                    &target.account_id,
+                    token,
+                    &mut full,
+                    RequestPriority::Interactive,
+                )
+                .await
+                .map_err(|e| {
+                    e.is_retryable_read().then(|| {
+                        e.retry_after
+                            .map(|d| d.as_secs().saturating_add(1))
+                            .unwrap_or(15)
+                    })
+                })?;
+            let current = self
+                .store
+                .resolve_account_identity(&target.account_id)
+                .await
+                .map_err(|_| Some(15))?;
+            if !current
+                .is_some_and(|v| v.0 == ws && v.1 == acct && v.3 == "active" && v.5 == generation)
+                || !matches!(queue.renew(job_id, lease_token, 120_000).await, Ok(true))
+            {
+                return Err(None);
+            }
+            let sync_engine = crate::gmail_sync::GmailSyncEngine::new(
+                self.store.clone(),
+                self.client.clone(),
+                self.token_manager.clone(),
+            );
+            sync_engine
+                .persist_message_resource(ws, acct, &account_email, &full)
+                .await
+                .map_err(|_| Some(15))?;
+            if let Some(infra) = self.infra.as_ref() {
+                crate::state::invalidate_mail_scope_with_infra(
+                    infra,
+                    &target.app_id,
+                    &target.region,
+                    &target.account_id,
+                )
+                .await;
+            }
+            Ok(())
+        };
+        let outcome = match tokio::time::timeout(Duration::from_secs(90), result).await {
+            Ok(Ok(())) => JobOutcome::Succeeded,
+            Ok(Err(None)) => JobOutcome::Failed {
+                error_code: "mail_sent_projection_failed".into(),
+            },
+            Ok(Err(Some(delay))) => JobOutcome::Retry {
+                delay_secs: delay,
+                error_code: "mail_sent_projection_failed".into(),
+            },
+            Err(_) => JobOutcome::Retry {
+                delay_secs: 15,
+                error_code: "mail_sent_projection_failed".into(),
+            },
+        };
+        finish_send_job(queue, job_id, lease_token, &outcome).await;
     }
 
     /// Archive followup is separate from delivery. It may retry only the
@@ -978,6 +1156,17 @@ impl GmailSendProcessor {
                 )
                 .await
                 .map_err(|_| Some(15))?;
+            if !confirmed_ids.is_empty()
+                && let Some(ref infra) = self.infra
+            {
+                crate::state::invalidate_mail_scope_with_infra(
+                    infra,
+                    &settings.client_id,
+                    "google",
+                    &target.grant,
+                )
+                .await;
+            }
             Ok(())
         };
         let outcome = match tokio::time::timeout(Duration::from_secs(90), result).await {
@@ -1051,28 +1240,85 @@ pub async fn supervise_gmail_send(
         };
     let mut last_claim_warn: Option<std::time::Instant> = None;
     let mut prefer_followup = false;
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut active_accounts = std::collections::HashSet::<String>::new();
+    let mut task_accounts = std::collections::HashMap::<tokio::task::Id, String>::new();
+
+    let drain_completed =
+        |tasks: &mut tokio::task::JoinSet<()>,
+         active_accounts: &mut std::collections::HashSet<String>,
+         task_accounts: &mut std::collections::HashMap<tokio::task::Id, String>| {
+            while let Some(res) = tasks.try_join_next_with_id() {
+                let tid = match res {
+                    Ok((id, ())) => id,
+                    Err(err) => err.id(),
+                };
+                if let Some(acct) = task_accounts.remove(&tid) {
+                    active_accounts.remove(&acct);
+                }
+            }
+        };
 
     loop {
+        drain_completed(&mut tasks, &mut active_accounts, &mut task_accounts);
         if *stopping.borrow() {
+            while tasks.join_next().await.is_some() {}
             return;
         }
         let snapshot = settings_rx.borrow_and_update().clone();
         let Some(saved) = snapshot.filter(|s| s.enabled) else {
+            let mut stop_now = false;
             tokio::select! {
-                _ = stopping.wait_for(|v| *v) => return,
-                res = settings_rx.changed() => if res.is_err() { return; },
+                _ = stopping.wait_for(|v| *v) => { stop_now = true; }
+                res = settings_rx.changed() => if res.is_err() { stop_now = true; },
+                Some(res) = tasks.join_next_with_id(), if !tasks.is_empty() => {
+                    let tid = match res { Ok((id, ())) => id, Err(err) => err.id() };
+                    if let Some(acct) = task_accounts.remove(&tid) {
+                        active_accounts.remove(&acct);
+                    }
+                }
+            }
+            if stop_now {
+                while tasks.join_next().await.is_some() {}
+                return;
             }
             continue;
         };
 
+        if tasks.len() >= SEND_CONCURRENCY {
+            let mut stop_now = false;
+            tokio::select! {
+                _ = stopping.wait_for(|v| *v) => { stop_now = true; }
+                Some(res) = tasks.join_next_with_id() => {
+                    let tid = match res { Ok((id, ())) => id, Err(err) => err.id() };
+                    if let Some(acct) = task_accounts.remove(&tid) {
+                        active_accounts.remove(&acct);
+                    }
+                }
+            }
+            if stop_now {
+                while tasks.join_next().await.is_some() {}
+                return;
+            }
+            continue;
+        }
+
+        let excluded: Vec<String> = active_accounts.iter().cloned().collect();
         let claimed = if prefer_followup {
-            match queue.claim_mail_followup(120_000).await {
-                Ok(None) => queue.claim(&["mail.send"], 120_000).await,
+            match queue
+                .claim_mail_followup_excluding(120_000, &excluded)
+                .await
+            {
+                Ok(None) => queue.claim_mail_send_excluding(120_000, &excluded).await,
                 other => other,
             }
         } else {
-            match queue.claim(&["mail.send"], 120_000).await {
-                Ok(None) => queue.claim_mail_followup(120_000).await,
+            match queue.claim_mail_send_excluding(120_000, &excluded).await {
+                Ok(None) => {
+                    queue
+                        .claim_mail_followup_excluding(120_000, &excluded)
+                        .await
+                }
                 other => other,
             }
         };
@@ -1083,22 +1329,57 @@ pub async fn supervise_gmail_send(
                 let Some(lease_token) = job.lease_token else {
                     continue;
                 };
-                let raw_payload = job.payload.clone();
-                if job.kind == "mail.send_followup" {
-                    processor
-                        .process_archive_followup(
-                            &queue,
-                            job.id,
-                            lease_token,
-                            raw_payload,
-                            &saved,
-                            override_origin.as_deref(),
-                        )
-                        .await;
-                } else {
-                    // Bound preflight/read wait even when another request starts
-                    // a long provider cooldown after the initial admission check.
-                    if tokio::time::timeout(
+                let account_key = job
+                    .payload
+                    .as_ref()
+                    .and_then(|p| {
+                        p.get("accountGrant")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                p.get("account_id")
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .or_else(|| {
+                                p.get("archive_target")
+                                    .and_then(|t| t.get("grant"))
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty())
+                            })
+                    })
+                    .unwrap_or(&job.subject_ref)
+                    .to_string();
+                active_accounts.insert(account_key.clone());
+                let processor = Arc::clone(&processor);
+                let queue = queue.clone();
+                let saved = saved.clone();
+                let override_origin = override_origin.clone();
+                let handle = tasks.spawn(async move {
+                    let raw_payload = job.payload.clone();
+                    if job.kind == "mail.send_projection" {
+                        processor
+                            .process_projection_followup(
+                                &queue,
+                                job.id,
+                                lease_token,
+                                raw_payload,
+                                &saved,
+                                override_origin.as_deref(),
+                            )
+                            .await;
+                    } else if job.kind == "mail.send_followup" {
+                        processor
+                            .process_archive_followup(
+                                &queue,
+                                job.id,
+                                lease_token,
+                                raw_payload,
+                                &saved,
+                                override_origin.as_deref(),
+                            )
+                            .await;
+                    } else if tokio::time::timeout(
                         Duration::from_secs(100),
                         processor.process_job(
                             &queue,
@@ -1123,14 +1404,26 @@ pub async fn supervise_gmail_send(
                         )
                         .await;
                     }
-                }
+                });
+                task_accounts.insert(handle.id(), account_key);
             }
             Ok(None) => {
+                let mut stop_now = false;
                 tokio::select! {
                     biased;
-                    _ = stopping.wait_for(|v| *v) => return,
+                    _ = stopping.wait_for(|v| *v) => { stop_now = true; }
                     _ = settings_rx.changed() => {}
+                    Some(res) = tasks.join_next_with_id(), if !tasks.is_empty() => {
+                        let tid = match res { Ok((id, ())) => id, Err(err) => err.id() };
+                        if let Some(acct) = task_accounts.remove(&tid) {
+                            active_accounts.remove(&acct);
+                        }
+                    }
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+                if stop_now {
+                    while tasks.join_next().await.is_some() {}
+                    return;
                 }
             }
             Err(err) => {
@@ -1140,10 +1433,21 @@ pub async fn supervise_gmail_send(
                     tracing::warn!(error = %err, "Gmail send supervisor failed to claim job");
                     last_claim_warn = Some(std::time::Instant::now());
                 }
+                let mut stop_now = false;
                 tokio::select! {
                     biased;
-                    _ = stopping.wait_for(|v| *v) => return,
+                    _ = stopping.wait_for(|v| *v) => { stop_now = true; }
+                    Some(res) = tasks.join_next_with_id(), if !tasks.is_empty() => {
+                        let tid = match res { Ok((id, ())) => id, Err(err) => err.id() };
+                        if let Some(acct) = task_accounts.remove(&tid) {
+                            active_accounts.remove(&acct);
+                        }
+                    }
                     _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+                if stop_now {
+                    while tasks.join_next().await.is_some() {}
+                    return;
                 }
             }
         }

@@ -844,7 +844,90 @@ impl GmailClient {
             .send()
             .await
             .map_err(|e| transport_error(e, false))?;
-        self.decode_response(mailbox_key, res, false).await
+        let mut draft: DraftResource = self.decode_response(mailbox_key, res, false).await?;
+        if let Some(message) = draft.message.as_mut() {
+            self.hydrate_external_body(
+                settings,
+                mailbox_key,
+                access_token,
+                message,
+                GmailRequestPriority::Interactive,
+            )
+            .await?;
+        }
+        Ok(draft)
+    }
+
+    /// A Gmail text/plain or text/html body can be stored in an attachment.
+    /// Recover the original encoded bytes into the MIME part, retaining its
+    /// Content-Type/charset. Never turn an unavailable body into empty text.
+    pub async fn hydrate_external_body(
+        &self,
+        settings: &GmailSettings,
+        mailbox_key: &str,
+        access_token: &str,
+        message: &mut MessageResource,
+        priority: GmailRequestPriority,
+    ) -> Result<(), GmailError> {
+        fn install(part: &mut types::MessagePart, mime: &str, id: &str, data: &str) -> bool {
+            if part
+                .mime_type
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case(mime))
+                && let Some(body) = part.body.as_mut()
+                && body.attachment_id.as_deref() == Some(id)
+            {
+                body.data = Some(data.to_owned());
+                body.attachment_id = None;
+                return true;
+            }
+            part.parts
+                .iter_mut()
+                .any(|sub| install(sub, mime, id, data))
+        }
+        let unresolved = parse_gmail_message(message).external_body_parts;
+        for (mime, id) in unresolved {
+            let invalid = || {
+                GmailError::new(
+                    GmailErrorKind::InvalidResponse,
+                    "invalid_response",
+                    "Gmail external body unavailable",
+                )
+            };
+            let attachment = self
+                .get_attachment(
+                    settings,
+                    mailbox_key,
+                    access_token,
+                    &message.id,
+                    &id,
+                    priority,
+                )
+                .await
+                .map_err(|err| {
+                    if err.kind == GmailErrorKind::NotFound {
+                        invalid()
+                    } else {
+                        err
+                    }
+                })?;
+            let data = attachment.data.as_deref().ok_or_else(invalid)?;
+            let bytes = decode_base64url(data).ok_or_else(invalid)?;
+            if attachment
+                .size
+                .is_some_and(|n| n >= 0 && n as usize != bytes.len())
+            {
+                return Err(invalid());
+            }
+            if !message
+                .payload
+                .as_mut()
+                .is_some_and(|p| install(p, &mime, &id, data))
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
     }
 
     pub async fn list_drafts(

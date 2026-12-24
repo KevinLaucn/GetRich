@@ -35,6 +35,7 @@ pub struct DesktopRuntime {
     sync: Mutex<SyncController>,
     sync_generation: AtomicU64,
     active_sync_job: Mutex<Option<String>>,
+    pending_sync_account: Mutex<Option<Option<String>>>,
     sync_commit: Mutex<()>,
     updates: Mutex<UpdateCoordinator>,
     deduper: Mutex<DesktopNotificationDeduper>,
@@ -108,6 +109,7 @@ impl DesktopRuntime {
             sync: Mutex::new(sync),
             sync_generation: AtomicU64::new(1),
             active_sync_job: Mutex::new(None),
+            pending_sync_account: Mutex::new(None),
             sync_commit: Mutex::new(()),
             updates: Mutex::new(updates),
             deduper: Mutex::new(DesktopNotificationDeduper::new(512)),
@@ -157,6 +159,7 @@ impl DesktopRuntime {
     fn cancel_mail_sync_locked(&self) {
         self.sync_generation.fetch_add(1, Ordering::SeqCst);
         *self.active_sync_job.lock().unwrap() = None;
+        *self.pending_sync_account.lock().unwrap() = None;
     }
 
     fn mail_sync_current(&self, generation: u64, scope: &str) -> bool {
@@ -193,16 +196,61 @@ struct DesktopSyncApiResponse {
     items: Vec<DesktopMailSyncItemPayload>,
 }
 
+// None denotes no queued work; Some(None) denotes every mailbox. A second
+// different target widens one follow-up instead of losing either request.
+fn merge_pending_mail_sync(
+    pending: Option<Option<String>>,
+    account: Option<String>,
+) -> Option<Option<String>> {
+    Some(match pending {
+        None => account,
+        Some(old) if old == account => old,
+        Some(_) => None,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn pending_mail_sync_coalesces_and_never_loses_a_mailbox() {
+    let a = Some("a".to_owned());
+    let b = Some("b".to_owned());
+    assert_eq!(merge_pending_mail_sync(None, a.clone()), Some(a.clone()));
+    assert_eq!(
+        merge_pending_mail_sync(Some(a.clone()), a.clone()),
+        Some(a.clone())
+    );
+    assert_eq!(
+        merge_pending_mail_sync(Some(a.clone()), b.clone()),
+        Some(None)
+    );
+    assert_eq!(merge_pending_mail_sync(Some(None), b), Some(None));
+    assert_eq!(merge_pending_mail_sync(Some(a), None), Some(None));
+}
+
 fn spawn_background_mail_sync(
     runtime: Arc<DesktopRuntime>,
     mail_account_id: Option<String>,
     force: bool,
+) {
+    spawn_background_mail_sync_scoped(runtime, mail_account_id, force, None);
+}
+
+fn spawn_background_mail_sync_scoped(
+    runtime: Arc<DesktopRuntime>,
+    mail_account_id: Option<String>,
+    force: bool,
+    expected_context: Option<(&str, u64)>,
 ) {
     let _sync_commit = runtime.sync_commit.lock().unwrap();
     let settings = runtime.settings.lock().unwrap().clone();
     let Some(scope) = runtime.active_scope() else {
         return;
     };
+    if expected_context
+        .is_some_and(|(expected, generation)| !runtime.mail_sync_current(generation, expected))
+    {
+        return;
+    }
     let Some(server_origin) = runtime.auth.active_server() else {
         return;
     };
@@ -239,7 +287,14 @@ fn spawn_background_mail_sync(
     );
 
     if !force && runtime.active_sync_job.lock().unwrap().is_some() {
+        // A later change can arrive after the current mailbox has already been
+        // scanned. Retain it for one follow-up; multiple accounts coalesce.
+        let mut pending = runtime.pending_sync_account.lock().unwrap();
+        *pending = merge_pending_mail_sync(pending.take(), mail_account_id);
         return;
+    }
+    if force {
+        *runtime.pending_sync_account.lock().unwrap() = None;
     }
 
     let generation = runtime.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -264,6 +319,7 @@ fn spawn_background_mail_sync(
         .await;
 
         let _sync_commit = runtime.sync_commit.lock().unwrap();
+        let mut pending = None;
         if runtime.mail_sync_current(generation, &scope) {
             let mut sync = runtime.sync.lock().unwrap();
             match result {
@@ -274,7 +330,12 @@ fn spawn_background_mail_sync(
             let mut active = runtime.active_sync_job.lock().unwrap();
             if active.as_deref() == Some(job_key.as_str()) {
                 *active = None;
+                pending = runtime.pending_sync_account.lock().unwrap().take();
             }
+        }
+        drop(_sync_commit);
+        if let Some(mailbox) = pending {
+            spawn_background_mail_sync_scoped(runtime, mailbox, false, Some((&scope, generation)));
         }
     });
 }

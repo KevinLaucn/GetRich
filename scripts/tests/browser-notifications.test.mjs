@@ -77,3 +77,16 @@ test('delivery requires opt-in, native permission and no active quiet hours', ()
   assert.equal(send(profile), 'requested');
   assert.deepEqual(calls, [['Title', {}]]);
 });
+
+test('fallback gives separate replies in one thread individual notifications, including equal timestamps', async () => {
+  const { advanceNotificationPreview } = await import('../../app/frontend/src/features/mail/mail-notification-preview.ts');
+  const first = { id: 'message-1', threadId: 'shared-thread', timestamp: 123 };
+  const second = { id: 'message-2', threadId: 'shared-thread', timestamp: 123 };
+  const initial = advanceNotificationPreview(undefined, [first]);
+  assert.deepEqual(initial.fresh, []);
+  const next = advanceNotificationPreview(initial.watermark, [first, second]);
+  assert.deepEqual(next.fresh, [second]);
+  assert.deepEqual(advanceNotificationPreview(next.watermark, [first, second]).fresh, []);
+  const third = { id: 'message-3', threadId: 'shared-thread', timestamp: 124 };
+  assert.deepEqual(advanceNotificationPreview(next.watermark, [third, second]).fresh, [third]);
+});
