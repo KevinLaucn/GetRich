@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { isValidNylasMailAccounts, requestApi } from '../../app/frontend/src/services/http-client.ts';
-import { readNylasMailAccounts } from '../../app/frontend/src/services/integrations/nylas.ts';
+import { isValidMailAccounts, requestApi } from '../../app/frontend/src/services/http-client.ts';
+import { readMailAccounts } from '../../app/frontend/src/services/integrations/mail.ts';
 import {
   readMailTranslation, readMailTranslationPreferences, runMailTranslation, saveMailTranslationPreferences,
 } from '../../app/frontend/src/services/mail-translation.ts';
@@ -56,16 +56,16 @@ test('client rejects an unregistered operation, malformed patch, and mis-shaped 
 
 test('cached mailbox arrays must satisfy the mail accounts response contract', () => {
   const mailbox = { id: 'a'.repeat(64), provider: 'google', email: 'alice@example.com' };
-  assert.equal(isValidNylasMailAccounts([]), true);
-  assert.equal(isValidNylasMailAccounts([mailbox, { ...mailbox, aliases: null }]), true);
+  assert.equal(isValidMailAccounts([]), true);
+  assert.equal(isValidMailAccounts([mailbox, { ...mailbox, aliases: null }]), true);
   for (const invalid of [null, {}, { ...mailbox, email: {} }, { ...mailbox, aliases: [1] }]) {
-    assert.equal(isValidNylasMailAccounts([mailbox, invalid]), false);
+    assert.equal(isValidMailAccounts([mailbox, invalid]), false);
   }
 });
 
 test('mail account consumers share one request and a single caller can abort safely', async () => {
-  const { readNylasMailAccounts, invalidateMailAccountDirectory } =
-    await import('../../app/frontend/src/services/integrations/nylas.ts');
+  const { readMailAccounts, invalidateMailAccountDirectory } =
+    await import('../../app/frontend/src/services/integrations/mail.ts');
   const fetchBefore = globalThis.fetch;
   const controller = new AbortController();
   let finish;
@@ -78,17 +78,17 @@ test('mail account consumers share one request and a single caller can abort saf
       if (calls === 1) await new Promise((resolve) => { finish = resolve; });
       return Response.json({ accounts: [] });
     };
-    const cancelled = readNylasMailAccounts(controller.signal);
-    const remaining = readNylasMailAccounts();
+    const cancelled = readMailAccounts(controller.signal);
+    const remaining = readMailAccounts();
     controller.abort();
     await assert.rejects(cancelled, { name: 'AbortError' });
     await new Promise(setImmediate);
     finish();
     assert.deepEqual(await remaining, { accounts: [] });
-    assert.deepEqual(await readNylasMailAccounts(), { accounts: [] });
+    assert.deepEqual(await readMailAccounts(), { accounts: [] });
     assert.equal(calls, 1);
     invalidateMailAccountDirectory();
-    assert.deepEqual(await readNylasMailAccounts(), { accounts: [] });
+    assert.deepEqual(await readMailAccounts(), { accounts: [] });
     assert.equal(calls, 2);
   } finally {
     invalidateMailAccountDirectory();
@@ -111,7 +111,7 @@ test('JSON SDK dispatch preserves the account query, false PATCH and request con
   const unread = await requestApi('mailUnreadCount', { query: { account }, signal: controller.signal });
   assert.equal(unread.data.unreadCount, 9);
   const observed = new URL(seen[0].url);
-  assert.equal(observed.pathname, '/api/integrations/nylas/mail/unread-count');
+  assert.equal(observed.pathname, '/api/mail/unread-count');
   assert.equal(observed.searchParams.get('account'), account);
   assert.equal(seen[0].cache, 'no-store');
   assert.equal(seen[0].credentials, 'same-origin');

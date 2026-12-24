@@ -8,6 +8,14 @@
 !app/backend/crates/**
 !app/backend/migrations
 !app/backend/migrations/*.sql
+!app/desktop
+!app/desktop/core
+!app/desktop/core/**
+!app/desktop/updates
+!app/desktop/updates/**
+!app/desktop/windows
+!app/desktop/windows/src-tauri
+!app/desktop/windows/src-tauri/**
 !package.json
 !package-lock.json
 !app/frontend

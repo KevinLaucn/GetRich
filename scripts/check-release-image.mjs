@@ -138,7 +138,7 @@ try {
   assert.match(htmlWithEncoding.headers['cache-control'] ?? '', /no-cache/);
   // These routes are intentionally not production capabilities yet; do not pass by serving SPA HTML.
   for (const pathname of ['/api/account/session', '/api/account/integrations/frankfurter',
-    '/api/account/integrations/zernio/status', '/api/integrations/nylas/mail/accounts', '/assets/not-built.js']) {
+    '/api/account/integrations/zernio/status', '/api/mail/accounts', '/api/integrations/nylas/mail/accounts', '/assets/not-built.js']) {
     const response = await request(pathname);
     assert.equal(response.status, 404, pathname);
     assert.doesNotMatch(response.contentType, /text\/html/i, pathname);

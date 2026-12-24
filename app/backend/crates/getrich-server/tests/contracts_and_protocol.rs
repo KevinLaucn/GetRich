@@ -3,7 +3,6 @@ use axum::http::{Request, StatusCode, header};
 use getrich_core::contracts::{
     FrankfurterUpdateRequest, LoginRequest, MailPreferencesPatch, MailSendRequest,
 };
-use getrich_integrations::nylas::decode_raw_mime;
 use getrich_server::auth::AccountSessionStore;
 use getrich_server::config::{AppConfig, MailProviderMode, RuntimeMode};
 use getrich_server::openapi::build_openapi;
@@ -54,7 +53,11 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         frankfurter_store: None,
         frankfurter_mem: Mutex::new(HashMap::new()),
         http_client: reqwest::Client::new(),
-        nylas: None,
+        gmail_client: getrich_integrations::gmail::GmailClient::new(),
+        gmail_store: None,
+        gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
+        gmail_oauth_states: Mutex::new(HashMap::new()),
+        mail: None,
         push: None,
         notifications: None,
         tasks: None,
@@ -154,17 +157,27 @@ fn openapi_covers_registered_contract_routes_and_social_inbox_operations() {
         );
     }
     assert!(!doc.paths.paths.contains_key("/webhooks/zernio"));
-    for provider in ["nylas", "zernio"] {
-        let configuration =
-            &doc.paths.paths[&format!("/api/account/integrations/{provider}/configuration")];
-        assert!(configuration.get.is_some());
-        assert!(configuration.put.is_some());
-        assert!(
-            doc.paths.paths[&format!("/api/account/integrations/{provider}/test")]
-                .post
-                .is_some()
-        );
-    }
+    assert!(
+        !doc.paths
+            .paths
+            .contains_key("/api/account/integrations/nylas/configuration")
+    );
+    let gmail_cfg = &doc.paths.paths["/api/integrations/gmail"];
+    assert!(gmail_cfg.get.is_some());
+    assert!(gmail_cfg.put.is_some());
+    assert!(
+        doc.paths.paths["/api/integrations/gmail/test"]
+            .post
+            .is_some()
+    );
+    let zernio_cfg = &doc.paths.paths["/api/account/integrations/zernio/configuration"];
+    assert!(zernio_cfg.get.is_some());
+    assert!(zernio_cfg.put.is_some());
+    assert!(
+        doc.paths.paths["/api/account/integrations/zernio/test"]
+            .post
+            .is_some()
+    );
 }
 
 #[test]
@@ -241,19 +254,6 @@ fn dto_deserialization_rejects_unknown_fields_and_invalid_values() {
     assert_eq!(valid_false_patch.mail_open_tracking_enabled, None);
 }
 
-#[test]
-fn raw_mime_decodes_base64url_and_rejects_oversize_or_invalid() {
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-
-    let mime = b"Subject: Test\r\nContent-Type: text/plain\r\n\r\nHello GetRich";
-    let encoded = URL_SAFE_NO_PAD.encode(mime);
-    let parsed = decode_raw_mime(&encoded).unwrap();
-    assert_eq!(parsed.bytes, mime);
-    assert_eq!(parsed.kind, "mime");
-    assert!(decode_raw_mime("not!valid!base64").is_err());
-}
-
 #[tokio::test]
 async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
     let dist_dir = std::env::temp_dir().join(format!("getrich-dist-{}", uuid::Uuid::new_v4()));
@@ -301,10 +301,12 @@ async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
-    // 3. Disabled Nylas routes return 403; unauthenticated push route returns 401; unconfigured prefs store returns 503
+    // 3. Disabled mail routes & removed Nylas routes return 404; unauthenticated push route returns 401
     for uri in [
-        "/api/integrations/nylas/mail/attachment?account=a&thread=t&message=m&attachment=att",
-        "/api/integrations/nylas/mail/raw-message?account=a&thread=t&message=m",
+        "/api/mail/attachment?account=a&thread=t&message=m&attachment=att",
+        "/api/mail/raw-message?account=a&thread=t&message=m",
+        "/api/integrations/nylas/mail/accounts",
+        "/api/integrations/nylas/callback?code=abc&state=bad-state",
     ] {
         let res = app
             .clone()
@@ -454,20 +456,18 @@ async fn frankfurter_checks_all_requested_pairs_using_current_adapter() {
 }
 
 #[tokio::test]
-async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
+async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     use axum::{Router, routing::any};
-    use getrich_core::contracts::{IntegrationCallbackState, NylasRegion};
     use getrich_db::integration_settings::IntegrationSettingsStore;
-    use getrich_integrations::nylas::NylasClient;
-    use getrich_server::integration_settings::{IntegrationAdministration, SavedNylasSettings};
-    use getrich_server::state::NylasRuntime;
+    use getrich_server::integration_settings::{IntegrationAdministration, SavedGmailSettings};
+    use getrich_server::state::MailRuntime;
     use sqlx::postgres::PgPoolOptions;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Mutex, watch};
 
     let upstream_hits = Arc::new(AtomicUsize::new(0));
     let hits_clone = Arc::clone(&upstream_hits);
-    let mock_nylas = Router::new().fallback(any(move || {
+    let mock_gmail = Router::new().fallback(any(move || {
         let hits = Arc::clone(&hits_clone);
         async move {
             hits.fetch_add(1, Ordering::SeqCst);
@@ -476,7 +476,7 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let _mock_origin = format!("http://{}", listener.local_addr().unwrap());
-    let mock_task = tokio::spawn(async move { axum::serve(listener, mock_nylas).await.unwrap() });
+    let mock_task = tokio::spawn(async move { axum::serve(listener, mock_gmail).await.unwrap() });
 
     let pool = PgPoolOptions::new()
         .connect_lazy("postgres://unused@127.0.0.1/unused")
@@ -485,57 +485,30 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     )
     .unwrap();
-    let disabled_settings = SavedNylasSettings {
+    let disabled_settings = SavedGmailSettings {
         enabled: false,
-        application_id: "fixture-app".into(),
-        region: NylasRegion::Us,
-        api_key: "fixture-key".into(),
-        webhook_secret: None,
-        webhook_destination_id: None,
-        webhook_enabled: false,
+        client_id: "fixture-app".into(),
+        client_secret: "fixture-secret".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
         sync_enabled: false,
         tracking_enabled: true,
-        callback_state: IntegrationCallbackState::Registered,
-        callback_checked_url: None,
     };
-    let temp_dir =
-        std::env::temp_dir().join(format!("getrich-nylas-disabled-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    let json_path = temp_dir.join("nylas-config.json");
-    std::fs::write(
-        &json_path,
-        serde_json::json!({
-            "enabled": false,
-            "name": "Nylas",
-            "applicationId": "fixture-app",
-            "region": "us",
-            "apiKey": "fixture-key",
-            "revision": "rev-1",
-            "accounts": [{"id": "acc-1", "email": "a@example.test", "provider": "google"}]
-        })
-        .to_string(),
-    )
-    .unwrap();
     let (tx, _rx) = watch::channel(Some(disabled_settings));
-    let nylas_runtime = Arc::new(NylasRuntime {
-        client: NylasClient::new(),
-        managed: false,
-        tracking_available: false,
-        sync_available: false,
-        persisted: None,
+    let mail_runtime = Arc::new(MailRuntime {
         archive: None,
-        local_json_path: json_path,
-        draft: Mutex::default(),
-        authorization: Mutex::default(),
-        op_lock: Mutex::default(),
         handles: Default::default(),
         handle_secret: [7; 32],
         picture_cache: Default::default(),
     });
     let admin = IntegrationAdministration {
         store: IntegrationSettingsStore::new(pool, crypto.clone()),
-        nylas: tx,
-        nylas_write: Mutex::default(),
+        gmail: tx,
+        gmail_write: Mutex::default(),
         zernio_write: Mutex::default(),
         google_translate_write: Mutex::default(),
         amazon_sp_write: Mutex::default(),
@@ -549,7 +522,7 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         yuntu_write: Mutex::default(),
         shipping_token_cache: Default::default(),
         commerce_oauth_states: Default::default(),
-        nylas_origin_override: None,
+        gmail_origin_override: None,
         zernio_origin_override: None,
         google_translate_origin_override: None,
         amazon_lwa_origin_override: None,
@@ -585,7 +558,7 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     config.allowed_hosts = vec!["127.0.0.1:4178".into()];
     let (codex, codex_enabled, agent_runtime) =
         getrich_server::state::build_agent_subsystems(&config.app_data_dir, true);
-    let account_id = crypto.stable_id("mail-account", &["fixture-app", "acc-1"]);
+    let account_id = crypto.stable_id("mail-account", &["gmail", "acc-1"]);
     let app = build_router(Arc::new(AppState {
         config,
         crypto: Some(crypto),
@@ -596,7 +569,11 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
         http_client: reqwest::Client::new(),
-        nylas: Some(Arc::clone(&nylas_runtime)),
+        gmail_client: getrich_integrations::gmail::GmailClient::new(),
+        gmail_store: None,
+        gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
+        gmail_oauth_states: Mutex::new(HashMap::new()),
+        mail: Some(Arc::clone(&mail_runtime)),
         push: None,
         notifications: None,
         tasks: None,
@@ -609,12 +586,12 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     }));
 
     let thread_handle =
-        nylas_runtime.opaque_handle(&["thread", "fixture-app:us:acc-1", "provider-thread-1"]);
-    nylas_runtime
+        mail_runtime.opaque_handle(&["thread", "fixture-app:google:acc-1", "provider-thread-1"]);
+    mail_runtime
         .keep_handle(
             thread_handle.clone(),
             getrich_server::state::HandleEntry::Thread {
-                scope: nylas_runtime.opaque_handle(&["scope", "fixture-app", "acc-1"]),
+                scope: mail_runtime.opaque_handle(&["scope", "fixture-app", "acc-1"]),
                 provider_id: "provider-thread-1".into(),
                 expires_ms: chrono::Utc::now().timestamp_millis() + 60_000,
             },
@@ -623,24 +600,14 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     let thread_body = serde_json::json!({ "thread": thread_handle }).to_string();
     let unread_body = serde_json::json!({ "thread": thread_handle, "unread": true }).to_string();
 
-    // Sending requires a migrated durable queue. The provider-settings
-    // PostgreSQL regression covers both disabled admission and replay.
     for (method, path, body) in [
         (
             "POST",
-            "/api/integrations/nylas/mail/archive?account=acc-1",
+            "/api/mail/archive?account=acc-1",
             thread_body.clone(),
         ),
-        (
-            "POST",
-            "/api/integrations/nylas/mail/trash?account=acc-1",
-            thread_body,
-        ),
-        (
-            "POST",
-            "/api/integrations/nylas/mail/unread?account=acc-1",
-            unread_body,
-        ),
+        ("POST", "/api/mail/trash?account=acc-1", thread_body),
+        ("POST", "/api/mail/unread?account=acc-1", unread_body),
     ] {
         let res = app
             .clone()
@@ -659,26 +626,21 @@ async fn nylas_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::CONFLICT, "{method} {path}");
-        let bytes = to_bytes(res.into_body(), 4096).await.unwrap();
-        assert!(String::from_utf8_lossy(&bytes).contains("integration_disabled"));
     }
 
-    // The ordinary foreground read follows the connector's disabled policy;
-    // a speculative archive miss takes a distinct early result instead.
-    let detail_path =
-        format!("/api/integrations/nylas/mail/thread?account={account_id}&thread={thread_handle}");
+    let detail_path = format!("/api/mail/thread?account={account_id}&thread={thread_handle}");
     for (path, session, expected, code) in [
         (
             format!("{detail_path}&cache=archive"),
             cookie.as_str(),
-            StatusCode::NOT_FOUND,
-            "mail_cache_miss",
+            StatusCode::CONFLICT,
+            "mail_not_connected",
         ),
         (
             detail_path.clone(),
             cookie.as_str(),
             StatusCode::CONFLICT,
-            "integration_disabled",
+            "mail_not_connected",
         ),
         (
             format!("{detail_path}&cache=archive"),

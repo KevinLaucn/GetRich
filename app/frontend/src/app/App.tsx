@@ -37,7 +37,7 @@ import { MailSyncProvider, useMailSendQueue, useWatchMailSyncAccounts, type Sync
 import { useQuietHours } from './useQuietHours';
 import { useMailNotifications } from '@/features/mail/useMailNotifications';
 import { useIntegrationHealthAlerts } from '@/features/integrations/useIntegrationHealthAlerts';
-import { canUseNylasEndpoint, readNylasMailAccounts } from '@/services/integrations/nylas';
+import { canUseMailEndpoint, readMailAccounts } from '@/services/integrations/mail';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { usesAccountApi, usesWebAccountApi } from '@/services/auth/account-session';
 
@@ -177,7 +177,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const [liveMailboxes, setLiveMailboxes] = useState<SyncAccountEntry[]>(noLiveMailboxes);
   const liveMode = usesLiveData(profile);
   useEffect(() => {
-    if (!liveMode || !canUseNylasEndpoint()) {
+    if (!liveMode || !canUseMailEndpoint()) {
       setLiveMailboxes(noLiveMailboxes);
       return;
     }
@@ -192,7 +192,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       if (!force && lastLoadedAt > 0 && Date.now() - lastLoadedAt < 15_000) return;
       window.clearTimeout(timer);
       inFlight = true;
-      void readNylasMailAccounts(controller.signal)
+      void readMailAccounts(controller.signal)
         .then((res) => {
           if (controller.signal.aborted) return;
           lastLoadedAt = Date.now();
@@ -254,7 +254,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const updateNotificationPreferences = (patch: Partial<LocalProfile>): Promise<boolean> | boolean =>
     usesAccountApi ? accountMailPreferences.update(patch) : updateProfile(patch);
   useMailNotifications(
-    usesLiveData(profile) && canUseNylasEndpoint() && accountMailPreferences.ready,
+    usesLiveData(profile) && canUseMailEndpoint() && accountMailPreferences.ready,
     profile,
   );
   useIntegrationHealthAlerts({ active: usesLiveData(profile) && usesAccountApi, isSuperAdmin, accountEmail });

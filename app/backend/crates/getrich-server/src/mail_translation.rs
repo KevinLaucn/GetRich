@@ -103,7 +103,8 @@ pub fn start(
     let state = Arc::clone(state);
     let store = state.mail_translation.clone()?;
     let email = state.sessions.as_ref()?.super_admin_email()?;
-    state.nylas.as_ref()?;
+    state.mail.as_ref()?;
+    state.integrations.as_ref()?;
     let subject = notification_subject(&state.config, email);
     Some(tokio::spawn(run(state, store, subject, stop)))
 }
@@ -187,15 +188,15 @@ async fn process(
     let outcome = match (
         Uuid::parse_str(&job.subject_ref),
         state
-            .nylas
+            .integrations
             .as_ref()
-            .and_then(|nylas| nylas.saved_configuration()),
+            .and_then(|admin| admin.gmail.borrow().clone()),
     ) {
-        (Ok(reference), Some((_, settings, _))) => {
+        (Ok(reference), Some(settings)) => {
             let scope = MailTranslationScope {
                 subject,
-                app_id: &settings.application_id,
-                region: settings.region_str(),
+                app_id: &settings.client_id,
+                region: "google",
             };
             let lease = MailTranslationLease {
                 reference,

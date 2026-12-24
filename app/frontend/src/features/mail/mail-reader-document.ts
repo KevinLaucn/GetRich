@@ -205,12 +205,13 @@ function applyLegacyHtmlAttributes(source: Element, target: HTMLElement): void {
   }
 
   const align = source.getAttribute('align')?.trim().toLowerCase();
-  if (align) {
-    if (target.tagName === 'TABLE' && align === 'center') {
-      setIfEmpty('margin-inline', 'auto');
-    } else if (/^(?:left|center|right|justify)$/.test(align)) {
-      setIfEmpty('text-align', align);
-    }
+  const parentAlign = source.parentElement?.getAttribute('align')?.trim().toLowerCase();
+  const inCenterParent =
+    source.parentElement?.tagName === 'CENTER' || parentAlign === 'center';
+  if (target.tagName === 'TABLE' && (align === 'center' || inCenterParent)) {
+    setIfEmpty('margin-inline', 'auto');
+  } else if (align && /^(?:left|center|right|justify)$/.test(align)) {
+    setIfEmpty('text-align', align);
   }
 
   for (const dim of ['width', 'height'] as const) {

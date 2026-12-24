@@ -9,17 +9,16 @@ use getrich_db::notifications::UnifiedNotificationStore;
 use getrich_db::pool::{DbRole, open_role_pool, open_url_pool};
 use getrich_db::push::MailPushStore;
 use getrich_integrations::frankfurter::build_no_redirect_client;
-use getrich_integrations::nylas::NylasClient;
 use getrich_integrations::web_push::{build_web_push_client, load_web_push_vapid};
 use getrich_server::auth::{AccountSessionStore, load_dev_account_verifier};
 use getrich_server::config::{AppConfig, env, listener_port};
 use getrich_server::integration_settings::{IntegrationAdministration, import_legacy_environment};
 use getrich_server::routes::build_router;
 use getrich_server::state::{
-    AppState, HandleStore, MailForegroundHub, NotificationRuntime, NylasRuntime,
-    PersistedNylasRuntime, PictureCache, PushRuntime,
+    AppState, HandleStore, MailForegroundHub, MailRuntime, NotificationRuntime, PictureCache,
+    PushRuntime,
 };
-use getrich_server::{mail_worker, notifications, public_mail};
+use getrich_server::{notifications, public_mail};
 use rand::RngCore;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -49,7 +48,7 @@ async fn main() {
     if std::env::args().any(|arg| arg == "--healthcheck") {
         let port = listener_port(
             env("FACAI_RUNTIME").ok().as_deref() == Some("docker"),
-            env("FACAI_MAIL_PROVIDER").ok().as_deref() == Some("nylas"),
+            env("FACAI_MAIL_PROVIDER").ok().as_deref() == Some("gmail"),
         )
         .unwrap_or_else(|error| {
             eprintln!("{error}");
@@ -96,7 +95,7 @@ async fn main() {
     let need_db = importing
         || (config.production_admin
             && (role_configured(DbRole::App)
-                || config.is_nylas_enabled()
+                || config.is_mail_enabled()
                 || config.frankfurter_defaults.is_some()))
         || (config.dev_mode && config.is_docker())
         || env("FACAI_TEST_DB_URL").is_ok();
@@ -168,7 +167,7 @@ async fn main() {
     }
     // Existing environment-managed deployments are backwards-compatible.
     // This insert-only path is skipped by the new production template.
-    if config.is_nylas_enabled()
+    if config.is_mail_enabled()
         && let Some(store) = integration_store.as_ref()
         && let Err(error) = import_legacy_environment(store).await
     {
@@ -264,35 +263,14 @@ async fn main() {
         None
     };
 
-    let nylas = if managed || config.is_nylas_enabled() {
+    let mail = if managed || config.is_mail_enabled() {
         let mut handle_secret = [0u8; 32];
         rand::rng().fill_bytes(&mut handle_secret);
 
-        let persisted = if managed {
-            let admin = integrations.as_ref().expect("managed integrations");
-            Some(PersistedNylasRuntime {
-                pool: pool.clone().expect("managed integrator database"),
-                settings: admin.nylas.subscribe(),
-                api_origin_override: admin.nylas_origin_override.clone(),
-            })
-        } else {
-            None
-        };
-        let archive = persisted
-            .as_ref()
-            .map(|runtime| MailArchiveStore::new(runtime.pool.clone()));
+        let archive = pool.clone().map(MailArchiveStore::new);
 
-        Some(Arc::new(NylasRuntime {
-            client: NylasClient::new(),
-            managed: config.is_docker(),
-            tracking_available: pixel_pool.is_some(),
-            sync_available: worker_pool.is_some(),
-            persisted,
+        Some(Arc::new(MailRuntime {
             archive,
-            local_json_path: config.app_data_dir.join("nylas-config.json"),
-            draft: Mutex::new(None),
-            authorization: Mutex::new(None),
-            op_lock: Mutex::new(()),
             handles: HandleStore::default(),
             handle_secret,
             picture_cache: PictureCache::default(),
@@ -329,6 +307,16 @@ async fn main() {
     });
     let infra = Arc::new(getrich_infra::InfraRuntime::from_config(redis_cfg).await);
 
+    let gmail_client = getrich_integrations::gmail::GmailClient::new();
+    let gmail_store = match (&pool, &crypto) {
+        (Some(p), Some(c)) => Some(getrich_db::gmail::PostgresGmailStore::new(
+            p.clone(),
+            c.clone(),
+        )),
+        _ => None,
+    };
+    let gmail_token_manager = getrich_server::gmail_auth::GmailTokenManager::new();
+
     let state = Arc::new(AppState {
         integrations,
         config: config.clone(),
@@ -342,7 +330,11 @@ async fn main() {
         frankfurter_store,
         frankfurter_mem: Mutex::new(HashMap::new()),
         http_client: build_no_redirect_client(),
-        nylas,
+        gmail_client: gmail_client.clone(),
+        gmail_store: gmail_store.clone(),
+        gmail_token_manager: gmail_token_manager.clone(),
+        gmail_oauth_states: Mutex::new(HashMap::new()),
+        mail,
         push,
         notifications,
         tasks,
@@ -357,44 +349,82 @@ async fn main() {
     let (stop, stop_rx) = watch::channel(false);
 
     let mut app = build_router(Arc::clone(&state));
-    let (worker, send_worker) = if let Some(admin) = &state.integrations {
-        if let Some(pool) = webhook_pool {
-            app = app.merge(public_mail::webhook::router_from_settings(
-                config.allowed_hosts.clone(),
-                admin.nylas.subscribe(),
-                pool,
-            ));
+    let (worker, send_worker, gmail_worker) = if let Some(admin) = &state.integrations {
+        if let Some(pool) = webhook_pool
+            && let Some(c) = state.crypto.as_ref()
+        {
+            app = app.merge(public_mail::gmail_pubsub::router(Arc::new(
+                public_mail::gmail_pubsub::GmailPubSubState {
+                    allowed_hosts: Some(config.allowed_hosts.clone()),
+                    settings: admin.gmail.subscribe(),
+                    override_origin: admin.gmail_origin_override.clone(),
+                    client: gmail_client.clone(),
+                    store: getrich_db::gmail::PostgresGmailStore::new(pool, c.clone()),
+                },
+            )));
         }
         if let (Some(host), Some(pool)) = (pixel_host, pixel_pool) {
             app = app.merge(public_mail::pixel::router_for_host(host, pool));
         }
-        let sync_worker = worker_pool.clone().map(|pool| {
-            tokio::spawn(mail_worker::supervise_persisted(
-                pool,
-                admin.nylas.subscribe(),
-                admin.nylas_origin_override.clone(),
-                stop_rx.clone(),
-                Some(Arc::clone(&state.infra)),
-            ))
-        });
-        let send_worker = worker_pool.map(|pool| {
-            tokio::spawn(mail_worker::supervise_mail_send(
-                pool,
-                admin.nylas.subscribe(),
-                admin.nylas_origin_override.clone(),
-                stop_rx.clone(),
-                Some(Arc::clone(&state.infra)),
-            ))
-        });
-        (sync_worker, send_worker)
+        let gmail_sync_worker = match (worker_pool.as_ref(), state.crypto.as_ref()) {
+            (Some(pool), Some(c)) => {
+                let engine = Arc::new(
+                    getrich_server::gmail_sync::GmailSyncEngine::new(
+                        getrich_db::gmail::PostgresGmailStore::new(pool.clone(), c.clone()),
+                        gmail_client.clone(),
+                        gmail_token_manager.clone(),
+                    )
+                    .with_notification_config(&config),
+                );
+                Some(tokio::spawn(
+                    getrich_server::gmail_sync::supervise_gmail_sync(
+                        engine,
+                        admin.gmail.subscribe(),
+                        admin.gmail_origin_override.clone(),
+                        stop_rx.clone(),
+                    ),
+                ))
+            }
+            _ => None,
+        };
+        let gmail_send_worker = match (worker_pool.as_ref(), state.crypto.as_ref()) {
+            (Some(pool), Some(c)) => {
+                let processor = Arc::new(getrich_server::gmail_send::GmailSendProcessor::new(
+                    pool.clone(),
+                    getrich_db::gmail::PostgresGmailStore::new(pool.clone(), c.clone()),
+                    gmail_client.clone(),
+                    gmail_token_manager.clone(),
+                ));
+                Some(tokio::spawn(
+                    getrich_server::gmail_send::supervise_gmail_send(
+                        processor,
+                        admin.gmail.subscribe(),
+                        admin.gmail_origin_override.clone(),
+                        stop_rx.clone(),
+                    ),
+                ))
+            }
+            _ => None,
+        };
+        (
+            None::<tokio::task::JoinHandle<()>>,
+            gmail_send_worker,
+            gmail_sync_worker,
+        )
     } else {
-        (None, None)
+        (None, None, None)
     };
+    if let Some(pool) = worker_pool.as_ref() {
+        getrich_server::gmail_mail_ops::start_mutation_workers(
+            &state,
+            pool.clone(),
+            stop_rx.clone(),
+        );
+    }
     let _infra_jobs = getrich_server::infra_jobs::start(&state, stop_rx.clone());
     let _notification_worker = notifications::start(&state, stop_rx.clone());
     let _task_reminder_worker = getrich_server::task_reminders::start(&state, stop_rx.clone());
     let translation_worker = getrich_server::mail_translation::start(&state, stop_rx.clone());
-    let dispatcher = getrich_server::mail_notifications::start(&state);
     let bind_ip = if config.is_docker() {
         [0, 0, 0, 0]
     } else {
@@ -408,7 +438,7 @@ async fn main() {
 
     let notify_stop = stop.clone();
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
-        mail_worker::shutdown_signal().await;
+        shutdown_signal().await;
         let _ = notify_stop.send(true);
         if let Some(hub) = foreground {
             hub.close().await;
@@ -416,14 +446,14 @@ async fn main() {
     });
     let result = server.await;
     let _ = stop.send(true);
-    if let Some(dispatcher) = dispatcher {
-        dispatcher.abort();
-    }
     if let Some(worker) = worker {
         let _ = worker.await;
     }
     if let Some(send_worker) = send_worker {
         let _ = send_worker.await;
+    }
+    if let Some(gmail_worker) = gmail_worker {
+        let _ = gmail_worker.await;
     }
     if let Some(translation_worker) = translation_worker {
         let _ = translation_worker.await;
@@ -436,6 +466,28 @@ fn role_configured(role: DbRole) -> bool {
     [role.password_env(), role.password_file_env()]
         .iter()
         .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sigterm) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sigterm.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
 }
 
 async fn optional_role_pool(role: DbRole, needed: bool) -> Option<PgPool> {

@@ -13,6 +13,7 @@ futures.workspace = true
 getrich-core = { path = "../getrich-core" }
 hex.workspace = true
 hmac.workspace = true
+jsonwebtoken.workspace = true
 p256.workspace = true
 rand.workspace = true
 regex.workspace = true

@@ -121,8 +121,9 @@ export const zSystemCapabilitiesResponse = z.object({
     accountApiEnabled: z.boolean(),
     apiVersion: z.string(),
     capabilities: z.array(z.string()),
+    mailEnabled: z.boolean(),
     minDesktopVersion: z.string(),
-    nylasEnabled: z.boolean(),
+    nylasEnabled: z.boolean().optional(),
     recommendedDesktopVersion: z.string(),
     serverVersion: z.string()
 });

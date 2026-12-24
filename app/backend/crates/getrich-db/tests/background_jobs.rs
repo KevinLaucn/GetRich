@@ -314,16 +314,59 @@ async fn background_jobs_are_scoped_and_recover_leases() {
             .await
             .unwrap()
     );
-    // Once possibly submitted, an expired lease never permits another POST.
+    // Once possibly submitted with evidence supported, an expired lease enters read-only
+    // reconciliation ('pending' with mail_submission_started still true) and never permits another POST.
     assert_eq!(expire_send(requeued.id).await.unwrap().rows_affected(), 1);
     assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
-    let blocked_send = send_queue
+    let reconciling_send = send_queue
         .find_mail_send(Some(claimed_send.id), None)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(reconciling_send.status, "pending");
+    assert_eq!(reconciling_send.attempts, 2);
+    assert_eq!(reconciling_send.mail_submission_started, Some(true));
+    assert_eq!(
+        send_queue
+            .latest_error_code(reconciling_send.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("lease_expired_reconciling")
+    );
+
+    // Without sent evidence support, an expired post-submission lease immediately blocks.
+    let no_evidence = send_queue
+        .enqueue_with_payload(
+            "mail.send",
+            "gmail/acc-1/req-no-evidence",
+            "req-no-evidence",
+            Utc::now(),
+            6,
+            Some(&send_payload),
+        )
+        .await
+        .unwrap();
+    let claimed_no_ev = send_queue.claim_mail_send(lease).await.unwrap().unwrap();
+    assert_eq!(claimed_no_ev.id, no_evidence.job.id);
+    assert!(
+        send_queue
+            .begin_mail_submission(claimed_no_ev.id, claimed_no_ev.lease_token.unwrap(), false)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        expire_send(claimed_no_ev.id).await.unwrap().rows_affected(),
+        1
+    );
+    assert!(send_queue.claim_mail_send(lease).await.unwrap().is_none());
+    let blocked_send = send_queue
+        .find_mail_send(Some(claimed_no_ev.id), None)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(blocked_send.status, "blocked");
-    assert_eq!(blocked_send.attempts, 2);
+    assert_eq!(blocked_send.attempts, 1);
     assert_eq!(
         blocked_send.payload.unwrap()["payload"],
         serde_json::Value::Null
@@ -541,7 +584,12 @@ async fn late_retained_bounce_surfaces_old_send_for_its_original_owner() {
             .0
             .is_empty()
     );
-    sqlx::query("SELECT facai.record_nylas_hard_bounce($1,'us',$2,repeat('e',64),'fixture-sent-id',550::smallint)")
+    sqlx::query(
+        "INSERT INTO facai.mail_delivery_failures
+           (workspace_id, account_id, provider_message_id, event_digest, smtp_code, failure_kind)
+         SELECT workspace_id, account_id, 'fixture-sent-id', repeat('e', 64), 550::smallint, 'permanent'
+         FROM facai.local_tracking_account($1, 'us', $2)",
+    )
       .bind(app).bind(grant).execute(&db).await.unwrap();
     let (rows, truncated) = queue
         .list_mail_send_history("original-owner", app, "us", grant, true)
@@ -702,4 +750,471 @@ async fn mail_draft_admission_and_never_admitted_release_serialize() {
             .and_then(|payload| payload["not_admitted"].as_bool()),
         (!post.created).then_some(true),
     );
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
+async fn gmail_send_fence_commits_phase_and_recovers_without_reopening_submit() {
+    let port = std::env::var("GETRICH_JOB_FIXTURE_PORT")
+        .expect("use migration harness")
+        .parse::<u16>()
+        .unwrap();
+    assert!(port > 1023 && port != 5432);
+    let password = std::env::var("GETRICH_JOB_FIXTURE_PASSWORD").unwrap();
+    assert_eq!(password.len(), 64);
+    assert!(password.bytes().all(|b| b.is_ascii_hexdigit()));
+    let db = open_url_pool(
+        &format!("postgresql://facai_owner:{password}@127.0.0.1:{port}/facai"),
+        3,
+    )
+    .await
+    .unwrap();
+    // Separate workspace avoids stealing claims from other queue fixtures.
+    let workspace: Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.workspaces (slug, name)
+         VALUES ('gmail-fence-fixture','Gmail fence fixture') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let queue = BackgroundJobQueue::new(db.clone(), workspace, "mail_send").unwrap();
+    let payload = serde_json::json!({
+        "provider": "gmail", "submissionPhase": "pending", "rawMimeB64": "RklYVFVSRQ"
+    });
+    let due = Utc::now() - Duration::seconds(1);
+    let lease_ms = 120_000;
+    let job = queue
+        .enqueue_with_payload(
+            "mail.send",
+            "fixture-1",
+            "gmail-crash",
+            due,
+            4,
+            Some(&payload),
+        )
+        .await
+        .unwrap()
+        .job;
+    let claim = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+    assert_eq!(claim.id, job.id);
+    let token = claim.lease_token.unwrap();
+    assert!(
+        queue
+            .begin_mail_submission(job.id, token, true)
+            .await
+            .unwrap()
+    );
+    // Verify persisted state immediately after begin, before the caller can
+    // write any other state or send a byte to Gmail.
+    let persisted = queue
+        .find_mail_send(Some(job.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.mail_submission_started, Some(true));
+    assert_eq!(persisted.payload.unwrap()["submissionPhase"], "submitting");
+
+    // Simulate process loss by expiring only its actual claimed lease.
+    sqlx::query("UPDATE facai.background_jobs SET lease_until = clock_timestamp()-interval '1 second', mail_evidence_next_at = clock_timestamp()-interval '1 second' WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace).bind(job.id).execute(&db).await.unwrap();
+    let recovered = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+    assert_eq!(recovered.id, job.id);
+    assert_eq!(recovered.mail_submission_started, Some(true));
+    assert_eq!(recovered.payload.unwrap()["submissionPhase"], "submitting");
+    let recovered_token = recovered.lease_token.unwrap();
+    assert_ne!(token, recovered_token);
+    assert_eq!(
+        queue
+            .mail_submission_may_have_started(job.id, recovered_token)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert!(
+        !queue
+            .begin_mail_submission(job.id, recovered_token, true)
+            .await
+            .unwrap()
+    );
+    queue
+        .finish(
+            job.id,
+            recovered_token,
+            "failed",
+            Some("provider_unavailable"),
+            None,
+        )
+        .await
+        .unwrap();
+    let blocked = queue
+        .find_mail_send(Some(job.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(blocked.status, "blocked");
+    assert!(blocked.payload.unwrap().get("rawMimeB64").is_none());
+    assert_eq!(
+        queue.latest_error_code(job.id).await.unwrap().as_deref(),
+        Some("send_unconfirmed")
+    );
+
+    // Only an explicit rejection can reset a submitting fence and preserve
+    // the exact envelope for another attempt. Terminal rejection is definitely
+    // failed, not an ambiguous send; its MIME is removed.
+    let retry = queue
+        .enqueue_with_payload(
+            "mail.send",
+            "fixture-2",
+            "gmail-rejection",
+            due,
+            4,
+            Some(&payload),
+        )
+        .await
+        .unwrap()
+        .job;
+    let claim = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+    assert_eq!(claim.id, retry.id);
+    let token = claim.lease_token.unwrap();
+    assert!(
+        queue
+            .begin_mail_submission(retry.id, token, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        queue
+            .finish_gmail_rejection(retry.id, token, "provider_limit", Some(due))
+            .await
+            .unwrap()
+    );
+    let recovered = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+    assert_eq!(recovered.id, retry.id);
+    assert_eq!(recovered.mail_submission_started, Some(false));
+    assert_eq!(recovered.payload, Some(payload.clone()));
+    let token = recovered.lease_token.unwrap();
+    assert!(
+        queue
+            .begin_mail_submission(retry.id, token, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        queue
+            .finish_gmail_rejection(retry.id, token, "invalid_mail_input", None)
+            .await
+            .unwrap()
+    );
+    let failed = queue
+        .find_mail_send(Some(retry.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.mail_submission_started, Some(false));
+    assert!(failed.payload.unwrap().get("rawMimeB64").is_none());
+
+    // Lease expiry at the attempt limit may not transform a potentially
+    // accepted mail into an ordinary failure that invites another send.
+    let last = queue
+        .enqueue_with_payload(
+            "mail.send",
+            "fixture-3",
+            "gmail-exhausted",
+            due,
+            1,
+            Some(&payload),
+        )
+        .await
+        .unwrap()
+        .job;
+    let claim = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+    assert_eq!(claim.id, last.id);
+    assert!(
+        queue
+            .begin_mail_submission(last.id, claim.lease_token.unwrap(), true)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE facai.background_jobs SET lease_until = clock_timestamp()-interval '1 second', mail_evidence_next_at = clock_timestamp()-interval '1 second' WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace).bind(last.id).execute(&db).await.unwrap();
+    assert!(queue.claim_mail_send(lease_ms).await.unwrap().is_none());
+    let blocked = queue
+        .find_mail_send(Some(last.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(blocked.status, "blocked");
+    assert!(blocked.payload.unwrap().get("rawMimeB64").is_none());
+    assert_eq!(
+        queue.latest_error_code(last.id).await.unwrap().as_deref(),
+        Some("send_unconfirmed")
+    );
+    // Sent proof and archive intent commit together; a retry of the archive
+    // cannot reopen the original send or make it failed.
+    let send = queue
+        .enqueue_with_payload(
+            "mail.send",
+            "fixture-4",
+            "gmail-archive",
+            due,
+            4,
+            Some(&payload),
+        )
+        .await
+        .unwrap()
+        .job;
+    let claim = queue.claim_mail_send(lease_ms).await.unwrap().unwrap();
+    let token = claim.lease_token.unwrap();
+    assert_eq!(claim.id, send.id);
+    assert!(
+        queue
+            .begin_mail_submission(send.id, token, true)
+            .await
+            .unwrap()
+    );
+    let followup_payload =
+        serde_json::json!({"send_job_id":send.id,"archive_target":{"message_ids":["frozen-1"]}});
+    assert!(
+        queue
+            .record_mail_accept_with_followup(
+                send.id,
+                token,
+                "sent-proof",
+                None,
+                Some("mail_sent_archive_pending"),
+                Some(&followup_payload)
+            )
+            .await
+            .unwrap()
+    );
+    let followup = queue.claim_mail_followup(lease_ms).await.unwrap().unwrap();
+    assert_eq!(followup.payload, Some(followup_payload.clone()));
+    queue
+        .finish(
+            followup.id,
+            followup.lease_token.unwrap(),
+            "failed",
+            Some("provider_limit"),
+            Some(due),
+        )
+        .await
+        .unwrap();
+    assert!(queue.claim_mail_send(lease_ms).await.unwrap().is_none());
+    assert_eq!(
+        queue
+            .find_mail_send(Some(send.id), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "succeeded"
+    );
+    assert_eq!(
+        queue.latest_error_code(send.id).await.unwrap().as_deref(),
+        Some("mail_sent_archive_pending")
+    );
+    let retry = queue.claim_mail_followup(lease_ms).await.unwrap().unwrap();
+    assert_eq!(retry.id, followup.id);
+    assert_eq!(retry.payload, Some(followup_payload));
+    queue
+        .finish(
+            retry.id,
+            retry.lease_token.unwrap(),
+            "succeeded",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(queue.latest_error_code(send.id).await.unwrap(), None);
+    assert!(queue.claim_mail_send(lease_ms).await.unwrap().is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
+async fn mail_mutations_resume_exact_cursor_and_preserve_mailbox_order() {
+    let port: u16 = std::env::var("GETRICH_JOB_FIXTURE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let password = std::env::var("GETRICH_JOB_FIXTURE_PASSWORD").unwrap();
+    let db = open_url_pool(
+        &format!("postgresql://facai_owner:{password}@127.0.0.1:{port}/facai"),
+        4,
+    )
+    .await
+    .unwrap();
+    let workspace = getrich_db::jobs::SYSTEM_WORKSPACE_ID;
+    let queue = BackgroundJobQueue::new(db.clone(), workspace, "mail_mutations").unwrap();
+    let a = Uuid::new_v4().to_string();
+    let b = Uuid::new_v4().to_string();
+    let payload = serde_json::json!({"nextStep":0,"steps":[{"kind":"trash","id":"first","trashed":true},{"kind":"trash","id":"second","trashed":true}]});
+    let key = || Uuid::new_v4().to_string();
+    let first = queue
+        .enqueue_with_payload("mail.mutate", &a, &key(), Utc::now(), 4, Some(&payload))
+        .await
+        .unwrap()
+        .job;
+    let other = queue
+        .enqueue_with_payload("mail.mutate", &a, &key(), Utc::now(), 4, Some(&payload))
+        .await
+        .unwrap()
+        .job;
+    let unrelated = queue
+        .enqueue_with_payload("mail.mutate", &b, &key(), Utc::now(), 4, Some(&payload))
+        .await
+        .unwrap()
+        .job;
+    let claimed = queue
+        .claim(&["mail.mutate"], 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, first.id);
+    assert!(
+        queue
+            .checkpoint_mail_mutation(claimed.id, claimed.lease_token.unwrap(), 1, 0)
+            .await
+            .unwrap()
+    );
+    let claimed_b = queue
+        .claim(&["mail.mutate"], 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed_b.id, unrelated.id);
+    assert!(
+        queue
+            .claim(&["mail.mutate"], 120_000)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sqlx::query("UPDATE facai.background_jobs SET lease_until=clock_timestamp()-interval '1 sec' WHERE id=$1").bind(first.id).execute(&db).await.unwrap();
+    let recovered = queue
+        .claim(&["mail.mutate"], 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.id, first.id);
+    assert_eq!(recovered.payload.as_ref().unwrap()["nextStep"], 1);
+    assert!(
+        !queue
+            .checkpoint_mail_mutation(first.id, claimed.lease_token.unwrap(), 2, 0)
+            .await
+            .unwrap()
+    );
+    queue
+        .finish(
+            first.id,
+            recovered.lease_token.unwrap(),
+            "succeeded",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let next = queue
+        .claim(&["mail.mutate"], 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.id, other.id);
+    queue
+        .finish(next.id, next.lease_token.unwrap(), "succeeded", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    queue
+        .finish(
+            claimed_b.id,
+            claimed_b.lease_token.unwrap(),
+            "succeeded",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
+async fn terminal_mail_mutation_notice_is_owner_scoped_and_deduplicated() {
+    use getrich_db::notifications::{NewNotificationEvent, UnifiedNotificationStore};
+    let port: u16 = std::env::var("GETRICH_JOB_FIXTURE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let password = std::env::var("GETRICH_JOB_FIXTURE_PASSWORD").unwrap();
+    let db = open_url_pool(
+        &format!("postgresql://facai_owner:{password}@127.0.0.1:{port}/facai"),
+        4,
+    )
+    .await
+    .unwrap();
+    let workspace = getrich_db::jobs::SYSTEM_WORKSPACE_ID;
+    let queue = BackgroundJobQueue::new(db.clone(), workspace, "mail_mutations").unwrap();
+    let notices = UnifiedNotificationStore::new(db.clone());
+    let owner = Uuid::new_v4().to_string();
+    let thread = Uuid::new_v4();
+    let job = queue.enqueue_with_payload("mail.mutate", &Uuid::new_v4().to_string(), &Uuid::new_v4().to_string(),
+        Utc::now(), 4, Some(&serde_json::json!({"ownerScope":owner,"threadRef":thread,"nextStep":1,"failedSteps":1,"steps":[]}))).await.unwrap().job;
+    // Simulate a terminal background result after the HTTP response has gone.
+    sqlx::query("UPDATE facai.background_jobs SET status='failed' WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(job.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        notices
+            .enqueue_mail_mutation_failure_notices("other-owner", |_, _| panic!("wrong owner"))
+            .await
+            .unwrap(),
+        0
+    );
+    let build = |id: Uuid, target: Option<Uuid>| {
+        assert_eq!(id, job.id);
+        assert_eq!(target, Some(thread));
+        NewNotificationEvent {
+            event_key: format!("mail_health:mutation_failed:{id}"),
+            kind: "mail_new".into(),
+            workspace_scope: "fixture".into(),
+            recipient_subject: "fixture-owner".into(),
+            source_account_id: "system".into(),
+            channel: None,
+            target_type: "mail_thread".into(),
+            target_payload: serde_json::json!({"path":"/app/mail"}),
+            sender_label: None,
+            title_label: None,
+            preview_snippet: None,
+        }
+    };
+    assert_eq!(
+        notices
+            .enqueue_mail_mutation_failure_notices(&owner, &build)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        notices
+            .enqueue_mail_mutation_failure_notices(&owner, &build)
+            .await
+            .unwrap(),
+        0
+    );
+    let key = format!("mail_health:mutation_failed:{}", job.id);
+    let event_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM facai.notification_events WHERE event_key=$1")
+            .bind(&key)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let delivery_count: i64 = sqlx::query_scalar("SELECT count(*) FROM facai.background_jobs WHERE workspace_id=$1 AND queue='notifications' AND dedupe_key=$2")
+        .bind(workspace).bind(&key).fetch_one(&db).await.unwrap();
+    assert_eq!((event_count, delivery_count), (1, 1));
 }

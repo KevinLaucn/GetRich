@@ -16,6 +16,8 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
+import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
+import { exportUnboundMailDraft } from './local-mail-draft-recovery';
 import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickTaskDialog';
 import { batchLookupTaskLinks, createTaskWithFeedback } from '@/services/tasks';
 import {
@@ -49,6 +51,7 @@ import {
   syncMailThreadUnreadCache,
   writePersistentIdbEntry,
 } from '@/lib/query-client';
+import { readMailSentReceipts, recordMailSentReceipt, removeMailSentReceipts, updateMailSentReceiptThread } from '@/lib/mail-receipt-journal';
 import { ariaShortcut, mailListBindings, mailNavigationBindings } from '@/lib/shortcuts/bindings';
 import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
 import { hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
@@ -94,30 +97,30 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert';
 import {
-  archiveNylasThread,
-  canUseNylasEndpoint,
-  readNylasMailAccounts,
-  readNylasInbox,
-  readNylasThread,
-  readNylasThreadRoute,
-  readNylasInlineImage,
-  readNylasAttachment,
-  nylasPdfPreviewHref,
-  readNylasPdfPreview,
-  cancelNylasSend,
-  mergeNylasMailConversations,
-  readNylasMailConversationMeta,
-  readNylasRawMessage,
-  readNylasSendStatus,
-  releaseNylasSend,
-  renameNylasMailConversation,
-  sendNylasMessage,
-  spamNylasThread,
-  splitNylasMailConversation,
-  trashNylasThread,
-  unlinkNylasMailThread,
-  updateNylasUnread,
-} from '@/services/integrations/nylas';
+  archiveMailThread,
+  canUseMailEndpoint,
+  readMailAccounts,
+  readMailInbox,
+  readMailThread,
+  resolveMailThreadRoute,
+  readMailInlineImage,
+  readMailAttachment,
+  mailPdfPreviewHref,
+  readMailPdfPreview,
+  cancelMailSend,
+  mergeMailConversations,
+  readMailConversationMeta,
+  readMailRawMessage,
+  readMailSendStatus,
+  releaseMailSend,
+  renameMailConversation,
+  sendMailMessage,
+  spamMailThread,
+  splitMailConversation,
+  trashMailThread,
+  unlinkMailThread,
+  updateMailUnread,
+} from '@/services/integrations/mail';
 import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
 import { isMailThreadId, workspaceSettingsPath } from '@/config/page-paths';
 import {
@@ -173,6 +176,9 @@ import {
   mailBodyQuery,
   mailMessageBodyRevision,
   mailThreadQuery,
+  previousThreadReaderPages,
+  previousMailReaderBody,
+  transientMailReadError,
   mailThreadRevision,
   prefetchThreadMessageBodies,
   type MailThreadRevision,
@@ -201,13 +207,16 @@ import {
   filterFormalMailDrafts,
   previewMailDraftIndex,
   localMailDraftStore,
+  listUnboundMailDrafts,
+  canRecoverUnboundMailDrafts,
   projectThreadDrafts,
   projectThreadDraftSummaries,
   type MailDraftIndexRow,
   type StoredMailDraft,
+  type UnboundMailDraft,
 } from './local-mail-drafts';
 import {
-  useCachedNylasMailAccounts,
+  useCachedMailAccounts,
   type MailPreferences,
   type MailPreferencesPatch,
 } from './useAccountMailPreferences';
@@ -430,11 +439,14 @@ function LiveProviderBody({
   active: boolean;
 }) {
   const isOptimistic = message.id.startsWith('optimistic:');
+  const bodyOptions = mailBodyQuery(scope, account, thread, message.id, message.bodyRevision ?? null);
   const bodyQuery = useQuery({
-    ...mailBodyQuery(scope, account, thread, message.id, message.bodyRevision ?? null),
+    ...bodyOptions,
     enabled: active && !isOptimistic && message.bodyMissing === true,
   });
-  const loaded = !isOptimistic && message.bodyMissing ? bodyQuery.data : undefined;
+  const bodyFallback = !bodyQuery.data && transientMailReadError(bodyQuery.error) &&
+    (bodyQuery.isPending || bodyQuery.isError) ? previousMailReaderBody(bodyOptions.queryKey) : undefined;
+  const loaded = !isOptimistic && message.bodyMissing ? bodyQuery.data ?? bodyFallback : undefined;
   const [inline, setInline] = useState<Record<string, string | null>>({});
   const resolvedInline = useRef<Record<string, string | null>>({});
   const inlineBytes = useRef(0);
@@ -477,7 +489,7 @@ function LiveProviderBody({
       };
       void queueMailInlineImage(job.signal, async () => {
         if (inlineBytes.current >= 12 * 1024 * 1024) return null;
-        const result = await readNylasInlineImage(account, thread, message.id, cid, job.signal) as { url?: unknown };
+        const result = await readMailInlineImage(account, thread, message.id, cid, job.signal) as { url?: unknown };
         return typeof result.url === 'string' ? result.url : null;
       }).then(save, () => save(null)).finally(() => {
         if (inlineJobs.current.get(cid) === job) inlineJobs.current.delete(cid);
@@ -491,13 +503,14 @@ function LiveProviderBody({
       automaticPreviews={mediaEnabled && (!message.bodyMissing || Boolean(loaded && !loaded.bodyMissing))}
       files={loaded?.files ?? message.files}
       providerAttachments={loaded?.attachments ?? message.attachments}
-      loadAttachment={(id, signal, maxBytes) => readNylasAttachment(account, thread, message.id, id, signal, maxBytes)}
-      pdfPreviewHref={isDesktopRuntime() ? undefined : (id) => nylasPdfPreviewHref(account, thread, message.id, id)}
-      loadPdfPreview={isDesktopRuntime() ? (id, signal) => readNylasPdfPreview(account, thread, message.id, id, signal) : undefined}
+      loadAttachment={(id, signal, maxBytes) => readMailAttachment(account, thread, message.id, id, signal, maxBytes)}
+      pdfPreviewHref={isDesktopRuntime() ? undefined : (id) => mailPdfPreviewHref(account, thread, message.id, id)}
+      loadPdfPreview={isDesktopRuntime() ? (id, signal) => readMailPdfPreview(account, thread, message.id, id, signal) : undefined}
     />
   );
   let body;
-  if (message.bodyMissing && bodyQuery.isError && !loaded) {
+  if (message.bodyMissing && bodyQuery.isError &&
+      (!loaded || !transientMailReadError(bodyQuery.error))) {
     body = <MailReadError error={bodyQuery.error} retry={() => void bodyQuery.refetch()} />;
   } else if (message.bodyMissing && !loaded) {
     body = <MailLoading />;
@@ -511,6 +524,8 @@ function LiveProviderBody({
     );
   } else {
     body = (
+      <>
+      {bodyFallback && bodyQuery.isError && <MailReadError error={bodyQuery.error} retry={() => void bodyQuery.refetch()} />}
       <MailReaderDocument
         body={html}
         inlineImages={readerInline}
@@ -524,20 +539,21 @@ function LiveProviderBody({
         blockTrackers={blockTrackers}
         translatedText={translationText}
       />
+      </>
     );
   }
   return <>{body}{attachments}</>;
 }
 
 async function readLatestMailSource(account: string, threadId: string, signal: AbortSignal) {
-  const page = await readNylasThread(account, threadId, null, signal);
+  const page = await readMailThread(account, threadId, null, signal);
   const selected = page.messages.reduce<LiveMessageDetail | null>(
     (newest, candidate) =>
       !newest || (candidate.timestamp ?? 0) > (newest.timestamp ?? 0) ? candidate : newest,
     null,
   );
   if (!selected?.id) throw new Error('没有可读取原文的邮件。');
-  return readNylasRawMessage(account, threadId, selected.id, signal);
+  return readMailRawMessage(account, threadId, selected.id, signal);
 }
 
 type OpenedThread = BaseThread & MailThreadRevision & {
@@ -632,7 +648,19 @@ function LiveThread({
     (pageParam, signal) => activeThreadQuery.queryFn({ pageParam, signal }),
     [activeThreadQuery],
   );
-  const page = useLiveMailPage(activeThreadQuery.queryKey, fetchPage, 'messages', activeThreadQuery);
+  const livePage = useLiveMailPage(activeThreadQuery.queryKey, fetchPage, 'messages', activeThreadQuery);
+  const previousPages = !livePage.pages && transientMailReadError(livePage.error) &&
+    (livePage.pending || livePage.error) ? previousThreadReaderPages(activeThreadQuery.queryKey) : undefined;
+  // Preserve a readable old revision during transport failure; old pagination
+  // cursors cannot be used and this is never treated as an authoritative read.
+  const previousMessages = previousPages
+    ? [...new Map(previousPages.pages.flatMap(({ messages }) => messages).map((message) => [message.id, message])).values()]
+    : undefined;
+  const page = livePage.error && !transientMailReadError(livePage.error)
+    ? { ...livePage, entries: [], cursor: null }
+    : previousMessages
+      ? { ...livePage, entries: previousMessages, cursor: null, pending: livePage.pending, source: 'previous-revision' }
+      : livePage;
 
   useEffect(() => {
     if (!account || !effectiveThreadTarget) return;
@@ -648,7 +676,7 @@ function LiveThread({
 
   const convMetaQuery = useQuery({
     queryKey: queryKeys.mail.conversationMeta(account, thread.id),
-    queryFn: ({ signal }) => readNylasMailConversationMeta(account, thread.id, signal),
+    queryFn: ({ signal }) => readMailConversationMeta(account, thread.id, signal),
     enabled: Boolean(account && thread.id),
     staleTime: cachePolicies.mailDetail.staleTime,
     gcTime: cachePolicies.mailDetail.gcTime,
@@ -668,7 +696,7 @@ function LiveThread({
     async (targets: string[]) => {
       setConvBusy(true);
       try {
-        await mergeNylasMailConversations(account, targets);
+        await mergeMailConversations(account, targets);
         notify.success({ title: '会话已归并。' });
         await invalidateConversationQueries();
       } catch (err: unknown) {
@@ -686,7 +714,7 @@ function LiveThread({
       if (!convId) return;
       setConvBusy(true);
       try {
-        const res = await unlinkNylasMailThread(account, convId, targetThreadId);
+        const res = await unlinkMailThread(account, convId, targetThreadId);
         if (activeOriginalThreadId === targetThreadId || res.dissolved) {
           setActiveOriginalThreadId(null);
         }
@@ -706,7 +734,7 @@ function LiveThread({
     if (!convId) return;
     setConvBusy(true);
     try {
-      await splitNylasMailConversation(account, convId);
+      await splitMailConversation(account, convId);
       setActiveOriginalThreadId(null);
       notify.success({ title: '已拆分内部会话，各原始线程已恢复独立展示。' });
       await invalidateConversationQueries();
@@ -727,7 +755,7 @@ function LiveThread({
       try {
         await appQueryClient.cancelQueries({ queryKey: key, exact: true });
         appQueryClient.setQueryData(key, { ...prior, customSubject: next });
-        await renameNylasMailConversation(account, prior.conversationId, next);
+        await renameMailConversation(account, prior.conversationId, next);
         notify.success({ title: next ? '已更新内部会话标题。' : '已恢复默认邮件标题。' });
         await invalidateConversationQueries();
       } catch (err: unknown) {
@@ -813,7 +841,7 @@ function LiveThread({
       attempts++;
       try {
         const receipts = await Promise.all(jobs.map(async (jobId) => {
-          const status = await readNylasSendStatus(jobId, controller.signal).catch(() => null);
+          const status = await readMailSendStatus(jobId, controller.signal).catch(() => null);
           return status?.state === 'sent' && status.messageId
             ? [jobId, status.messageId] as const
             : null;
@@ -937,10 +965,10 @@ function LiveThread({
     };
   }, [account, latest?.id, messages, revision, scope, thread.id]);
   const isDiskSnapshot =
-    page.pages === 1 &&
+    Boolean(previousPages) || (page.pages === 1 &&
     (appQueryClient.getQueryData<{ pages?: Array<{ isDiskSnapshot?: boolean }> }>(
       activeThreadQuery.queryKey,
-    )?.pages?.[0]?.isDiskSnapshot === true);
+    )?.pages?.[0]?.isDiskSnapshot === true));
   const readRoot = useRef<HTMLElement>(null);
   const readRequests = useRef(new Set<string>());
   const readRetryAfter = useRef(new Map<string, number>());
@@ -1063,7 +1091,7 @@ function LiveThread({
             };
             try {
               const acknowledged = await acknowledgeVisibleMessage(
-                () => updateNylasUnread(account, target, false, id),
+                () => updateMailUnread(account, target, false, id),
                 isCurrent,
               );
               if (acknowledged) confirm();
@@ -1072,15 +1100,24 @@ function LiveThread({
                 readRequests.current.delete(id);
               }
             } catch (error) {
+              const code = getErrorInfo(error).code;
+              if (code === 'mail_mutation_pending' || code === 'mail_mutation_partial') {
+                settle('unknown');
+                if (getMemoryCacheScope() === scope) {
+                  void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account), refetchType: 'none' });
+                  if (code === 'mail_mutation_partial') void page.refresh();
+                }
+                return;
+              }
               let outcome: boolean | undefined;
               if (isTransientReadAckFailure(error)) {
-                // A lost response is not proof that Nylas rejected the change.
+                // A lost response is not proof that the mail provider rejected the change.
                 // Consult the server archive without issuing another mutation.
                 for (const delay of [800, 2_500]) {
                   await new Promise((resolve) => setTimeout(resolve, delay));
                   if (getMemoryCacheScope() !== scope || preserveManualUnread.current) break;
                   try {
-                    const result = await readNylasThread(
+                    const result = await readMailThread(
                       account, target, null, AbortSignal.timeout(5_000), true, 'original_thread',
                     );
                     outcome = result.messages.find((message) => message.id === id)?.unread ?? undefined;
@@ -1389,7 +1426,7 @@ function LiveThread({
             if (message.id.startsWith('optimistic:')) return;
             void mailSource.open(
               (signal) =>
-                readNylasRawMessage(
+                readMailRawMessage(
                   account,
                   (message as LiveReaderMessageExtra).originalThreadId ?? thread.id,
                   message.id,
@@ -1497,7 +1534,7 @@ async function readMailBlockSender(
   aliases: string[] | undefined,
   signal: AbortSignal,
 ): Promise<ResolvedBlockSender | null> {
-  const { messages } = await readNylasThread(account, threadId, null, signal);
+  const { messages } = await readMailThread(account, threadId, null, signal);
   return resolveMailBlockSender(messages, address, aliases);
 }
 
@@ -1617,11 +1654,11 @@ function LiveInbox({
       const expectedScope = getMemoryCacheScope();
       const expectedScopeKey = getActiveCacheScopeKey();
       try {
-        const result = (await readNylasInbox(
+        const result = (await readMailInbox(
           account,
           cursor,
           signal,
-          view as Parameters<typeof readNylasInbox>[3],
+          view as Parameters<typeof readMailInbox>[3],
         )) as unknown as LiveMailPageResponse<LiveThreadItem, 'threads'> & {
           threads: LiveThreadItem[];
         };
@@ -1674,12 +1711,15 @@ function LiveInbox({
     // The authoritative Favorites view excludes Junk and Trash. Allow changing
     // their provider star, but don't insert their folder-specific row there.
     const favoritesRow = view === 'junk' || view === 'trash' ? undefined : row;
+    const session = getCacheSessionGeneration();
     try {
       const confirmed = await writeStar(account, row ?? thread, starred, favoritesRow);
+      if (session !== getCacheSessionGeneration()) return false;
       if (confirmed) patchOpened((current) => current?.id === thread.id && current.account === account
         ? { ...current, starred } : current);
       return confirmed;
     } catch (error: unknown) {
+      if (session !== getCacheSessionGeneration()) return false;
       const message = getErrorInfo(error).message;
       setMutationError(message);
       if (!options?.silent) notify.error({ title: starred ? '收藏失败' : '取消收藏失败', description: message });
@@ -1826,9 +1866,7 @@ function LiveInbox({
         ? 'trash'
         : kind === 'spam'
           ? 'junk'
-          : kind === 'restore'
-            ? 'inbox'
-            : null;
+          : null;
     const queries = appQueryClient.getQueriesData<InfiniteData<{ threads: LiveThreadItem[] }>>({
       queryKey: queryKeys.mail.lists(account),
     });
@@ -1866,61 +1904,86 @@ function LiveInbox({
   ): Promise<boolean> {
     if (!canWrite || updating.current.has(thread.id)) return false;
     updating.current.add(thread.id);
+    const session = getCacheSessionGeneration();
+    const sessionScope = getActiveCacheScopeKey();
+    const sameSession = () => getCacheSessionGeneration() === session;
     const seq = (threadOpSeq.current.get(thread.id) ?? 0) + 1;
     threadOpSeq.current.set(thread.id, seq);
     const snapshotIndex = page.entries.findIndex((item) => item.id === thread.id);
     const snapshotItem = snapshotIndex >= 0 ? page.entries[snapshotIndex] : null;
     const wasOpened = opened?.id === thread.id;
     setMutationError('');
+    // Cancel older reads before patching; TanStack cancellation otherwise
+    // restores the pre-fetch snapshot over our new optimistic state.
+    const cancelledReads = appQueryClient.cancelQueries({ queryKey: queryKeys.mail.lists(account) });
     // 只有非收件箱内执行归档时保留当前列表条目；删除、恢复、移入垃圾邮件及收件箱归档均立即从当前列表移除。
-    const removeOptimistically = kind === 'archive' ? isInboxMailFolder(folder) : true;
+    const removeOptimistically = kind === 'archive' ? view === 'inbox' : true;
     if (removeOptimistically) page.updateEntry(thread.id, () => null);
     if (wasOpened) closeThread();
     patchCachedListsOptimistically(thread, kind);
     if (thread.unread) {
       if (kind === 'trash') {
         adjustSidebarUnreadOptimistically({
-          inbox: isInboxMailFolder(folder) || folder === defaultMailFolder ? -1 : 0,
+          inbox: view === 'inbox' ? -1 : 0,
           junk: folder === '垃圾邮件' ? -1 : 0,
           trash: 1,
         });
       } else if (kind === 'restore') {
-        adjustSidebarUnreadOptimistically({ inbox: 1, trash: -1 });
-      } else if (kind === 'archive' && isInboxMailFolder(folder)) {
+        // Untrash preserves the provider's original labels; inbox membership is not known.
+        adjustSidebarUnreadOptimistically({ trash: -1 });
+      } else if (kind === 'archive' && view === 'inbox') {
         adjustSidebarUnreadOptimistically({ inbox: -1 });
       } else if (kind === 'spam') {
         adjustSidebarUnreadOptimistically({
-          inbox: isInboxMailFolder(folder) ? -1 : 0,
+          inbox: view === 'inbox' ? -1 : 0,
           junk: 1,
         });
       }
     }
     try {
-      await appQueryClient.cancelQueries({ queryKey: queryKeys.mail.lists(account) });
+      await cancelledReads;
+      if (!sameSession()) return false;
       if (kind === 'trash' || kind === 'restore') {
-        await trashNylasThread(account, thread.id, kind === 'restore');
+        await trashMailThread(account, thread.id, kind === 'restore');
       } else if (kind === 'archive') {
-        await archiveNylasThread(account, thread.id);
+        await archiveMailThread(account, thread.id);
       } else {
-        await spamNylasThread(account, thread.id);
+        await spamMailThread(account, thread.id);
       }
+      if (!sameSession()) return false;
       if (threadOpSeq.current.get(thread.id) === seq) {
         refreshTotal();
-        void removePersistentIdbEntries(`mailLists:${getActiveCacheScopeKey()}:${account}:`);
-        void removePersistentIdbEntries(`mailThreads:${getActiveCacheScopeKey()}:["${account}","${thread.id}"`);
+        void removePersistentIdbEntries(`mailLists:${sessionScope}:${account}:`);
+        void removePersistentIdbEntries(`mailThreads:${sessionScope}:["${account}","${thread.id}"`);
         void appQueryClient.invalidateQueries({
           queryKey: queryKeys.mail.lists(account),
-          refetchType: removeOptimistically ? 'none' : 'active',
+          refetchType: 'none',
         });
+        // The local projection is deliberately conservative: refresh the
+        // authoritative head without dropping loaded pages or inventing labels.
+        void page.refreshHead({ reportError: false });
         if (!options?.silent) {
           if (kind === 'trash') notify.success({ title: '已移至废纸篓' });
-          else if (kind === 'restore') notify.success({ title: '已恢复到收件箱' });
+          else if (kind === 'restore') notify.success({ title: '已从废纸篓恢复' });
           else if (kind === 'archive') notify.success({ title: '已完成并归档' });
         }
       }
       return true;
     } catch (error: unknown) {
+      if (!sameSession()) return false;
       if (threadOpSeq.current.get(thread.id) === seq) {
+        const code = getErrorInfo(error).code;
+        if (code === 'mail_mutation_pending' || code === 'mail_mutation_partial') {
+          refreshTotal();
+          void removePersistentIdbEntries(`mailLists:${sessionScope}:${account}:`);
+          void removePersistentIdbEntries(`mailThreads:${sessionScope}:["${account}","${thread.id}"`);
+          void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account), refetchType: 'none' });
+          // Pending was durably queued: don't restore a previous row or
+          // resubmit. Partial is terminal but requires authoritative recovery.
+          if (code === 'mail_mutation_partial') void page.refreshHead({ reportError: true });
+          notify.warning({ title: code === 'mail_mutation_pending' ? '邮件操作已受理，等待同步' : '部分邮件操作尚未完成，正在同步实际状态' });
+          return code === 'mail_mutation_pending';
+        }
         if (removeOptimistically && snapshotItem && snapshotIndex >= 0) {
           page.restoreEntry(snapshotItem, snapshotIndex);
         }
@@ -2025,12 +2088,13 @@ function LiveInbox({
       else adjustSidebarUnreadOptimistically({ inbox: delta });
     };
     setMutationError('');
+    const cancelledReads = appQueryClient.cancelQueries({ queryKey: lists });
     patchUnread(desiredUnread);
     adjustCount(unreadDelta);
     try {
-      await appQueryClient.cancelQueries({ queryKey: lists });
+      await cancelledReads;
       if (getCacheSessionGeneration() !== session) return false;
-      const { unread } = await updateNylasUnread(account, thread.id, desiredUnread);
+      const { unread } = await updateMailUnread(account, thread.id, desiredUnread);
       if (getCacheSessionGeneration() !== session) return false;
       patchUnread(unread);
       void syncMailThreadUnreadCache({
@@ -2045,6 +2109,16 @@ function LiveInbox({
       return true;
     } catch (error: unknown) {
       if (getCacheSessionGeneration() !== session) return false;
+      const code = getErrorInfo(error).code;
+      if (code === 'mail_mutation_pending' || code === 'mail_mutation_partial') {
+        void removePersistentIdbEntries(`mailLists:${getActiveCacheScopeKey()}:${account}:`);
+        void removePersistentIdbEntries(`mailThreads:${getActiveCacheScopeKey()}:["${account}","${thread.id}"`);
+        void appQueryClient.invalidateQueries({ queryKey: lists, refetchType: 'none' });
+        if (code === 'mail_mutation_partial') void page.refreshHead({ reportError: true });
+        refreshTotal();
+        notify.warning({ title: code === 'mail_mutation_pending' ? '已读操作已受理，等待同步' : '部分已读操作尚未完成，正在同步实际状态' });
+        return code === 'mail_mutation_pending';
+      }
       patchUnread(thread.unread);
       adjustCount(-unreadDelta);
       const message = getErrorInfo(error).message;
@@ -2115,7 +2189,7 @@ function LiveInbox({
       try {
         checks++;
         const results = await Promise.all(attempts.map(async ([key, jobId]) => {
-          const status = await readNylasSendStatus(jobId, controller.signal).catch(() => null);
+          const status = await readMailSendStatus(jobId, controller.signal).catch(() => null);
           return { key, status };
         }));
         if (controller.signal.aborted || generation !== getCacheSessionGeneration()) return;
@@ -2655,7 +2729,7 @@ function LocalInbox({
   blockedSenders = [],
   onUpdateBlockedSenders,
 }: LiveMailWorkspaceProps) {
-  const accountsQuery = useCachedNylasMailAccounts<LiveMailbox>(true);
+  const accountsQuery = useCachedMailAccounts<LiveMailbox>(true);
   useWatchMailSyncAccounts(
     accountsQuery.isPending || accountsQuery.error ? null : accountsQuery.accounts,
   );
@@ -2694,7 +2768,7 @@ function LocalInbox({
   // navigation. Closing an ordinary reply from a thread must stay in that thread.
   const draftReturn = useRef<{ owner: string; mailbox: string; draftId: string; thread: string } | null>(null);
   const [optimisticReplies, setOptimisticReplies] = useState<OptimisticMailReply[]>([]);
-  const [localSentAttempts, setLocalSentAttempts] = useState<LocalSentAttempt[]>([]);
+  const [localSentAttempts, setLocalSentAttempts] = useState<LocalSentAttempt[]>(() => readMailSentReceipts());
   const addSentAttempt = useCallback((payload: MailSendRequest, accountId: string, jobId?: string) => {
     if (payload.kind !== 'new') return;
     setLocalSentAttempts((current) => {
@@ -2711,10 +2785,12 @@ function LocalInbox({
     ));
   }, []);
   const settleSentAttempts = useCallback((keys: readonly string[]) => {
+    removeMailSentReceipts(keys);
     const resolved = new Set(keys);
     setLocalSentAttempts((current) => current.filter(({ requestKey }) => !resolved.has(requestKey)));
   }, []);
   const updateSentThreadId = useCallback((key: string, threadId: string) => {
+    updateMailSentReceiptThread(key, threadId);
     setLocalSentAttempts((current) => current.map((attempt) =>
       attempt.requestKey === key && attempt.threadId !== threadId ? { ...attempt, threadId } : attempt,
     ));
@@ -2751,7 +2827,6 @@ function LocalInbox({
   );
   useEffect(() => {
     setOptimisticReplies([]);
-    setLocalSentAttempts([]);
   }, [accountEmail]);
   const sendQueue = useMailSendQueue();
   const optimisticStar = useOptimisticMailStar();
@@ -2771,7 +2846,7 @@ function LocalInbox({
     if (!routeId || opened?.id === routeId) return;
     const controller = new AbortController();
     setRouteFailure(null);
-    readNylasThreadRoute(routeId, controller.signal).then(
+    resolveMailThreadRoute(routeId, controller.signal).then(
       ({ thread, account }) => {
         if (controller.signal.aborted || readMailThreadRoute() !== routeId) return;
         setSelectedId(account);
@@ -2888,6 +2963,118 @@ function LocalInbox({
   activeDraftMailbox.current = mailboxId;
   const connectedDraftMailboxes = useRef<string[]>([]);
   connectedDraftMailboxes.current = accounts.map(({ id }) => id);
+  // Migration/identity changes can leave valid, authoritative local drafts under
+  // an old opaque mailbox key. Keep them separate from the active Gmail lists;
+  // a matching address without an old verified Google subject is not evidence
+  // that a replacement mailbox owns them.
+  const connectedRecoveryScope = JSON.stringify(accounts.map(({ id }) => id).sort());
+  const recoveryScope = JSON.stringify([accountEmail, getCacheSessionGeneration(), connectedRecoveryScope]);
+  const activeRecoveryScope = useRef(recoveryScope);
+  activeRecoveryScope.current = recoveryScope;
+  const [recoveryList, setRecoveryList] = useState<{
+    scope: string; rows?: UnboundMailDraft[]; error?: boolean;
+  }>();
+  const [recoveryDialogScope, setRecoveryDialogScope] = useState<string>();
+  const [recoveryRevision, setRecoveryRevision] = useState(0);
+  const [recoveringScope, setRecoveringScope] = useState<string>();
+  const recoveryController = useRef<AbortController | null>(null);
+  const recoveryAllowed = canRecoverUnboundMailDrafts();
+  const recoveryEnabled = recoveryAllowed && (inDrafts || !account) && !accountsQuery.isPending && !accountsQuery.error;
+  useEffect(() => {
+    if (!recoveryEnabled) return;
+    let active = true;
+    const generation = getCacheSessionGeneration();
+    const current = () => active && generation === getCacheSessionGeneration() &&
+      recoveryScope === activeRecoveryScope.current;
+    listUnboundMailDrafts(accountEmail, JSON.parse(connectedRecoveryScope) as string[]).then(
+      (rows) => { if (current()) setRecoveryList({ scope: recoveryScope, rows }); },
+      () => { if (current()) setRecoveryList({ scope: recoveryScope, error: true }); },
+    );
+    return () => { active = false; };
+  }, [accountEmail, connectedRecoveryScope, recoveryEnabled, recoveryScope, recoveryRevision]);
+  useEffect(() => () => {
+    recoveryController.current?.abort();
+    recoveryController.current = null;
+  }, [recoveryScope]);
+  const recoveryRows = recoveryList?.scope === recoveryScope ? recoveryList.rows : undefined;
+  const recoveryError = recoveryList?.scope === recoveryScope && recoveryList.error;
+  const closeRecovery = () => {
+    recoveryController.current?.abort();
+    recoveryController.current = null;
+    setRecoveringScope(undefined);
+    setRecoveryDialogScope(undefined);
+  };
+  const exportRecovery = async (entry: UnboundMailDraft) => {
+    if (!canRecoverUnboundMailDrafts() || recoveryController.current || connectedDraftMailboxes.current.includes(entry.mailbox)) return;
+    const controller = new AbortController();
+    const generation = getCacheSessionGeneration();
+    recoveryController.current = controller;
+    setRecoveringScope(recoveryScope);
+    const current = () => recoveryController.current === controller && !controller.signal.aborted &&
+      activeRecoveryScope.current === recoveryScope && generation === getCacheSessionGeneration() && canRecoverUnboundMailDrafts();
+    try {
+      const archive = await exportUnboundMailDraft(accountEmail, entry, controller.signal);
+      if (current()) downloadAttachmentBlob(archive, '本机邮件草稿.zip');
+    } catch (error) {
+      if (current()) notify.error({
+        title: '导出草稿失败，原草稿仍保留',
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      if (recoveryController.current === controller) {
+        recoveryController.current = null;
+        setRecoveringScope(undefined);
+      }
+    }
+  };
+  const recoveryNotice = !recoveryAllowed ? (
+    <Alert variant="warning" className="mb-3">
+      <AlertTitle>旧邮箱本机草稿恢复限制</AlertTitle>
+      <AlertDescription>
+        桌面客户端的旧草稿未记录所属服务器。为防止切换服务器时泄露草稿，不提供旧邮箱草稿的恢复或导出；原记录保持不变。
+      </AlertDescription>
+    </Alert>
+  ) : recoveryRows?.length ? (
+    <Alert variant="warning" className="mb-3">
+      <AlertTitle>有 {recoveryRows.length} 封本机草稿属于未连接的邮箱</AlertTitle>
+      <AlertDescription>
+        原草稿未删除。为避免账号串号或重复发送，不会自动迁入新邮箱。
+        <Button type="button" size="sm" variant="outline" onClick={() => setRecoveryDialogScope(recoveryScope)}>
+          恢复旧邮箱草稿
+        </Button>
+      </AlertDescription>
+    </Alert>
+  ) : recoveryError ? (
+    <Alert variant="warning" className="mb-3">
+      <AlertTitle>暂时无法检查旧邮箱的本机草稿</AlertTitle>
+      <AlertDescription>
+        <Button type="button" size="sm" variant="outline" onClick={() => setRecoveryRevision((n) => n + 1)}>重试</Button>
+      </AlertDescription>
+    </Alert>
+  ) : null;
+  const recoveryDialog = recoveryEnabled && recoveryDialogScope === recoveryScope && recoveryRows?.length ? (
+    <Modal title="恢复旧邮箱草稿" close={closeRecovery}>
+      <Alert variant="warning">
+        <AlertDescription>
+          仅下载本机草稿备份（含正文、富文本和本机附件），不会发送邮件或绑定到其他邮箱。若发送结果未知，请先核对旧邮箱的已发送邮件，切勿直接重发。
+        </AlertDescription>
+      </Alert>
+      <ul className="grid gap-2">
+        {recoveryRows.map((row) => (
+          <li key={JSON.stringify([row.mailbox, row.id])} className="flex items-center justify-between gap-2">
+            <span className="min-w-0 break-words">
+              {row.subject || '（无主题）'}{row.pending ? ' · 发送结果待确认' : ''}
+            </span>
+            <Button type="button" variant="outline" size="sm" disabled={recoveringScope === recoveryScope}
+              aria-label={`导出草稿：${row.subject || '（无主题）'}`}
+              onClick={() => void exportRecovery(row)}>
+              导出备份
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  ) : null;
   useEffect(() => {
     if (!mailboxId) return;
     let active = true;
@@ -3107,7 +3294,7 @@ function LocalInbox({
 
   const removeSentDraft = useCallback(async (mailbox?: string, id?: string, intent?: string) => {
     if (!mailbox || !id || !intent || accountEmail !== currentDraftOwner.current) return;
-    // Nylas Draft DELETE is unconditional: it could erase an external edit
+    // Draft DELETE is unconditional: it could erase an external edit
     // between a revision read and the delete. Server projects exact sent-copy
     // matches; only remove the exact locally checkpointed intent here.
     const store = localMailDraftStore(accountEmail, mailbox);
@@ -3136,7 +3323,7 @@ function LocalInbox({
           if (!active()) return;
           const intent = row.sendIntent;
           if (!intent || row.accountId !== sender) continue;
-          const status = await readNylasSendStatus(intent, signal).catch(() => null);
+          const status = await readMailSendStatus(intent, signal).catch(() => null);
           if (active() && status?.state === 'sent' && jobs.has(status.jobId)) {
             await removeSentDraft(mailbox, row.id, intent);
           }
@@ -3337,6 +3524,11 @@ function LocalInbox({
       } else {
         notify.success({ id, action: undefined, title: archived ? '发送已受理，原邮件已归档' : '邮箱服务已受理' });
       }
+      if (payload.kind === 'new') {
+        const receipt = pendingSentAttempt(payload, accountId);
+        recordMailSentReceipt({ ...receipt, jobId, ...(threadId ? { threadId } : {}) },
+          getActiveCacheScopeKey(), getCacheSessionGeneration());
+      }
       void removeSentDraft(pendingComposer.localDraftMailbox, pendingComposer.localDraftId, payload.requestKey);
       updateSentAttempt(payload.requestKey, { status: 'sent_syncing', jobId, ...(threadId ? { threadId } : {}) });
       if (archived) {
@@ -3372,7 +3564,7 @@ function LocalInbox({
       while (Date.now() < deadline && !controller.signal.aborted && sameSession()) {
         let status;
         try {
-          status = await readNylasSendStatus(jobId, controller.signal);
+          status = await readMailSendStatus(jobId, controller.signal);
           delay = 700;
         } catch {
           if (controller.signal.aborted) break;
@@ -3472,7 +3664,7 @@ function LocalInbox({
           label: '撤销',
           onClick: () => {
             if (!sameSession()) return;
-            void cancelNylasSend(jobId)
+            void cancelMailSend(jobId)
               .then(async (result) => {
                 if (!sameSession()) return;
                 if (result.cancelled) {
@@ -3532,7 +3724,7 @@ function LocalInbox({
         const item = draft.composer;
         const payload = item.retryPayload;
         if (!payload || !item.accountId) continue;
-        const status = await readNylasSendStatus(payload.requestKey, controller.signal).catch(() => null);
+        const status = await readMailSendStatus(payload.requestKey, controller.signal).catch(() => null);
         if (status && active()) watchRecoveredDraft.current(item, payload, item.accountId, status);
       }
     }).catch(() => { /* Draft storage errors are reported on the Drafts page. */ });
@@ -3560,11 +3752,11 @@ function LocalInbox({
     if (!sameSession()) throw new Error('登录已切换，请重新打开草稿。');
     const spec = { ...pendingComposer, accountId, draft: pendingComposer.draft ?? draft, retryPayload: payload };
     if (checkOnly) {
-      const accepted = await readNylasSendStatus(payload.requestKey).catch(async (error: unknown) => {
+      const accepted = await readMailSendStatus(payload.requestKey).catch(async (error: unknown) => {
         if (getErrorInfo(error).code !== 'not_found' || !sameSession()) throw error;
-        const result = await releaseNylasSend(accountId, payload.requestKey);
+        const result = await releaseMailSend(accountId, payload.requestKey);
         if (!sameSession()) throw new Error('登录已切换，请重新打开草稿。');
-        if (!result.released) return readNylasSendStatus(payload.requestKey);
+        if (!result.released) return readMailSendStatus(payload.requestKey);
         const restoredAt = await persistDraft({ ...spec, retryPayload: undefined, sendError: undefined }, payload.requestKey);
         if (restoredAt === undefined) throw new Error('本机草稿已更新，请重新打开。');
         return { restoredAt };
@@ -3599,7 +3791,7 @@ function LocalInbox({
       description: recipientSummary,
     });
 
-    void sendNylasMessage(accountId, { ...payload, delaySeconds: seconds })
+    void sendMailMessage(accountId, { ...payload, delaySeconds: seconds })
       .then((accepted) => {
         if (!sameSession()) return;
         if (!accepted.jobId) throw new Error('无法读取发送任务。');
@@ -3697,17 +3889,21 @@ function LocalInbox({
         </div>
       );
     }
-    return renderEmpty ? (
-      <>{renderEmpty('暂无已授权邮箱。')}</>
-    ) : (
-      <MailState
-        title="还没有连接邮箱"
-        action={
-          <Button type="button" variant="outline" onClick={goSettings}>
-            前往邮箱连接
-          </Button>
-        }
-      />
+    return (
+      <>
+        {recoveryNotice}
+        {renderEmpty ? renderEmpty('暂无已授权邮箱。') : (
+          <MailState
+            title="还没有连接邮箱"
+            action={
+              <Button type="button" variant="outline" onClick={goSettings}>
+                前往邮箱连接
+              </Button>
+            }
+          />
+        )}
+        {recoveryDialog}
+      </>
     );
   }
 
@@ -3804,6 +4000,7 @@ function LocalInbox({
             </div>
           </header>
           <div className={`mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset${selectingDrafts ? ' mx-selecting' : ''}`}>
+            {recoveryNotice}
             {currentDrafts?.error && <MailState title="无法读取本机草稿" action={
               <Button type="button" variant="outline" onClick={() => {
                 setDraftRevision((revision) => revision + 1);
@@ -3939,6 +4136,7 @@ function LocalInbox({
           onDeleteDraft={(draft) => void removeLocalDraft(account.id, draft.id, draft.updatedAt)}
         />
       )}
+      {recoveryDialog}
       {composer && composerAccount && (
         <LiveMailComposer
           key={composer.localDraftId ?? JSON.stringify([composer.kind, composer.accountId, composer.thread, composer.sourceMessageId])}
@@ -3976,7 +4174,8 @@ export function LiveMailWorkspace({
   blockedSenders,
   onUpdateBlockedSenders,
 }: LiveMailWorkspaceProps) {
-  if (!canUseNylasEndpoint()) {
+  const memoryScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
+  if (!canUseMailEndpoint()) {
     return (
       <MailState
         title="当前入口不支持真实邮件"
@@ -3986,6 +4185,7 @@ export function LiveMailWorkspace({
   }
   return (
     <LocalInbox
+      key={JSON.stringify([memoryScope, accountEmail])}
       accountEmail={accountEmail}
       onContactChange={onContactChange}
       renderEmpty={renderEmpty}

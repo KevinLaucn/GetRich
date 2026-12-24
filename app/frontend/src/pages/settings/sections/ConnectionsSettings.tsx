@@ -38,6 +38,7 @@ import {
   MedusaSettingsDialog,
 } from '@/features/integrations/CommerceSettingsDialogs';
 import { FrankfurterSettingsDialog } from '@/features/integrations/FrankfurterSettingsDialog';
+import { GmailSettingsDialog } from '@/features/integrations/GmailSettingsDialog';
 import { GoogleTranslateSettingsDialog } from '@/features/integrations/GoogleTranslateSettingsDialog';
 import {
   FedExSettingsDialog,
@@ -49,11 +50,11 @@ import { CodexSettingsDialog } from '@/features/integrations/codex/CodexSettings
 import { setCodexIntegrationEnabled } from '@/services/integrations/codex';
 import { ProviderConnectionCard } from '@/features/integrations/ProviderConnectionCard';
 import type {
+  GmailIntegrationConfigurationResponse,
   IntegrationLifecycleListResponse,
-  NylasIntegrationConfigurationResponse,
 } from '@/services/http-client';
 import type { ZernioCheckResult } from '@/services/integrations/zernio';
-import { readNylasAuthOutcome } from '@/features/mail/mailbox-auth-outcome';
+import { readMailAuthOutcome } from '@/features/mail/mailbox-auth-outcome';
 import { settingsSectionPath } from '../settings-sections';
 
 const dotPatternCells = Array.from({ length: 144 }, (_, index) => {
@@ -150,7 +151,7 @@ interface FrankfurterConfig {
 interface IntegrationSnapshot {
   frankfurter?: IntegrationStatusEntry<FrankfurterConfig>;
   zernio?: IntegrationStatusEntry<ZernioCheckResult>;
-  nylas?: IntegrationStatusEntry<NylasIntegrationConfigurationResponse>;
+  gmail?: IntegrationStatusEntry<GmailIntegrationConfigurationResponse>;
   lifecycle?: IntegrationStatusEntry<IntegrationLifecycleListResponse>;
   [key: string]: IntegrationStatusEntry<unknown> | undefined;
 }
@@ -197,24 +198,28 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const [toggleBusyIds, setToggleBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const frankfurterConfig = live ? snapshot.frankfurter?.data ?? null : null;
   const zernioEntry = live && isSuperAdmin ? snapshot.zernio : undefined;
-  const nylasEntry = live && isSuperAdmin ? snapshot.nylas : undefined;
+  const gmailEntry = live && isSuperAdmin ? snapshot.gmail : undefined;
   const targetService = new URLSearchParams(search).get('service');
+  const [gmailDialogOpen, setGmailDialogOpen] = useState<boolean>(targetService === 'gmail');
+  const [gmailBusy, setGmailBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (targetService === 'gmail' && live && isSuperAdmin) {
+      setGmailDialogOpen(true);
+    }
+  }, [targetService, live, isSuperAdmin]);
   const oauthOutcome = (targetService === 'etsy' || targetService === 'amazon-ads')
     ? new URLSearchParams(search).get('oauth')
     : null;
-  const nylasDetail = nylasEntry?.error ? '无法读取配置'
-    : nylasEntry?.pending ? '正在读取配置…'
-    : nylasEntry?.data?.configured
-      ? nylasEntry.data.enabled === false
+  const gmailDetail = gmailEntry?.error ? '无法读取配置'
+    : gmailEntry?.pending ? '正在读取配置…'
+    : gmailEntry?.data?.configured
+      ? gmailEntry.data.enabled === false
         ? '已停用 · 保留配置'
-        : nylasEntry.data.webhookState === 'pending_secret'
-        ? 'Webhook 待配置密钥'
-        : nylasEntry.data.callbackState === 'registered'
-          ? 'OAuth 回调已登记'
-          : nylasEntry.data.callbackState === 'not_registered'
-            ? 'OAuth 回调未登记'
-            : '凭据已保存，回调待核实'
-      : '尚未配置凭据';
+        : gmailEntry.data.pubsubEnabled
+          ? 'OAuth 已配置 · Pub/Sub 推送开启'
+          : 'OAuth 凭据已保存 · 增量轮询'
+      : '尚未配置 OAuth 凭据';
   const zernioState = zernioEntry?.data?.state;
   const zernioDetail = zernioEntry?.pending ? '正在检测连接…'
     : zernioState === 'verified'
@@ -274,9 +279,9 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
 
   useEffect(() => {
     if (!legacyMailbox) return;
-    const outcome = readNylasAuthOutcome(search);
+    const outcome = readMailAuthOutcome(search);
     const target = settingsSectionPath('mail');
-    navigateTo(outcome ? `${target}?nylas=${encodeURIComponent(outcome)}` : target, {
+    navigateTo(outcome ? `${target}?gmail=${encodeURIComponent(outcome)}` : target, {
       replace: true,
     });
   }, [legacyMailbox, search]);
@@ -286,7 +291,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
     void integrationStatuses.refresh('lifecycle');
     void integrationStatuses.refresh('frankfurter');
     if (isSuperAdmin) {
-      void integrationStatuses.refresh('nylas');
+      void integrationStatuses.refresh('gmail');
       void integrationStatuses.refresh('zernio');
     }
   }, [live, legacyMailbox, isSuperAdmin]);
@@ -317,7 +322,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const allApps: IntegrationAppSummary[] = listIntegrationCatalog().map((app: { id: string }) =>
     summarizeIntegration(
       app,
-      app.id === 'zernio' ? zernioEntry : app.id === 'nylas' ? nylasEntry : live ? snapshot[app.id] : undefined,
+      app.id === 'zernio' ? zernioEntry : app.id === 'gmail' ? gmailEntry : live ? snapshot[app.id] : undefined,
       live ? getLifecycleSummary(snapshot, app.id) : undefined,
     ) as IntegrationAppSummary,
   );
@@ -476,14 +481,57 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
               ) : (
                 <div className="grid grid-cols-1 gap-5 @sm:grid-cols-2 @2xl:grid-cols-3">
                   {filteredApps.map((app) =>
-                    app.id === 'zernio' || app.id === 'nylas' ? (
+                    app.id === 'gmail' ? (
+                      <IntegrationCard
+                        key={dataSource + app.id}
+                        app={app}
+                        statusDetail={!live ? '示例模式' : gmailDetail}
+                        connectionControls={
+                          live && isSuperAdmin ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                radius="lg"
+                                onClick={() => setGmailDialogOpen(true)}
+                              >
+                                {gmailEntry?.data?.configured ? '配置' : '连接'}
+                              </Button>
+                              {gmailEntry?.data?.configured ? (
+                                <Switch
+                                  checked={gmailEntry.data.enabled !== false}
+                                  disabled={gmailBusy}
+                                  onCheckedChange={async (checked: boolean) => {
+                                    setGmailBusy(true);
+                                    try {
+                                      await setIntegrationEnabled('gmail', checked, gmailEntry.data?.revision ?? undefined);
+                                    } catch {
+                                      notify.error({ title: '未能更新 Gmail 启用状态，请重试。' });
+                                    } finally {
+                                      setGmailBusy(false);
+                                    }
+                                  }}
+                                  aria-label="启用 Gmail"
+                                />
+                              ) : null}
+                              <GmailSettingsDialog
+                                app={app}
+                                open={gmailDialogOpen}
+                                onOpenChange={setGmailDialogOpen}
+                              />
+                            </>
+                          ) : null
+                        }
+                      />
+                    ) : app.id === 'zernio' ? (
                       <ProviderConnectionCard
                         key={dataSource + app.id + (targetService ?? '')}
                         app={app}
-                        provider={app.id}
+                        provider="zernio"
                         canManage={live && isSuperAdmin}
                         initiallyOpen={targetService === app.id}
-                        statusDetail={app.id === 'nylas' ? nylasDetail : zernioDetail}
+                        statusDetail={zernioDetail}
                       />
                     ) : app.id === 'openai-codex' ? (
                       <IntegrationCard

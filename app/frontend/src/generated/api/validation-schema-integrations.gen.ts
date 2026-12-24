@@ -1,7 +1,6 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
 import * as z from 'zod';
 import { zAgentModelsResponse, zAgentPreferences, zCodexUsageResponse, zProviderHealthState } from './validation-schema-common.gen.ts';
-import { zNylasPublicConfig, zNylasRegion, zNylasStatusResponse } from './validation-schema-core.gen.ts';
 
 export const zAmazonAdsOAuthStartResponse = z.object({
     authorizationUrl: z.string(),
@@ -222,6 +221,35 @@ export const zFrankfurterUpdateRequest = z.object({
     syncFrequency: zFrankfurterSyncFrequency.nullish()
 });
 
+export const zGmailAuthorizeRequest = z.object({
+    reauthorizeEmail: z.string().nullish(),
+    returnTo: z.string().nullish()
+});
+
+export const zGmailAuthorizeResponse = z.object({
+    url: z.string()
+});
+
+export const zGmailIntegrationConfigurationResponse = z.object({
+    callbackUrl: z.string(),
+    clientId: z.string().nullish(),
+    configured: z.boolean(),
+    enabled: z.boolean(),
+    hasClientSecret: z.boolean(),
+    pubsubAudience: z.string().nullish(),
+    pubsubEnabled: z.boolean(),
+    pubsubProjectId: z.string().nullish(),
+    pubsubServiceAccountEmail: z.string().nullish(),
+    pubsubSubscription: z.string().nullish(),
+    pubsubTopic: z.string().nullish(),
+    pubsubWebhookUrl: z.string(),
+    requiredScopes: z.array(z.string()),
+    revision: z.string().nullish(),
+    syncEnabled: z.boolean(),
+    trackingAvailable: z.boolean(),
+    trackingEnabled: z.boolean()
+});
+
 export const zGoogleTranslateConfigurationResponse = z.object({
     apiKeyMasked: z.string().nullish(),
     configured: z.boolean(),
@@ -267,12 +295,6 @@ export const zGoogleTranslateUpdateRequest = z.object({
     revision: z.string().nullish()
 });
 
-export const zIntegrationCallbackState = z.enum([
-    'unknown',
-    'registered',
-    'not_registered'
-]);
-
 export const zIntegrationCapabilities = z.object({
     canAuthorize: z.boolean(),
     canConfigure: z.boolean(),
@@ -283,8 +305,7 @@ export const zIntegrationCapabilities = z.object({
 });
 
 export const zIntegrationCredential = z.enum([
-    'nylas_api_key',
-    'nylas_webhook_secret',
+    'gmail_client_secret',
     'zernio_api_key',
     'zernio_webhook_secret',
     'google_translate_api_key',
@@ -314,6 +335,21 @@ export const zIntegrationDisconnectResponse = z.object({
     message: z.string()
 });
 
+export const zIntegrationGmailTestState = z.enum([
+    'verified',
+    'invalid_client_id',
+    'missing_secret',
+    'invalid_pubsub_config',
+    'unavailable'
+]);
+
+export const zGmailIntegrationTestResponse = z.object({
+    callbackUrl: z.string(),
+    message: z.string().nullish(),
+    pubsubWebhookUrl: z.string(),
+    state: zIntegrationGmailTestState
+});
+
 export const zIntegrationLifecycleSummary = z.object({
     capabilities: zIntegrationCapabilities,
     configured: z.boolean(),
@@ -331,22 +367,6 @@ export const zIntegrationLifecycleListResponse = z.object({
     integrations: z.array(zIntegrationLifecycleSummary)
 });
 
-export const zIntegrationNylasDisableRequest = z.object({
-    disableSync: z.boolean().nullish(),
-    disableTracking: z.boolean().nullish(),
-    disableWebhook: z.boolean().nullish(),
-    revision: z.string()
-});
-
-export const zIntegrationNylasTestState = z.enum([
-    'verified',
-    'invalid_key',
-    'application_mismatch',
-    'unavailable',
-    'insufficient_access',
-    'rate_limited'
-]);
-
 export const zIntegrationToggleRequest = z.object({
     enabled: z.boolean(),
     revision: z.string().nullish()
@@ -355,12 +375,6 @@ export const zIntegrationToggleRequest = z.object({
 export const zIntegrationToggleResponse = z.object({
     integration: zIntegrationLifecycleSummary
 });
-
-export const zIntegrationWebhookState = z.enum([
-    'disabled',
-    'pending_secret',
-    'enabled'
-]);
 
 export const zIntegrationZernioDraft = z.object({
     apiKey: z.string().nullish()
@@ -403,69 +417,6 @@ export const zMedusaUpdateRequest = z.object({
     revision: z.string().nullish(),
     secretApiKey: z.string().nullish(),
     selectedStoreId: z.string().nullish()
-});
-
-export const zNylasAuthProvider = z.enum([
-    'google',
-    'microsoft',
-    'imap',
-    'yahoo',
-    'icloud'
-]);
-
-export const zNylasAuthorizeRequest = z.object({
-    provider: zNylasAuthProvider.nullish(),
-    reauthorizeEmail: z.string().nullish(),
-    returnTo: z.string().nullish()
-});
-
-export const zNylasAuthorizeResponse = z.object({
-    url: z.string()
-});
-
-export const zNylasIntegrationTestResponse = z.object({
-    callbackState: zIntegrationCallbackState,
-    callbackUrl: z.string(),
-    state: zIntegrationNylasTestState
-});
-
-export const zNylasIntegrationConfigurationResponse = z.object({
-    applicationId: z.string().nullish(),
-    callbackState: zIntegrationCallbackState,
-    callbackUrl: z.string(),
-    configured: z.boolean(),
-    enabled: z.boolean(),
-    hasApiKey: z.boolean(),
-    hasWebhookSecret: z.boolean(),
-    region: zNylasRegion.nullish(),
-    revision: z.string().nullish(),
-    syncEnabled: z.boolean(),
-    trackingAvailable: z.boolean(),
-    trackingEnabled: z.boolean(),
-    webhookDestinationId: z.string().nullish(),
-    webhookEnabled: z.boolean(),
-    webhookState: zIntegrationWebhookState,
-    webhookUrl: z.string()
-});
-
-export const zNylasSaveRequest = z.object({
-    testId: z.string()
-});
-
-export const zNylasSaveResponse = z.object({
-    callbackUrl: z.string(),
-    configured: zNylasPublicConfig
-});
-
-export const zNylasTestRequest = z.object({
-    apiKey: z.string(),
-    name: z.string(),
-    region: zNylasRegion
-});
-
-export const zNylasTestResponse = z.object({
-    result: zNylasPublicConfig,
-    testId: z.string()
 });
 
 export const zCodexTestResponse = z.object({
@@ -689,29 +640,30 @@ export const zZernioStatusResponse = z.union([
     })
 ]);
 
-export const zIntegrationNylasDraftWritable = z.object({
-    apiKey: z.string().nullish(),
-    applicationId: z.string(),
-    region: zNylasRegion,
-    syncEnabled: z.boolean().nullish(),
-    trackingEnabled: z.boolean().nullish(),
-    webhookDestinationId: z.string().nullish(),
-    webhookEnabled: z.boolean().nullish(),
-    webhookSecret: z.string().nullish(),
-    webhookState: zIntegrationWebhookState.nullish()
+export const zIntegrationGmailTestRequestWritable = z.object({
+    clientId: z.string(),
+    clientSecret: z.string().nullish(),
+    pubsubAudience: z.string().nullish(),
+    pubsubEnabled: z.boolean().nullish(),
+    pubsubProjectId: z.string().nullish(),
+    pubsubServiceAccountEmail: z.string().nullish(),
+    pubsubSubscription: z.string().nullish(),
+    pubsubTopic: z.string().nullish(),
+    revision: z.string().nullish()
 });
 
-export const zIntegrationNylasUpdateRequestWritable = z.object({
-    apiKey: z.string().nullish(),
-    applicationId: z.string(),
-    region: zNylasRegion,
+export const zIntegrationGmailUpdateRequestWritable = z.object({
+    clientId: z.string(),
+    clientSecret: z.string().nullish(),
+    pubsubAudience: z.string().nullish(),
+    pubsubEnabled: z.boolean().nullish(),
+    pubsubProjectId: z.string().nullish(),
+    pubsubServiceAccountEmail: z.string().nullish(),
+    pubsubSubscription: z.string().nullish(),
+    pubsubTopic: z.string().nullish(),
     revision: z.string().nullable(),
     syncEnabled: z.boolean().nullish(),
-    trackingEnabled: z.boolean().nullish(),
-    webhookDestinationId: z.string().nullish(),
-    webhookEnabled: z.boolean().nullish(),
-    webhookSecret: z.string().nullish(),
-    webhookState: zIntegrationWebhookState.nullish()
+    trackingEnabled: z.boolean().nullish()
 });
 
 export const zIntegrationZernioUpdateRequestWritable = z.object({
@@ -822,20 +774,6 @@ export const zMedusaConfigTestBody = zMedusaTestRequest;
 
 export const zMedusaConfigTestResponse = zMedusaTestResponse;
 
-export const zNylasConfigurationReadResponse = zNylasIntegrationConfigurationResponse;
-
-export const zNylasConfigurationUpdateBody = zIntegrationNylasUpdateRequestWritable;
-
-export const zNylasConfigurationUpdateResponse = zNylasIntegrationConfigurationResponse;
-
-export const zNylasConfigurationDisableBody = zIntegrationNylasDisableRequest;
-
-export const zNylasConfigurationDisableResponse = zNylasIntegrationConfigurationResponse;
-
-export const zNylasConfigurationTestBody = zIntegrationNylasDraftWritable;
-
-export const zNylasConfigurationTestResponse = zNylasIntegrationTestResponse;
-
 export const zShippingQuoteRatesBody = zShippingRateQuoteRequest;
 
 export const zShippingQuoteRatesResponse = zShippingRateQuoteResponse;
@@ -876,16 +814,16 @@ export const zIntegrationSetEnabledBody = zIntegrationToggleRequest;
 
 export const zIntegrationSetEnabledResponse = zIntegrationToggleResponse;
 
-export const zNylasAuthorizeBody = zNylasAuthorizeRequest;
+export const zGetGmailIntegrationResponse = zGmailIntegrationConfigurationResponse;
 
-export const zNylasAuthorizeResponse2 = zNylasAuthorizeResponse;
+export const zPutGmailIntegrationBody = zIntegrationGmailUpdateRequestWritable;
 
-export const zNylasSaveBody = zNylasSaveRequest;
+export const zPutGmailIntegrationResponse = zGmailIntegrationConfigurationResponse;
 
-export const zNylasSaveResponse2 = zNylasSaveResponse;
+export const zAuthorizeGmailBody = zGmailAuthorizeRequest;
 
-export const zNylasStatusResponse2 = zNylasStatusResponse;
+export const zAuthorizeGmailResponse = zGmailAuthorizeResponse;
 
-export const zNylasTestBody = zNylasTestRequest;
+export const zTestGmailIntegrationBody = zIntegrationGmailTestRequestWritable;
 
-export const zNylasTestResponse2 = zNylasTestResponse;
+export const zTestGmailIntegrationResponse = zGmailIntegrationTestResponse;

@@ -16,7 +16,7 @@ pub enum RuntimeMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailProviderMode {
     None,
-    Nylas,
+    Gmail,
 }
 
 #[derive(Debug, Clone)]
@@ -52,15 +52,15 @@ impl AppConfig {
         let provider_str = env("FACAI_MAIL_PROVIDER").unwrap_or_else(|_| "none".to_string());
         let mail_provider = match provider_str.as_str() {
             "none" => MailProviderMode::None,
-            "nylas" => MailProviderMode::Nylas,
+            "gmail" => MailProviderMode::Gmail,
             _ => return Err("Invalid mail provider.".to_string()),
         };
 
         let docker_runtime = runtime == RuntimeMode::Docker;
-        let enable_nylas = mail_provider == MailProviderMode::Nylas;
+        let enable_mail = mail_provider == MailProviderMode::Gmail;
         let dev_mode = env("FACAI_PREVIEW_MODE").ok().as_deref() == Some("development");
 
-        let port = listener_port(docker_runtime, enable_nylas)?;
+        let port = listener_port(docker_runtime, enable_mail)?;
         let public_port: u16 = if docker_runtime {
             env_port("FACAI_PUBLIC_PORT", port)?
         } else {
@@ -97,9 +97,9 @@ impl AppConfig {
                 return Err("Invalid production administrator configuration.".to_string());
             }
         }
-        if docker_runtime && !dev_mode && enable_nylas && !production_admin {
+        if docker_runtime && !dev_mode && enable_mail && !production_admin {
             return Err(
-                "Production Nylas requires the configured administrator session.".to_string(),
+                "Production mail requires the configured administrator session.".to_string(),
             );
         }
         if public_origin.starts_with("https://") && !production_admin {
@@ -132,7 +132,7 @@ impl AppConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                PathBuf::from(home).join(".facai-nylas")
+                PathBuf::from(home).join(".facai-mail")
             });
 
         let dist_dir = env("FACAI_DIST_DIR")
@@ -166,8 +166,8 @@ impl AppConfig {
         self.runtime == RuntimeMode::Docker
     }
 
-    pub fn is_nylas_enabled(&self) -> bool {
-        self.mail_provider == MailProviderMode::Nylas
+    pub fn is_mail_enabled(&self) -> bool {
+        self.mail_provider == MailProviderMode::Gmail
     }
 
     pub fn uses_public_https(&self) -> bool {
@@ -228,10 +228,10 @@ fn env_port(name: &str, default: u16) -> Result<u16, String> {
     }
 }
 
-pub fn listener_port(docker_runtime: bool, enable_nylas: bool) -> Result<u16, String> {
+pub fn listener_port(docker_runtime: bool, enable_mail: bool) -> Result<u16, String> {
     env_port(
         "PORT",
-        if docker_runtime || enable_nylas {
+        if docker_runtime || enable_mail {
             4180
         } else {
             4178

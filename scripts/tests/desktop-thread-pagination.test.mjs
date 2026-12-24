@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setActiveDesktopServer } from '../../app/frontend/src/lib/platform/index.ts';
-import { readNylasMessage, readNylasThread } from '../../app/frontend/src/services/integrations/nylas.ts';
+import { readMailMessage, readMailThread } from '../../app/frontend/src/services/integrations/mail.ts';
 
 test('native email thread uses its own cursor and can read saved bodies while the provider is disabled', async () => {
   const previousTauri = globalThis.__TAURI_INTERNALS__;
@@ -44,16 +44,16 @@ test('native email thread uses its own cursor and can read saved bodies while th
   const account = 'a'.repeat(64);
   const thread = '22222222-2222-4222-8222-222222222222';
   try {
-    assert.equal((await readNylasThread(account, thread)).nextCursor, localCursor);
-    assert.equal((await readNylasThread(account, thread, localCursor)).messages[0].id, 'local-page-two');
-    assert.equal((await readNylasThread(account, thread, 'server-cursor')).messages[0].id, 'exact-server-page');
-    assert.deepEqual((await readNylasMessage(account, thread, cachedBody.id)).message, cachedBody);
+    assert.equal((await readMailThread(account, thread)).nextCursor, localCursor);
+    assert.equal((await readMailThread(account, thread, localCursor)).messages[0].id, 'local-page-two');
+    assert.equal((await readMailThread(account, thread, 'server-cursor')).messages[0].id, 'exact-server-page');
+    assert.deepEqual((await readMailMessage(account, thread, cachedBody.id)).message, cachedBody);
     assert.equal(calls.filter(({ command }) => command === 'desktop_mail_thread_local').length, 2);
     assert.equal(calls.some(({ command }) => command === 'desktop_http_request'), false);
 
     navigatorState.onLine = true;
     setActiveDesktopServer('https://mail-fixture.invalid');
-    assert.deepEqual((await readNylasMessage(account, thread, cachedBody.id)).message, cachedBody);
+    assert.deepEqual((await readMailMessage(account, thread, cachedBody.id)).message, cachedBody);
     assert.equal(calls.filter(({ command }) => command === 'desktop_http_request').length, 1);
   } finally {
     setActiveDesktopServer(null);

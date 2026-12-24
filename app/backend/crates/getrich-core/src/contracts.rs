@@ -5,8 +5,8 @@ pub use crate::crm_contracts::*;
 pub use crate::mail_conversation_contracts::*;
 
 use crate::validation::{
-    CONTACT_EMAIL_RE, NYLAS_API_KEY_RE, is_opaque_id, is_preference_text, is_thread_id, is_uuid,
-    is_valid_content_id, is_valid_currency_code, is_valid_time, normalize_login_email,
+    CONTACT_EMAIL_RE, is_opaque_id, is_preference_text, is_thread_id, is_uuid, is_valid_content_id,
+    is_valid_currency_code, is_valid_time, normalize_login_email,
 };
 
 pub const MAX_BLOCKED_SENDERS: usize = 500;
@@ -377,99 +377,121 @@ pub enum IntegrationWebhookState {
 
 #[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct IntegrationNylasDraft {
-    pub application_id: String,
-    pub region: NylasRegion,
-    #[schema(write_only = true)]
-    pub api_key: Option<String>,
-    #[schema(write_only = true)]
-    pub webhook_secret: Option<String>,
-    #[serde(default, deserialize_with = "nullable_field::deserialize")]
-    #[schema(value_type = Option<String>, nullable = true)]
-    pub webhook_destination_id: Option<Option<String>>,
-    pub webhook_state: Option<IntegrationWebhookState>,
-    pub webhook_enabled: Option<bool>,
-    pub sync_enabled: Option<bool>,
-    pub tracking_enabled: Option<bool>,
-}
-
-#[derive(Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct IntegrationNylasUpdateRequest {
+pub struct IntegrationGmailUpdateRequest {
     #[serde(default, deserialize_with = "nullable_field::deserialize")]
     #[schema(value_type = Option<String>, required = true, nullable = true)]
     pub revision: Option<Option<String>>,
-    pub application_id: String,
-    pub region: NylasRegion,
+    pub client_id: String,
     #[schema(write_only = true)]
-    pub api_key: Option<String>,
-    #[schema(write_only = true)]
-    pub webhook_secret: Option<String>,
+    pub client_secret: Option<String>,
     #[serde(default, deserialize_with = "nullable_field::deserialize")]
     #[schema(value_type = Option<String>, nullable = true)]
-    pub webhook_destination_id: Option<Option<String>>,
-    pub webhook_state: Option<IntegrationWebhookState>,
-    pub webhook_enabled: Option<bool>,
+    pub pubsub_project_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub pubsub_topic: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub pubsub_subscription: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub pubsub_audience: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub pubsub_service_account_email: Option<Option<String>>,
+    pub pubsub_enabled: Option<bool>,
     pub sync_enabled: Option<bool>,
     pub tracking_enabled: Option<bool>,
 }
 
 #[derive(Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct IntegrationNylasDisableRequest {
-    pub revision: String,
-    pub disable_webhook: Option<bool>,
-    pub disable_sync: Option<bool>,
-    pub disable_tracking: Option<bool>,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum IntegrationCallbackState {
-    #[default]
-    Unknown,
-    Registered,
-    NotRegistered,
+pub struct IntegrationGmailTestRequest {
+    #[serde(default, deserialize_with = "nullable_field::deserialize")]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub revision: Option<Option<String>>,
+    pub client_id: String,
+    #[schema(write_only = true)]
+    pub client_secret: Option<String>,
+    pub pubsub_project_id: Option<String>,
+    pub pubsub_topic: Option<String>,
+    pub pubsub_subscription: Option<String>,
+    pub pubsub_audience: Option<String>,
+    pub pubsub_service_account_email: Option<String>,
+    pub pubsub_enabled: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum IntegrationNylasTestState {
+pub enum IntegrationGmailTestState {
     Verified,
-    InvalidKey,
-    ApplicationMismatch,
+    InvalidClientId,
+    MissingSecret,
+    InvalidPubsubConfig,
     Unavailable,
-    InsufficientAccess,
-    RateLimited,
 }
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct NylasIntegrationConfigurationResponse {
+pub struct GmailIntegrationConfigurationResponse {
     pub configured: bool,
     pub enabled: bool,
     pub revision: Option<String>,
-    pub application_id: Option<String>,
-    pub region: Option<NylasRegion>,
-    pub has_api_key: bool,
-    pub has_webhook_secret: bool,
-    pub webhook_destination_id: Option<String>,
-    pub webhook_state: IntegrationWebhookState,
-    pub webhook_enabled: bool,
+    pub client_id: Option<String>,
+    pub has_client_secret: bool,
+    pub pubsub_project_id: Option<String>,
+    pub pubsub_topic: Option<String>,
+    pub pubsub_subscription: Option<String>,
+    pub pubsub_audience: Option<String>,
+    pub pubsub_service_account_email: Option<String>,
+    pub pubsub_enabled: bool,
     pub sync_enabled: bool,
     pub tracking_enabled: bool,
     pub tracking_available: bool,
     pub callback_url: String,
-    pub webhook_url: String,
-    pub callback_state: IntegrationCallbackState,
+    pub pubsub_webhook_url: String,
+    pub required_scopes: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct NylasIntegrationTestResponse {
-    pub state: IntegrationNylasTestState,
-    pub callback_state: IntegrationCallbackState,
+pub struct GmailIntegrationTestResponse {
+    pub state: IntegrationGmailTestState,
     pub callback_url: String,
+    pub pubsub_webhook_url: String,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GmailAuthorizeRequest {
+    #[serde(rename = "returnTo")]
+    pub return_to: Option<String>,
+    #[serde(rename = "reauthorizeEmail")]
+    pub reauthorize_email: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GmailAuthorizeResponse {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LegacyMailboxNotice {
+    pub account_id: String,
+    pub email: String,
+    pub auth_status: String,
+    pub reauth_reason: Option<String>,
+    pub rebound_gmail_account_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailMigrationReportResponse {
+    pub legacy_accounts: Vec<LegacyMailboxNotice>,
+    pub blocked_legacy_send_jobs: i64,
 }
 
 #[derive(Clone, Deserialize, ToSchema)]
@@ -551,8 +573,7 @@ pub struct IntegrationToggleResponse {
 #[derive(Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationCredential {
-    NylasApiKey,
-    NylasWebhookSecret,
+    GmailClientSecret,
     ZernioApiKey,
     ZernioWebhookSecret,
     GoogleTranslateApiKey,
@@ -1559,129 +1580,8 @@ pub trait NotificationDeliveryAdapter: Send + Sync {
 }
 
 // ============================================================================
-// Nylas Integration & Mail API
+// Mail Integration & Mail API
 // ============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum NylasRegion {
-    Us,
-    Eu,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasPublicAccount {
-    pub email: Option<String>,
-    pub provider: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasPublicConfig {
-    pub name: String,
-    #[serde(rename = "applicationId")]
-    pub application_id: String,
-    pub region: NylasRegion,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub environment: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub callback: Option<String>,
-    pub accounts: Vec<NylasPublicAccount>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasStatusResponse {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub managed: Option<bool>,
-    #[serde(rename = "trackingAvailable")]
-    pub tracking_available: bool,
-    pub configured: Option<NylasPublicConfig>,
-    #[serde(rename = "callbackUrl")]
-    pub callback_url: String,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasTestRequest {
-    pub name: String,
-    pub region: NylasRegion,
-    #[serde(rename = "apiKey")]
-    pub api_key: String,
-}
-
-impl NylasTestRequest {
-    pub fn validate(&self) -> Option<(String, NylasRegion, String)> {
-        if self.name.len() > 120 || self.name.trim().is_empty() {
-            return None;
-        }
-        let key = self.api_key.trim();
-        if !NYLAS_API_KEY_RE.is_match(key) {
-            return None;
-        }
-        Some((self.name.clone(), self.region, key.to_string()))
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasTestResponse {
-    #[serde(rename = "testId")]
-    pub test_id: String,
-    pub result: NylasPublicConfig,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasSaveRequest {
-    #[serde(rename = "testId")]
-    pub test_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasSaveResponse {
-    pub configured: NylasPublicConfig,
-    #[serde(rename = "callbackUrl")]
-    pub callback_url: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum NylasAuthProvider {
-    Google,
-    Microsoft,
-    Imap,
-    Yahoo,
-    Icloud,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasAuthorizeRequest {
-    #[serde(rename = "returnTo")]
-    pub return_to: Option<String>,
-    pub provider: Option<NylasAuthProvider>,
-    #[serde(rename = "reauthorizeEmail")]
-    pub reauthorize_email: Option<String>,
-}
-
-impl NylasAuthorizeRequest {
-    pub fn is_valid(&self) -> bool {
-        if let Some(ref rt) = self.return_to
-            && rt != "mail"
-        {
-            return false;
-        }
-        if let Some(ref email) = self.reauthorize_email
-            && email.len() > 320
-        {
-            return false;
-        }
-        true
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -1696,15 +1596,11 @@ pub struct SystemCapabilitiesResponse {
     pub recommended_desktop_version: String,
     #[serde(rename = "accountApiEnabled")]
     pub account_api_enabled: bool,
-    #[serde(rename = "nylasEnabled")]
+    #[serde(rename = "mailEnabled")]
+    pub mail_enabled: bool,
+    #[serde(rename = "nylasEnabled", default)]
     pub nylas_enabled: bool,
     pub capabilities: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NylasAuthorizeResponse {
-    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1746,6 +1642,10 @@ pub struct Mailbox {
     pub can_set_sender_defaults: Option<bool>,
     #[serde(rename = "canTrack", skip_serializing_if = "Option::is_none")]
     pub can_track: Option<bool>,
+    #[serde(rename = "authStatus", skip_serializing_if = "Option::is_none")]
+    pub auth_status: Option<String>,
+    #[serde(rename = "reauthReason", skip_serializing_if = "Option::is_none")]
+    pub reauth_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2070,6 +1970,20 @@ pub struct MailSyncStatus {
     pub finished_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested: Option<bool>,
+    #[serde(rename = "processedHistoryId", skip_serializing_if = "Option::is_none")]
+    pub processed_history_id: Option<String>,
+    #[serde(
+        rename = "observedLatestHistoryId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub observed_latest_history_id: Option<String>,
+    #[serde(rename = "lastObservedAt", skip_serializing_if = "Option::is_none")]
+    pub last_observed_at: Option<String>,
+    #[serde(
+        rename = "unresolvedBadMessages",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unresolved_bad_messages: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2284,13 +2198,41 @@ pub struct MailSendRecipient {
     pub name: Option<String>,
 }
 
+fn is_valid_single_email(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 320
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, ',' | ';' | '<' | '>'))
+    {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    if local.is_empty()
+        || local.len() > 64
+        || domain.is_empty()
+        || domain.len() > 255
+        || domain.contains('@')
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
+        return false;
+    }
+    true
+}
+
 impl MailSendRecipient {
     pub fn is_valid(&self) -> bool {
-        if self.email.len() > 320 {
+        if !is_valid_single_email(&self.email) {
             return false;
         }
         if let Some(ref name) = self.name
-            && name.len() > 400
+            && (name.len() > 400 || name.chars().any(char::is_control))
         {
             return false;
         }
@@ -2310,7 +2252,13 @@ pub struct MailSendFile {
 
 impl MailSendFile {
     pub fn is_valid(&self) -> bool {
-        self.filename.len() <= 255
+        !self.filename.is_empty()
+            && self.filename.len() <= 255
+            && !self.filename.chars().any(char::is_control)
+            && self
+                .content_id
+                .as_deref()
+                .is_none_or(|cid| cid.len() <= 255 && !cid.chars().any(char::is_control))
     }
 }
 
@@ -2386,7 +2334,10 @@ impl MailSendRequest {
         {
             return false;
         }
-        if self.subject.len() > 998 || self.body.is_empty() {
+        if self.subject.len() > 998
+            || self.subject.chars().any(char::is_control)
+            || self.body.is_empty()
+        {
             return false;
         }
         if self.to.is_empty() || self.to.len() > 50 || self.to.iter().any(|r| !r.is_valid()) {
@@ -2403,7 +2354,7 @@ impl MailSendRequest {
             return false;
         }
         if let Some(ref from_email) = self.from_email
-            && from_email.len() > 320
+            && !is_valid_single_email(from_email)
         {
             return false;
         }

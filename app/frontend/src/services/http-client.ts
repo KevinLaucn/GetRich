@@ -7,7 +7,6 @@ import {
 import * as sdk from '../generated/api/sdk.gen.ts';
 import {
   zMailAccountsResponse,
-  zNylasStatusResponse,
   zSocialInboxConfiguration,
   zWorkspaceNotificationEvent,
 } from '../generated/api/validation-schema-core.gen.ts';
@@ -413,10 +412,6 @@ export function isValidSocialInboxConfiguration(payload: unknown): boolean {
   return zSocialInboxConfiguration.safeParse(payload).success;
 }
 
-export function isValidNylasMailAccounts(accounts: unknown): boolean {
+export function isValidMailAccounts(accounts: unknown): boolean {
   return zMailAccountsResponse.safeParse({ accounts }).success;
-}
-
-export function isValidNylasStatusResponse(payload: unknown): boolean {
-  return zNylasStatusResponse.safeParse(payload).success;
 }

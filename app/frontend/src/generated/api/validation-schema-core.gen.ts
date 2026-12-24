@@ -3,6 +3,7 @@ import * as z from 'zod';
 
 export const zMailbox = z.object({
     aliases: z.array(z.string()).nullish(),
+    authStatus: z.string().nullish(),
     canDisconnect: z.boolean().nullish(),
     canSetSenderDefaults: z.boolean().nullish(),
     canSetSenderName: z.boolean().nullish(),
@@ -14,6 +15,7 @@ export const zMailbox = z.object({
     email: z.string(),
     id: z.string(),
     provider: z.string(),
+    reauthReason: z.string().nullish(),
     replyTo: z.string().nullish(),
     senderName: z.string().nullish(),
     signatureHtml: z.string().nullish()
@@ -28,29 +30,6 @@ export const zNotificationKind = z.enum([
     'chat_message',
     'task_reminder'
 ]);
-
-export const zNylasPublicAccount = z.object({
-    email: z.string().nullish(),
-    provider: z.string().nullish()
-});
-
-export const zNylasRegion = z.enum(['us', 'eu']);
-
-export const zNylasPublicConfig = z.object({
-    accounts: z.array(zNylasPublicAccount),
-    applicationId: z.string(),
-    callback: z.string().nullish(),
-    environment: z.string().nullish(),
-    name: z.string(),
-    region: zNylasRegion
-});
-
-export const zNylasStatusResponse = z.object({
-    callbackUrl: z.string(),
-    configured: zNylasPublicConfig.nullish(),
-    managed: z.boolean().nullish(),
-    trackingAvailable: z.boolean()
-});
 
 export const zSocialInboxChannel = z.enum([
     'instagram',

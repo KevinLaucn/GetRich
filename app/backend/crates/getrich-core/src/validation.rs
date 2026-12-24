@@ -35,9 +35,6 @@ pub fn is_inline_only_mail_part(
         && (disposition.eq_ignore_ascii_case("inline") || provider_inline.unwrap_or(true))
 }
 
-pub static NYLAS_API_KEY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\x21-\x7e]{1,4096}$").unwrap());
-
 pub fn is_opaque_id(value: &str) -> bool {
     OPAQUE_ID_RE.is_match(value)
 }

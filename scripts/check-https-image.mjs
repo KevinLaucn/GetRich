@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, createSign, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { request } from 'node:https';
@@ -15,11 +15,28 @@ const project = 'getrich-https-' + randomBytes(8).toString('hex');
 const origin = 'https://getrich.example.test';
 const host = new URL(origin).host;
 const pixelHost = 'pixel.getrich.example.test';
-const webhookSecret = randomBytes(32).toString('hex');
-const nylasPath = '/api/integrations/nylas';
-const callbackPath = nylasPath + '/callback';
+const gmailPath = '/api/integrations/gmail';
+const callbackPath = gmailPath + '/callback';
 const callbackUrl = origin + callbackPath;
-const statusPath = nylasPath + '/status';
+const statusPath = gmailPath;
+const pubsubAudience = origin + '/webhooks/gmail/pubsub';
+const pubsubServiceAccount = 'gmail-push@fixture-proj.iam.gserviceaccount.com';
+const pubsubSubscription = 'projects/fixture-proj/subscriptions/gmail-sub';
+const { publicKey: jwtPublicKey, privateKey: jwtPrivateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwkPub = { ...jwtPublicKey.export({ format: 'jwk' }), kid: 'fixture-kid-1', use: 'sig', alg: 'RS256' };
+function signPubSubJwt() {
+  const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const head = b64u({ alg: 'RS256', typ: 'JWT', kid: 'fixture-kid-1' });
+  const claims = b64u({
+    iss: 'https://accounts.google.com',
+    aud: pubsubAudience,
+    email: pubsubServiceAccount,
+    email_verified: true,
+    exp: Math.floor(Date.now() / 1000) + 300,
+  });
+  const sig = createSign('RSA-SHA256').update(head + '.' + claims).sign(jwtPrivateKey).toString('base64url');
+  return head + '.' + claims + '.' + sig;
+}
 const sessionPath = '/api/account/session';
 const email = 'admin@example.test';
 const mailbox = 'test-mailbox@example.test';
@@ -61,41 +78,67 @@ function db(...args) {
 const mock = `
 import { createServer } from 'node:http';
 let exchanges = 0;
+let mailReady = false;
+const jwks = ${JSON.stringify({ keys: [jwkPub] })};
+const callback = ${JSON.stringify(callbackUrl)};
+const mailbox = ${JSON.stringify(mailbox)};
 createServer(async (req, res) => {
   const url = new URL(req.url, 'http://mock');
-  const callback = ${JSON.stringify(callbackUrl)};
   res.setHeader('Content-Type', 'application/json');
   const reply = (value, code = 200) => { res.statusCode = code; res.end(JSON.stringify(value)); };
   if (url.pathname === '/health') return reply({ exchanges });
-  if (req.headers.authorization !== 'Bearer fixture-key') return reply({}, 401);
-  if (req.method === 'GET' && url.pathname === '/v3/applications/redirect-uris') {
-    return reply({ data: [{ url: callback }] });
-  }
-  if (req.method === 'POST' && url.pathname === '/v3/connect/token') {
-    try {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks));
-      exchanges++;
-      if (body.redirect_uri !== callback || body.code !== 'test-auth-code'
-          || body.client_id !== 'getrich-https-fixture' || body.client_secret !== 'fixture-key') {
-        return reply({}, 400);
-      }
-      return reply({ grant_id: 'fixture-grant' });
-    } catch {
-      return reply({}, 400);
+  if (req.method === 'POST' && url.pathname === '/fixture-mail-ready') { mailReady = true; return reply({ ready: true }); }
+  if (req.method === 'GET' && url.pathname === '/oauth2/v3/certs') return reply(jwks);
+  if (req.method === 'POST' && url.pathname === '/token') {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+    exchanges++;
+    if (form.get('redirect_uri') !== callback || form.get('code') !== 'test-auth-code'
+        || form.get('client_id') !== 'getrich-https-fixture' || form.get('client_secret') !== 'fixture-secret-value') {
+      return reply({ error: 'invalid_grant' }, 400);
     }
+    return reply({ access_token: 'fixture-access-token', refresh_token: 'fixture-refresh-token', expires_in: 3600, scope: 'https://www.googleapis.com/auth/gmail.modify openid email', token_type: 'Bearer' });
   }
-  if (req.method === 'GET' && url.pathname === '/v3/grants/fixture-grant') {
-    return reply({ data: { id: 'fixture-grant', email: ${JSON.stringify(mailbox)}, provider: 'google' } });
+  if (req.headers.authorization !== 'Bearer fixture-access-token') return reply({}, 401);
+  if (req.method === 'GET' && url.pathname === '/gmail/v1/users/me/profile') {
+    return reply({ emailAddress: mailbox, historyId: '100', messagesTotal: 1, threadsTotal: 1 });
   }
-  if (url.pathname === '/v3/grants/fixture-grant/folders') {
-    return reply({ data: [{ id: 'inbox', attributes: [String.fromCharCode(92) + 'Inbox'] }] });
+  if (req.method === 'GET' && url.pathname === '/oauth2/v3/userinfo') {
+    return reply({ sub: 'sub-https-1', email: mailbox, name: 'Test Mailbox', email_verified: true });
   }
-  if (url.pathname === '/v3/grants/fixture-grant/messages') return reply({ data: [] });
-  if (url.pathname === '/v3/grants/fixture-grant/messages/fixture-event-message') {
-    return reply({ data: { id: 'fixture-event-message', thread_id: 'fixture-thread', date: 1700000000,
-      folders: ['inbox'], body: 'synthetic webhook body' } });
+  if (req.method === 'POST' && url.pathname === '/gmail/v1/users/me/watch') {
+    return reply({ historyId: '100', expiration: String(Date.now() + 7 * 86400_000) });
+  }
+  if (req.method === 'GET' && url.pathname === '/gmail/v1/users/me/messages') {
+    return reply({ messages: [] });
+  }
+  if (req.method === 'GET' && url.pathname === '/gmail/v1/users/me/history') {
+    if (!mailReady) return reply({ historyId: '100', history: [] });
+    if (url.searchParams.get('startHistoryId') === '105') return reply({ historyId: '105', history: [] });
+    return reply({
+      historyId: '105',
+      history: [{ id: '105', messagesAdded: [{ message: { id: 'fixture-event-message', threadId: 'fixture-thread' } }] }],
+    });
+  }
+  if (req.method === 'GET' && url.pathname === '/gmail/v1/users/me/messages/fixture-event-message') {
+    return reply({
+      id: 'fixture-event-message',
+      threadId: 'fixture-thread',
+      labelIds: ['INBOX', 'UNREAD'],
+      historyId: '105',
+      internalDate: String(Date.now() - 1000),
+      payload: {
+        mimeType: 'text/html',
+        headers: [
+          { name: 'Message-ID', value: '<fixture-event-message@example.test>' },
+          { name: 'From', value: 'sender@example.test' },
+          { name: 'To', value: mailbox },
+          { name: 'Subject', value: 'HTTPS PubSub Fixture' },
+        ],
+        body: { data: Buffer.from('synthetic webhook body').toString('base64url') },
+      },
+    });
   }
   return reply({}, 404);
 }).listen(9033, '0.0.0.0');
@@ -136,7 +179,7 @@ function writeFixture(port, pixelOrigin = 'https://' + pixelHost) {
           GETRICH_MASTER_KEY: masterKey, ...rolePasswords,
           GETRICH_MAIL_PIXEL_ORIGIN: pixelOrigin,
           GETRICH_ISOLATED_TEST_MODE: '1',
-          GETRICH_TEST_NYLAS_API_ORIGIN: 'http://mock:9033',
+          GETRICH_TEST_GMAIL_API_ORIGIN: 'http://mock:9033',
         },
         user: process.getuid() + ':' + process.getgid(),
         networks: ['isolated'],
@@ -230,34 +273,31 @@ async function session() {
   return cookie.split(';')[0];
 }
 const authorize = (cookie) =>
-  call(nylasPath + '/authorize', { method: 'POST', cookie, browserOrigin: origin, body: { provider: 'google', returnTo: 'mail' } });
+  call(gmailPath + '/authorize', { method: 'POST', cookie, browserOrigin: origin, body: { returnTo: 'mail' } });
 async function beginOAuth(cookie) {
-  const response = requireStatus(await authorize(cookie), 200, 'Nylas authorization start');
+  const response = requireStatus(await authorize(cookie), 200, 'Gmail authorization start');
   const url = new URL(JSON.parse(response.body).url);
-  assert.equal(url.pathname, '/v3/connect/auth');
+  assert.equal(url.pathname, '/o/oauth2/v2/auth');
   assert.equal(url.searchParams.get('redirect_uri'), callbackUrl);
   const state = url.searchParams.get('state');
   assert.ok(state);
   const stateHeader = response.headers['set-cookie'][0];
   assert.match(stateHeader, /; HttpOnly(?:;[^;]+)*; SameSite=Lax/);
   assert.match(stateHeader, /; Secure(?:;|$)/);
-  assert.ok(stateHeader.includes('; Path=' + callbackPath));
+  assert.ok(stateHeader.includes('; Path=' + gmailPath));
   assert.doesNotMatch(stateHeader, /;\s*domain=/i);
   assert.equal(stateHeader.split(';')[0].split('=')[1], state);
   return { path: callbackPath + '?' + new URLSearchParams({ state, code: 'test-auth-code' }), cookie: stateHeader.split(';')[0] };
 }
 function checkCallback(response, disposition) {
-  requireStatus(response, 303, 'OAuth callback');
-  assert.match(response.headers.location, new RegExp('(?:[?&])nylas=' + disposition + '$'));
+  requireStatus(response, 302, 'OAuth callback');
+  assert.match(response.headers.location, new RegExp('(?:[?&])gmail_oauth=' + disposition + '$'));
 }
 
 try {
   writeFileSync(envFile, '');
   writeFileSync(mockPath, mock);
   const integrationFixture = [
-    'NYLAS_CLIENT_ID=getrich-https-fixture', 'NYLAS_REGION=us', 'NYLAS_API_KEY=fixture-key',
-    'NYLAS_WEBHOOK_SECRET=' + webhookSecret,
-    'GETRICH_MAIL_WEBHOOK_ENABLED=1', 'GETRICH_MAIL_SYNC_ENABLED=1',
     'ZERNIO_API_KEY=fixture-zernio-key', 'GETRICH_FRANKFURTER_ENABLED=1',
     'GETRICH_FRANKFURTER_BASE=EUR', 'GETRICH_FRANKFURTER_QUOTES=USD,JPY', '',
   ].join('\n');
@@ -274,8 +314,8 @@ https://${pixelHost} {
   compose('up', '-d', '--wait', '--wait-timeout', '65', 'postgres', 'mock');
   assert.match(compose('run', '--rm', '--no-deps', 'migrate'), new RegExp(`${migrationCount} migrations applied`));
   importSettings();
-  // Import must not overwrite the stored key. The mock rejects this replacement if it takes effect.
-  writeFileSync(integrationImportEnv, integrationFixture.replace('NYLAS_API_KEY=fixture-key', 'NYLAS_API_KEY=wrong-repeat-import-key'), { mode: 0o600 });
+  // Import must not overwrite the stored key.
+  writeFileSync(integrationImportEnv, integrationFixture.replace('ZERNIO_API_KEY=fixture-zernio-key', 'ZERNIO_API_KEY=wrong-repeat-import-key'), { mode: 0o600 });
   assert.match(importSettings(), /0 provider\(s\)/);
   rmSync(integrationImportEnv);
   compose('up', '-d', '--wait', '--wait-timeout', '40', 'app', 'proxy');
@@ -292,14 +332,36 @@ https://${pixelHost} {
   const cookie = await session();
   requireStatus(await call(sessionPath, { cookie }), 200, 'Authenticated session');
   requireStatus(await call(statusPath), 401, 'Unauthorized integration status');
-  for (const provider of ['nylas', 'zernio']) {
-    const settingsPath = `/api/account/integrations/${provider}/configuration`;
-    requireStatus(await call(settingsPath), 401, 'Anonymous provider configuration');
-    const settings = requireStatus(await call(settingsPath, { cookie }), 200, 'Admin provider configuration');
-    assert.equal(JSON.parse(settings.body).hasApiKey, true);
-    assert.doesNotMatch(settings.body, /fixture-key|fixture-zernio-key|webhookSecret/);
-  }
-  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.integration_settings WHERE encrypted_config NOT LIKE '%fixture-key%' AND encrypted_config NOT LIKE '%fixture-zernio-key%'"), '2');
+  requireStatus(await call('/api/integrations/nylas/status', { cookie }), 404, 'Legacy Nylas route removed');
+  requireStatus(await call('/webhooks/nylas?challenge=disabled'), 404, 'Legacy Nylas challenge removed');
+  const legacyWebhook = await call('/webhooks/nylas', { method: 'POST', body: {} });
+  // Axum's GET-only SPA fallback may reject an unknown POST with 405 before
+  // its missing-path handler returns 404. Neither response can ACK a webhook.
+  assert.ok([404, 405].includes(legacyWebhook.status), 'Legacy Nylas webhook POST must not be accepted');
+
+  const zernioPath = '/api/account/integrations/zernio/configuration';
+  requireStatus(await call(zernioPath), 401, 'Anonymous Zernio configuration');
+  const zernioSettings = requireStatus(await call(zernioPath, { cookie }), 200, 'Admin Zernio configuration');
+  assert.equal(JSON.parse(zernioSettings.body).hasApiKey, true);
+  assert.doesNotMatch(zernioSettings.body, /fixture-zernio-key/);
+
+  requireStatus(await call(gmailPath, {
+    method: 'PUT', browserOrigin: origin, cookie,
+    headers: { 'Sec-Fetch-Site': 'same-origin' },
+    body: {
+      clientId: 'getrich-https-fixture',
+      clientSecret: 'fixture-secret-value',
+      pubsubProjectId: 'fixture-proj',
+      pubsubTopic: 'gmail-events',
+      pubsubSubscription: pubsubSubscription,
+      pubsubAudience: pubsubAudience,
+      pubsubServiceAccountEmail: pubsubServiceAccount,
+      pubsubEnabled: true,
+      syncEnabled: true,
+      trackingEnabled: true,
+    },
+  }), 200, 'Configure Gmail integration');
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.integration_settings WHERE encrypted_config NOT LIKE '%fixture-secret-value%' AND encrypted_config NOT LIKE '%fixture-zernio-key%'"), '2');
   const frankfurterPath = '/api/account/integrations/frankfurter';
   const frankfurter = JSON.parse(requireStatus(await call(frankfurterPath, { cookie }), 200, 'Imported Frankfurter configuration').body);
   assert.equal(frankfurter.apiUrl, 'https://api.frankfurter.dev/v2');
@@ -312,8 +374,7 @@ https://${pixelHost} {
   requireStatus(await authorize(undefined), 401, 'Unauthorized OAuth initiation');
   const first = requireStatus(await call(statusPath, { cookie, headers: { 'X-Forwarded-Host': 'other.example.test', 'X-Forwarded-Proto': 'http' } }), 200, 'OAuth status ignores forwarder-supplied public origin');
   assert.equal(JSON.parse(first.body).callbackUrl, callbackUrl);
-  assert.equal(JSON.parse(first.body).trackingAvailable, true, 'Pixel availability is independent of Nylas settings');
-  assert.deepEqual(JSON.parse(first.body).configured.accounts, []);
+  assert.equal(JSON.parse(first.body).trackingAvailable, true, 'Pixel availability is independent of Gmail settings');
   const preferencesPath = '/api/account/mail-preferences';
   const accountRequest = { cookie, headers: { 'Sec-Fetch-Site': 'same-origin' } };
   const defaults = requireStatus(await call(preferencesPath, accountRequest), 200, 'Account mail preferences');
@@ -326,55 +387,78 @@ https://${pixelHost} {
   assert.equal(JSON.parse(persistedTracking.body).mailOpenTrackingEnabled, true);
 
   const flow = await beginOAuth(cookie);
-  checkCallback(await call(flow.path), 'expired');
+  checkCallback(await call(flow.path, { cookie }), 'state_mismatch');
   const badState = new URL(flow.path, origin);
   badState.searchParams.set('state', 'wrong');
-  checkCallback(await call(badState.pathname + badState.search, { cookie: flow.cookie }), 'expired');
-  const success = await call(flow.path, { cookie: flow.cookie, headers: { 'Sec-Fetch-Site': 'cross-site' } });
+  checkCallback(await call(badState.pathname + badState.search, { cookie: cookie + '; ' + flow.cookie }), 'state_mismatch');
+  badState.searchParams.set('state', 'aaaaaaa邮件');
+  checkCallback(await call(badState.pathname + badState.search, { cookie: cookie + '; ' + flow.cookie }), 'state_mismatch');
+  const success = await call(flow.path, { cookie: cookie + '; ' + flow.cookie, headers: { 'Sec-Fetch-Site': 'cross-site' } });
   checkCallback(success, 'connected');
-  const cleared = success.headers['set-cookie'][0];
-  assert.match(cleared, /; Max-Age=0/);
-  assert.match(cleared, /; Secure(?:;|$)/);
-  checkCallback(await call(flow.path, { cookie: flow.cookie }), 'expired');
-  assert.equal(db('psql', '-Atc', "SELECT address FROM facai.mail_accounts WHERE provider_application_id = 'getrich-https-fixture' AND grant_id = 'fixture-grant'"), mailbox);
+  checkCallback(await call(flow.path, { cookie: cookie + '; ' + flow.cookie }), 'expired');
+  assert.equal(db('psql', '-Atc', `SELECT address FROM facai.mail_accounts WHERE provider_application_id = 'getrich-https-fixture' AND grant_id = 'gmail:${mailbox}'`), mailbox);
 
-  const webhookPath = '/webhooks/nylas';
-  const challenge = requireStatus(await call(webhookPath + '?challenge=integration-check'),
-    200, 'Integrated webhook challenge');
-  assert.equal(challenge.body, 'integration-check');
-  const webhook = {
-    specversion: '1.0', type: 'message.created', id: 'fixture-delivery',
-    data: { application_id: 'getrich-https-fixture', object: { id: 'fixture-event-message', grant_id: 'fixture-grant' } },
+  const pubsubPath = '/webhooks/gmail/pubsub';
+  const pushEnvelope = {
+    subscription: pubsubSubscription,
+    message: {
+      messageId: 'fixture-delivery',
+      publishTime: new Date().toISOString(),
+      data: Buffer.from(JSON.stringify({ emailAddress: mailbox, historyId: 105 })).toString('base64url'),
+    },
   };
-  const webhookSignature = createHmac('sha256', webhookSecret).update(JSON.stringify(webhook)).digest('hex');
-  requireStatus(await call(webhookPath, { method: 'POST', body: webhook }), 401, 'Unsigned webhook');
-  for (let i = 0; i < 2; i++) {
-    requireStatus(await call(webhookPath, {
-      method: 'POST', body: webhook, headers: { 'X-Nylas-Signature': webhookSignature },
-    }), 204, 'Signed webhook delivery');
-  }
-  for (let i = 0; i < 25; i++) {
-    if (db('psql', '-Atc', "SELECT count(*) FROM facai.nylas_webhook_jobs WHERE message_ref = 'fixture-event-message' AND finished_at IS NOT NULL AND last_error IS NULL") === '1') break;
+  requireStatus(await call(pubsubPath, { method: 'POST', body: pushEnvelope }), 401, 'Unsigned Pub/Sub push');
+  const jwt = signPubSubJwt();
+  const baselineEnvelope = {
+    subscription: pubsubSubscription,
+    message: {
+      messageId: 'fixture-baseline',
+      publishTime: new Date().toISOString(),
+      data: Buffer.from(JSON.stringify({ emailAddress: mailbox, historyId: 100 })).toString('base64url'),
+    },
+  };
+  requireStatus(await call(pubsubPath, {
+    method: 'POST', body: baselineEnvelope, headers: { Authorization: 'Bearer ' + jwt },
+  }), 204, 'Signed baseline bootstrap');
+  for (let i = 0; i < 35; i++) {
+    if (db('psql', '-Atc', "SELECT count(*) FROM facai.gmail_pubsub_notifications WHERE message_id = 'fixture-baseline' AND status = 'done'") === '1') break;
     await wait(400);
   }
-  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.nylas_webhook_jobs WHERE message_ref = 'fixture-event-message'"), '1');
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.gmail_pubsub_notifications WHERE message_id = 'fixture-baseline' AND status = 'done'"), '1');
+  compose('exec', '-T', 'mock', 'node', '-e',
+    "fetch('http://127.0.0.1:9033/fixture-mail-ready',{method:'POST'}).then(r=>r.json()).then(r=>{if(!r.ready)process.exit(1)})");
+  // A real incremental messagesAdded now arrives, distinct from the bootstrap.
+  pushEnvelope.message.publishTime = new Date().toISOString();
+  for (let i = 0; i < 2; i++) {
+    requireStatus(await call(pubsubPath, {
+      method: 'POST', body: pushEnvelope, headers: { Authorization: 'Bearer ' + jwt },
+    }), 204, 'Signed Pub/Sub push delivery');
+  }
+  for (let i = 0; i < 25; i++) {
+    if (db('psql', '-Atc', "SELECT count(*) FROM facai.gmail_pubsub_notifications WHERE message_id = 'fixture-delivery' AND status = 'done'") === '1') break;
+    await wait(400);
+  }
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.gmail_pubsub_notifications WHERE message_id = 'fixture-delivery'"), '1');
   assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.mail_message_bodies WHERE original_body = 'synthetic webhook body'"), '1');
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.gmail_pubsub_notifications WHERE message_id = 'fixture-delivery' AND status = 'done'"), '1');
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.notification_events WHERE kind='mail_new' AND title_label='HTTPS PubSub Fixture' AND target_payload->>'threadId' IS NOT NULL"), '1');
+  assert.equal(db('psql', '-Atc', "SELECT count(*) FROM facai.background_jobs j JOIN facai.notification_events e ON j.payload->>'eventId'=e.id::text WHERE j.queue='notifications' AND e.title_label='HTTPS PubSub Fixture'"), '1');
 
   const pixelToken = randomBytes(32).toString('base64url');
   const pixelDigest = createHash('sha256').update(pixelToken).digest('hex');
   const pixelPath = '/mail-open/' + pixelToken + '.png';
-  db('psql', '-qAtc', `SELECT facai.prepare_local_mail_receipt('getrich-https-fixture','us','fixture-grant','${pixelDigest}'); SELECT facai.confirm_local_mail_receipt('getrich-https-fixture','us','fixture-grant','${pixelDigest}','fixture-event-message','fixture-thread');`);
+  db('psql', '-qAtc', `SELECT facai.prepare_local_mail_receipt('getrich-https-fixture','google','gmail:${mailbox}','${pixelDigest}'); SELECT facai.confirm_local_mail_receipt('getrich-https-fixture','google','gmail:${mailbox}','${pixelDigest}','fixture-event-message','fixture-thread');`);
   requireStatus(await call(pixelPath), 404, 'Main app hostname cannot track');
   requireStatus(await call('/sign-in', { requestHost: pixelHost }), 403, 'Pixel hostname cannot serve app');
   const pixel = requireStatus(await call(pixelPath, { requestHost: pixelHost }), 200, 'Tracking pixel on isolated hostname');
   assert.equal(pixel.headers['content-type'], 'image/png');
   assert.equal(pixel.headers['cache-control'], 'no-store');
-  assert.equal(db('psql', '-Atc', "SELECT opened FROM facai.list_local_mail_receipts('getrich-https-fixture','us','fixture-grant',ARRAY['fixture-event-message'],false)"), 't');
+  assert.equal(db('psql', '-Atc', `SELECT opened FROM facai.list_local_mail_receipts('getrich-https-fixture','google','gmail:${mailbox}',ARRAY['fixture-event-message'],false)`), 't');
 
   const invalidated = await beginOAuth(cookie);
   requireStatus(await call('/api/account/logout', { method: 'POST', cookie, browserOrigin: origin }), 200, 'Logout');
   requireStatus(await call(sessionPath, { cookie }), 401, 'Logged-out session');
-  checkCallback(await call(invalidated.path, { cookie: invalidated.cookie }), 'expired');
+  checkCallback(await call(invalidated.path, { cookie: invalidated.cookie }), 'login_required');
   const exchanges = compose('exec', '-T', 'mock', 'node', '-e',
     "fetch('http://127.0.0.1:9033/health').then(r=>r.text()).then(console.log)");
   assert.deepEqual(JSON.parse(exchanges), { exchanges: 1 }, 'Only a valid callback reaches the mock token endpoint');
@@ -390,9 +474,8 @@ https://${pixelHost} {
   assert.equal(freshCookie.split('=')[0], cookie.split('=')[0], 'Internal port change must not rename session cookie');
   const changedPort = requireStatus(await call(statusPath, { cookie: freshCookie }), 200, 'Integration status after changing PORT');
   assert.equal(JSON.parse(changedPort.body).callbackUrl, callbackUrl);
-  assert.equal(JSON.parse(changedPort.body).configured.accounts[0].email, mailbox);
   await beginOAuth(freshCookie);
-  console.log('HTTPS image: trusted TLS, Host/Origin and cookie guards, one-shot Nylas OAuth with encrypted integration settings, webhook-to-worker archival, isolated tracking pixel and callback invariance across PORT changes.');
+  console.log('HTTPS image: trusted TLS, Host/Origin and cookie guards, one-shot Gmail OAuth with encrypted integration settings, Pub/Sub-to-worker archival, isolated tracking pixel and callback invariance across PORT changes.');
 } finally {
   try {
     compose('down', '--volumes', '--remove-orphans');

@@ -9,6 +9,7 @@ const withProvider = process.argv.includes('--provider');
 const withCheckpoint = process.argv.includes('--checkpoint');
 const withChunkFailure = process.argv.includes('--optional-chunk-failure');
 const withIndex = process.argv.includes('--draft-index');
+const withRecovery = process.argv.includes('--legacy-recovery');
 const withCloseRace = process.argv.includes('--draft-close-race');
 const pendingFixtureKey = '90000000-0000-4000-8000-000000000004';
 const pendingDraftTitle = '这封草稿正在发送';
@@ -21,8 +22,10 @@ const chrome = spawn(
   [
     '--headless',
     '--no-first-run',
+    '--no-proxy-server',
     '--disable-background-networking',
     '--remote-debugging-port=0',
+    '--remote-debugging-address=127.0.0.1',
     '--user-data-dir=' + folder,
     'about:blank',
   ],
@@ -31,7 +34,7 @@ const chrome = spawn(
 let ws;
 test: try {
   let dev;
-  for (let n = 0; n < 50; n++) {
+  for (let n = 0; n < 200; n++) {
     try {
       dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
       break;
@@ -88,7 +91,7 @@ test: try {
    localStorage.setItem('fcj-account-profile:'+email,JSON.stringify({dataSource:sessionStorage.getItem('mail-draft-fixture-mode') || 'live'}));
    const hasProvider = ${withProvider};
    const hasCheckpoint = ${withCheckpoint};
-   const sendBase = '/api/integrations/nylas/mail/send';
+   const sendBase = '/api/mail/send';
    const fixtureJobId = '90000000-0000-4000-8000-000000000001';
    window.fixtureSendReads = [];
    const providerKey = 'fixture-provider-draft:' + email;
@@ -136,7 +139,7 @@ test: try {
      const req = input instanceof Request ? input : new Request(input,options);
      const path = new URL(req.url, location.origin).pathname;
      if (!path.startsWith('/api/')) return originalFetch(input, options);
-     const drafts = '/api/integrations/nylas/mail/drafts';
+     const drafts = '/api/mail/drafts';
      if (req.method !== 'GET') {
        window.mailFixtureWrites.push(path);
        if (hasCheckpoint && path.endsWith('/release')) {
@@ -160,7 +163,7 @@ test: try {
        }
        return Response.json({error:'fixture_write_forbidden'},{status:403});
      }
-     if (hasCheckpoint && path === '/api/integrations/nylas/mail/send-history') {
+     if (hasCheckpoint && path === '/api/mail/send-history') {
        const known = sessionStorage.getItem('fixture-late-send-proof');
        const items = known ? [
          { jobId: fixtureJobId, submittedAt: '2026-01-01T00:00:00Z',
@@ -187,17 +190,42 @@ test: try {
      }
      const fixture = {
        '/api/account/session':{email,isSuperAdmin:true},
-       '/api/integrations/nylas/mail/accounts':{accounts:[{id:'a'.repeat(64),email:'mailbox@example.test',provider:'google',canWrite:hasProvider || hasCheckpoint},
+       '/api/mail/accounts':{accounts:[{id:(sessionStorage.getItem('fixture-desktop-server') === 'https://server-a.example.test' ? 'b' : 'a').repeat(64),email:'mailbox@example.test',provider:'google',canWrite:hasProvider || hasCheckpoint},
          ...(${withCloseRace} ? [{id:'b'.repeat(64),email:'sender@example.test',provider:'google',canWrite:true},
            {id:'c'.repeat(64),email:'alternate@example.test',provider:'google',canWrite:true}] : [])]},
        [drafts]: { drafts: [JSON.parse(sessionStorage.getItem(providerKey) || 'null')].filter(Boolean), nextCursor: null },
-       '/api/integrations/nylas/mail/inbox':{threads:[],nextCursor:null},
-       '/api/integrations/nylas/mail/unread-count':{unreadCount:0},
-       '/api/integrations/nylas/mail/total-count':{totalCount:0},
+       '/api/mail/inbox':{threads:[],nextCursor:null},
+       '/api/mail/unread-count':{unreadCount:0},
+       '/api/mail/total-count':{totalCount:0},
      };
      return Promise.resolve(Object.hasOwn(fixture,path) ? Response.json(fixture[path]) :
        Response.json({error:'fixture_not_found'},{status:404}));
    };
+   const desktopServer = sessionStorage.getItem('fixture-desktop-server');
+   if (${withRecovery} && desktopServer) {
+     window.recoveryIndexScans = 0;
+     const openCursor = IDBObjectStore.prototype.openCursor;
+     IDBObjectStore.prototype.openCursor = function(...args) {
+       if (this.name === 'draft-index') window.recoveryIndexScans++;
+       return openCursor.apply(this,args);
+     };
+     window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+       if (command === 'desktop_bootstrap_state') return {activeServer: desktopServer,activeAccount:[desktopServer,email]};
+       if (command === 'desktop_restore_session') return true;
+       if (command === 'desktop_http_request') {
+         if (args.serverUrl !== desktopServer) throw Error('Wrong desktop server');
+         const path = new URL(args.request.path, desktopServer);
+         const request = new Request(location.origin + path.pathname + path.search, {
+           method: args.request.method, body: args.request.body, headers: args.request.headers
+         });
+         const response = await window.fetch(request);
+         return {status:response.status,body:await response.text(),headers:{'content-type':'application/json'}};
+       }
+       if (command === 'desktop_update_status') return {state:'idle',currentVersion:'0.0.0-fixture'};
+       if (command === 'desktop_sync_status') return {phase:'completed',syncedThreads:0};
+       return null;
+     }};
+   }
  }`,
   });
   const check = async (expression) => {
@@ -226,6 +254,129 @@ test: try {
   });
   const nav = (label) =>
     `[...document.querySelectorAll('nav[aria-label=邮箱导航] button')].find(el=>el.querySelector('.workspace-nav-label')?.textContent===${JSON.stringify(label)})`;
+  if (withRecovery) {
+    const owner = 'draft-owner@example.test';
+    const oldMailbox = 'b'.repeat(64);
+    const newMailbox = 'a'.repeat(64);
+    const title = '旧邮箱未发送的富文本';
+    const pendingTitle = '旧邮箱发送待确认';
+    const otherTitle = '其他所有者的草稿';
+    const id = 'legacy-recovery-draft';
+    const rich = JSON.stringify({ root: { children: [{ type: 'mail-image', src: 'data:image/png;base64,AAEC' }] } });
+    const seed = new URL('/__draft_recovery_seed', origin).href;
+    const fulfillSeed = ({ data }) => {
+      const msg = JSON.parse(data);
+      if (msg.method !== 'Fetch.requestPaused') return;
+      void call('Fetch.fulfillRequest', {
+        requestId: msg.params.requestId, responseCode: 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+        body: Buffer.from('<!doctype html><title>Draft recovery seed</title>').toString('base64'),
+      });
+    };
+    ws.addEventListener('message', fulfillSeed);
+    await call('Fetch.enable', { patterns: [{ urlPattern: seed }] });
+    await call('Page.navigate', { url: seed });
+    await check(`document.title === 'Draft recovery seed'`);
+    ws.removeEventListener('message', fulfillSeed);
+    await call('Fetch.disable');
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('getrich-mail-drafts', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('drafts');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('drafts', 'readwrite');
+        const store = tx.objectStore('drafts');
+        const row = { id: ${JSON.stringify(id)}, updatedAt: 1700000000000, remote:{id:'old-provider-id',revision:'old'}, composer:{
+          kind:'new', accountId:${JSON.stringify(oldMailbox)}, localDraftMailbox:${JSON.stringify(oldMailbox)},
+          localDraftId:${JSON.stringify(id)}, remoteDraftVersion:{id:'old-provider-id',revision:'old'},
+          draft:{kind:'new',name:${JSON.stringify(title)},to:'buyer@example.test',cc:'',bcc:'',
+            body:'草稿正文',files:['proof.bin'],editorState:${JSON.stringify(rich)},
+            localAttachments:[{id:'proof',name:'proof.bin',size:4,file:new File([Uint8Array.from([0,1,254,255])],'proof.bin',{type:'application/octet-stream'})}]}
+        }};
+        store.put(row, ${JSON.stringify([owner, oldMailbox, id])});
+        store.put({...row,id:'pending',composer:{...row.composer,localDraftId:'pending',
+          retryPayload:{requestKey:${JSON.stringify(pendingFixtureKey)}},draft:{...row.composer.draft,name:${JSON.stringify(pendingTitle)}}}},
+          ${JSON.stringify([owner, oldMailbox, 'pending'])});
+        store.put({...row,composer:{...row.composer,draft:{...row.composer.draft,name:${JSON.stringify(otherTitle)}}}},
+          ${JSON.stringify(['different-owner@example.test', oldMailbox, id])});
+        tx.oncomplete = () => { db.close(); resolve(true); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    })`);
+    await call('Page.navigate', { url: new URL('/app/mail', origin).href });
+    await click(nav('草稿'));
+    await check(`document.body.innerText.includes('有 2 封本机草稿属于未连接的邮箱')`);
+    assert.ok(!(await evaluate(`document.body.innerText.includes(${JSON.stringify(title)})`)),
+      'old content must not show in the new account draft list');
+    await click(byText('恢复旧邮箱草稿'));
+    await check(`document.body.innerText.includes(${JSON.stringify(title)}) && document.body.innerText.includes(${JSON.stringify(pendingTitle)})`);
+    assert.ok(!(await evaluate(`document.body.innerText.includes(${JSON.stringify(otherTitle)})`)));
+    await evaluate(`{
+      const original = URL.createObjectURL;
+      window.recoveryExports = [];
+      URL.createObjectURL = function(blob) {
+        if (blob.type === 'application/zip') window.recoveryExports.push(blob);
+        return original.call(URL, blob);
+      };
+    }`);
+    const { unzipSync } = await import('fflate');
+    for (const [subject, pending] of [[title, false], [pendingTitle, true]]) {
+      await click(`[...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === ${JSON.stringify('导出草稿：' + subject)})`);
+      await check('window.recoveryExports.length >= ' + (pending ? 2 : 1));
+      const bytes = await evaluate(`window.recoveryExports.at(-1).arrayBuffer().then(buf=>Array.from(new Uint8Array(buf)))`);
+      const zip = unzipSync(Uint8Array.from(bytes));
+      const data = JSON.parse(new TextDecoder().decode(zip['draft.json']));
+      assert.equal(data.pendingSend, pending);
+      assert.equal(data.mailbox, oldMailbox);
+      assert.equal(data.draft.composer.draft.editorState, rich);
+      assert.equal(data.draft.composer.draft.body, '草稿正文');
+      assert.equal(data.draft.remote.id, 'old-provider-id');
+      assert.equal(data.draft.composer.retryPayload?.requestKey, pending ? pendingFixtureKey : undefined);
+      assert.deepEqual([...zip[data.draft.composer.draft.localAttachments[0].file.archiveFile]], [0, 1, 254, 255]);
+    }
+    assert.deepEqual(await evaluate('mailFixtureWrites'), [], 'recovery must not submit or upload old drafts');
+    assert.deepEqual(await evaluate('fixtureSendReads'), [], 'unknown old intents must not enter the current mailbox reconciliation');
+    const verifyStorage = () => evaluate(`new Promise((resolve,reject)=>{
+      const open=indexedDB.open('getrich-mail-drafts');
+      open.onerror=()=>reject(open.error);
+      open.onsuccess=()=>{
+        const db=open.result; const tx=db.transaction('drafts','readonly');
+        const old=tx.objectStore('drafts').get(${JSON.stringify([owner, oldMailbox, id])});
+        const keys=tx.objectStore('drafts').getAllKeys();
+        tx.oncomplete=async()=>{db.close();resolve({keys:keys.result,file:Array.from(new Uint8Array(await old.result.composer.draft.localAttachments[0].file.arrayBuffer()))});};
+        tx.onerror=()=>reject(tx.error);
+      };
+    })`);
+    const retained = await verifyStorage();
+    assert.deepEqual(retained.file, [0, 1, 254, 255]);
+    assert.equal(retained.keys.length, 3);
+    assert.ok(!retained.keys.some(key => key[1] === newMailbox));
+    await call('Page.reload');
+    await click(nav('草稿'));
+    await check(`document.body.innerText.includes('有 2 封本机草稿属于未连接的邮箱')`);
+    assert.deepEqual(await verifyStorage(), retained, 'reload must not duplicate or move records');
+    assert.deepEqual(await evaluate('mailFixtureWrites'), []);
+    console.log('Passed: v1 local draft recovery with separate provider identity, owner isolation, binary archive, pending send evidence, no new mailbox writes and no duplicates after reload.');
+    // Same WebView origin, same owner, different server. A sees its own
+    // connected mailbox's draft normally; B cannot enumerate or export it.
+    for (const [server, ownsDraft] of [['https://server-a.example.test', true], ['https://server-b.example.test', false]]) {
+      await evaluate(`sessionStorage.setItem('fixture-desktop-server',${JSON.stringify(server)})`);
+      await call('Page.reload');
+      await click(nav('草稿'));
+      await check(`document.body.innerText.includes('旧邮箱本机草稿恢复限制')`);
+      if (ownsDraft) await check(`document.body.innerText.includes(${JSON.stringify(title)})`);
+      else {
+        assert.ok(!(await evaluate(`document.body.innerText.includes(${JSON.stringify(title)}) || document.body.innerText.includes(${JSON.stringify(pendingTitle)})`)));
+        assert.ok(!(await evaluate(byText('恢复旧邮箱草稿') + ' != null')));
+      }
+      assert.equal(await evaluate('recoveryIndexScans'), 0, 'desktop must not enumerate ambiguous orphan scopes');
+      assert.deepEqual(await verifyStorage(), retained, 'desktop profile changes must not mutate legacy drafts');
+      assert.deepEqual(await evaluate('mailFixtureWrites'), []);
+    }
+    console.log('Passed: same desktop WebView A/B servers, same signed-in owner, no old orphan disclosure/export, original records intact.');
+    break test;
+  }
   if (withIndex) {
     const owner = 'draft-owner@example.test';
     const account = 'a'.repeat(64);
@@ -489,7 +640,7 @@ test: try {
     "location.search === '?tab=drafts' && document.body.innerText.includes('本地草稿回归')",
   );
   if (withProvider || withCheckpoint) {
-    assert.ok((await evaluate('window.mailFixtureWrites')).every((path) => path === '/api/integrations/nylas/mail/drafts/save'));
+    assert.ok((await evaluate('window.mailFixtureWrites')).every((path) => path === '/api/mail/drafts/save'));
   } else assert.deepEqual(await evaluate('window.mailFixtureWrites'), []);
   await call('Page.reload');
   await check(
@@ -500,7 +651,7 @@ test: try {
     "document.querySelector('[data-slot=dialog-content] input[placeholder*=主题]')?.value==='本地草稿回归'",
   );
   if (withProvider || withCheckpoint) {
-    assert.ok((await evaluate('window.mailFixtureWrites')).every((path) => path === '/api/integrations/nylas/mail/drafts/save'));
+    assert.ok((await evaluate('window.mailFixtureWrites')).every((path) => path === '/api/mail/drafts/save'));
   } else assert.deepEqual(await evaluate('window.mailFixtureWrites'), []);
   if (withProvider) {
     await editSubject('断网草稿');
@@ -604,7 +755,7 @@ test: try {
     await evaluate("sessionStorage.setItem('fixture-late-send-proof','sent')");
     await check(`(${localSubjects}).then(names => names.join() === '另一封待确认草稿')`);
     assert.ok(!(await evaluate('window.mailFixtureWrites')).some((path) => path.endsWith('/mail/send')));
-    console.log('Passed: 404 checked with durable release, original editable draft returned without POST send, and late positive Outbox evidence cleared exact local checkpoint without touching Nylas drafts.');
+    console.log('Passed: 404 checked with durable release, original editable draft returned without POST send, and late positive Outbox evidence cleared exact local checkpoint without touching provider drafts.');
   } else {
   await evaluate(
     "sessionStorage.setItem('mail-draft-fixture-owner','different-owner@example.test')",
@@ -623,7 +774,7 @@ test: try {
   });
   await check(isolatedDrafts);
   if (withProvider || withCheckpoint) {
-    assert.ok((await evaluate('window.mailFixtureWrites')).every((path) => path === '/api/integrations/nylas/mail/drafts/save'));
+    assert.ok((await evaluate('window.mailFixtureWrites')).every((path) => path === '/api/mail/drafts/save'));
   } else assert.deepEqual(await evaluate('window.mailFixtureWrites'), []);
   await call('Emulation.setDeviceMetricsOverride', {
     width: 1440,

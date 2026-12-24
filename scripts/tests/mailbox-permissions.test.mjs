@@ -27,7 +27,7 @@ test('Gmail maps exact receive, send and contacts scopes without guessing', () =
   assert.equal(states('google', ['https://example.test/auth/gmail.send']).send, 'missing');
 });
 
-test('Nylas needs both Microsoft send and mail write scopes; unknown or expired is explicit', () => {
+test('Gmail scopes, unknown or expired states are explicit', () => {
   assert.deepEqual(states('microsoft', ['Mail.Read', 'Mail.Send']), {
     receive: 'granted',
     send: 'missing',

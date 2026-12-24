@@ -14,11 +14,11 @@ import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { createMailSendQueue, type MailSendQueue } from './mail-send-queue';
 import {
-  readNylasMailHealthSummary,
-  readNylasMailSync,
-  retryNylasMailSync,
-  resyncNylasMail,
-} from '@/services/integrations/nylas';
+  readMailHealthSummary,
+  readMailSync,
+  retryMailSync,
+  resyncMail,
+} from '@/services/integrations/mail';
 import {
   isSyncInProgress,
   normalizeMailSyncStatus,
@@ -119,7 +119,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,
   );
-  const nylasSyncEnabled = integrationSnapshot.nylas?.data?.syncEnabled;
+  const mailSyncEnabled = integrationSnapshot.gmail?.data?.syncEnabled;
   const latest = useRef(new Map<string, NormalizedMailSyncStatus>());
   const retryRequests = useRef(new Map<string, AbortController>());
   const version = useRef(new Map<string, number>());
@@ -209,7 +209,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
           if (retryRequests.current.has(id)) return;
           const start = version.current.get(id);
           try {
-            const value = await readNylasMailSync(id, signal);
+            const value = await readMailSync(id, signal);
             if (!signal.aborted && start === version.current.get(id)) apply(account, value);
           } catch (error: unknown) {
             if (signal.aborted || start !== version.current.get(id)) return;
@@ -248,7 +248,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [accounts, apply, pollRevision, nylasSyncEnabled]);
+  }, [accounts, apply, pollRevision, mailSyncEnabled]);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -262,7 +262,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       inFlight = true;
       try {
-        const summary = await readNylasMailHealthSummary(signal);
+        const summary = await readMailHealthSummary(signal);
         if (signal.aborted) return;
         for (const item of summary.accounts ?? []) {
           if (!item.connected) {
@@ -328,7 +328,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         [id]: { ...current[id], pending: true, retryError: '' },
       }));
       try {
-        const value = await (action === 'resync' ? resyncNylasMail : retryNylasMailSync)(
+        const value = await (action === 'resync' ? resyncMail : retryMailSync)(
           id,
           controller.signal,
         );

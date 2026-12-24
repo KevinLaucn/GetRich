@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { DialogFooter } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
-import { searchNylasMailConversations } from '@/services/integrations/nylas';
+import { searchMailConversations } from '@/services/integrations/mail';
 import type { MailConversationSearchItem } from '@/services/http-client';
 
 export interface MailConversationMergeDialogProps {
@@ -50,7 +50,7 @@ export function MailConversationMergeDialog({
   const query = useQuery({
     queryKey: ['mail', accountId, 'conversationSearch', baseTargetId, debouncedSearch],
     queryFn: ({ signal }) =>
-      searchNylasMailConversations(accountId, debouncedSearch, baseTargetId, 20, signal),
+      searchMailConversations(accountId, debouncedSearch, baseTargetId, 20, signal),
     enabled: open && Boolean(accountId),
   });
 

@@ -149,7 +149,7 @@ audit: try {
     if (path === '/api/account/integrations/lifecycle') {
       return reply(200, {
         providers: [
-          { providerId: 'nylas', enabled: false, configured: false, health: 'disabled', connectedAccounts: 0 },
+          { providerId: 'gmail', enabled: false, configured: false, health: 'disabled', connectedAccounts: 0 },
           { providerId: 'zernio', enabled: true, configured: true, health: 'healthy', connectedAccounts: 1 },
           { providerId: 'frankfurter', enabled: true, configured: true, health: 'healthy', connectedAccounts: 0 },
         ],

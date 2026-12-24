@@ -107,7 +107,7 @@ export interface ServerCapabilities {
   minDesktopVersion: string;
   recommendedDesktopVersion: string;
   accountApiEnabled: boolean;
-  nylasEnabled: boolean;
+  mailEnabled: boolean;
   capabilities: string[];
 }
 

@@ -1,4 +1,4 @@
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions, type InfiniteData } from '@tanstack/react-query';
 import {
   appQueryClient,
   cachePolicies,
@@ -11,7 +11,7 @@ import {
   removePersistentIdbEntry,
   writePersistentIdbEntry,
 } from '@/lib/query-client';
-import { readNylasComposeOriginal, readNylasMessage, readNylasThread } from '@/services/integrations/nylas';
+import { readMailComposeOriginal, readMailMessage, readMailThread } from '@/services/integrations/mail';
 import type { MailMessageResponse, MailThreadResponse, MailThreadScopeMode } from '@/services/http-client';
 
 export function threadIdbKey(
@@ -58,6 +58,45 @@ export function mailMessageBodyRevision(
   return JSON.stringify([threadRevision, message.timestamp ?? null, message.truncated]);
 }
 
+/** Only reuse an exact in-memory reader identity; never cache old data under
+ * a new revision, reuse a previous cursor, or override authorization/404. */
+export function transientMailReadError(error: unknown): boolean {
+  if (!error) return true;
+  if (typeof error === 'string') return error.startsWith('请求失败: ');
+  const { status, code, name } = error as { status?: number; code?: string; name?: string };
+  if (status === 401 || status === 403 || status === 404 ||
+      code === 'provider_auth' || code === 'provider_not_found' ||
+      code === 'account_not_found' || code === 'mail_not_found' || code === 'login_required' ||
+      code === 'mail_not_connected' || name === 'AbortError') return false;
+  if (typeof status === 'number') return status === 0 || status === 408 || status === 429 || status >= 500;
+  return name === 'TypeError' || name === 'NetworkError' || code === 'provider_unavailable';
+}
+
+export function previousThreadReaderPages(
+  key: ReturnType<typeof queryKeys.mail.threadPage>,
+): InfiniteData<MailThreadResponse> | undefined {
+  const [, account, , thread, , scope, , mode] = key;
+  const candidates = appQueryClient.getQueriesData<InfiniteData<MailThreadResponse>>({
+    queryKey: queryKeys.mail.thread(account, thread),
+  }).filter(([candidate, data]) => candidate[4] === 'pages' && candidate[5] === scope &&
+    candidate[7] === mode && candidate[6] !== key[6] && Boolean(data?.pages.length));
+  return candidates.sort(([a], [b]) =>
+    (appQueryClient.getQueryState(b)?.dataUpdatedAt ?? 0) -
+    (appQueryClient.getQueryState(a)?.dataUpdatedAt ?? 0))[0]?.[1];
+}
+
+export function previousMailReaderBody(
+  key: ReturnType<typeof queryKeys.mail.messageBody>,
+): BodyDetail | undefined {
+  const [, account, , thread, , scope, message] = key;
+  return appQueryClient.getQueriesData<BodyDetail>({ queryKey: queryKeys.mail.thread(account, thread) })
+    .filter(([candidate, data]) => candidate.length === key.length && candidate[4] === 'body' &&
+      candidate[5] === scope && candidate[6] === message && candidate[7] !== key[7] &&
+      data && !data.bodyMissing)
+    .sort(([a], [b]) => (appQueryClient.getQueryState(b)?.dataUpdatedAt ?? 0) -
+      (appQueryClient.getQueryState(a)?.dataUpdatedAt ?? 0))[0]?.[1];
+}
+
 /** Foreground detail reads are only started after the user opens a thread. */
 export function mailThreadQuery(
   scope: string,
@@ -77,7 +116,7 @@ export function mailThreadQuery(
       const expectedScopeKey = getActiveCacheScopeKey();
       const idbKey = threadIdbKey(account, thread, revision, scopeMode);
       try {
-        const result = await readNylasThread(
+        const result = await readMailThread(
           account,
           thread,
           pageParam,
@@ -123,7 +162,7 @@ export function mailBodyQuery(
       // The reader keeps its smaller rendering budget; a complete, small
       // compose result can also satisfy a subsequent body read.
       if (verified && verified.body.length <= 64_000) return verified;
-      const { message: detail } = await readNylasMessage(account, thread, message, signal);
+      const { message: detail } = await readMailMessage(account, thread, message, signal);
       signal.throwIfAborted();
       if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
       return detail;
@@ -150,7 +189,7 @@ export function mailComposeOriginalQuery(
     networkMode: 'always',
     queryFn: async ({ signal }): Promise<BodyDetail> => {
       signal.throwIfAborted();
-      const { message: detail } = await readNylasComposeOriginal(account, thread, message, signal);
+      const { message: detail } = await readMailComposeOriginal(account, thread, message, signal);
       signal.throwIfAborted();
       if (getMemoryCacheScope() !== scope) throw new DOMException('Mail scope changed.', 'AbortError');
       // The scoped server read can replace an opaque provider handle with its

@@ -1,13 +1,12 @@
 use axum::http::StatusCode;
 use getrich_core::contracts::{
     AmazonAdsProfileInfo, AmazonAdsVerifyResponse, AmazonMarketplaceInfo, CommerceAmazonRegion,
-    EtsyShopInfo, EtsyVerifyResponse, IntegrationCallbackState, IntegrationWebhookState,
-    MedusaStoreInfo, NylasRegion, ShippingEnvironment,
+    EtsyShopInfo, EtsyVerifyResponse, MedusaStoreInfo, ShippingEnvironment,
 };
 use getrich_db::integration_settings::{
     IntegrationSettingsError, IntegrationSettingsStore, Provider,
 };
-use getrich_integrations::nylas::{NylasSettings, resolve_isolated_test_nylas_origin};
+use getrich_integrations::gmail::GmailSettings;
 use getrich_integrations::shipping::ShippingTokenCache;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,53 +23,114 @@ fn default_true() -> bool {
 
 // Secret-bearing types deliberately do not implement Debug.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct SavedNylasSettings {
+pub struct SavedGmailSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    pub application_id: String,
-    pub region: NylasRegion,
-    pub api_key: String,
-    pub webhook_secret: Option<String>,
-    pub webhook_destination_id: Option<String>,
-    pub webhook_enabled: bool,
+    pub client_id: String,
+    pub client_secret: String,
+    #[serde(default)]
+    pub pubsub_project_id: Option<String>,
+    #[serde(default)]
+    pub pubsub_topic: Option<String>,
+    #[serde(default)]
+    pub pubsub_subscription: Option<String>,
+    #[serde(default)]
+    pub pubsub_audience: Option<String>,
+    #[serde(default)]
+    pub pubsub_service_account_email: Option<String>,
+    #[serde(default)]
+    pub pubsub_enabled: bool,
+    #[serde(default = "default_true")]
     pub sync_enabled: bool,
     #[serde(default = "default_true")]
     pub tracking_enabled: bool,
-    pub callback_state: IntegrationCallbackState,
-    #[serde(default)]
-    pub callback_checked_url: Option<String>,
 }
 
-impl SavedNylasSettings {
-    pub fn webhook_state(&self) -> IntegrationWebhookState {
-        if !self.enabled || !self.webhook_enabled {
-            IntegrationWebhookState::Disabled
-        } else if self.webhook_secret.is_some() {
-            IntegrationWebhookState::Enabled
-        } else {
-            IntegrationWebhookState::PendingSecret
-        }
-    }
-
-    pub fn webhook_active(&self) -> bool {
-        self.webhook_state() == IntegrationWebhookState::Enabled
-    }
-
-    pub fn callback_at(&self, url: &str) -> IntegrationCallbackState {
-        if self.callback_checked_url.as_deref() == Some(url) {
-            self.callback_state
-        } else {
-            IntegrationCallbackState::Unknown
-        }
-    }
-
-    pub fn settings(&self, override_origin: Option<String>) -> NylasSettings {
-        NylasSettings {
-            application_id: self.application_id.clone(),
-            region: self.region,
-            api_key: self.api_key.clone(),
+impl SavedGmailSettings {
+    pub fn settings(&self, override_origin: Option<String>) -> GmailSettings {
+        GmailSettings {
+            client_id: self.client_id.clone(),
+            client_secret: self.client_secret.clone(),
+            pubsub_project_id: self.pubsub_project_id.clone(),
+            pubsub_topic: self.pubsub_topic.clone(),
+            pubsub_subscription: self.pubsub_subscription.clone(),
+            pubsub_audience: self.pubsub_audience.clone(),
+            pubsub_service_account_email: self.pubsub_service_account_email.clone(),
             base_url_override: override_origin,
         }
+    }
+
+    pub fn full_topic_name(&self) -> Option<String> {
+        let topic = self.pubsub_topic.as_deref()?.trim();
+        if topic.is_empty() {
+            return None;
+        }
+        if let Some(rest) = topic.strip_prefix("projects/") {
+            let (proj, tail) = rest.split_once("/topics/")?;
+            if proj.is_empty() || tail.is_empty() {
+                return None;
+            }
+            if let Some(expected_proj) = self
+                .pubsub_project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && proj != expected_proj
+            {
+                return None;
+            }
+            return Some(topic.to_string());
+        }
+        let project = self.pubsub_project_id.as_deref()?.trim();
+        if project.is_empty() {
+            return None;
+        }
+        Some(format!("projects/{project}/topics/{topic}"))
+    }
+
+    pub fn full_subscription_name(&self) -> Option<String> {
+        let sub = self.pubsub_subscription.as_deref()?.trim();
+        if sub.is_empty() {
+            return None;
+        }
+        if let Some(rest) = sub.strip_prefix("projects/") {
+            let (proj, tail) = rest.split_once("/subscriptions/")?;
+            if proj.is_empty() || tail.is_empty() {
+                return None;
+            }
+            if let Some(expected_proj) = self
+                .pubsub_project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && proj != expected_proj
+            {
+                return None;
+            }
+            return Some(sub.to_string());
+        }
+        let project = self.pubsub_project_id.as_deref()?.trim();
+        if project.is_empty() {
+            return None;
+        }
+        Some(format!("projects/{project}/subscriptions/{sub}"))
+    }
+
+    pub fn pubsub_push_config_complete(&self) -> bool {
+        let aud_ok = self
+            .pubsub_audience
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let sa_ok = self
+            .pubsub_service_account_email
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| s.contains('@') && !s.contains(char::is_whitespace));
+        self.full_topic_name().is_some()
+            && self.full_subscription_name().is_some()
+            && aud_ok
+            && sa_ok
     }
 }
 
@@ -352,8 +412,8 @@ impl<T: Clone> CommerceVerificationFlight<T> {
 /// out immediately to the single app's mailbox, ingress and worker modules.
 pub struct IntegrationAdministration {
     pub store: IntegrationSettingsStore,
-    pub nylas: watch::Sender<Option<SavedNylasSettings>>,
-    pub nylas_write: Mutex<()>,
+    pub gmail: watch::Sender<Option<SavedGmailSettings>>,
+    pub gmail_write: Mutex<()>,
     pub zernio_write: Mutex<()>,
     pub google_translate_write: Mutex<()>,
     pub amazon_sp_write: Mutex<()>,
@@ -367,7 +427,7 @@ pub struct IntegrationAdministration {
     pub yuntu_write: Mutex<()>,
     pub shipping_token_cache: ShippingTokenCache,
     pub commerce_oauth_states: Mutex<HashMap<String, PendingCommerceOAuth>>,
-    pub nylas_origin_override: Option<String>,
+    pub gmail_origin_override: Option<String>,
     pub zernio_origin_override: Option<String>,
     pub google_translate_origin_override: Option<String>,
     pub amazon_lwa_origin_override: Option<String>,
@@ -391,7 +451,7 @@ impl IntegrationAdministration {
         webhook_available: bool,
         sync_available: bool,
     ) -> Result<Self, IntegrationSettingsError> {
-        let nylas = store.read(Provider::Nylas).await?.map(|(_, value)| value);
+        let gmail = store.read(Provider::Gmail).await?.map(|(_, value)| value);
         let read_origin = |name| {
             std::env::var(name)
                 .ok()
@@ -401,15 +461,15 @@ impl IntegrationAdministration {
         let isolated_test_mode =
             std::env::var("GETRICH_ISOLATED_TEST_MODE").ok().as_deref() == Some("1");
         let allow_test_override = isolated_test_mode || std::env::var("FACAI_TEST_DB_URL").is_ok();
-        let nylas_origin_override = resolve_isolated_test_nylas_origin(
-            isolated_test_mode,
-            read_origin("GETRICH_TEST_NYLAS_API_ORIGIN").as_deref(),
-        )
-        .map_err(|_| IntegrationSettingsError::Unavailable)?;
+        let gmail_origin_override = if allow_test_override {
+            read_origin("GETRICH_TEST_GMAIL_API_ORIGIN")
+        } else {
+            None
+        };
         Ok(Self {
             store,
-            nylas: watch::channel(nylas).0,
-            nylas_write: Mutex::new(()),
+            gmail: watch::channel(gmail).0,
+            gmail_write: Mutex::new(()),
             zernio_write: Mutex::new(()),
             google_translate_write: Mutex::new(()),
             amazon_sp_write: Mutex::new(()),
@@ -423,7 +483,7 @@ impl IntegrationAdministration {
             yuntu_write: Mutex::new(()),
             shipping_token_cache: ShippingTokenCache::new(),
             commerce_oauth_states: Mutex::new(HashMap::new()),
-            nylas_origin_override,
+            gmail_origin_override,
             // Zernio's mock URL is confined to explicitly isolated DB runs.
             zernio_origin_override: std::env::var("FACAI_TEST_DB_URL")
                 .ok()
@@ -489,61 +549,7 @@ pub fn valid_webhook_secret(value: &str) -> bool {
 pub async fn import_legacy_environment(
     store: &IntegrationSettingsStore,
 ) -> Result<usize, &'static str> {
-    let has_nylas = [
-        "NYLAS_CLIENT_ID",
-        "NYLAS_REGION",
-        "NYLAS_API_KEY",
-        "NYLAS_API_KEY_FILE",
-    ]
-    .iter()
-    .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()));
     let mut imported = 0;
-    if has_nylas
-        && store
-            .read::<SavedNylasSettings>(Provider::Nylas)
-            .await
-            .map_err(|_| "Could not read saved Nylas settings.")?
-            .is_none()
-    {
-        let settings =
-            NylasSettings::from_env().map_err(|_| "Invalid legacy Nylas configuration.")?;
-        let webhook_secret =
-            read_secret("NYLAS_WEBHOOK_SECRET", "NYLAS_WEBHOOK_SECRET_FILE").await?;
-        if webhook_secret
-            .as_deref()
-            .is_some_and(|value| !valid_webhook_secret(value))
-        {
-            return Err("Invalid legacy Nylas webhook secret.");
-        }
-        let webhook_destination_id = env_value("NYLAS_WEBHOOK_DESTINATION_ID")?;
-        if webhook_destination_id
-            .as_deref()
-            .is_some_and(|value| !valid_ident(value))
-        {
-            return Err("Invalid legacy Nylas webhook destination.");
-        }
-        let config = SavedNylasSettings {
-            enabled: true,
-            application_id: settings.application_id,
-            region: settings.region,
-            api_key: settings.api_key,
-            webhook_secret,
-            webhook_destination_id,
-            webhook_enabled: env_flag("GETRICH_MAIL_WEBHOOK_ENABLED")?,
-            sync_enabled: env_flag("GETRICH_MAIL_SYNC_ENABLED")?,
-            tracking_enabled: true,
-            callback_state: IntegrationCallbackState::Unknown,
-            callback_checked_url: None,
-        };
-        if store
-            .write(Provider::Nylas, None, &config)
-            .await
-            .map_err(|_| "Could not import Nylas settings.")?
-            .is_some()
-        {
-            imported += 1;
-        }
-    }
     if store
         .read::<SavedZernioSettings>(Provider::Zernio)
         .await
@@ -585,14 +591,6 @@ fn env_value(name: &str) -> Result<Option<String>, &'static str> {
     }
 }
 
-fn env_flag(name: &str) -> Result<bool, &'static str> {
-    match env_value(name)?.as_deref() {
-        None | Some("0") => Ok(false),
-        Some("1") => Ok(true),
-        _ => Err("Invalid legacy integration flag."),
-    }
-}
-
 async fn read_secret(direct: &str, file: &str) -> Result<Option<String>, &'static str> {
     match (env_value(direct)?, env_value(file)?) {
         (Some(_), Some(_)) => Err("Configure only one source for each integration secret."),
@@ -624,32 +622,5 @@ mod tests {
         assert_eq!(first, Ok(1));
         assert_eq!(second, Ok(1));
         assert_eq!(flight.run(async { Ok(2) }).await, Ok(2));
-    }
-
-    #[test]
-    fn readiness_is_scoped_to_the_checked_callback() {
-        let config = SavedNylasSettings {
-            enabled: true,
-            application_id: "fixture".into(),
-            region: NylasRegion::Us,
-            api_key: "fixture".into(),
-            webhook_secret: None,
-            webhook_destination_id: None,
-            webhook_enabled: false,
-            sync_enabled: false,
-            tracking_enabled: true,
-            callback_state: IntegrationCallbackState::Registered,
-            callback_checked_url: Some(
-                "https://desk.example.test/api/integrations/nylas/callback".into(),
-            ),
-        };
-        assert!(matches!(
-            config.callback_at("https://desk.example.test/api/integrations/nylas/callback"),
-            IntegrationCallbackState::Registered
-        ));
-        assert!(matches!(
-            config.callback_at("https://new.example.test/api/integrations/nylas/callback"),
-            IntegrationCallbackState::Unknown
-        ));
     }
 }

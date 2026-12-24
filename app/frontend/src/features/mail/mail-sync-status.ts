@@ -10,6 +10,10 @@ export interface MailSyncStatusInput {
   lastManualCompletedAt?: string | null;
   lastSyncedAt?: string | null;
   error?: string | null;
+  processedHistoryId?: string | null;
+  observedLatestHistoryId?: string | null;
+  lastObservedAt?: string | null;
+  unresolvedBadMessages?: number | null;
 }
 
 export type NormalizedMailSyncStatus =
@@ -24,18 +28,42 @@ export type NormalizedMailSyncStatus =
       lastManualCompletedAt: string | null;
       lastSyncedAt: string | null;
       error: string | null;
+      processedHistoryId: string | null;
+      observedLatestHistoryId: string | null;
+      lastObservedAt: string | null;
+      unresolvedBadMessages: number | null;
     };
 
 const states = new Set<string>(['idle', 'running', 'retrying', 'complete', 'failed']);
+const stateAliases: Record<string, MailSyncState> = {
+  idle: 'idle',
+  active: 'idle',
+  running: 'running',
+  bootstrapping: 'running',
+  syncing: 'running',
+  retrying: 'retrying',
+  rate_limited: 'retrying',
+  repair_pending: 'retrying',
+  history_expired: 'retrying',
+  complete: 'complete',
+  failed: 'failed',
+  error: 'failed',
+  auth_blocked: 'failed',
+  revoked: 'failed',
+  reauth_required: 'failed',
+};
 const errorHints: Record<string, string> = {
   provider_auth: '请重新授权邮箱后再重试。',
   provider_limit: '邮箱服务暂时限流，请稍后重试。',
   provider_rejected: '邮箱服务拒绝了同步请求，请检查授权后重试。',
+  refresh_revoked: 'Google OAuth 授权已过期或被撤销，请重新授权邮箱。',
 };
 const timestamp = (value: unknown): string | null =>
   typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
 const count = (value: unknown): number | null =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+const historyIdText = (value: unknown): string | null =>
+  typeof value === 'string' && /^\d+$/.test(value.trim()) ? value.trim() : null;
 
 export function normalizeMailSyncStatus(
   value: MailSyncStatusInput | null | undefined,
@@ -44,10 +72,11 @@ export function normalizeMailSyncStatus(
     const lastSyncedAt = lastSyncTimestamp(value);
     return lastSyncedAt ? { enabled: false, lastSyncedAt } : { enabled: false };
   }
-  if (!value?.state || !states.has(value.state)) return null;
+  const mappedState = value?.state ? (stateAliases[value.state] ?? (states.has(value.state) ? (value.state as MailSyncState) : null)) : null;
+  if (!value || !mappedState) return null;
   return {
     enabled: true,
-    state: value.state as MailSyncState,
+    state: mappedState,
     syncedCount: count(value.syncedCount),
     totalCount: count(value.totalCount),
     finishedAt: timestamp(value.finishedAt),
@@ -58,6 +87,10 @@ export function normalizeMailSyncStatus(
       typeof value.error === 'string' && Object.hasOwn(errorHints, value.error)
         ? value.error
         : null,
+    processedHistoryId: historyIdText(value.processedHistoryId),
+    observedLatestHistoryId: historyIdText(value.observedLatestHistoryId),
+    lastObservedAt: timestamp(value.lastObservedAt),
+    unresolvedBadMessages: count(value.unresolvedBadMessages),
   };
 }
 
@@ -111,6 +144,22 @@ export function syncProgressLabel({
   if (syncedCount == null) return '';
   if (totalCount == null || totalCount < syncedCount) return syncCountLabel({ syncedCount });
   return `${syncedCount.toLocaleString('zh-CN')} / ${totalCount.toLocaleString('zh-CN')} 封`;
+}
+
+export function syncLagSummary(
+  status: MailSyncStatusInput | NormalizedMailSyncStatus | null | undefined,
+): string | null {
+  if (!status || status.enabled === false) return null;
+  const processed = historyIdText(status.processedHistoryId);
+  const observed = historyIdText(status.observedLatestHistoryId);
+  if (observed && processed) {
+    return BigInt(observed) > BigInt(processed)
+      ? `待追平（已观测 ${observed} / 已处理 ${processed}）`
+      : `已追平（水位 ${processed}）`;
+  }
+  if (processed) return `已处理水位 ${processed}`;
+  if (observed) return `已观测目标 ${observed}`;
+  return null;
 }
 
 export function syncNotification(

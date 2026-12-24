@@ -49,14 +49,6 @@ name = "getrich-app"
 path = "src/bin/app.rs"
 
 [[bin]]
-name = "getrich-mail-webhook"
-path = "src/bin/mail_webhook.rs"
-
-[[bin]]
-name = "getrich-mail-worker"
-path = "src/bin/mail_worker.rs"
-
-[[bin]]
 name = "getrich-mail-pixel"
 path = "src/bin/mail_pixel.rs"
 

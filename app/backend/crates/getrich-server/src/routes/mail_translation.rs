@@ -16,9 +16,9 @@ use super::account::{
     parse_json_body, require_auth_and_origin, require_auth_and_origin_with_query,
 };
 use super::mail::{
-    guard_mail_request, load_scoped_message, resolve_message_ref, resolve_scoped_account,
+    guard_mail_request, load_scoped_message, mail_error_response, resolve_message_ref,
+    resolve_scoped_account,
 };
-use super::nylas::nylas_error_response;
 use super::{json_error, json_ok};
 use crate::state::{AppState, notification_subject};
 
@@ -203,7 +203,7 @@ async fn message(
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
     let method = if retry.is_some() { "POST" } else { "GET" };
-    let (nylas, cfg) = match guard_mail_request(state, headers, method, uri).await {
+    let (mail, cfg) = match guard_mail_request(state, headers, method, uri).await {
         Ok(pair) => pair,
         Err(r) => return r,
     };
@@ -211,31 +211,31 @@ async fn message(
         return storage_error();
     };
     let (account, token_scope) =
-        match resolve_scoped_account(state, &nylas, &cfg, &q.account_id).await {
+        match resolve_scoped_account(state, &mail, &cfg, &q.account_id).await {
             Ok(pair) => pair,
             Err(r) => return r,
         };
     let (provider_msg, provider_thread) = match resolve_message_ref(
-        &nylas,
+        &mail,
         &cfg,
         &token_scope,
-        &account.id,
+        &account.grant_id,
         &q.message_id,
         &q.thread_id,
     )
     .await
     {
         Ok(pair) => pair,
-        Err(err) => return nylas_error_response(err),
+        Err(err) => return mail_error_response(err),
     };
     let subject = notification_subject(&state.config, session_email);
     let scope = MailTranslationMessageScope {
         scope: MailTranslationScope {
             subject: &subject,
-            app_id: &cfg.settings.application_id,
-            region: cfg.settings.region_str(),
+            app_id: &cfg.app_id,
+            region: cfg.region,
         },
-        grant: &account.id,
+        grant: &account.grant_id,
         thread: &provider_thread,
         message: &provider_msg,
     };
@@ -274,10 +274,17 @@ async fn message(
         }
         let result = store.request_message(scope, retry).await;
         if matches!(result, Ok(false))
-            && let Err(err) =
-                load_scoped_message(&nylas, &cfg, &account, &provider_msg, &provider_thread).await
+            && let Err(err) = load_scoped_message(
+                state,
+                &mail,
+                &cfg,
+                &account,
+                &provider_msg,
+                &provider_thread,
+            )
+            .await
         {
-            return nylas_error_response(err);
+            return mail_error_response(err);
         }
         match if matches!(result, Ok(false)) {
             store.request_message(scope, retry).await

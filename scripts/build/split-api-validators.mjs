@@ -50,7 +50,7 @@ function mark(name, family) {
 }
 
 // These four checks are synchronous: cached responses and foreground events.
-for (const name of ['zWorkspaceNotificationEvent', 'zMailAccountsResponse', 'zNylasStatusResponse', 'zSocialInboxConfiguration']) {
+for (const name of ['zWorkspaceNotificationEvent', 'zMailAccountsResponse', 'zSocialInboxConfiguration']) {
   mark(name, 'core');
 }
 
@@ -60,7 +60,7 @@ function groupFor(path) {
   if (accountPath.startsWith('tasks')) return 'tasks';
   if (accountPath.startsWith('agent/')) return 'assistant';
   if (accountPath.startsWith('chat/')) return 'chat';
-  if (accountPath.startsWith('mail-translation/') || path.startsWith('/api/integrations/nylas/mail/')) return 'mail';
+  if (accountPath.startsWith('mail-translation/') || path.startsWith('/api/mail/')) return 'mail';
   if (accountPath.startsWith('integrations/') || path.startsWith('/api/integrations/')) return 'integrations';
   return 'account';
 }

@@ -6,7 +6,7 @@ import {
   queryKeys,
   subscribeCacheScope,
 } from '@/lib/query-client';
-import { readNylasContactPicture } from '@/services/integrations/nylas';
+import { readMailContactPicture } from '@/services/integrations/mail';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { queueMailContactPicture } from './mail-preview-queue';
 
@@ -22,7 +22,7 @@ export function useLiveMailboxPictures(
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,
   );
-  const nylasDisabled = snapshot.nylas?.data?.enabled === false;
+  const mailDisabled = snapshot.gmail?.data?.enabled === false;
   const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
 
   const normalized = useMemo(
@@ -37,14 +37,14 @@ export function useLiveMailboxPictures(
   const results = useQueries({
     queries: normalized.map(({ id, email }) => ({
       queryKey: queryKeys.mail.contactPicture(id, email),
-      enabled: Boolean(id && email) && !nylasDisabled,
+      enabled: Boolean(id && email) && !mailDisabled,
       staleTime: cachePolicies.contactPicture.staleTime,
       gcTime: cachePolicies.contactPicture.gcTime,
       retry: false,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const expectedScope = scope;
         const { url } = await queueMailContactPicture(signal, () =>
-          readNylasContactPicture(id, email, signal),
+          readMailContactPicture(id, email, signal),
         );
         signal.throwIfAborted();
         if (getMemoryCacheScope() !== expectedScope) {
@@ -58,12 +58,12 @@ export function useLiveMailboxPictures(
   return useMemo(() => {
     const map: Record<string, MailboxPictureState> = {};
     normalized.forEach(({ id, email }, index) => {
-      const enabled = Boolean(id && email) && !nylasDisabled;
+      const enabled = Boolean(id && email) && !mailDisabled;
       const result = results[index];
       const url = result?.data ?? null;
       const pending = enabled && result?.data === undefined && result?.status === 'pending';
       map[id] = { url, pending };
     });
     return map;
-  }, [normalized, nylasDisabled, results]);
+  }, [normalized, mailDisabled, results]);
 }

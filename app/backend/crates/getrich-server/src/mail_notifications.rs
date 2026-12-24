@@ -1,13 +1,12 @@
 //! Local Web Push dispatcher. Use the same process as the SSE streams so an
 //! acknowledged foreground notification doesn't also produce a browser push.
 
-use crate::routes::mail::find_folder_id;
-use crate::state::{
-    AppState, MailForegroundHub, NylasRuntime, PushRuntime, push_encryption_workspace,
-};
+use crate::integration_settings::SavedGmailSettings;
+use crate::state::{AppState, MailForegroundHub, PushRuntime, push_encryption_workspace};
 use getrich_core::contracts::{ForegroundMailEvent, PushSubscription};
 use getrich_core::crypto::{CredentialCrypto, EncryptionContext};
 use getrich_core::navigation::mail_thread_path;
+use getrich_db::gmail::PostgresGmailStore;
 use getrich_db::pool::DbError;
 use getrich_db::push::{ClaimedPushDelivery, MailPushStore};
 use getrich_integrations::web_push::send_web_push_with_client;
@@ -53,14 +52,13 @@ pub fn start(state: &AppState) -> Option<JoinHandle<()>> {
         return None;
     }
     let workspace_scope = push_encryption_workspace(&state.config);
-    let (push, nylas, crypto) = (
+    let (push, gmail_store, integrations, crypto) = (
         Arc::clone(state.push.as_ref()?),
-        Arc::clone(state.nylas.as_ref()?),
+        state.gmail_store.clone()?,
+        state.integrations.as_ref()?,
         state.crypto.clone()?,
     );
-    if !nylas.managed {
-        return None;
-    }
+    let gmail_settings = integrations.gmail.subscribe();
 
     Some(tokio::spawn(async move {
         let mut scan = ScanState::default();
@@ -75,9 +73,17 @@ pub fn start(state: &AppState) -> Option<JoinHandle<()>> {
                     send_web_push_with_client(client, vapid, &sub, &payload, Some(&topic)).await
                 }
             };
-            if scan_accounts(&push, &nylas, &crypto, workspace_scope, &mut scan, &send)
-                .await
-                .is_err()
+            if scan_accounts(
+                &push,
+                &gmail_store,
+                &gmail_settings,
+                &crypto,
+                workspace_scope,
+                &mut scan,
+                &send,
+            )
+            .await
+            .is_err()
             {
                 scan.warn();
             }
@@ -87,7 +93,8 @@ pub fn start(state: &AppState) -> Option<JoinHandle<()>> {
 
 async fn scan_accounts<F, SendFuture>(
     push: &PushRuntime,
-    nylas: &NylasRuntime,
+    gmail_store: &PostgresGmailStore,
+    gmail_settings: &tokio::sync::watch::Receiver<Option<SavedGmailSettings>>,
     crypto: &CredentialCrypto,
     workspace_scope: &str,
     scan: &mut ScanState,
@@ -105,41 +112,27 @@ where
     if scopes.is_empty() {
         return Ok(());
     }
-    let Some((stored, settings, store)) = nylas.saved_configuration() else {
+    let Some(cfg) = gmail_settings.borrow().clone() else {
         return Ok(());
     };
-    if !stored.enabled {
+    if !cfg.enabled {
         return Ok(());
     }
     scan.inboxes.retain(|_, (at, _)| at.elapsed() < INBOX_TTL);
-    for account in store.list_accounts().await? {
-        let local_id = crypto.stable_id("mail-account", &[&settings.application_id, &account.id]);
+    for account in gmail_store.list_accounts().await? {
+        let local_id = crypto.stable_id("mail-account", &["gmail", &account.grant_id]);
         if !scopes.contains("all") && !scopes.contains(&local_id) {
             continue;
         }
-        let folder = if let Some((_, folder)) = scan.inboxes.get(&local_id) {
-            folder.clone()
-        } else {
-            let Ok(folder) = find_folder_id(nylas, &settings, &account.id, "inbox").await else {
-                scan.warn();
-                continue;
-            };
-            if scan.inboxes.len() >= 128 {
-                scan.inboxes.clear();
-            }
-            scan.inboxes
-                .insert(local_id.clone(), (Instant::now(), folder.clone()));
-            folder
-        };
         let lease = Uuid::new_v4();
         let deliveries = push
             .store
             .claim_deliveries(
-                &settings.application_id,
-                settings.region_str(),
-                &account.id,
+                &cfg.client_id,
+                "google",
+                &account.grant_id,
                 &local_id,
-                &folder,
+                "INBOX",
                 lease,
             )
             .await;

@@ -21,10 +21,10 @@ import {
 } from '@/services/browser-notifications';
 import { quietHoursActive } from '@/services/notification-preferences';
 import {
-  readNylasContactPicture,
-  readNylasMailAccounts,
-  readNylasNotificationPreview,
-} from '@/services/integrations/nylas';
+  readMailContactPicture,
+  readMailAccounts,
+  readMailNotificationPreview,
+} from '@/services/integrations/mail';
 import type {
   ForegroundMailPayload,
   MailPreviewItem,
@@ -182,7 +182,7 @@ function reportOnce(
       latest.current.mailNotificationPreview !== false &&
       message.senderEmail
     ) {
-      avatarSrc = await readNylasContactPicture(accountId, message.senderEmail, signal)
+      avatarSrc = await readMailContactPicture(accountId, message.senderEmail, signal)
         .then((res) => res?.url || undefined)
         .catch(() => undefined);
     }
@@ -444,7 +444,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       pending = true;
       clearTimeout(timer);
       try {
-        const { accounts } = await readNylasMailAccounts(signal);
+        const { accounts } = await readMailAccounts(signal);
         if (signal.aborted) return;
         await Promise.allSettled(
           accounts.map(async ({ id }) => {
@@ -453,7 +453,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
               baselines.delete(id);
               return;
             }
-            const { messages } = (await readNylasNotificationPreview(id, signal)) as {
+            const { messages } = (await readMailNotificationPreview(id, signal)) as {
               messages: Array<{
                 id: string;
                 timestamp: number;

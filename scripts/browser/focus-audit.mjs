@@ -21,8 +21,10 @@ const chrome = spawn(
   [
     '--headless',
     '--no-first-run',
+    '--no-proxy-server',
     '--disable-background-networking',
     '--remote-debugging-port=0',
+    '--remote-debugging-address=127.0.0.1',
     '--user-data-dir=' + folder,
     'about:blank',
   ],
@@ -31,7 +33,7 @@ const chrome = spawn(
 let ws;
 audit: try {
   let dev;
-  for (let n = 0; n < 50; n++) {
+  for (let n = 0; n < 200; n++) {
     try {
       dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
       break;
@@ -156,7 +158,7 @@ audit: try {
     await call('Fetch.enable', { patterns: [{ urlPattern: new URL('/api/*', origin).href }] });
     const mailbox = 'a'.repeat(64);
     const thread = '709e1111-0000-4000-8000-000000000001';
-    const base = '/api/integrations/nylas/mail/';
+    const base = '/api/mail/';
     let fixtureUnread = true;
     let refuseUnread = false;
     let deferNextReadThread = true;
@@ -318,7 +320,8 @@ audit: try {
   } else {
     // Strictly isolate the data plane while allowing the server-session bootstrap fixture.
     await call('Page.addScriptToEvaluateOnNewDocument', {
-      source: `const browserFetch = window.fetch; window.fetch = (input, options) => {
+      source: `localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');
+        const browserFetch = window.fetch; window.fetch = (input, options) => {
         if (new URL(input instanceof Request ? input.url : input, location.origin).pathname === '/api/account/session') {
           return Promise.resolve(Response.json({email:'dialog-test@example.test',isSuperAdmin:false}));
         } return browserFetch(input, options);
@@ -1149,6 +1152,7 @@ audit: try {
     await ok(path + ' arrival');
   }
   const listRow = '.mx-row';
+  await check('!!document.querySelector(".mx-row")');
   await key('j', 'KeyJ', 74, 0, 'j');
   await field('.mx-row');
   await ok('J from an unfocused list focuses a real row');
@@ -1158,7 +1162,7 @@ audit: try {
   await check("!!document.activeElement.closest('[role=menu][data-open]')");
   await key('Escape', 'Escape', 27);
   await check("!document.querySelector('[role=menu][data-open]')");
-  await bodyFocus();
+  await field(listRow);
   await ok('right-click menu: ArrowDown then Esc');
   await pointer(listRow);
   await check("!!document.querySelector('.mx-letter')");
@@ -1334,7 +1338,7 @@ audit: try {
     "Array.from(document.querySelectorAll('[role=menuitem]')).find(e=>e.textContent.includes('新建联系人')).click()",
   );
   await check("!!document.querySelector('#customer-name')");
-  await bodyFocus();
+  await check("!document.activeElement.closest('[role=dialog]')");
   await ok('new contact does not focus first field');
   await pointer('#customer-source');
   await check("!!document.querySelector('[data-slot=select-content][data-open]')");
@@ -1345,12 +1349,14 @@ audit: try {
     "!document.querySelector('[data-slot=select-content][data-open]') && !!document.querySelector('#customer-name')",
   );
   await check("!document.activeElement.closest('[data-slot=select-content]')");
-  assert.notEqual(await evaluate('document.activeElement.id'), 'customer-source');
-  await ok('select Esc does not restore trigger');
+  assert.equal(await evaluate('document.activeElement.id'), 'customer-source');
+  await ok('select Esc restores trigger');
   await key('Escape', 'Escape', 27);
   await check("!document.querySelector('#customer-name')");
   await openPath('/app/chat');
   await routeCheck('/app/chat');
+  await check("!!document.querySelector('.cx-row, .cx-compose-editor [contenteditable=true]')");
+  await evaluate("if (!document.querySelector('.cx-compose-editor [contenteditable=true]')) document.querySelector('.cx-row')?.click()");
   await check("!!document.querySelector('.cx-compose-editor [contenteditable=true]')");
   await bodyFocus();
   const notes = '[role=tab][data-value=note]';
@@ -1384,7 +1390,7 @@ audit: try {
   });
   await openPath('/app/settings');
   await routeCheck('/app/settings');
-  await click('.workspace-nav-row[data-glide-row=account]');
+  await click('.workspace-nav-row[data-workspace-row=account]');
   await check(
     "location.pathname==='/app/settings/account' && document.activeElement===document.body",
   );

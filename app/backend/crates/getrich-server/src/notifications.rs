@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::integration_settings::SavedNylasSettings;
+use crate::integration_settings::SavedGmailSettings;
 use crate::state::{
     AppState, MailForegroundHub, NotificationRuntime, PushRuntime, notification_subject,
     push_encryption_workspace,
@@ -35,6 +35,9 @@ const TERMINAL_NOTICE_INTERVAL: Duration = Duration::from_secs(15);
 const DEVICE_FANOUT: usize = 4;
 const LEASE_DURATION_MS: i64 = 120_000;
 const MAIL_SEND_FAILED_KEY: &str = "mail_health:send_failed:";
+const MAIL_MUTATION_FAILED_KEY: &str = "mail_health:mutation_failed:";
+const MAIL_MUTATION_FAILED_TITLE: &str = "邮件操作未全部完成";
+const MAIL_MUTATION_FAILED_BODY: &str = "请刷新邮件并核对实际状态。";
 const MAIL_SENT_PATH: &str = "/app/mail?tab=sent";
 const MAIL_SEND_FAILED_TITLE: &str = "邮件未发送";
 const MAIL_SEND_FAILED_BODY: &str = "请在邮件的发送记录中查看。";
@@ -227,15 +230,21 @@ pub fn build_event_for_target(
         .event_key
         .strip_prefix(MAIL_SEND_FAILED_KEY)
         .and_then(|id| Uuid::parse_str(id).ok());
+    let failed_mutation = stored
+        .event_key
+        .strip_prefix(MAIL_MUTATION_FAILED_KEY)
+        .and_then(|id| Uuid::parse_str(id).ok());
     let (generic_title, generic_body) = if failed_send.is_some() {
         (MAIL_SEND_FAILED_TITLE, MAIL_SEND_FAILED_BODY)
+    } else if failed_mutation.is_some() {
+        (MAIL_MUTATION_FAILED_TITLE, MAIL_MUTATION_FAILED_BODY)
     } else {
         generic_copy(kind)
     };
     let (target, path) = resolve_target_and_path(stored);
     let channel = parse_channel(stored.channel.as_deref());
 
-    let event_id = if let Some(job_id) = failed_send {
+    let event_id = if let Some(job_id) = failed_send.or(failed_mutation) {
         job_id.simple().to_string()
     } else if stored.event_key.starts_with("mail_health:") {
         stored.id.simple().to_string()
@@ -243,7 +252,7 @@ pub fn build_event_for_target(
         stored.event_key.clone()
     };
 
-    if !allow_preview || failed_send.is_some() {
+    if !allow_preview || failed_send.is_some() || failed_mutation.is_some() {
         return WorkspaceNotificationEvent {
             id: event_id,
             receipt: Uuid::new_v4().to_string(),
@@ -479,7 +488,7 @@ async fn check_mail_health_alerts(
     store: &UnifiedNotificationStore,
     config: &AppConfig,
     archive: &MailArchiveStore,
-    cfg: &SavedNylasSettings,
+    cfg: &SavedGmailSettings,
 ) {
     if !cfg.enabled {
         return;
@@ -487,13 +496,9 @@ async fn check_mail_health_alerts(
     let Some(admin_email) = config.admin_email.as_deref() else {
         return;
     };
-    let settings = cfg.settings(None);
     let workspace_scope = push_encryption_workspace(config).to_owned();
     let recipient_subject = notification_subject(config, admin_email);
-    let Ok(raw) = archive
-        .health_summary(&settings.application_id, settings.region_str())
-        .await
-    else {
+    let Ok(raw) = archive.health_summary(&cfg.client_id, "gmail").await else {
         return;
     };
     let bucket = chrono::Utc::now().timestamp() / 21_600;
@@ -528,6 +533,30 @@ fn mail_send_failed_event(job: Uuid, workspace: &str, recipient: &str) -> NewNot
         target_payload: json!({ "path": MAIL_SENT_PATH }),
         sender_label: None,
         title_label: Some(MAIL_SEND_FAILED_TITLE.to_owned()),
+        preview_snippet: None,
+    }
+}
+
+fn mail_mutation_failed_event(
+    job: Uuid,
+    thread: Option<Uuid>,
+    workspace: &str,
+    recipient: &str,
+) -> NewNotificationEvent {
+    let path = thread
+        .map(|id| mail_thread_path(&id.to_string()))
+        .unwrap_or_else(|| "/app/mail".to_owned());
+    NewNotificationEvent {
+        event_key: format!("{MAIL_MUTATION_FAILED_KEY}{job}"),
+        kind: "mail_new".to_owned(),
+        workspace_scope: workspace.to_owned(),
+        recipient_subject: recipient.to_owned(),
+        source_account_id: "system".to_owned(),
+        channel: None,
+        target_type: "mail_thread".to_owned(),
+        target_payload: json!({"path":path}),
+        sender_label: None,
+        title_label: Some(MAIL_MUTATION_FAILED_TITLE.to_owned()),
         preview_snippet: None,
     }
 }
@@ -748,7 +777,7 @@ impl NotificationWorker {
     async fn intake(
         &self,
         archive: Option<MailArchiveStore>,
-        settings: Option<watch::Receiver<Option<SavedNylasSettings>>>,
+        settings: Option<watch::Receiver<Option<SavedGmailSettings>>>,
         wake: broadcast::Sender<()>,
         mut stop_rx: watch::Receiver<bool>,
     ) {
@@ -761,6 +790,32 @@ impl NotificationWorker {
                 _ = stop_rx.changed() => return,
                 _ = ticker.tick() => {}
             }
+            // Deliver terminal mutation warnings even if the mailbox or
+            // integration was subsequently disabled. Match only the original
+            // validated admin owner; do not expose old-account notifications to a new owner.
+            if let (Some(crypto), Some(admin)) =
+                (self.crypto.as_ref(), self.config.admin_email.as_deref())
+            {
+                let owner = mail_send_owner_scope(crypto, &admin.trim().to_ascii_lowercase());
+                let workspace = push_encryption_workspace(&self.config);
+                let subject = notification_subject(&self.config, admin);
+                match self
+                    .runtime
+                    .store
+                    .enqueue_mail_mutation_failure_notices(&owner, |job, thread| {
+                        mail_mutation_failed_event(job, thread, workspace, &subject)
+                    })
+                    .await
+                {
+                    Ok(count) if count > 0 => {
+                        let _ = wake.send(());
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "Failed to queue terminal mailbox mutation notices")
+                    }
+                }
+            }
             let cfg = settings
                 .as_ref()
                 .and_then(|settings| settings.borrow().clone());
@@ -768,19 +823,15 @@ impl NotificationWorker {
                 if let (Some(crypto), Some(admin)) =
                     (self.crypto.as_ref(), self.config.admin_email.as_deref())
                 {
-                    let config = cfg.settings(None);
                     let owner = mail_send_owner_scope(crypto, admin);
                     let workspace = push_encryption_workspace(&self.config);
                     let subject = notification_subject(&self.config, admin);
                     match self
                         .runtime
                         .store
-                        .enqueue_mail_failure_notices(
-                            &owner,
-                            &config.application_id,
-                            config.region_str(),
-                            |job| mail_send_failed_event(job, workspace, &subject),
-                        )
+                        .enqueue_mail_failure_notices(&owner, &cfg.client_id, "gmail", |job| {
+                            mail_send_failed_event(job, workspace, &subject)
+                        })
                         .await
                     {
                         Ok(count) if count > 0 => {
@@ -812,17 +863,21 @@ impl NotificationWorker {
 
 pub fn start(state: &AppState, stop_rx: watch::Receiver<bool>) -> Option<JoinHandle<()>> {
     let runtime = Arc::clone(state.notifications.as_ref()?);
-    let persisted = state.nylas.as_ref().and_then(|n| n.persisted.as_ref());
+    let listener_pool = state
+        .gmail_store
+        .as_ref()
+        .map(|g| g.pool().clone())
+        .or_else(|| state.tasks.as_ref().map(|t| t.pool().clone()));
     let worker = NotificationWorker {
         runtime,
         config: state.config.clone(),
         crypto: state.crypto.clone(),
         push: state.push.clone(),
         infra: Arc::clone(&state.infra),
-        listener_pool: persisted.map(|p| p.pool.clone()),
+        listener_pool,
     };
-    let archive = state.nylas.as_ref().and_then(|n| n.archive.clone());
-    let settings = persisted.map(|p| p.settings.clone());
+    let archive = state.mail.as_ref().and_then(|m| m.archive.clone());
+    let settings = state.integrations.as_ref().map(|i| i.gmail.subscribe());
     let (wake, _) = broadcast::channel(8);
     Some(tokio::spawn(async move {
         // Critical and ordinary device fanout each have independent bounded
@@ -840,6 +895,36 @@ pub fn start(state: &AppState, stop_rx: watch::Receiver<bool>) -> Option<JoinHan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_mutation_warning_is_truthful_without_previews_and_links_to_local_thread() {
+        let job = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let event = mail_mutation_failed_event(job, Some(thread), "fixture", "fixture-owner");
+        let stored = StoredNotificationEvent {
+            id: Uuid::new_v4(),
+            event_key: event.event_key,
+            kind: event.kind,
+            workspace_scope: event.workspace_scope,
+            recipient_subject: event.recipient_subject,
+            source_account_id: event.source_account_id,
+            channel: event.channel,
+            target_type: event.target_type,
+            target_payload: event.target_payload,
+            sender_label: event.sender_label,
+            title_label: event.title_label,
+            preview_snippet: event.preview_snippet,
+            created_at: "2026-12-24T00:00:00Z".into(),
+        };
+        for preview in [false, true] {
+            let payload = build_event_for_target(&stored, preview);
+            assert_eq!(payload.id, job.simple().to_string());
+            assert_eq!(payload.title, MAIL_MUTATION_FAILED_TITLE);
+            assert_eq!(payload.description, MAIL_MUTATION_FAILED_BODY);
+            assert_eq!(payload.subtitle, None);
+            assert_eq!(payload.path, mail_thread_path(&thread.to_string()));
+        }
+    }
 
     #[test]
     fn terminal_send_failure_has_truthful_copy_even_without_previews() {

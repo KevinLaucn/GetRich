@@ -10,9 +10,10 @@ import {
 import {
   requestAccountOperation,
   requestApi,
+  requestGeneratedOperation,
+  type GmailIntegrationConfigurationResponse,
   type IntegrationLifecycleListResponse,
   type IntegrationLifecycleSummary,
-  type NylasIntegrationConfigurationResponse,
   type ApiErrorResponse,
   type FrankfurterSettings,
   type FrankfurterTestRequest,
@@ -76,7 +77,7 @@ export type IntegrationAppSummary<TApp extends IntegrationAppSummaryInput> = TAp
 
 type BuiltinIntegrationDataMap = {
   zernio: ZernioCheckResult;
-  nylas: NylasIntegrationConfigurationResponse;
+  gmail: GmailIntegrationConfigurationResponse;
   frankfurter: FrankfurterSettings;
   lifecycle: IntegrationLifecycleListResponse;
 };
@@ -304,14 +305,14 @@ export function createIntegrationStatusStore<TMap extends Record<string, unknown
 
 export const integrationStatuses = createIntegrationStatusStore<BuiltinIntegrationDataMap>({
   zernio: { read: checkZernioConnection, map: mapZernioStatus },
-  nylas: {
-    read: (signal) => requestAccountOperation('nylasConfigurationRead', { signal }),
+  gmail: {
+    read: (signal) => requestGeneratedOperation('getGmailIntegration', { signal }),
     map: (data) =>
       !data?.configured
         ? 'not_connected'
         : data.enabled === false
           ? 'disabled'
-          : data.callbackState === 'registered'
+          : data.hasClientSecret
             ? 'healthy'
             : 'unverified',
   },
@@ -347,7 +348,9 @@ export async function setIntegrationEnabled(
   toggleSequence.set(providerId, seq);
   const snap = integrationStatuses.getSnapshot();
   const hasBuiltinReader =
-    providerId === 'nylas' || providerId === 'zernio' || providerId === 'frankfurter';
+    providerId === 'gmail' ||
+    providerId === 'zernio' ||
+    providerId === 'frankfurter';
   const previous = hasBuiltinReader ? snap[providerId] : undefined;
   const previousLifecycle = getLifecycleSummary(snap, providerId);
 
@@ -369,10 +372,10 @@ export async function setIntegrationEnabled(
       health: enabled ? (previousLifecycle.health === 'disabled' ? 'unverified' : previousLifecycle.health) : 'disabled',
     });
   }
-  if (providerId === 'nylas' && previous?.data && typeof previous.data === 'object') {
+  if (providerId === 'gmail' && previous?.data && typeof previous.data === 'object') {
     integrationStatuses.set(
-      'nylas',
-      { ...(previous.data as NylasIntegrationConfigurationResponse), enabled },
+      'gmail',
+      { ...(previous.data as GmailIntegrationConfigurationResponse), enabled },
       generation,
     );
   } else if (providerId === 'zernio' && previous?.data && typeof previous.data === 'object') {
@@ -431,17 +434,17 @@ export function summarizeIntegration<
   entry?: IntegrationStatusEntry<unknown>,
   lifecycle?: IntegrationLifecycleSummary,
 ): IntegrationAppSummary<TApp> {
-  if (app.implemented === false && !['zernio', 'nylas', 'frankfurter'].includes(app.id)) {
+  if (app.implemented === false && !['zernio', 'gmail', 'frankfurter'].includes(app.id)) {
     return { ...app, connectionStatus: 'unimplemented', connected: false };
   }
   let status: IntegrationConnectionStatus =
     entry?.status ??
-    (['zernio', 'nylas', 'frankfurter'].includes(app.id) ? 'unverified' : 'not_connected');
+    (['zernio', 'gmail', 'frankfurter'].includes(app.id) ? 'unverified' : 'not_connected');
   const result = entry?.data;
   let connected = false;
-  if (app.id === 'nylas' && result && typeof result === 'object' && 'configured' in result) {
-    const nylas = result as NylasIntegrationConfigurationResponse;
-    connected = nylas.configured === true && (nylas.enabled === false || status === 'healthy');
+  if (app.id === 'gmail' && result && typeof result === 'object' && 'configured' in result) {
+    const gmail = result as GmailIntegrationConfigurationResponse;
+    connected = gmail.configured === true && (gmail.enabled === false || status === 'healthy');
   } else if (
     app.id === 'frankfurter' &&
     result &&

@@ -1,5 +1,5 @@
 // Generated from OpenAPI and @hey-api Zod by scripts/build/split-api-validators.mjs.
-import { zAmazonAdsConfigGetResponse, zAmazonAdsConfigUpdateBody, zAmazonAdsConfigUpdateResponse, zAmazonAdsDisconnectResponse, zAmazonAdsOAuthStartResponse2, zAmazonAdsVerifyProfilesResponse, zAmazonSpApiConfigGetResponse, zAmazonSpApiConfigTestBody, zAmazonSpApiConfigTestResponse, zAmazonSpApiConfigUpdateBody, zAmazonSpApiConfigUpdateResponse, zCodexLoginCancelBody, zCodexLoginCancelResponse, zCodexLoginStartBody, zCodexLoginStartResponse2, zCodexLogoutResponse, zCodexModelsResponse, zCodexStatusResponse2, zCodexTestResponse2, zCodexUsageResponse2, zEtsyConfigGetResponse, zEtsyConfigUpdateBody, zEtsyConfigUpdateResponse, zEtsyDisconnectResponse, zEtsyOAuthStartResponse2, zEtsyVerifyShopsResponse, zFedexConfigGetResponse, zFedexConfigTestBody, zFedexConfigTestResponse, zFedexConfigUpdateBody, zFedexConfigUpdateResponse, zFrankfurterReadResponse, zFrankfurterTestBody, zFrankfurterTestResponse2, zFrankfurterUpdateBody, zFrankfurterUpdateResponse, zGoogleTranslateConfigGetResponse, zGoogleTranslateConfigTestBody, zGoogleTranslateConfigTestResponse, zGoogleTranslateConfigUpdateBody, zGoogleTranslateConfigUpdateResponse, zGoogleTranslateTextsBody, zGoogleTranslateTextsResponse, zIntegrationCredentialRevealBody, zIntegrationCredentialRevealResponse2, zIntegrationLifecycleListResponse2, zIntegrationSetEnabledBody, zIntegrationSetEnabledResponse, zMedusaConfigGetResponse, zMedusaConfigTestBody, zMedusaConfigTestResponse, zMedusaConfigUpdateBody, zMedusaConfigUpdateResponse, zNylasAuthorizeBody, zNylasAuthorizeResponse2, zNylasConfigurationDisableBody, zNylasConfigurationDisableResponse, zNylasConfigurationReadResponse, zNylasConfigurationTestBody, zNylasConfigurationTestResponse, zNylasConfigurationUpdateBody, zNylasConfigurationUpdateResponse, zNylasSaveBody, zNylasSaveResponse2, zNylasStatusResponse2, zNylasTestBody, zNylasTestResponse2, zShippingQuoteRatesBody, zShippingQuoteRatesResponse, zUpsConfigGetResponse, zUpsConfigTestBody, zUpsConfigTestResponse, zUpsConfigUpdateBody, zUpsConfigUpdateResponse, zYuntuConfigGetResponse, zYuntuConfigTestBody, zYuntuConfigTestResponse, zYuntuConfigUpdateBody, zYuntuConfigUpdateResponse, zZernioConfigurationReadResponse, zZernioConfigurationTestBody, zZernioConfigurationTestResponse, zZernioConfigurationUpdateBody, zZernioConfigurationUpdateResponse, zZernioStatusResponse2 } from './validation-schema-integrations.gen.ts';
+import { zAmazonAdsConfigGetResponse, zAmazonAdsConfigUpdateBody, zAmazonAdsConfigUpdateResponse, zAmazonAdsDisconnectResponse, zAmazonAdsOAuthStartResponse2, zAmazonAdsVerifyProfilesResponse, zAmazonSpApiConfigGetResponse, zAmazonSpApiConfigTestBody, zAmazonSpApiConfigTestResponse, zAmazonSpApiConfigUpdateBody, zAmazonSpApiConfigUpdateResponse, zAuthorizeGmailBody, zAuthorizeGmailResponse, zCodexLoginCancelBody, zCodexLoginCancelResponse, zCodexLoginStartBody, zCodexLoginStartResponse2, zCodexLogoutResponse, zCodexModelsResponse, zCodexStatusResponse2, zCodexTestResponse2, zCodexUsageResponse2, zEtsyConfigGetResponse, zEtsyConfigUpdateBody, zEtsyConfigUpdateResponse, zEtsyDisconnectResponse, zEtsyOAuthStartResponse2, zEtsyVerifyShopsResponse, zFedexConfigGetResponse, zFedexConfigTestBody, zFedexConfigTestResponse, zFedexConfigUpdateBody, zFedexConfigUpdateResponse, zFrankfurterReadResponse, zFrankfurterTestBody, zFrankfurterTestResponse2, zFrankfurterUpdateBody, zFrankfurterUpdateResponse, zGetGmailIntegrationResponse, zGoogleTranslateConfigGetResponse, zGoogleTranslateConfigTestBody, zGoogleTranslateConfigTestResponse, zGoogleTranslateConfigUpdateBody, zGoogleTranslateConfigUpdateResponse, zGoogleTranslateTextsBody, zGoogleTranslateTextsResponse, zIntegrationCredentialRevealBody, zIntegrationCredentialRevealResponse2, zIntegrationLifecycleListResponse2, zIntegrationSetEnabledBody, zIntegrationSetEnabledResponse, zMedusaConfigGetResponse, zMedusaConfigTestBody, zMedusaConfigTestResponse, zMedusaConfigUpdateBody, zMedusaConfigUpdateResponse, zPutGmailIntegrationBody, zPutGmailIntegrationResponse, zShippingQuoteRatesBody, zShippingQuoteRatesResponse, zTestGmailIntegrationBody, zTestGmailIntegrationResponse, zUpsConfigGetResponse, zUpsConfigTestBody, zUpsConfigTestResponse, zUpsConfigUpdateBody, zUpsConfigUpdateResponse, zYuntuConfigGetResponse, zYuntuConfigTestBody, zYuntuConfigTestResponse, zYuntuConfigUpdateBody, zYuntuConfigUpdateResponse, zZernioConfigurationReadResponse, zZernioConfigurationTestBody, zZernioConfigurationTestResponse, zZernioConfigurationUpdateBody, zZernioConfigurationUpdateResponse, zZernioStatusResponse2 } from './validation-schema-integrations.gen.ts';
 
 export default {
   "amazonAdsConfigGet": { response: zAmazonAdsConfigGetResponse },
@@ -10,6 +10,7 @@ export default {
   "amazonSpApiConfigGet": { response: zAmazonSpApiConfigGetResponse },
   "amazonSpApiConfigTest": { response: zAmazonSpApiConfigTestResponse, body: zAmazonSpApiConfigTestBody },
   "amazonSpApiConfigUpdate": { response: zAmazonSpApiConfigUpdateResponse, body: zAmazonSpApiConfigUpdateBody },
+  "authorizeGmail": { response: zAuthorizeGmailResponse, body: zAuthorizeGmailBody },
   "codexLoginCancel": { response: zCodexLoginCancelResponse, body: zCodexLoginCancelBody },
   "codexLoginStart": { response: zCodexLoginStartResponse2, body: zCodexLoginStartBody },
   "codexLogout": { response: zCodexLogoutResponse },
@@ -28,6 +29,7 @@ export default {
   "frankfurterRead": { response: zFrankfurterReadResponse },
   "frankfurterTest": { response: zFrankfurterTestResponse2, body: zFrankfurterTestBody },
   "frankfurterUpdate": { response: zFrankfurterUpdateResponse, body: zFrankfurterUpdateBody },
+  "getGmailIntegration": { response: zGetGmailIntegrationResponse },
   "googleTranslateConfigGet": { response: zGoogleTranslateConfigGetResponse },
   "googleTranslateConfigTest": { response: zGoogleTranslateConfigTestResponse, body: zGoogleTranslateConfigTestBody },
   "googleTranslateConfigUpdate": { response: zGoogleTranslateConfigUpdateResponse, body: zGoogleTranslateConfigUpdateBody },
@@ -38,15 +40,9 @@ export default {
   "medusaConfigGet": { response: zMedusaConfigGetResponse },
   "medusaConfigTest": { response: zMedusaConfigTestResponse, body: zMedusaConfigTestBody },
   "medusaConfigUpdate": { response: zMedusaConfigUpdateResponse, body: zMedusaConfigUpdateBody },
-  "nylasAuthorize": { response: zNylasAuthorizeResponse2, body: zNylasAuthorizeBody },
-  "nylasConfigurationDisable": { response: zNylasConfigurationDisableResponse, body: zNylasConfigurationDisableBody },
-  "nylasConfigurationRead": { response: zNylasConfigurationReadResponse },
-  "nylasConfigurationTest": { response: zNylasConfigurationTestResponse, body: zNylasConfigurationTestBody },
-  "nylasConfigurationUpdate": { response: zNylasConfigurationUpdateResponse, body: zNylasConfigurationUpdateBody },
-  "nylasSave": { response: zNylasSaveResponse2, body: zNylasSaveBody },
-  "nylasStatus": { response: zNylasStatusResponse2 },
-  "nylasTest": { response: zNylasTestResponse2, body: zNylasTestBody },
+  "putGmailIntegration": { response: zPutGmailIntegrationResponse, body: zPutGmailIntegrationBody },
   "shippingQuoteRates": { response: zShippingQuoteRatesResponse, body: zShippingQuoteRatesBody },
+  "testGmailIntegration": { response: zTestGmailIntegrationResponse, body: zTestGmailIntegrationBody },
   "upsConfigGet": { response: zUpsConfigGetResponse },
   "upsConfigTest": { response: zUpsConfigTestResponse, body: zUpsConfigTestBody },
   "upsConfigUpdate": { response: zUpsConfigUpdateResponse, body: zUpsConfigUpdateBody },

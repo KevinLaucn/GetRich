@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { notify } from '@/components/common/notifications';
 import type { InfiniteData } from '@tanstack/react-query';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
@@ -10,7 +11,7 @@ import {
   removePersistentIdbEntries,
 } from '@/lib/query-client';
 import type { BaseThread, MailThread } from '@/services/http-client';
-import { updateNylasStar } from '@/services/integrations/nylas';
+import { updateMailStar } from '@/services/integrations/mail';
 import { projectMailStarRows, type MailStarChange } from './mail-star-projection';
 
 type StarEntry = MailStarChange & {
@@ -66,7 +67,7 @@ export function useOptimisticMailStar() {
       setEntries([...inFlight.current.values()]);
       const queryKey = queryKeys.mail.lists(account);
       try {
-        const result = await updateNylasStar(account, thread.id, starred);
+        const result = await updateMailStar(account, thread.id, starred);
         if (getCacheSessionGeneration() !== generation) return false;
         await appQueryClient.cancelQueries({ queryKey });
         if (getCacheSessionGeneration() !== generation) return false;
@@ -79,7 +80,19 @@ export function useOptimisticMailStar() {
         // A merged request can record partial successes upstream. Re-read rather
         // than sticking to the pre-request state after the temporary overlay drops.
         if (getCacheSessionGeneration() !== generation) return false;
+        const code = (error as { code?: string } | null)?.code;
+        if (code === 'mail_mutation_pending') {
+          patchConfirmedStar(entry);
+          void appQueryClient.invalidateQueries({ queryKey, refetchType: 'none' });
+          broadcastQueryInvalidation(queryKey);
+          notify.warning({ title: '收藏操作已受理，等待同步' });
+          return true;
+        }
         void appQueryClient.invalidateQueries({ queryKey, refetchType: 'active' });
+        if (code === 'mail_mutation_partial') {
+          notify.warning({ title: '部分收藏操作尚未完成，正在同步实际状态' });
+          return false;
+        }
         throw error;
       } finally {
         inFlight.current.delete(id);

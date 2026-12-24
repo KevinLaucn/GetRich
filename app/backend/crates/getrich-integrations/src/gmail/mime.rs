@@ -1,0 +1,628 @@
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD};
+use rand::RngCore;
+
+use super::types::{GmailError, GmailErrorKind, MAX_RAW_MIME_BYTES, MessagePart, MessageResource};
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ParsedAddress {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedAttachment {
+    pub attachment_id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size: i64,
+    pub is_inline: bool,
+    pub content_id: Option<String>,
+    pub content_disposition: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedGmailMessage {
+    pub id: String,
+    pub thread_id: String,
+    pub rfc_message_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub references: Option<String>,
+    pub subject: String,
+    pub snippet: String,
+    pub from: Vec<ParsedAddress>,
+    pub to: Vec<ParsedAddress>,
+    pub cc: Vec<ParsedAddress>,
+    pub bcc: Vec<ParsedAddress>,
+    pub reply_to: Vec<ParsedAddress>,
+    pub body_html: Option<String>,
+    pub body_text: Option<String>,
+    pub external_body_parts: Vec<(String, String)>,
+    pub attachments: Vec<ParsedAttachment>,
+    pub internal_date_ms: i64,
+    pub label_ids: Vec<String>,
+    pub unread: bool,
+    pub starred: bool,
+}
+
+pub fn header_value<'a>(part: &'a MessagePart, name: &str) -> Option<&'a str> {
+    part.headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str())
+}
+
+pub fn normalize_rfc_message_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(trimmed)
+        .trim();
+    if stripped.is_empty() || stripped.len() > 512 || stripped.chars().any(char::is_control) {
+        return None;
+    }
+    Some(stripped.to_string())
+}
+
+pub fn parse_address_list(raw: &str) -> Vec<ParsedAddress> {
+    let mut result = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in raw.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            ',' if !in_quotes => {
+                if let Some(addr) = parse_single_address(&current) {
+                    result.push(addr);
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if let Some(addr) = parse_single_address(&current) {
+        result.push(addr);
+    }
+    result
+}
+
+fn parse_single_address(raw: &str) -> Option<ParsedAddress> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let (Some(lt), Some(gt)) = (trimmed.rfind('<'), trimmed.rfind('>'))
+        && lt < gt
+    {
+        let email = trimmed[lt + 1..gt].trim().to_ascii_lowercase();
+        if email.contains('@') {
+            let name = trimmed[..lt].trim().trim_matches('"').trim().to_string();
+            return Some(ParsedAddress { name, email });
+        }
+    }
+    let email = trimmed.trim_matches('"').trim().to_ascii_lowercase();
+    if email.contains('@') && !email.contains(' ') {
+        Some(ParsedAddress {
+            name: String::new(),
+            email,
+        })
+    } else {
+        None
+    }
+}
+
+pub fn decode_base64url(data: &str) -> Option<Vec<u8>> {
+    let clean: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+    let unpadded = clean.trim_end_matches('=');
+    URL_SAFE_NO_PAD
+        .decode(unpadded)
+        .or_else(|_| {
+            // Fallback for standard base64 if an emulator/mock uses +/
+            let std_clean = unpadded.replace('-', "+").replace('_', "/");
+            let pad = (4 - (std_clean.len() % 4)) % 4;
+            let padded = format!("{std_clean}{}", "=".repeat(pad));
+            B64_STD.decode(padded)
+        })
+        .ok()
+}
+
+pub fn parse_gmail_message(msg: &MessageResource) -> ParsedGmailMessage {
+    let thread_id = msg.thread_id.clone().unwrap_or_else(|| msg.id.clone());
+    let mut rfc_message_id = None;
+    let mut in_reply_to = None;
+    let mut references = None;
+    let mut subject = String::new();
+    let mut from = Vec::new();
+    let mut to = Vec::new();
+    let mut cc = Vec::new();
+    let mut bcc = Vec::new();
+    let mut reply_to = Vec::new();
+
+    let mut body_html = None;
+    let mut body_text = None;
+    let mut external_body_parts = Vec::new();
+    let mut attachments = Vec::new();
+
+    if let Some(ref payload) = msg.payload {
+        rfc_message_id = header_value(payload, "Message-ID")
+            .or_else(|| header_value(payload, "Message-Id"))
+            .and_then(normalize_rfc_message_id);
+        in_reply_to = header_value(payload, "In-Reply-To").map(|s| s.trim().to_string());
+        references = header_value(payload, "References").map(|s| s.trim().to_string());
+        subject = header_value(payload, "Subject")
+            .unwrap_or_default()
+            .to_string();
+        if let Some(v) = header_value(payload, "From") {
+            from = parse_address_list(v);
+        }
+        if let Some(v) = header_value(payload, "To") {
+            to = parse_address_list(v);
+        }
+        if let Some(v) = header_value(payload, "Cc") {
+            cc = parse_address_list(v);
+        }
+        if let Some(v) = header_value(payload, "Bcc") {
+            bcc = parse_address_list(v);
+        }
+        if let Some(v) = header_value(payload, "Reply-To") {
+            reply_to = parse_address_list(v);
+        }
+
+        collect_parts(
+            payload,
+            &mut body_html,
+            &mut body_text,
+            &mut external_body_parts,
+            &mut attachments,
+        );
+    }
+
+    let unread = msg.label_ids.iter().any(|l| l == "UNREAD");
+    let starred = msg.label_ids.iter().any(|l| l == "STARRED");
+    let internal_date_ms = msg.internal_date.unwrap_or(0);
+
+    ParsedGmailMessage {
+        id: msg.id.clone(),
+        thread_id,
+        rfc_message_id,
+        in_reply_to,
+        references,
+        subject,
+        snippet: msg.snippet.clone().unwrap_or_default(),
+        from,
+        to,
+        cc,
+        bcc,
+        reply_to,
+        body_html,
+        body_text,
+        external_body_parts,
+        attachments,
+        internal_date_ms,
+        label_ids: msg.label_ids.clone(),
+        unread,
+        starred,
+    }
+}
+
+fn collect_parts(
+    part: &MessagePart,
+    body_html: &mut Option<String>,
+    body_text: &mut Option<String>,
+    external_body_parts: &mut Vec<(String, String)>,
+    attachments: &mut Vec<ParsedAttachment>,
+) {
+    let mime = part
+        .mime_type
+        .as_deref()
+        .unwrap_or("application/octet-stream")
+        .to_ascii_lowercase();
+    let disposition = header_value(part, "Content-Disposition").map(str::to_string);
+    let content_id = header_value(part, "Content-ID")
+        .or_else(|| header_value(part, "Content-Id"))
+        .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_string())
+        .filter(|s| !s.is_empty());
+
+    let is_attachment_disp = disposition
+        .as_deref()
+        .and_then(|d| d.split(';').next())
+        .is_some_and(|d| d.trim().eq_ignore_ascii_case("attachment"));
+    let is_inline_disp = disposition
+        .as_deref()
+        .and_then(|d| d.split(';').next())
+        .is_some_and(|d| d.trim().eq_ignore_ascii_case("inline"));
+
+    let has_filename = part
+        .filename
+        .as_deref()
+        .is_some_and(|f| !f.trim().is_empty());
+
+    let is_primary_text_body = (mime == "text/html" || mime == "text/plain")
+        && !is_attachment_disp
+        && !has_filename
+        && content_id.is_none();
+
+    if let Some(ref body) = part.body {
+        if let Some(ref att_id) = body.attachment_id {
+            if is_primary_text_body {
+                external_body_parts.push((mime, att_id.clone()));
+            } else {
+                attachments.push(ParsedAttachment {
+                    attachment_id: att_id.clone(),
+                    filename: part
+                        .filename
+                        .clone()
+                        .filter(|f| !f.trim().is_empty())
+                        .unwrap_or_else(|| "attachment".to_string()),
+                    mime_type: mime.clone(),
+                    size: body.size.unwrap_or(0).max(0),
+                    is_inline: !is_attachment_disp && (is_inline_disp || content_id.is_some()),
+                    content_id,
+                    content_disposition: disposition,
+                });
+            }
+            return;
+        }
+        if (is_attachment_disp || has_filename || content_id.is_some()) && body.data.is_some() {
+            // Small inline/attached part with inline data; use part_id or synthetic id.
+            let att_id = part
+                .part_id
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("part-{}", attachments.len()));
+            attachments.push(ParsedAttachment {
+                attachment_id: att_id,
+                filename: part
+                    .filename
+                    .clone()
+                    .filter(|f| !f.trim().is_empty())
+                    .or_else(|| content_id.clone())
+                    .unwrap_or_else(|| "attachment".to_string()),
+                mime_type: mime.clone(),
+                size: body.size.unwrap_or(0).max(0),
+                is_inline: !is_attachment_disp && (is_inline_disp || content_id.is_some()),
+                content_id,
+                content_disposition: disposition,
+            });
+            return;
+        }
+        if let Some(ref encoded) = body.data {
+            if mime == "text/html" && body_html.is_none() {
+                if let Some(bytes) = decode_base64url(encoded) {
+                    *body_html = Some(String::from_utf8_lossy(&bytes).into_owned());
+                }
+            } else if mime == "text/plain"
+                && body_text.is_none()
+                && let Some(bytes) = decode_base64url(encoded)
+            {
+                *body_text = Some(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+    }
+
+    for child in &part.parts {
+        collect_parts(
+            child,
+            body_html,
+            body_text,
+            external_body_parts,
+            attachments,
+        );
+    }
+}
+
+pub fn find_inline_part_bytes(root: &MessagePart, target_id: &str) -> Option<Vec<u8>> {
+    fn walk(part: &MessagePart, target_id: &str, att_counter: &mut usize) -> Option<Vec<u8>> {
+        let disposition = header_value(part, "Content-Disposition").map(str::to_string);
+        let content_id = header_value(part, "Content-ID")
+            .or_else(|| header_value(part, "Content-Id"))
+            .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_string())
+            .filter(|s| !s.is_empty());
+        let is_attachment_disp = disposition
+            .as_deref()
+            .and_then(|d| d.split(';').next())
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("attachment"));
+        let has_filename = part
+            .filename
+            .as_deref()
+            .is_some_and(|f| !f.trim().is_empty());
+
+        if let Some(ref body) = part.body
+            && body.attachment_id.is_none()
+            && (is_attachment_disp || has_filename || content_id.is_some())
+            && let Some(ref data) = body.data
+        {
+            let synthetic = part
+                .part_id
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("part-{}", *att_counter));
+            *att_counter += 1;
+            if synthetic == target_id
+                || part.part_id.as_deref() == Some(target_id)
+                || content_id.as_deref() == Some(target_id)
+            {
+                return decode_base64url(data);
+            }
+        }
+        for child in &part.parts {
+            if let Some(bytes) = walk(child, target_id, att_counter) {
+                return Some(bytes);
+            }
+        }
+        None
+    }
+    let mut counter = 0;
+    walk(root, target_id, &mut counter)
+}
+
+// ============================================================================
+// RFC 2822 Outbound MIME Builder
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct OutboundAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+    pub content_id: Option<String>,
+    pub is_inline: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutboundMimeSpec {
+    pub from_email: String,
+    pub from_name: Option<String>,
+    pub to: Vec<(Option<String>, String)>,
+    pub cc: Vec<(Option<String>, String)>,
+    pub bcc: Vec<(Option<String>, String)>,
+    pub reply_to: Option<String>,
+    pub subject: String,
+    pub body_html: String,
+    pub body_text: Option<String>,
+    pub rfc_message_id: String,
+    pub in_reply_to: Option<String>,
+    pub references: Option<String>,
+    pub attachments: Vec<OutboundAttachment>,
+}
+
+fn sanitize_header_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && !c.is_control())
+        .collect()
+}
+
+fn encode_rfc2047_if_needed(value: &str) -> String {
+    let clean = sanitize_header_text(value);
+    if clean.is_ascii() {
+        clean
+    } else {
+        format!("=?UTF-8?B?{}?=", B64_STD.encode(clean.as_bytes()))
+    }
+}
+
+fn format_mailbox(name: Option<&str>, email: &str) -> String {
+    let clean_email = sanitize_header_text(email.trim());
+    match name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => {
+            let clean_name = sanitize_header_text(n).replace('"', "'");
+            if clean_name.is_ascii() {
+                format!("\"{clean_name}\" <{clean_email}>")
+            } else {
+                format!("{} <{clean_email}>", encode_rfc2047_if_needed(&clean_name))
+            }
+        }
+        None => clean_email,
+    }
+}
+
+fn format_address_header(list: &[(Option<String>, String)]) -> String {
+    list.iter()
+        .map(|(name, email)| format_mailbox(name.as_deref(), email))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn random_boundary(prefix: &str) -> String {
+    let mut bytes = [0u8; 12];
+    rand::rng().fill_bytes(&mut bytes);
+    format!("getrich-{prefix}-{}", hex::encode(bytes))
+}
+
+fn wrap_base64(bytes: &[u8]) -> String {
+    let encoded = B64_STD.encode(bytes);
+    let mut out = String::with_capacity(encoded.len() + encoded.len() / 76 * 2 + 4);
+    for chunk in encoded.as_bytes().chunks(76) {
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Builds an immutable RFC 2822 MIME message and returns `(raw_bytes, base64url_encoded)`.
+pub fn build_outbound_mime(spec: &OutboundMimeSpec) -> Result<(Vec<u8>, String), GmailError> {
+    build_outbound_mime_with_headers(spec, &[])
+}
+
+/// Builds an immutable RFC 2822 MIME message with optional custom headers.
+pub fn build_outbound_mime_with_headers(
+    spec: &OutboundMimeSpec,
+    extra_headers: &[(String, String)],
+) -> Result<(Vec<u8>, String), GmailError> {
+    let mut out = String::with_capacity(4096);
+    out.push_str("MIME-Version: 1.0\r\n");
+    for (name, value) in extra_headers {
+        let clean_name = sanitize_header_text(name.trim());
+        let clean_val = sanitize_header_text(value.trim());
+        if !clean_name.is_empty() && !clean_val.is_empty() {
+            out.push_str(&format!("{clean_name}: {clean_val}\r\n"));
+        }
+    }
+    out.push_str(&format!(
+        "From: {}\r\n",
+        format_mailbox(spec.from_name.as_deref(), &spec.from_email)
+    ));
+    if !spec.to.is_empty() {
+        out.push_str(&format!("To: {}\r\n", format_address_header(&spec.to)));
+    }
+    if !spec.cc.is_empty() {
+        out.push_str(&format!("Cc: {}\r\n", format_address_header(&spec.cc)));
+    }
+    if !spec.bcc.is_empty() {
+        out.push_str(&format!("Bcc: {}\r\n", format_address_header(&spec.bcc)));
+    }
+    if let Some(ref rt) = spec.reply_to {
+        let clean = sanitize_header_text(rt.trim());
+        if !clean.is_empty() {
+            out.push_str(&format!("Reply-To: {clean}\r\n"));
+        }
+    }
+    out.push_str(&format!(
+        "Subject: {}\r\n",
+        encode_rfc2047_if_needed(&spec.subject)
+    ));
+    let clean_msg_id = spec
+        .rfc_message_id
+        .trim()
+        .trim_matches(|c| c == '<' || c == '>');
+    out.push_str(&format!(
+        "Message-ID: <{}>\r\n",
+        sanitize_header_text(clean_msg_id)
+    ));
+
+    if let Some(ref irt) = spec.in_reply_to {
+        let clean = sanitize_header_text(irt.trim());
+        if !clean.is_empty() {
+            let formatted = if clean.starts_with('<') {
+                clean
+            } else {
+                format!("<{clean}>")
+            };
+            out.push_str(&format!("In-Reply-To: {formatted}\r\n"));
+        }
+    }
+    if let Some(ref refs) = spec.references {
+        let clean = sanitize_header_text(refs.trim());
+        if !clean.is_empty() {
+            out.push_str(&format!("References: {clean}\r\n"));
+        }
+    }
+
+    let plain_text = spec
+        .body_text
+        .clone()
+        .unwrap_or_else(|| strip_html_fallback(&spec.body_html));
+
+    let inline_atts: Vec<&OutboundAttachment> = spec
+        .attachments
+        .iter()
+        .filter(|a| a.is_inline && a.content_id.is_some())
+        .collect();
+    let regular_atts: Vec<&OutboundAttachment> = spec
+        .attachments
+        .iter()
+        .filter(|a| !(a.is_inline && a.content_id.is_some()))
+        .collect();
+
+    let alt_boundary = random_boundary("alt");
+    let mut alt_body = String::new();
+    alt_body.push_str(&format!(
+        "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
+    ));
+    alt_body.push_str(&format!("--{alt_boundary}\r\n"));
+    alt_body.push_str("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
+    alt_body.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+    alt_body.push_str(&wrap_base64(plain_text.as_bytes()));
+    alt_body.push_str(&format!("--{alt_boundary}\r\n"));
+    alt_body.push_str("Content-Type: text/html; charset=\"UTF-8\"\r\n");
+    alt_body.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+    alt_body.push_str(&wrap_base64(spec.body_html.as_bytes()));
+    alt_body.push_str(&format!("--{alt_boundary}--\r\n"));
+
+    let content_block = if inline_atts.is_empty() {
+        alt_body
+    } else {
+        let rel_boundary = random_boundary("rel");
+        let mut rel = String::new();
+        rel.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"{rel_boundary}\"\r\n\r\n"
+        ));
+        rel.push_str(&format!("--{rel_boundary}\r\n"));
+        rel.push_str(&alt_body);
+        for att in inline_atts {
+            rel.push_str(&format!("--{rel_boundary}\r\n"));
+            let cid = sanitize_header_text(att.content_id.as_deref().unwrap_or_default());
+            let fname = encode_rfc2047_if_needed(&att.filename);
+            rel.push_str(&format!(
+                "Content-Type: {}; name=\"{fname}\"\r\n",
+                sanitize_header_text(&att.content_type)
+            ));
+            rel.push_str("Content-Transfer-Encoding: base64\r\n");
+            rel.push_str(&format!("Content-ID: <{cid}>\r\n"));
+            rel.push_str(&format!(
+                "Content-Disposition: inline; filename=\"{fname}\"\r\n\r\n"
+            ));
+            rel.push_str(&wrap_base64(&att.bytes));
+        }
+        rel.push_str(&format!("--{rel_boundary}--\r\n"));
+        rel
+    };
+
+    if regular_atts.is_empty() {
+        out.push_str(&content_block);
+    } else {
+        let mixed_boundary = random_boundary("mix");
+        out.push_str(&format!(
+            "Content-Type: multipart/mixed; boundary=\"{mixed_boundary}\"\r\n\r\n"
+        ));
+        out.push_str(&format!("--{mixed_boundary}\r\n"));
+        out.push_str(&content_block);
+        for att in regular_atts {
+            out.push_str(&format!("--{mixed_boundary}\r\n"));
+            let fname = encode_rfc2047_if_needed(&att.filename);
+            out.push_str(&format!(
+                "Content-Type: {}; name=\"{fname}\"\r\n",
+                sanitize_header_text(&att.content_type)
+            ));
+            out.push_str("Content-Transfer-Encoding: base64\r\n");
+            out.push_str(&format!(
+                "Content-Disposition: attachment; filename=\"{fname}\"\r\n\r\n"
+            ));
+            out.push_str(&wrap_base64(&att.bytes));
+        }
+        out.push_str(&format!("--{mixed_boundary}--\r\n"));
+    }
+
+    let raw_bytes = out.into_bytes();
+    if raw_bytes.len() > MAX_RAW_MIME_BYTES {
+        return Err(GmailError::new(
+            GmailErrorKind::PayloadTooLarge,
+            "mail_size_limit",
+            "MIME message exceeds 32 MiB limit",
+        ));
+    }
+    let b64 = URL_SAFE_NO_PAD.encode(&raw_bytes);
+    Ok((raw_bytes, b64))
+}
+
+fn strip_html_fallback(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}

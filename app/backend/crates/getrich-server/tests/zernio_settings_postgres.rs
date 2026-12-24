@@ -1,0 +1,661 @@
+use axum::{
+    Json, Router,
+    body::{Body, to_bytes},
+    extract::{Path, Query},
+    http::{HeaderMap, Request, StatusCode, header},
+    routing::{get, post},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use getrich_core::crypto::CredentialCrypto;
+use getrich_db::{integration_settings::IntegrationSettingsStore, pool::open_url_pool};
+use getrich_integrations::gmail::GmailClient;
+use getrich_server::{
+    auth::AccountSessionStore,
+    config::{AppConfig, MailProviderMode, RuntimeMode},
+    gmail_auth::GmailTokenManager,
+    integration_settings::IntegrationAdministration,
+    routes::build_router,
+    state::AppState,
+};
+use hmac::{Hmac, Mac};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use std::collections::HashMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use tokio::sync::Mutex;
+use tower::ServiceExt;
+use url::Url;
+
+const HOST: &str = "desk.example.test";
+const ORIGIN: &str = "https://desk.example.test";
+const GMAIL_CONFIG: &str = "/api/integrations/gmail";
+const ZERNIO_CONFIG: &str = "/api/account/integrations/zernio/configuration";
+const ZERNIO_TEST: &str = "/api/account/integrations/zernio/test";
+const REVEAL_CREDENTIAL: &str = "/api/account/integrations/credentials/reveal";
+const SOCIAL_INBOX: &str = "/api/account/chat/inbox";
+const SOCIAL_CONFIG: &str = "/api/account/chat/inbox/configuration";
+const SOCIAL_MESSAGES: &str = "/api/account/chat/inbox/messages";
+const SOCIAL_REPLY: &str = "/api/account/chat/inbox/reply";
+const SOCIAL_HOOK_STATUS: &str = "/api/account/chat/inbox/webhook-status";
+
+const GMAIL_CLIENT_ID: &str = "fixture-gmail-client-id";
+const GMAIL_CLIENT_SECRET: &str = "fixture-gmail-secret-only-1c";
+const ZERNIO_KEY: &str = "fixture-zernio-only-2c";
+const SOCIAL_HOOK_SECRET: &str = "whsec_AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+
+async fn deliver_social(
+    app: &Router,
+    id: &str,
+    event: Value,
+    skew: i64,
+    tamper: bool,
+) -> StatusCode {
+    let mut body = event.to_string();
+    let timestamp = chrono::Utc::now().timestamp() + skew;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&[1; 32]).unwrap();
+    mac.update(format!("{id}.{timestamp}.{body}").as_bytes());
+    let signature = STANDARD.encode(mac.finalize().into_bytes());
+    if tamper {
+        body.push(' ');
+    }
+    app.clone()
+        .oneshot(
+            Request::post("/webhooks/zernio")
+                .header("host", HOST)
+                .header("content-type", "application/json")
+                .header("webhook-id", id)
+                .header("webhook-timestamp", timestamp)
+                .header("webhook-signature", format!("v1,{signature}"))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+fn bearer(headers: &HeaderMap, expected: &str) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        == Some(format!("Bearer {expected}").as_str())
+}
+
+async fn request(
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    origin: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, origin)
+        .header("sec-fetch-site", "same-origin");
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    let body = if body.is_null() {
+        Body::empty()
+    } else {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        Body::from(body.to_string())
+    };
+    let result = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+    let status = result.status();
+    let body = to_bytes(result.into_body(), 24 * 1024)
+        .await
+        .unwrap_or_else(|error| panic!("{method} {path} ({status}): {error}"));
+    let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    (status, value)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL: app/backend/tests/run-rust-postgres.sh"]
+async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only() {
+    let url = std::env::var("GETRICH_PROVIDER_SETTINGS_TEST_DB_URL").expect("fixture database URL");
+    let parsed = Url::parse(&url).unwrap();
+    assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+    assert!(parsed.port().is_some_and(|p| p > 1023 && p != 5432));
+    assert_eq!(parsed.username(), "getrich_mail_app");
+    assert_eq!(parsed.path(), "/provider_settings_fixture");
+    let pool = open_url_pool(&url, 3).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facai.integration_settings")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let sent_replies = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+    let fixture_sends = sent_replies.clone();
+
+    let fixture = Router::new()
+        .route(
+            "/v2/accounts",
+            get(|headers: HeaderMap| async move {
+                if bearer(&headers, ZERNIO_KEY) {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"data": [
+                            {"id":"wa-1","platform":"whatsapp","status":"connected"},
+                            {"id":"ig-1","platform":"instagram","status":"connected","needsReconnection":true},
+                            {"id":"other-1","platform":"linkedin","status":"connected"}
+                        ], "pagination":{"hasMore":false}})),
+                    )
+                } else {
+                    (StatusCode::UNAUTHORIZED, Json(json!({})))
+                }
+            }),
+        )
+        .route(
+            "/v2/conversations",
+            get(|headers: HeaderMap, Query(query): Query<HashMap<String, String>>| async move {
+                assert!(bearer(&headers, ZERNIO_KEY));
+                assert_eq!(query["accountId"], "wa-1");
+                assert_eq!(query["platform"], "whatsapp");
+                let data = if query["status"] == "active" {
+                    json!([{"id":"wa-thread","accountId":"wa-1","platform":"whatsapp","status":"active",
+                      "participantName":"Fixture customer","updatedTime":"2026-12-15T20:00:00Z","lastMessage":"Real fixture preview","unreadCount":1}])
+                } else {
+                    assert_eq!(query["status"], "archived");
+                    json!([])
+                };
+                Json(json!({"data":data,"pagination":{"hasMore":false},"meta":{"accountsFailed":0}}))
+            }),
+        )
+        .route(
+            "/v2/conversations/{id}",
+            get(|headers: HeaderMap, Path(id): Path<String>, Query(query): Query<HashMap<String, String>>| async move {
+                assert!(bearer(&headers, ZERNIO_KEY));
+                assert_eq!(query["accountId"], "wa-1");
+                Json(json!({"id":id,"accountId":if id=="wrong-scope-thread" {"unbound"} else {"wa-1"},
+                    "platform":"whatsapp","status":"active"}))
+            }),
+        )
+        .route(
+            "/v2/messages",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let recorded = fixture_sends.clone();
+                async move {
+                    assert!(bearer(&headers, ZERNIO_KEY));
+                    assert_eq!(body["accountId"], "wa-1");
+                    assert_eq!(body["conversationId"], "wa-thread");
+                    let idempotency = headers["idempotency-key"].to_str().unwrap().to_owned();
+                    assert_eq!(idempotency.len(), 64);
+                    if body["message"] == "window closed" {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"template_required"}})));
+                    }
+                    assert_eq!(body["message"], "private fixture reply");
+                    let id = recorded.lock().await.entry(idempotency).or_insert("wa-reply-fixture".to_owned()).clone();
+                    (StatusCode::OK, Json(json!({"conversationId":"wa-thread","messageId":id})))
+                }
+            }),
+        )
+        .route(
+            "/v2/conversations/{id}/messages",
+            get(|headers: HeaderMap, Path(id): Path<String>, Query(query): Query<HashMap<String, String>>| async move {
+                assert!(bearer(&headers, ZERNIO_KEY));
+                assert_eq!(query["accountId"], "wa-1");
+                assert_eq!(query["sort"], "sent-desc");
+                let deliberately_wrong = id == "wrong-scope-thread";
+                let older = query.contains_key("cursor");
+                let data = json!([{
+                    "id": if older { "wa-old" } else { "wa-new" },
+                    "accountId": if deliberately_wrong { "unbound" } else { "wa-1" },
+                    "conversationId":id,"platform":"whatsapp","direction":"incoming",
+                    "message": if older { "Older fixture message" } else { "Actual fixture text" },
+                    "createdAt":"2026-12-15T19:59:00Z"
+                }]);
+                Json(json!({"data":data,"pagination":{"hasMore":!older,"nextCursor":if older { None } else { Some("older-cursor") }}}))
+            }),
+        );
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let count_provider_calls = Arc::clone(&provider_calls);
+    let fixture = fixture.layer(axum::middleware::from_fn(
+        move |req: Request<Body>, next: axum::middleware::Next| {
+            count_provider_calls.fetch_add(1, Ordering::SeqCst);
+            async move { next.run(req).await }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+
+    let email = "admin@example.test";
+    let password = "correct-horse-battery-staple";
+    const VERIFIER: &str = "0123456789abcdef0123456789abcdef:770e00ae1f540f94632e16a6c17f302c90a9ea9e8f09c783d9469d6b306ef036";
+    let config = AppConfig {
+        runtime: RuntimeMode::Docker,
+        mail_provider: MailProviderMode::Gmail,
+        dev_mode: false,
+        port: 4180,
+        public_port: 4180,
+        public_origin: ORIGIN.to_owned(),
+        allowed_hosts: vec![HOST.to_owned()],
+        admin_email: Some(email.to_owned()),
+        admin_verifier: Some(VERIFIER.to_owned()),
+        production_admin: true,
+        local_mail_sync: false,
+        frankfurter_defaults: None,
+        web_push_enabled: false,
+        web_push_vapid_file: String::new(),
+        mail_pixel_origin: None,
+        app_data_dir: Default::default(),
+        dist_dir: Default::default(),
+    };
+    let sessions = Arc::new(AccountSessionStore::new(
+        config.admin_verifier.clone(),
+        config.admin_email.clone(),
+        true,
+        443,
+    ));
+    let (token, _) = sessions.authenticate(email, password, None).await.unwrap();
+    let cookie = sessions.cookie_header(&token, 600);
+    let session_cookie = cookie.split(';').next().unwrap();
+    let cookie = Some(session_cookie);
+    let crypto =
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+    let store = IntegrationSettingsStore::new(pool.clone(), crypto.clone());
+    let mut admin = IntegrationAdministration::new(store, false, true, true)
+        .await
+        .unwrap();
+    admin.zernio_origin_override = Some(format!("{mock}/v2"));
+    let (codex, codex_enabled, agent_runtime) =
+        getrich_server::state::build_agent_subsystems(&config.app_data_dir, false);
+    let app = build_router(Arc::new(AppState {
+        config,
+        crypto: Some(crypto),
+        sessions: Some(sessions),
+        prefs_store: None,
+        mail_translation: None,
+        crm_store: None,
+        frankfurter_store: None,
+        frankfurter_mem: Mutex::default(),
+        http_client: reqwest::Client::new(),
+        gmail_client: GmailClient::new(),
+        gmail_store: None,
+        gmail_token_manager: GmailTokenManager::new(),
+        gmail_oauth_states: Mutex::default(),
+        mail: None,
+        push: None,
+        notifications: None,
+        tasks: None,
+        integrations: Some(admin),
+        codex,
+        codex_enabled,
+        agent_runtime,
+        agent_store: None,
+        infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
+    }));
+
+    // Admin auth & Origin checks
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            ZERNIO_CONFIG,
+            cookie,
+            "https://other.example.test",
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&app, "GET", ZERNIO_CONFIG, None, ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Save Gmail OAuth client secret so credential reveal covers both Gmail and Zernio
+    let (status, saved_gmail) = request(
+        &app,
+        "PUT",
+        GMAIL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({
+            "revision": null,
+            "clientId": GMAIL_CLIENT_ID,
+            "clientSecret": GMAIL_CLIENT_SECRET,
+            "pubsubEnabled": false,
+            "syncEnabled": true,
+            "trackingEnabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved_gmail}");
+    assert_eq!(saved_gmail["hasClientSecret"], true);
+    assert!(!saved_gmail.to_string().contains(GMAIL_CLIENT_SECRET));
+
+    // Zernio preflight test & configuration
+    let (status, result) = request(
+        &app,
+        "POST",
+        ZERNIO_TEST,
+        cookie,
+        ORIGIN,
+        json!({"apiKey": ZERNIO_KEY}),
+    )
+    .await;
+    assert_eq!(
+        (status, &result["state"]),
+        (StatusCode::OK, &json!("verified"))
+    );
+    let (_, initial_zernio) =
+        request(&app, "GET", ZERNIO_CONFIG, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(initial_zernio["configured"], false);
+    assert_eq!(initial_zernio["revision"], Value::Null);
+    let (status, saved) = request(
+        &app,
+        "PUT",
+        ZERNIO_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision": null, "apiKey": ZERNIO_KEY}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["hasApiKey"], true);
+    assert!(!saved.to_string().contains(ZERNIO_KEY));
+    let zernio_rev = saved["revision"].as_str().unwrap().to_string();
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            ZERNIO_CONFIG,
+            cookie,
+            ORIGIN,
+            json!({"revision": "00000000-0000-0000-0000-000000000000", "apiKey": ZERNIO_KEY})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+    );
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            ZERNIO_CONFIG,
+            cookie,
+            ORIGIN,
+            json!({"revision": zernio_rev, "apiKey": "fixture-invalid"})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    let (status, connected) = request(
+        &app,
+        "GET",
+        "/api/account/integrations/zernio/status",
+        cookie,
+        ORIGIN,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (status, &connected["state"]),
+        (StatusCode::OK, &json!("verified"))
+    );
+    assert_eq!(connected["connectedCount"], json!(2));
+    assert_eq!(
+        connected["channels"]["whatsapp"]["connectedCount"],
+        json!(1)
+    );
+    assert_eq!(
+        connected["channels"]["instagram"]["reconnectCount"],
+        json!(1)
+    );
+    assert!(connected["channels"].get("facebook").is_none());
+    assert!(!connected.to_string().contains("wa-1"));
+
+    // Social inbox bind, read, webhook verification, reply idempotency, message pagination
+    let (_, initial) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(initial["accounts"], json!([]));
+    let (_, config_res) = request(&app, "GET", SOCIAL_CONFIG, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(config_res["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(config_res["accounts"][0]["channel"], "whatsapp");
+    assert_eq!(config_res["selectedAccountIds"], json!([]));
+    assert!(!config_res.to_string().contains(ZERNIO_KEY));
+    let (code, _) = request(
+        &app,
+        "PUT",
+        SOCIAL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision": config_res["revision"], "accountIds": ["ig-1"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    let (code, bound) = request(
+        &app,
+        "PUT",
+        SOCIAL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision": config_res["revision"], "accountIds": ["wa-1"]}),
+    )
+    .await;
+    assert_eq!(
+        (code, &bound["selectedAccountIds"]),
+        (StatusCode::OK, &json!(["wa-1"]))
+    );
+    let (code, inbox) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(inbox["conversations"][0]["preview"], "Real fixture preview");
+    assert_eq!(inbox["conversations"][0]["unread"], true);
+    assert_eq!(inbox["failedAccountIds"], json!([]));
+    let (status, saved_hook) = request(
+        &app,
+        "PUT",
+        ZERNIO_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision": bound["revision"], "webhookSecret": SOCIAL_HOOK_SECRET}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        saved_hook["webhookUrl"],
+        "https://desk.example.test/webhooks/zernio"
+    );
+    assert_eq!(saved_hook["hasWebhookSecret"], true);
+    assert!(!saved_hook.to_string().contains(SOCIAL_HOOK_SECRET));
+    let (_, before_event) =
+        request(&app, "GET", SOCIAL_HOOK_STATUS, cookie, ORIGIN, Value::Null).await;
+    let event = |id: &str, account: &str| {
+        json!({"id":id,"apiVersion":2,"type":"message.received",
+        "data":{"object":{"accountId":account,"platform":"whatsapp","message":"never persist fixture private text"}}})
+    };
+    for (id, account, skew, tamper, expected) in [
+        ("ev-bad-sig", "wa-1", 0, true, StatusCode::UNAUTHORIZED),
+        ("ev-stale", "wa-1", -600, false, StatusCode::UNAUTHORIZED),
+        ("ev-unbound", "ig-1", 0, false, StatusCode::NO_CONTENT),
+        ("ev-good", "wa-1", 0, false, StatusCode::NO_CONTENT),
+        ("ev-good", "wa-1", 0, false, StatusCode::NO_CONTENT),
+    ] {
+        assert_eq!(
+            deliver_social(&app, id, event(id, account), skew, tamper).await,
+            expected
+        );
+    }
+    let (_, after_event) =
+        request(&app, "GET", SOCIAL_HOOK_STATUS, cookie, ORIGIN, Value::Null).await;
+    assert!(
+        after_event["lastEventAt"] != before_event["lastEventAt"]
+            && !after_event["lastEventAt"].is_null()
+    );
+    let send_key = uuid::Uuid::new_v4().to_string();
+    for (target, text, expected) in [
+        (
+            "wrong-scope-thread",
+            "private fixture reply",
+            StatusCode::NOT_FOUND,
+        ),
+        ("wa-thread", "private fixture reply", StatusCode::OK),
+        ("wa-thread", "private fixture reply", StatusCode::OK),
+        (
+            "wa-thread",
+            "window closed",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let key = if text == "window closed" {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            send_key.clone()
+        };
+        let (status, reply) = request(
+            &app,
+            "POST",
+            SOCIAL_REPLY,
+            cookie,
+            ORIGIN,
+            json!({"accountId":"wa-1","conversationId":target,"idempotencyKey":key,"text":text}),
+        )
+        .await;
+        assert_eq!(status, expected);
+        if status == StatusCode::OK {
+            assert_eq!(reply["messageId"], "wa-reply-fixture");
+        }
+        if status == StatusCode::UNPROCESSABLE_ENTITY {
+            assert_eq!(reply["error"], "inbox_reply_window_closed");
+        }
+    }
+    assert_eq!(sent_replies.lock().await.len(), 1);
+    for (account_id, id, cursor, expected, code) in [
+        (
+            "wa-1",
+            "wa-thread",
+            None,
+            Some("Actual fixture text"),
+            StatusCode::OK,
+        ),
+        (
+            "wa-1",
+            "wa-thread",
+            Some("older-cursor"),
+            Some("Older fixture message"),
+            StatusCode::OK,
+        ),
+        ("unbound", "wa-thread", None, None, StatusCode::NOT_FOUND),
+        (
+            "wa-1",
+            "wrong-scope-thread",
+            None,
+            None,
+            StatusCode::BAD_GATEWAY,
+        ),
+    ] {
+        let (status, data) = request(
+            &app,
+            "POST",
+            SOCIAL_MESSAGES,
+            cookie,
+            ORIGIN,
+            json!({"accountId":account_id,"conversationId":id,"cursor":cursor}),
+        )
+        .await;
+        assert_eq!(status, code);
+        assert_eq!(data["messages"][0]["text"].as_str(), expected);
+    }
+    let (code, _) = request(
+        &app,
+        "PUT",
+        SOCIAL_CONFIG,
+        cookie,
+        ORIGIN,
+        json!({"revision": saved_hook["revision"], "accountIds": []}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let (_, empty_again) = request(&app, "GET", SOCIAL_INBOX, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(empty_again["accounts"], json!([]));
+
+    // Credential reveal & encrypted storage check
+    let (_, current_gmail) = request(&app, "GET", GMAIL_CONFIG, cookie, ORIGIN, Value::Null).await;
+    let (_, current_zernio) =
+        request(&app, "GET", ZERNIO_CONFIG, cookie, ORIGIN, Value::Null).await;
+    for (credential, config_val, expected) in [
+        ("gmail_client_secret", &current_gmail, GMAIL_CLIENT_SECRET),
+        ("zernio_api_key", &current_zernio, ZERNIO_KEY),
+        ("zernio_webhook_secret", &current_zernio, SOCIAL_HOOK_SECRET),
+    ] {
+        assert!(!config_val.to_string().contains(expected));
+        let (status, revealed) = request(
+            &app,
+            "POST",
+            REVEAL_CREDENTIAL,
+            cookie,
+            ORIGIN,
+            json!({"credential": credential, "revision": config_val["revision"]}),
+        )
+        .await;
+        assert_eq!(
+            (status, revealed),
+            (StatusCode::OK, json!({"value": expected}))
+        );
+    }
+    for (caller, origin, revision, expected) in [
+        (
+            None,
+            ORIGIN,
+            current_zernio["revision"].clone(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            cookie,
+            "https://other.example.test",
+            current_zernio["revision"].clone(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            cookie,
+            ORIGIN,
+            json!(uuid::Uuid::new_v4().to_string()),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (status, value) = request(
+            &app,
+            "POST",
+            REVEAL_CREDENTIAL,
+            caller,
+            origin,
+            json!({"credential": "zernio_api_key", "revision": revision}),
+        )
+        .await;
+        assert_eq!(status, expected);
+        assert!(value.get("value").is_none());
+    }
+
+    let encrypted: Vec<String> =
+        sqlx::query_scalar("SELECT encrypted_config FROM facai.integration_settings")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(encrypted.len(), 2);
+    assert!(encrypted.iter().all(|value| {
+        value.starts_with("v1.")
+            && ![GMAIL_CLIENT_SECRET, ZERNIO_KEY, SOCIAL_HOOK_SECRET]
+                .iter()
+                .any(|key| value.contains(key))
+    }));
+    task.abort();
+}

@@ -7,8 +7,15 @@ const DIGEST_IMAGE_RE = /^[^\s@]+@sha256:[0-9a-f]{64}$/;
 const FORBIDDEN_PROD_ENV = [
   'NYLAS_API_ORIGIN_OVERRIDE',
   'GETRICH_TEST_NYLAS_API_ORIGIN',
+  'GETRICH_TEST_GMAIL_API_ORIGIN',
   'GETRICH_ISOLATED_TEST_MODE',
   'ZERNIO_TEST_API_ORIGIN',
+  'FACAI_TEST_DB_URL',
+  'GETRICH_TEST_DB_URL',
+  'FACAI_TEST_REDIS_URL',
+  'GETRICH_TEST_REDIS_URL',
+  'NYLAS_API_KEY',
+  'NYLAS_WEBHOOK_SECRET',
 ];
 
 export function validateProductionComposeConfig(config) {
@@ -64,6 +71,14 @@ export function validateProductionComposeConfig(config) {
     for (const key of FORBIDDEN_PROD_ENV) {
       if (Object.hasOwn(env, key) && env[key] !== undefined && env[key] !== null && env[key] !== '') {
         throw new Error(`Forbidden test/override environment variable ${key} found in service ${serviceName}.`);
+      }
+    }
+    for (const providerKey of ['FACAI_MAIL_PROVIDER', 'GETRICH_MAIL_PROVIDER']) {
+      const val = String(env[providerKey] ?? '').trim().toLowerCase();
+      if (val === 'nylas') {
+        throw new Error(
+          `Legacy mail provider ${providerKey}=nylas is no longer supported in service ${serviceName}; migrate to Gmail OAuth + Pub/Sub.`,
+        );
       }
     }
   }

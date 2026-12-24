@@ -72,6 +72,11 @@ export function MailSyncStatus({
       ) : (
         '尚未同步'
       )}
+      {activeStatus?.unresolvedBadMessages != null && activeStatus.unresolvedBadMessages > 0 && (
+        <span className="whitespace-nowrap text-warning-foreground tabular-nums">
+          待修复 {activeStatus.unresolvedBadMessages} 封
+        </span>
+      )}
     </span>
   );
   return (

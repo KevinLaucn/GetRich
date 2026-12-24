@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
-import { readNylasContactPicture } from '@/services/integrations/nylas';
+import { readMailContactPicture } from '@/services/integrations/mail';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { queueMailContactPicture } from './mail-preview-queue';
 
@@ -11,6 +11,8 @@ export interface ContactPictureMessage {
   cc?: Array<{ email?: string | null }> | null;
 }
 
+const accountsWithoutPictureSource = new Set<string>();
+
 export function useLiveContactPictures(
   account: string,
   messages: ContactPictureMessage[],
@@ -19,7 +21,8 @@ export function useLiveContactPictures(
     integrationStatuses.subscribe,
     integrationStatuses.getSnapshot,
   );
-  const nylasDisabled = snapshot.nylas?.data?.enabled === false;
+  const mailDisabled = snapshot.gmail?.data?.enabled === false;
+  const sourceUnsupported = Boolean(account) && accountsWithoutPictureSource.has(account);
   const emails = useMemo(
     () =>
       [
@@ -37,14 +40,18 @@ export function useLiveContactPictures(
   const results = useQueries({
     queries: emails.map((email) => ({
       queryKey: queryKeys.mail.contactPicture(account, email),
-      enabled: Boolean(account) && !nylasDisabled,
+      enabled: Boolean(account) && !mailDisabled && !sourceUnsupported,
       staleTime: cachePolicies.contactPicture.staleTime,
       gcTime: cachePolicies.contactPicture.gcTime,
       retry: false,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        const { url } = await queueMailContactPicture(signal, () =>
-          readNylasContactPicture(account, email, signal),
+        if (accountsWithoutPictureSource.has(account)) return null;
+        const { url, source } = await queueMailContactPicture(signal, () =>
+          readMailContactPicture(account, email, signal),
         );
+        if (source === 'initials' && !url) {
+          accountsWithoutPictureSource.add(account);
+        }
         return url ?? null;
       },
     })),

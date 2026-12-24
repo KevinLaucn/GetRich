@@ -12,7 +12,7 @@ const migrationCount = readdirSync('app/backend/migrations').filter(name => /^[0
 const project = 'getrich-compose-' + randomBytes(8).toString('hex');
 const directory = mkdtempSync(join(tmpdir(), 'getrich-release-compose-'));
 const dockerEnv = Object.fromEntries(Object.entries(process.env)
-  .filter(([key]) => !/^(GETRICH_|POSTGRES_|NYLAS_|ZERNIO_|COMPOSE_|PORT$)/.test(key)));
+  .filter(([key]) => !/^(GETRICH_|POSTGRES_|GMAIL_|GOOGLE_|ZERNIO_|COMPOSE_|PORT$)/.test(key)));
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', env: dockerEnv }).trim();
 const compose = (...args) => docker('compose', '-p', project, '--project-directory', directory, ...args);
 const query = (sql, database = 'facai') =>
@@ -107,7 +107,7 @@ try {
     return response.status;
   };
   const mailAuth = async (path, cookie) => {
-    const response = await fetch(origin + '/api/integrations/nylas/' + path, {
+    const response = await fetch(origin + '/api/mail/' + path, {
       headers: {
         Origin: origin, 'Sec-Fetch-Site': 'same-origin', Connection: 'close',
         ...(cookie ? { Cookie: cookie } : {}),
@@ -132,6 +132,7 @@ try {
   };
   assert.equal(await page('/sign-in'), 200);
   assert.equal(await page('/webhooks/nylas?challenge=disabled'), 404);
+  assert.equal(await page('/api/integrations/nylas/status'), 404);
 
   // Redis is an accelerator, not a requirement for a new App process.
   compose('stop', 'redis');
@@ -144,9 +145,8 @@ try {
   const degradedAppId = compose('ps', '-q', 'app');
   assert.notEqual(degradedAppId, appId);
   const protectedMailPaths = [
-    'status',
-    'mail/accounts',
-    'mail/send/00000000-0000-0000-0000-000000000001',
+    'accounts',
+    'send/00000000-0000-0000-0000-000000000001',
   ];
   query('REVOKE SELECT ON facai.web_account_sessions FROM getrich_mail_app');
   try {

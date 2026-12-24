@@ -366,7 +366,7 @@ for (const file of walk(frontendSrc).filter((item) => /\.(?:ts|tsx|js|jsx)$/.tes
   }
   if (rel !== 'app/frontend/src/lib/query-client.ts') {
     assert(
-      !/['"`]fcj-cache:|['"`]fcj-social-inbox-config|['"`]fcj-integration-statuses|['"`]fcj-nylas-accounts|['"`]fcj-nylas-connection/.test(
+      !/['"`]fcj-cache:|['"`]fcj-social-inbox-config|['"`]fcj-integration-statuses|['"`]fcj-mail-accounts|['"`]fcj-mail-connection/.test(
         text,
       ),
       `${rel}: persistent cache keys must only be managed via PERSISTENT_CACHE_POLICIES in app/frontend/src/lib/query-client.ts`,
@@ -421,6 +421,45 @@ assert.equal(
   rootVersion,
   'tauri.conf.json version must match VERSION',
 );
+
+// 7. Nylas removal anti-regression guard (only legacy read-only migration / blocking / 404-rejection guards allowlisted)
+const nylasAllowed = new Set([
+  'app/backend/crates/getrich-db/src/gmail.rs',
+  'app/backend/crates/getrich-db/src/jobs.rs',
+  'app/backend/crates/getrich-db/src/mail_archive.rs',
+  'app/backend/crates/getrich-db/tests/background_jobs.rs',
+  'app/backend/crates/getrich-server/src/gmail_send.rs',
+  'app/backend/crates/getrich-server/src/routes/gmail.rs',
+  'app/backend/crates/getrich-server/tests/contracts_and_protocol.rs',
+  'app/backend/crates/getrich-server/tests/gmail_e2e_postgres.rs',
+  'app/contracts/openapi.json',
+  'app/frontend/src/generated/api/types.gen.ts',
+  'app/frontend/src/generated/api/zod.gen.ts',
+  'scripts/check-admin-image.mjs',
+  'scripts/check-release-image.mjs',
+  'scripts/check-architecture.mjs',
+  'scripts/check-production-compose-image.mjs',
+  'scripts/check-https-image.mjs',
+  'scripts/check-production-deploy.mjs',
+  'scripts/check-release-compose.mjs',
+  'scripts/tests/production-deploy-preflight.test.mjs',
+]);
+for (const dir of ['app/backend/crates', 'app/frontend/src', 'app/desktop', 'app/contracts', '.github', 'config', '.agents', 'scripts']) {
+  const fullDir = join(root, dir);
+  if (!existsSync(fullDir)) continue;
+  for (const file of walk(fullDir)) {
+    if (!/\.(rs|ts|tsx|js|jsx|mjs|json|yml|yaml|md|env|example)$/.test(file)) continue;
+    const rel = relRoot(file);
+    if (rel.includes('/target/') || nylasAllowed.has(rel)) continue;
+    const text = readFileSync(file, 'utf8')
+      .replace(/\bnylasEnabled\b/g, '')
+      .replace(/\bnylas_enabled\b/g, '');
+    assert(
+      !/nylas/i.test(text),
+      `${rel}: unexpected Nylas reference after Gmail migration cleanup`,
+    );
+  }
+}
 
 console.log(
   `Architecture: workspace, app/frontend/backend/contracts/runtime boundaries, registry and ${count} local imports verified.`,

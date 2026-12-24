@@ -870,6 +870,42 @@ export type FrankfurterUpdateRequest = {
     syncFrequency?: null | FrankfurterSyncFrequency;
 };
 
+export type GmailAuthorizeRequest = {
+    reauthorizeEmail?: string | null;
+    returnTo?: string | null;
+};
+
+export type GmailAuthorizeResponse = {
+    url: string;
+};
+
+export type GmailIntegrationConfigurationResponse = {
+    callbackUrl: string;
+    clientId?: string | null;
+    configured: boolean;
+    enabled: boolean;
+    hasClientSecret: boolean;
+    pubsubAudience?: string | null;
+    pubsubEnabled: boolean;
+    pubsubProjectId?: string | null;
+    pubsubServiceAccountEmail?: string | null;
+    pubsubSubscription?: string | null;
+    pubsubTopic?: string | null;
+    pubsubWebhookUrl: string;
+    requiredScopes: Array<string>;
+    revision?: string | null;
+    syncEnabled: boolean;
+    trackingAvailable: boolean;
+    trackingEnabled: boolean;
+};
+
+export type GmailIntegrationTestResponse = {
+    callbackUrl: string;
+    message?: string | null;
+    pubsubWebhookUrl: string;
+    state: IntegrationGmailTestState;
+};
+
 export type GoogleTranslateConfigurationResponse = {
     apiKeyMasked?: string | null;
     configured: boolean;
@@ -915,8 +951,6 @@ export type GoogleTranslateUpdateRequest = {
     revision?: string | null;
 };
 
-export type IntegrationCallbackState = 'unknown' | 'registered' | 'not_registered';
-
 export type IntegrationCapabilities = {
     canAuthorize: boolean;
     canConfigure: boolean;
@@ -926,7 +960,7 @@ export type IntegrationCapabilities = {
     canWebhook: boolean;
 };
 
-export type IntegrationCredential = 'nylas_api_key' | 'nylas_webhook_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key' | 'fedex_api_key' | 'fedex_secret_key' | 'ups_client_secret' | 'yuntu_app_secret';
+export type IntegrationCredential = 'gmail_client_secret' | 'zernio_api_key' | 'zernio_webhook_secret' | 'google_translate_api_key' | 'amazon_sp_client_secret' | 'amazon_sp_refresh_token' | 'amazon_ads_client_secret' | 'amazon_ads_refresh_token' | 'etsy_shared_secret' | 'medusa_secret_api_key' | 'fedex_api_key' | 'fedex_secret_key' | 'ups_client_secret' | 'yuntu_app_secret';
 
 export type IntegrationCredentialRevealRequest = {
     credential: IntegrationCredential;
@@ -940,6 +974,32 @@ export type IntegrationCredentialRevealResponse = {
 export type IntegrationDisconnectResponse = {
     disconnected: boolean;
     message: string;
+};
+
+export type IntegrationGmailTestRequest = {
+    clientId: string;
+    pubsubAudience?: string | null;
+    pubsubEnabled?: boolean | null;
+    pubsubProjectId?: string | null;
+    pubsubServiceAccountEmail?: string | null;
+    pubsubSubscription?: string | null;
+    pubsubTopic?: string | null;
+    revision?: string | null;
+};
+
+export type IntegrationGmailTestState = 'verified' | 'invalid_client_id' | 'missing_secret' | 'invalid_pubsub_config' | 'unavailable';
+
+export type IntegrationGmailUpdateRequest = {
+    clientId: string;
+    pubsubAudience?: string | null;
+    pubsubEnabled?: boolean | null;
+    pubsubProjectId?: string | null;
+    pubsubServiceAccountEmail?: string | null;
+    pubsubSubscription?: string | null;
+    pubsubTopic?: string | null;
+    revision: string | null;
+    syncEnabled?: boolean | null;
+    trackingEnabled?: boolean | null;
 };
 
 export type IntegrationLifecycleListResponse = {
@@ -959,36 +1019,6 @@ export type IntegrationLifecycleSummary = {
     updatedAt?: string | null;
 };
 
-export type IntegrationNylasDisableRequest = {
-    disableSync?: boolean | null;
-    disableTracking?: boolean | null;
-    disableWebhook?: boolean | null;
-    revision: string;
-};
-
-export type IntegrationNylasDraft = {
-    applicationId: string;
-    region: NylasRegion;
-    syncEnabled?: boolean | null;
-    trackingEnabled?: boolean | null;
-    webhookDestinationId?: string | null;
-    webhookEnabled?: boolean | null;
-    webhookState?: null | IntegrationWebhookState;
-};
-
-export type IntegrationNylasTestState = 'verified' | 'invalid_key' | 'application_mismatch' | 'unavailable' | 'insufficient_access' | 'rate_limited';
-
-export type IntegrationNylasUpdateRequest = {
-    applicationId: string;
-    region: NylasRegion;
-    revision: string | null;
-    syncEnabled?: boolean | null;
-    trackingEnabled?: boolean | null;
-    webhookDestinationId?: string | null;
-    webhookEnabled?: boolean | null;
-    webhookState?: null | IntegrationWebhookState;
-};
-
 export type IntegrationToggleRequest = {
     enabled: boolean;
     revision?: string | null;
@@ -1006,6 +1036,14 @@ export type IntegrationZernioDraft = {
 
 export type IntegrationZernioUpdateRequest = {
     revision: string | null;
+};
+
+export type LegacyMailboxNotice = {
+    accountId: string;
+    authStatus: string;
+    email: string;
+    reauthReason?: string | null;
+    reboundGmailAccountId?: string | null;
 };
 
 export type LinkedTaskSummaryItem = {
@@ -1309,6 +1347,11 @@ export type MailMessageResponse = {
     message: MailMessageDetail;
 };
 
+export type MailMigrationReportResponse = {
+    blockedLegacySendJobs: number;
+    legacyAccounts: Array<LegacyMailboxNotice>;
+};
+
 export type MailNotificationHealthSummary = {
     activeSubscriptions: number;
     failedJobs7d: number;
@@ -1535,11 +1578,15 @@ export type MailSyncStatus = {
     finishedAt?: string | null;
     lastCompletedAt?: string | null;
     lastManualCompletedAt?: string | null;
+    lastObservedAt?: string | null;
     lastSyncedAt?: string | null;
+    observedLatestHistoryId?: string | null;
+    processedHistoryId?: string | null;
     requested?: boolean | null;
     state: string;
     syncedCount: number;
     totalCount?: number | null;
+    unresolvedBadMessages?: number | null;
 };
 
 export type MailThread = {
@@ -1672,6 +1719,7 @@ export type MailWebhookStatusResponse = {
 
 export type Mailbox = {
     aliases?: Array<string> | null;
+    authStatus?: string | null;
     canDisconnect?: boolean | null;
     canSetSenderDefaults?: boolean | null;
     canSetSenderName?: boolean | null;
@@ -1683,6 +1731,7 @@ export type Mailbox = {
     email: string;
     id: string;
     provider: string;
+    reauthReason?: string | null;
     replyTo?: string | null;
     senderName?: string | null;
     signatureHtml?: string | null;
@@ -1755,86 +1804,6 @@ export type NotificationTarget = {
 } | {
     taskId: string;
     type: 'task_detail';
-};
-
-export type NylasAuthProvider = 'google' | 'microsoft' | 'imap' | 'yahoo' | 'icloud';
-
-export type NylasAuthorizeRequest = {
-    provider?: null | NylasAuthProvider;
-    reauthorizeEmail?: string | null;
-    returnTo?: string | null;
-};
-
-export type NylasAuthorizeResponse = {
-    url: string;
-};
-
-export type NylasIntegrationConfigurationResponse = {
-    applicationId?: string | null;
-    callbackState: IntegrationCallbackState;
-    callbackUrl: string;
-    configured: boolean;
-    enabled: boolean;
-    hasApiKey: boolean;
-    hasWebhookSecret: boolean;
-    region?: null | NylasRegion;
-    revision?: string | null;
-    syncEnabled: boolean;
-    trackingAvailable: boolean;
-    trackingEnabled: boolean;
-    webhookDestinationId?: string | null;
-    webhookEnabled: boolean;
-    webhookState: IntegrationWebhookState;
-    webhookUrl: string;
-};
-
-export type NylasIntegrationTestResponse = {
-    callbackState: IntegrationCallbackState;
-    callbackUrl: string;
-    state: IntegrationNylasTestState;
-};
-
-export type NylasPublicAccount = {
-    email?: string | null;
-    provider?: string | null;
-};
-
-export type NylasPublicConfig = {
-    accounts: Array<NylasPublicAccount>;
-    applicationId: string;
-    callback?: string | null;
-    environment?: string | null;
-    name: string;
-    region: NylasRegion;
-};
-
-export type NylasRegion = 'us' | 'eu';
-
-export type NylasSaveRequest = {
-    testId: string;
-};
-
-export type NylasSaveResponse = {
-    callbackUrl: string;
-    configured: NylasPublicConfig;
-};
-
-export type NylasStatusResponse = {
-    callbackUrl: string;
-    configured?: null | NylasPublicConfig;
-    managed?: boolean | null;
-    trackingAvailable: boolean;
-};
-
-export type NylasTestRequest = {
-    apiKey: string;
-    name: string;
-    region: NylasRegion;
-};
-
-export type NylasTestResponse = {
-    result: NylasPublicConfig;
-    testId: string;
 };
 
 export type ProviderHealth = {
@@ -2081,8 +2050,9 @@ export type SystemCapabilitiesResponse = {
     accountApiEnabled: boolean;
     apiVersion: string;
     capabilities: Array<string>;
+    mailEnabled: boolean;
     minDesktopVersion: string;
-    nylasEnabled: boolean;
+    nylasEnabled?: boolean;
     recommendedDesktopVersion: string;
     serverVersion: string;
 };
@@ -2337,29 +2307,30 @@ export type ZernioStatusResponse = {
     state: 'rate_limited';
 };
 
-export type IntegrationNylasDraftWritable = {
-    apiKey?: string | null;
-    applicationId: string;
-    region: NylasRegion;
-    syncEnabled?: boolean | null;
-    trackingEnabled?: boolean | null;
-    webhookDestinationId?: string | null;
-    webhookEnabled?: boolean | null;
-    webhookSecret?: string | null;
-    webhookState?: null | IntegrationWebhookState;
+export type IntegrationGmailTestRequestWritable = {
+    clientId: string;
+    clientSecret?: string | null;
+    pubsubAudience?: string | null;
+    pubsubEnabled?: boolean | null;
+    pubsubProjectId?: string | null;
+    pubsubServiceAccountEmail?: string | null;
+    pubsubSubscription?: string | null;
+    pubsubTopic?: string | null;
+    revision?: string | null;
 };
 
-export type IntegrationNylasUpdateRequestWritable = {
-    apiKey?: string | null;
-    applicationId: string;
-    region: NylasRegion;
+export type IntegrationGmailUpdateRequestWritable = {
+    clientId: string;
+    clientSecret?: string | null;
+    pubsubAudience?: string | null;
+    pubsubEnabled?: boolean | null;
+    pubsubProjectId?: string | null;
+    pubsubServiceAccountEmail?: string | null;
+    pubsubSubscription?: string | null;
+    pubsubTopic?: string | null;
     revision: string | null;
     syncEnabled?: boolean | null;
     trackingEnabled?: boolean | null;
-    webhookDestinationId?: string | null;
-    webhookEnabled?: boolean | null;
-    webhookSecret?: string | null;
-    webhookState?: null | IntegrationWebhookState;
 };
 
 export type IntegrationZernioUpdateRequestWritable = {
@@ -4517,118 +4488,6 @@ export type MedusaConfigTestResponses = {
 
 export type MedusaConfigTestResponse = MedusaConfigTestResponses[keyof MedusaConfigTestResponses];
 
-export type NylasConfigurationReadData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/account/integrations/nylas/configuration';
-};
-
-export type NylasConfigurationReadErrors = {
-    /**
-     * Login required
-     */
-    401: ApiErrorResponse;
-    /**
-     * Administrator required
-     */
-    403: ApiErrorResponse;
-};
-
-export type NylasConfigurationReadError = NylasConfigurationReadErrors[keyof NylasConfigurationReadErrors];
-
-export type NylasConfigurationReadResponses = {
-    /**
-     * Configuration metadata (never secrets)
-     */
-    200: NylasIntegrationConfigurationResponse;
-};
-
-export type NylasConfigurationReadResponse = NylasConfigurationReadResponses[keyof NylasConfigurationReadResponses];
-
-export type NylasConfigurationUpdateData = {
-    body: IntegrationNylasUpdateRequestWritable;
-    path?: never;
-    query?: never;
-    url: '/api/account/integrations/nylas/configuration';
-};
-
-export type NylasConfigurationUpdateErrors = {
-    /**
-     * Configuration changed
-     */
-    409: ApiErrorResponse;
-    /**
-     * Provider did not verify candidate
-     */
-    422: ApiErrorResponse;
-};
-
-export type NylasConfigurationUpdateError = NylasConfigurationUpdateErrors[keyof NylasConfigurationUpdateErrors];
-
-export type NylasConfigurationUpdateResponses = {
-    /**
-     * Verified and saved
-     */
-    200: NylasIntegrationConfigurationResponse;
-};
-
-export type NylasConfigurationUpdateResponse = NylasConfigurationUpdateResponses[keyof NylasConfigurationUpdateResponses];
-
-export type NylasConfigurationDisableData = {
-    body: IntegrationNylasDisableRequest;
-    path?: never;
-    query?: never;
-    url: '/api/account/integrations/nylas/disable';
-};
-
-export type NylasConfigurationDisableErrors = {
-    /**
-     * Invalid request
-     */
-    400: ApiErrorResponse;
-    /**
-     * Configuration changed or not configured
-     */
-    409: ApiErrorResponse;
-};
-
-export type NylasConfigurationDisableError = NylasConfigurationDisableErrors[keyof NylasConfigurationDisableErrors];
-
-export type NylasConfigurationDisableResponses = {
-    /**
-     * Runtime flags disabled locally without calling Nylas
-     */
-    200: NylasIntegrationConfigurationResponse;
-};
-
-export type NylasConfigurationDisableResponse = NylasConfigurationDisableResponses[keyof NylasConfigurationDisableResponses];
-
-export type NylasConfigurationTestData = {
-    body: IntegrationNylasDraftWritable;
-    path?: never;
-    query?: never;
-    url: '/api/account/integrations/nylas/test';
-};
-
-export type NylasConfigurationTestErrors = {
-    /**
-     * Invalid request
-     */
-    400: ApiErrorResponse;
-};
-
-export type NylasConfigurationTestError = NylasConfigurationTestErrors[keyof NylasConfigurationTestErrors];
-
-export type NylasConfigurationTestResponses = {
-    /**
-     * Read-only candidate check
-     */
-    200: NylasIntegrationTestResponse;
-};
-
-export type NylasConfigurationTestResponse = NylasConfigurationTestResponses[keyof NylasConfigurationTestResponses];
-
 export type ShippingQuoteRatesData = {
     body: ShippingRateQuoteRequest;
     path?: never;
@@ -5762,47 +5621,110 @@ export type TasksUpdateStatusResponses = {
 
 export type TasksUpdateStatusResponse = TasksUpdateStatusResponses[keyof TasksUpdateStatusResponses];
 
-export type NylasAuthorizeData = {
-    body: NylasAuthorizeRequest;
-    path?: never;
-    query?: never;
-    url: '/api/integrations/nylas/authorize';
-};
-
-export type NylasAuthorizeResponses = {
-    /**
-     * nylasAuthorize
-     */
-    200: NylasAuthorizeResponse;
-};
-
-export type NylasAuthorizeResponse2 = NylasAuthorizeResponses[keyof NylasAuthorizeResponses];
-
-export type NylasCallbackData = {
+export type GetGmailIntegrationData = {
     body?: never;
     path?: never;
-    query: {
-        /**
-         * Authorization attempt state
-         */
-        state: string;
-        /**
-         * Authorization code on approval
-         */
-        code?: string;
-        /**
-         * Provider error on denial
-         */
-        error?: string;
-    };
-    url: '/api/integrations/nylas/callback';
+    query?: never;
+    url: '/api/integrations/gmail';
 };
+
+export type GetGmailIntegrationErrors = {
+    /**
+     * Login required
+     */
+    401: ApiErrorResponse;
+    /**
+     * Admin access required
+     */
+    403: ApiErrorResponse;
+};
+
+export type GetGmailIntegrationError = GetGmailIntegrationErrors[keyof GetGmailIntegrationErrors];
+
+export type GetGmailIntegrationResponses = {
+    /**
+     * Gmail integration configuration
+     */
+    200: GmailIntegrationConfigurationResponse;
+};
+
+export type GetGmailIntegrationResponse = GetGmailIntegrationResponses[keyof GetGmailIntegrationResponses];
+
+export type PutGmailIntegrationData = {
+    body: IntegrationGmailUpdateRequestWritable;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/gmail';
+};
+
+export type PutGmailIntegrationErrors = {
+    /**
+     * Invalid input
+     */
+    400: ApiErrorResponse;
+    /**
+     * Revision conflict
+     */
+    409: ApiErrorResponse;
+};
+
+export type PutGmailIntegrationError = PutGmailIntegrationErrors[keyof PutGmailIntegrationErrors];
+
+export type PutGmailIntegrationResponses = {
+    /**
+     * Updated Gmail integration configuration
+     */
+    200: GmailIntegrationConfigurationResponse;
+};
+
+export type PutGmailIntegrationResponse = PutGmailIntegrationResponses[keyof PutGmailIntegrationResponses];
+
+export type AuthorizeGmailData = {
+    body: GmailAuthorizeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/gmail/authorize';
+};
+
+export type AuthorizeGmailErrors = {
+    /**
+     * Gmail integration disabled or missing configuration
+     */
+    409: ApiErrorResponse;
+};
+
+export type AuthorizeGmailError = AuthorizeGmailErrors[keyof AuthorizeGmailErrors];
+
+export type AuthorizeGmailResponses = {
+    /**
+     * Google OAuth authorization URL
+     */
+    200: GmailAuthorizeResponse;
+};
+
+export type AuthorizeGmailResponse = AuthorizeGmailResponses[keyof AuthorizeGmailResponses];
+
+export type TestGmailIntegrationData = {
+    body: IntegrationGmailTestRequestWritable;
+    path?: never;
+    query?: never;
+    url: '/api/integrations/gmail/test';
+};
+
+export type TestGmailIntegrationResponses = {
+    /**
+     * Gmail configuration test result
+     */
+    200: GmailIntegrationTestResponse;
+};
+
+export type TestGmailIntegrationResponse = TestGmailIntegrationResponses[keyof TestGmailIntegrationResponses];
 
 export type MailAccountsData = {
     body?: never;
     path?: never;
     query?: never;
-    url: '/api/integrations/nylas/mail/accounts';
+    url: '/api/mail/accounts';
 };
 
 export type MailAccountsResponses = {
@@ -5820,7 +5742,7 @@ export type MailAliasesData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/aliases';
+    url: '/api/mail/aliases';
 };
 
 export type MailAliasesResponses = {
@@ -5838,7 +5760,7 @@ export type MailArchiveData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/archive';
+    url: '/api/mail/archive';
 };
 
 export type MailArchiveResponses = {
@@ -5861,7 +5783,7 @@ export type MailAttachmentData = {
         preview?: string | null;
         maxBytes?: number | null;
     };
-    url: '/api/integrations/nylas/mail/attachment';
+    url: '/api/mail/attachment';
 };
 
 export type MailAttachmentResponses = {
@@ -5879,7 +5801,7 @@ export type MailConnectionCheckData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/connection-check';
+    url: '/api/mail/connection-check';
 };
 
 export type MailConnectionCheckResponses = {
@@ -5897,7 +5819,7 @@ export type MailConnectionDetailsData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/connection-details';
+    url: '/api/mail/connection-details';
 };
 
 export type MailConnectionDetailsResponses = {
@@ -5915,7 +5837,7 @@ export type MailConnectionTestData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/connection-test';
+    url: '/api/mail/connection-test';
 };
 
 export type MailConnectionTestResponses = {
@@ -5934,7 +5856,7 @@ export type MailContactPictureData = {
         account: string;
         email: string;
     };
-    url: '/api/integrations/nylas/mail/contact-picture';
+    url: '/api/mail/contact-picture';
 };
 
 export type MailContactPictureResponses = {
@@ -5953,7 +5875,7 @@ export type MailConversationMetaData = {
         account: string;
         target: string;
     };
-    url: '/api/integrations/nylas/mail/conversation';
+    url: '/api/mail/conversation';
 };
 
 export type MailConversationMetaResponses = {
@@ -5969,7 +5891,7 @@ export type MailConversationMergeData = {
     body: MailConversationMergeRequest;
     path?: never;
     query?: never;
-    url: '/api/integrations/nylas/mail/conversations/merge';
+    url: '/api/mail/conversations/merge';
 };
 
 export type MailConversationMergeResponses = {
@@ -5990,7 +5912,7 @@ export type MailConversationSearchData = {
         exclude?: string | null;
         limit?: number | null;
     };
-    url: '/api/integrations/nylas/mail/conversations/search';
+    url: '/api/mail/conversations/search';
 };
 
 export type MailConversationSearchResponses = {
@@ -6006,7 +5928,7 @@ export type MailConversationSplitData = {
     body: MailConversationSplitRequest;
     path?: never;
     query?: never;
-    url: '/api/integrations/nylas/mail/conversations/split';
+    url: '/api/mail/conversations/split';
 };
 
 export type MailConversationSplitResponses = {
@@ -6022,7 +5944,7 @@ export type MailConversationRenameData = {
     body: MailConversationRenameRequest;
     path?: never;
     query?: never;
-    url: '/api/integrations/nylas/mail/conversations/subject';
+    url: '/api/mail/conversations/subject';
 };
 
 export type MailConversationRenameResponses = {
@@ -6038,7 +5960,7 @@ export type MailConversationUnlinkData = {
     body: MailConversationUnlinkRequest;
     path?: never;
     query?: never;
-    url: '/api/integrations/nylas/mail/conversations/unlink';
+    url: '/api/mail/conversations/unlink';
 };
 
 export type MailConversationUnlinkResponses = {
@@ -6061,7 +5983,7 @@ export type MailDesktopSyncData = {
         cursorId?: string | null;
         limit?: number | null;
     };
-    url: '/api/integrations/nylas/mail/desktop-sync';
+    url: '/api/mail/desktop-sync';
 };
 
 export type MailDesktopSyncResponses = {
@@ -6079,7 +6001,7 @@ export type MailDisconnectData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/disconnect';
+    url: '/api/mail/disconnect';
 };
 
 export type MailDisconnectResponses = {
@@ -6091,101 +6013,101 @@ export type MailDisconnectResponses = {
 
 export type MailDisconnectResponse = MailDisconnectResponses[keyof MailDisconnectResponses];
 
-export type ListNylasMailDraftsData = {
+export type ListMailDraftsData = {
     body?: never;
     path?: never;
     query: {
         account: string;
         cursor?: string | null;
     };
-    url: '/api/integrations/nylas/mail/drafts';
+    url: '/api/mail/drafts';
 };
 
-export type ListNylasMailDraftsErrors = {
+export type ListMailDraftsErrors = {
     '4XX': ApiErrorResponse;
     '5XX': ApiErrorResponse;
 };
 
-export type ListNylasMailDraftsError = ListNylasMailDraftsErrors[keyof ListNylasMailDraftsErrors];
+export type ListMailDraftsError = ListMailDraftsErrors[keyof ListMailDraftsErrors];
 
-export type ListNylasMailDraftsResponses = {
+export type ListMailDraftsResponses = {
     200: MailDraftList;
 };
 
-export type ListNylasMailDraftsResponse = ListNylasMailDraftsResponses[keyof ListNylasMailDraftsResponses];
+export type ListMailDraftsResponse = ListMailDraftsResponses[keyof ListMailDraftsResponses];
 
-export type DiscardNylasMailDraftData = {
+export type DiscardMailDraftData = {
     body: MailDraftDiscard;
     path?: never;
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/drafts/discard';
+    url: '/api/mail/drafts/discard';
 };
 
-export type DiscardNylasMailDraftErrors = {
+export type DiscardMailDraftErrors = {
     '4XX': ApiErrorResponse;
     '5XX': ApiErrorResponse;
 };
 
-export type DiscardNylasMailDraftError = DiscardNylasMailDraftErrors[keyof DiscardNylasMailDraftErrors];
+export type DiscardMailDraftError = DiscardMailDraftErrors[keyof DiscardMailDraftErrors];
 
-export type DiscardNylasMailDraftResponses = {
+export type DiscardMailDraftResponses = {
     200: MailDraftDiscarded;
 };
 
-export type DiscardNylasMailDraftResponse = DiscardNylasMailDraftResponses[keyof DiscardNylasMailDraftResponses];
+export type DiscardMailDraftResponse = DiscardMailDraftResponses[keyof DiscardMailDraftResponses];
 
-export type SaveNylasMailDraftData = {
+export type SaveMailDraftData = {
     body: MailDraftWrite;
     path?: never;
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/drafts/save';
+    url: '/api/mail/drafts/save';
 };
 
-export type SaveNylasMailDraftErrors = {
+export type SaveMailDraftErrors = {
     '4XX': ApiErrorResponse;
     '5XX': ApiErrorResponse;
 };
 
-export type SaveNylasMailDraftError = SaveNylasMailDraftErrors[keyof SaveNylasMailDraftErrors];
+export type SaveMailDraftError = SaveMailDraftErrors[keyof SaveMailDraftErrors];
 
-export type SaveNylasMailDraftResponses = {
+export type SaveMailDraftResponses = {
     200: MailDraft;
 };
 
-export type SaveNylasMailDraftResponse = SaveNylasMailDraftResponses[keyof SaveNylasMailDraftResponses];
+export type SaveMailDraftResponse = SaveMailDraftResponses[keyof SaveMailDraftResponses];
 
-export type ReadNylasMailDraftVersionData = {
+export type ReadMailDraftVersionData = {
     body?: never;
     path?: never;
     query: {
         account: string;
         id: string;
     };
-    url: '/api/integrations/nylas/mail/drafts/version';
+    url: '/api/mail/drafts/version';
 };
 
-export type ReadNylasMailDraftVersionErrors = {
+export type ReadMailDraftVersionErrors = {
     '4XX': ApiErrorResponse;
     '5XX': ApiErrorResponse;
 };
 
-export type ReadNylasMailDraftVersionError = ReadNylasMailDraftVersionErrors[keyof ReadNylasMailDraftVersionErrors];
+export type ReadMailDraftVersionError = ReadMailDraftVersionErrors[keyof ReadMailDraftVersionErrors];
 
-export type ReadNylasMailDraftVersionResponses = {
+export type ReadMailDraftVersionResponses = {
     200: DraftVersion;
 };
 
-export type ReadNylasMailDraftVersionResponse = ReadNylasMailDraftVersionResponses[keyof ReadNylasMailDraftVersionResponses];
+export type ReadMailDraftVersionResponse = ReadMailDraftVersionResponses[keyof ReadMailDraftVersionResponses];
 
 export type MailHealthSummaryData = {
     body?: never;
     path?: never;
     query?: never;
-    url: '/api/integrations/nylas/mail/health-summary';
+    url: '/api/mail/health-summary';
 };
 
 export type MailHealthSummaryResponses = {
@@ -6206,7 +6128,7 @@ export type MailInboxData = {
         view?: null | MailView;
         search?: string | null;
     };
-    url: '/api/integrations/nylas/mail/inbox';
+    url: '/api/mail/inbox';
 };
 
 export type MailInboxResponses = {
@@ -6228,7 +6150,7 @@ export type MailInlineImageData = {
         cid: string;
         purpose?: null | MailInlineImagePurpose;
     };
-    url: '/api/integrations/nylas/mail/inline-image';
+    url: '/api/mail/inline-image';
 };
 
 export type MailInlineImageResponses = {
@@ -6255,7 +6177,7 @@ export type MailMessageData = {
         message: string;
         purpose?: MailMessagePurpose;
     };
-    url: '/api/integrations/nylas/mail/message';
+    url: '/api/mail/message';
 };
 
 export type MailMessageResponses = {
@@ -6267,13 +6189,29 @@ export type MailMessageResponses = {
 
 export type MailMessageResponse2 = MailMessageResponses[keyof MailMessageResponses];
 
+export type GetMailMigrationReportData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/mail/migration-report';
+};
+
+export type GetMailMigrationReportResponses = {
+    /**
+     * Legacy Nylas migration status report
+     */
+    200: MailMigrationReportResponse;
+};
+
+export type GetMailMigrationReportResponse = GetMailMigrationReportResponses[keyof GetMailMigrationReportResponses];
+
 export type MailNotificationPreviewData = {
     body?: never;
     path?: never;
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/notification-preview';
+    url: '/api/mail/notification-preview';
 };
 
 export type MailNotificationPreviewResponses = {
@@ -6293,7 +6231,7 @@ export type MailRawMessageData = {
         thread: string;
         message: string;
     };
-    url: '/api/integrations/nylas/mail/raw-message';
+    url: '/api/mail/raw-message';
 };
 
 export type MailRawMessageResponses = {
@@ -6309,7 +6247,7 @@ export type MailResyncData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/resync';
+    url: '/api/mail/resync';
 };
 
 export type MailResyncResponses = {
@@ -6327,7 +6265,7 @@ export type MailSendData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/send';
+    url: '/api/mail/send';
 };
 
 export type MailSendResponses = {
@@ -6349,7 +6287,7 @@ export type MailSendHistoryData = {
          */
         includeThreadRefs?: boolean | null;
     };
-    url: '/api/integrations/nylas/mail/send-history';
+    url: '/api/mail/send-history';
 };
 
 export type MailSendHistoryResponses = {
@@ -6370,7 +6308,7 @@ export type MailSendStatusData = {
         jobId: string;
     };
     query?: never;
-    url: '/api/integrations/nylas/mail/send/{jobId}';
+    url: '/api/mail/send/{jobId}';
 };
 
 export type MailSendStatusResponses = {
@@ -6391,7 +6329,7 @@ export type MailSendCancelData = {
         jobId: string;
     };
     query?: never;
-    url: '/api/integrations/nylas/mail/send/{jobId}/cancel';
+    url: '/api/mail/send/{jobId}/cancel';
 };
 
 export type MailSendCancelResponses = {
@@ -6412,7 +6350,7 @@ export type MailSendReleaseData = {
         jobId: string;
     };
     query?: never;
-    url: '/api/integrations/nylas/mail/send/{jobId}/release';
+    url: '/api/mail/send/{jobId}/release';
 };
 
 export type MailSendReleaseResponses = {
@@ -6430,7 +6368,7 @@ export type MailSenderDefaultsData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/sender-defaults';
+    url: '/api/mail/sender-defaults';
 };
 
 export type MailSenderDefaultsResponses = {
@@ -6448,7 +6386,7 @@ export type MailSenderNameData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/sender-name';
+    url: '/api/mail/sender-name';
 };
 
 export type MailSenderNameResponses = {
@@ -6466,7 +6404,7 @@ export type MailSidebarCountsData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/sidebar-counts';
+    url: '/api/mail/sidebar-counts';
 };
 
 export type MailSidebarCountsResponses = {
@@ -6484,7 +6422,7 @@ export type MailSignatureData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/signature';
+    url: '/api/mail/signature';
 };
 
 export type MailSignatureResponses = {
@@ -6502,7 +6440,7 @@ export type MailSpamData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/spam';
+    url: '/api/mail/spam';
 };
 
 export type MailSpamResponses = {
@@ -6520,7 +6458,7 @@ export type MailStarData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/star';
+    url: '/api/mail/star';
 };
 
 export type MailStarResponses = {
@@ -6538,7 +6476,7 @@ export type MailSyncRetryData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/sync-retry';
+    url: '/api/mail/sync-retry';
 };
 
 export type MailSyncRetryResponses = {
@@ -6556,7 +6494,7 @@ export type MailSyncData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/sync-status';
+    url: '/api/mail/sync-status';
 };
 
 export type MailSyncResponses = {
@@ -6587,7 +6525,7 @@ export type MailThreadData = {
         cache?: null | MailThreadCacheMode;
         scope?: null | MailThreadScopeMode;
     };
-    url: '/api/integrations/nylas/mail/thread';
+    url: '/api/mail/thread';
 };
 
 export type MailThreadErrors = {
@@ -6612,7 +6550,7 @@ export type MailThreadRouteData = {
     query: {
         thread: string;
     };
-    url: '/api/integrations/nylas/mail/thread-route';
+    url: '/api/mail/thread-route';
 };
 
 export type MailThreadRouteResponses = {
@@ -6630,7 +6568,7 @@ export type MailTotalCountData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/total-count';
+    url: '/api/mail/total-count';
 };
 
 export type MailTotalCountResponses = {
@@ -6648,7 +6586,7 @@ export type MailTrashData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/trash';
+    url: '/api/mail/trash';
 };
 
 export type MailTrashResponses = {
@@ -6666,7 +6604,7 @@ export type MailUnreadData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/unread';
+    url: '/api/mail/unread';
 };
 
 export type MailUnreadResponses = {
@@ -6684,7 +6622,7 @@ export type MailUnreadCountData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/unread-count';
+    url: '/api/mail/unread-count';
 };
 
 export type MailUnreadCountResponses = {
@@ -6702,7 +6640,7 @@ export type MailWebhookStatusData = {
     query: {
         account: string;
     };
-    url: '/api/integrations/nylas/mail/webhook-status';
+    url: '/api/mail/webhook-status';
 };
 
 export type MailWebhookStatusResponses = {
@@ -6713,54 +6651,6 @@ export type MailWebhookStatusResponses = {
 };
 
 export type MailWebhookStatusResponse2 = MailWebhookStatusResponses[keyof MailWebhookStatusResponses];
-
-export type NylasSaveData = {
-    body: NylasSaveRequest;
-    path?: never;
-    query?: never;
-    url: '/api/integrations/nylas/save';
-};
-
-export type NylasSaveResponses = {
-    /**
-     * nylasSave
-     */
-    200: NylasSaveResponse;
-};
-
-export type NylasSaveResponse2 = NylasSaveResponses[keyof NylasSaveResponses];
-
-export type NylasStatusData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/integrations/nylas/status';
-};
-
-export type NylasStatusResponses = {
-    /**
-     * nylasStatus
-     */
-    200: NylasStatusResponse;
-};
-
-export type NylasStatusResponse2 = NylasStatusResponses[keyof NylasStatusResponses];
-
-export type NylasTestData = {
-    body: NylasTestRequest;
-    path?: never;
-    query?: never;
-    url: '/api/integrations/nylas/test';
-};
-
-export type NylasTestResponses = {
-    /**
-     * nylasTest
-     */
-    200: NylasTestResponse;
-};
-
-export type NylasTestResponse2 = NylasTestResponses[keyof NylasTestResponses];
 
 export type SystemCapabilitiesData = {
     body?: never;

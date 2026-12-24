@@ -7,10 +7,10 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { appQueryClient, getCacheSessionGeneration, getMemoryCacheScope } from '@/lib/query-client';
 import {
-  cancelNylasSend,
-  readNylasSendHistory,
+  cancelMailSend,
+  readMailSendHistory,
   type MailSendHistory,
-} from '@/services/integrations/nylas';
+} from '@/services/integrations/mail';
 
 const KEY = 'volatile-mail-send-history';
 type Entry = MailSendHistory['items'][number];
@@ -48,7 +48,7 @@ export function invalidateOutboxHistory() {
 export function useMailOutboxHistory(owner: string, mailbox: string, open: boolean) {
   return useQuery({
     queryKey: [KEY, getMemoryCacheScope(), owner, mailbox],
-    queryFn: ({ signal }) => readNylasSendHistory(mailbox, signal),
+    queryFn: ({ signal }) => readMailSendHistory(mailbox, signal),
     enabled: Boolean(owner && mailbox),
     staleTime: 8_000,
     gcTime: 30_000,
@@ -136,7 +136,7 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
     setCancelling(row.jobId);
     const session = getCacheSessionGeneration();
     try {
-      const result = await cancelNylasSend(row.jobId);
+      const result = await cancelMailSend(row.jobId);
       if (!active.current || session !== getCacheSessionGeneration()) return;
       if (result.cancelled) {
         notify.success({ source: 'mail', title: '已撤销发送。' });

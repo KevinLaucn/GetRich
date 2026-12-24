@@ -1,4 +1,4 @@
-import { readNylasAttachment, readNylasInlineImage } from '@/services/integrations/nylas';
+import { readMailAttachment, readMailInlineImage } from '@/services/integrations/mail';
 import type { MailSendFile } from '@/services/http-client';
 import type { LiveMailOriginalMessage } from './mail-original-quote';
 
@@ -84,7 +84,7 @@ async function collectForwardFiles(
     signal.throwIfAborted();
     let file: Blob;
     try {
-      file = await readNylasAttachment(account, thread, original.id, id, signal, limit);
+      file = await readMailAttachment(account, thread, original.id, id, signal, limit);
     } catch (cause) {
       signal.throwIfAborted();
       const reason = cause instanceof Error ? cause.message : '下载失败';
@@ -133,7 +133,7 @@ async function collectForwardFiles(
   for (const [index, cid] of inlineCids.entries()) {
     let result: unknown;
     try {
-      result = await readNylasInlineImage(account, thread, original.id, cid, signal, 'forward');
+      result = await readMailInlineImage(account, thread, original.id, cid, signal, 'forward');
     } catch {
       signal.throwIfAborted();
       throw new Error('无法附加原邮件的内嵌图片，邮件未发送。请重新打开原邮件后重试。');

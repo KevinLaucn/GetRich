@@ -129,9 +129,9 @@ try {
       '/api/account/integrations/lifecycle': { integrations: [] },
       '/api/account/integrations/frankfurter': { enabled: false },
       '/api/account/integrations/zernio/status': { state: 'not_configured' },
-      '/api/account/integrations/nylas/configuration': { configured: false, enabled: true },
-      '/api/integrations/nylas/mail/accounts': { accounts: [] },
-      '/api/integrations/nylas/status': { configured: null, callbackUrl: '', managed: true, trackingAvailable: true },
+      '/api/integrations/gmail': { configured: false, enabled: true, syncEnabled: true, pubsubEnabled: false, trackingEnabled: true, clientId: '', hasClientSecret: false },
+      '/api/mail/accounts': { accounts: [] },
+      '/api/integrations/gmail/status': { configured: null, callbackUrl: '', managed: true, trackingAvailable: true },
     };
     const fixtureFor = (path) => Object.hasOwn(fixtures, path)
       ? { status: 200, body: fixtures[path] }
@@ -293,10 +293,10 @@ try {
     await until(`${notification}?.getAttribute('aria-checked')==='true' && !${notification}.disabled`);
     assert.deepEqual(await evaluate('settingsPreferenceWrites'), []);
     await navigate('/app/settings/webhook' + modeQuery);
-    await until(txt('配置 Nylas Webhook'));
+    await until(txt('配置 Gmail'));
     await navigate('/app/settings/webhook' + modeQuery + '&member=1');
-    await until(txt('请联系管理员配置 Nylas Webhook。'));
-    assert.equal(await evaluate("[...document.querySelectorAll('a,button')].some(el=>el.textContent.trim()==='配置 Nylas Webhook')"), false);
+    await until(txt('请联系管理员配置 Gmail 集成。'));
+    assert.equal(await evaluate("[...document.querySelectorAll('a,button')].some(el=>el.textContent.trim()==='配置 Gmail')"), false);
     await navigate('/app/settings/mail' + modeQuery + '&prefs-write-denied=1');
     await until(`${undo}?.textContent.includes('3 秒') && !${undo}.disabled`);
     await evaluate(undo+'.click()');
@@ -408,7 +408,7 @@ try {
     await until(heading('个人资料'));
     await call('Emulation.clearDeviceMetricsOverride');
     await navigate('/app/mail');
-    await until('settingsRequests.includes("/api/integrations/nylas/mail/accounts")');
+    await until('settingsRequests.includes("/api/mail/accounts")');
     await until(`!!${searchButton}`);
     const mailReads = await applicationRequests();
     assert.ok(!mailReads.includes('/api/account/crm/snapshot'),

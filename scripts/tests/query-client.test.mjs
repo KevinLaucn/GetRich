@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readMailSentReceipts, recordMailSentReceipt, removeMailSentReceipts } from '../../app/frontend/src/lib/mail-receipt-journal.ts';
 import { InfiniteQueryObserver, QueryObserver } from '@tanstack/react-query';
 import {
   PERSISTENT_CACHE_POLICIES,
@@ -266,32 +267,32 @@ test('persistent cache isolates scopes, expires diskTtl, blocks late writes, and
   const scopeA = formatCacheScopeKey({ serverOrigin: 'https://a.example', accountEmail: 'alice@example.com', dataSource: 'live' });
   const genA = getCacheSessionGeneration();
   const baseTime = 1_700_000_000_000;
-  assert.equal(writePersistentCache('nylasAccounts', scopeA, [{ id: 'mb-1' }], genA, baseTime), true);
+  assert.equal(writePersistentCache('mailAccounts', scopeA, [{ id: 'mb-1' }], genA, baseTime), true);
 
   // Valid read within diskTtlMs
-  const hit = readPersistentCache('nylasAccounts', scopeA, Array.isArray, baseTime + 5_000);
+  const hit = readPersistentCache('mailAccounts', scopeA, Array.isArray, baseTime + 5_000);
   assert.deepEqual(hit?.data, [{ id: 'mb-1' }]);
 
   // Expired diskTtlMs is safely discarded
   const expired = readPersistentCache(
-    'nylasAccounts',
+    'mailAccounts',
     scopeA,
     Array.isArray,
-    baseTime + PERSISTENT_CACHE_POLICIES.nylasAccounts.diskTtlMs + 1,
+    baseTime + PERSISTENT_CACHE_POLICIES.mailAccounts.diskTtlMs + 1,
   );
   assert.equal(expired, undefined);
 
   // Old schemaVersion or corrupted JSON is discarded without crashing
-  const rawKey = persistentCacheStorageKey('nylasAccounts', scopeA);
+  const rawKey = persistentCacheStorageKey('mailAccounts', scopeA);
   globalThis.localStorage.setItem(rawKey, JSON.stringify({ v: 999, scope: scopeA, savedAt: baseTime, payload: [] }));
-  assert.equal(readPersistentCache('nylasAccounts', scopeA, Array.isArray, baseTime), undefined);
+  assert.equal(readPersistentCache('mailAccounts', scopeA, Array.isArray, baseTime), undefined);
   globalThis.localStorage.setItem(rawKey, '{broken-json');
-  assert.equal(readPersistentCache('nylasAccounts', scopeA, Array.isArray, baseTime), undefined);
+  assert.equal(readPersistentCache('mailAccounts', scopeA, Array.isArray, baseTime), undefined);
 
   // Switch to account B -> late write from account A generation must be rejected
   setActiveCacheScope({ serverOrigin: 'https://a.example', accountEmail: 'bob@example.com', dataSource: 'live' });
-  assert.equal(writePersistentCache('nylasAccounts', scopeA, [{ id: 'leaked' }], genA, baseTime), false);
-  assert.equal(readPersistentCache('nylasAccounts', scopeA, Array.isArray, baseTime), undefined);
+  assert.equal(writePersistentCache('mailAccounts', scopeA, [{ id: 'leaked' }], genA, baseTime), false);
+  assert.equal(readPersistentCache('mailAccounts', scopeA, Array.isArray, baseTime), undefined);
 
   // clearSessionQueryCache wipes throwaway caches but preserves CRM local records
   clearSessionQueryCache(false, true);
@@ -351,7 +352,7 @@ test('IDB mail cache policies exclude bodies, trim fields, validate on read, and
     ],
     nextCursor: null,
     refreshing: false,
-    source: 'nylas',
+    source: 'gmail',
   };
   const projectedThread = projectPersistentIdbPayload('mailThreads', rawThread);
   assert.equal(validatePersistentIdbPayload('mailThreads', projectedThread), true);
@@ -484,4 +485,35 @@ test('mail list and thread disk snapshots share the in-flight authoritative read
       stop();
     }
   }
+});
+
+test('accepted receipt journal survives readback, omits payloads, and isolates servers and disconnects', (t) => {
+  const store = new Map();
+  const previous = globalThis.localStorage;
+  globalThis.localStorage = {
+    get length() { return store.size; },
+    key: (i) => [...store.keys()][i] ?? null,
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  t.after(() => { resetPersistentCacheScopeForTests(); globalThis.localStorage = previous; });
+  const a = { serverOrigin: 'https://a.example', accountEmail: 'same@example.com', dataSource: 'live' };
+  const b = { ...a, serverOrigin: 'https://b.example' };
+  setActiveCacheScope(a);
+  const generation = getCacheSessionGeneration();
+  const receipt = { requestKey: 'req', accountId: 'mailbox-a', timestamp: Math.floor(Date.now()/1000),
+    subject: 'accepted subject', recipient: 'receiver', jobId: 'job', threadId: 'thread',
+    snippet: 'private content', body: 'private body', recoveryDraft: { raw: 'private draft' } };
+  recordMailSentReceipt(receipt, formatCacheScopeKey(a), generation);
+  assert.equal(readMailSentReceipts()[0].status, 'sent_syncing');
+  assert.equal(readMailSentReceipts()[0].snippet, '');
+  assert.ok([...store.values()].every((value) => !value.includes('private')));
+  setActiveCacheScope(b);
+  assert.deepEqual(readMailSentReceipts(), []);
+  recordMailSentReceipt({ ...receipt, requestKey: 'late' }, formatCacheScopeKey(a), generation);
+  setActiveCacheScope(a);
+  assert.deepEqual(readMailSentReceipts().map(({requestKey}) => requestKey), ['req']);
+  removeMailSentReceipts([], formatCacheScopeKey(a), 'mailbox-a');
+  assert.deepEqual(readMailSentReceipts(), []);
 });

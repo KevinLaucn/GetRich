@@ -2,11 +2,22 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
+import { isNavigationContextError, navigateDocument } from './document-ready.mjs';
 
-const PORT = Number(process.env.GETRICH_MAIL_BROWSER_PORT ?? 4189);
-const BASE_URL = `http://127.0.0.1:${PORT}`;
+const preview = process.env.GETRICH_PREVIEW_URL && new URL(process.env.GETRICH_PREVIEW_URL);
+if (preview) assert.ok(['localhost', '127.0.0.1'].includes(preview.hostname) && preview.port && preview.port !== '4178');
+const freePort = async () => new Promise((resolve, reject) => {
+  const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+    const port = server.address().port;
+    server.close(error => error ? reject(error) : resolve(port));
+  });
+});
+const PORT = preview ? Number(preview.port) : Number(process.env.GETRICH_MAIL_BROWSER_PORT ?? await freePort());
+const BASE_URL = preview ? preview.origin : `http://127.0.0.1:${PORT}`;
 const folder = await mkdtemp(join(tmpdir(), 'getrich-mail-p2-'));
 const ACC_1 = '1'.repeat(64);
 const ACC_2 = '2'.repeat(64);
@@ -17,10 +28,13 @@ const T_STARRED = 'd'.repeat(64);
 const T_SENT = 'e'.repeat(64);
 const T_ACC2 = 'f'.repeat(64);
 
-const vite = spawn(
-  'npm',
-  ['run', 'dev', '--workspace', '@getrich/frontend', '--', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
+// CI passes a managed isolated preview; otherwise start Vite directly so
+// killing the process does not leave an orphaned npm child listening.
+const vite = preview ? undefined : spawn(
+  process.execPath,
+  [fileURLToPath(new URL('../../node_modules/vite/bin/vite.js', import.meta.url)), '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
   {
+    cwd: fileURLToPath(new URL('../../app/frontend/', import.meta.url)),
     env: { ...process.env, GETRICH_PRODUCTION_BUILD: '1', FACAI_ACCOUNT_API_BUILD: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   },
@@ -39,7 +53,7 @@ for (let i = 0; i < 60; i++) {
   }
 }
 if (!viteReady) {
-  vite.kill('SIGKILL');
+  vite?.kill('SIGKILL');
   throw new Error('Vite dev server failed to start on ' + BASE_URL);
 }
 
@@ -94,7 +108,7 @@ regression: try {
       const read = (msg) => {
         if (msg.id !== seq) return;
         listeners.delete(read);
-        if (msg.error) fail(msg.error);
+        if (msg.error) fail(Object.assign(new Error(msg.error.message), msg.error));
         else ok(msg.result);
       };
       listeners.add(read);
@@ -117,6 +131,10 @@ regression: try {
   let composeOriginalReads = 0;
   const cancelRequests = [];
   const replyOptionsAudit = process.argv.includes('--reply-send-options');
+  const folderMembershipAudit = process.argv.includes('--folder-membership-receipts');
+  let archivedFixture = false;
+  let trashedFixture = false;
+  let receiptFormal = false;
   const archiveSiblingAudit = process.argv.includes('--archive-sibling');
   const sendFailureAudit = process.argv.includes('--sent-failure-indicators');
   const failedJob = '00000000-0000-4000-8000-000000000321';
@@ -158,9 +176,11 @@ regression: try {
         ],
         body: Buffer.from(json).toString('base64'),
       }).catch((error) => {
-        // Reloading settings cancels background notification previews from the old page.
-        if (preferencesAudit && request.method === 'GET' &&
-            path === '/api/integrations/nylas/mail/notification-preview' &&
+        // Document reload intentionally cancels in-flight reads. CDP drops
+        // their interception IDs; this is not a provider write or a successful
+        // response. Keep unexpected CDP failures and all mutation errors fatal.
+        if (request.method === 'GET' &&
+            (folderMembershipAudit || (preferencesAudit && path === '/api/mail/notification-preview')) &&
             error.code === -32602 && error.message === 'Invalid InterceptionId.') return;
         throw error;
       });
@@ -174,10 +194,34 @@ regression: try {
     }
     if (path === '/api/account/integrations/lifecycle') {
       return reply(200, {
-        providers: [
-          { providerId: 'nylas', enabled: true, configured: true, health: 'healthy', connectedAccounts: 2 },
-          { providerId: 'zernio', enabled: false, configured: false, health: 'disabled', connectedAccounts: 0 },
-          { providerId: 'frankfurter', enabled: true, configured: true, health: 'healthy', connectedAccounts: 0 },
+        integrations: [
+          {
+            providerId: 'gmail',
+            enabled: true,
+            configured: true,
+            health: 'healthy',
+            connectedAccounts: 2,
+            runtimeState: 'running',
+            capabilities: { mail: true, chat: false, commerce: false, translation: false },
+          },
+          {
+            providerId: 'zernio',
+            enabled: false,
+            configured: false,
+            health: 'disabled',
+            connectedAccounts: 0,
+            runtimeState: 'disabled',
+            capabilities: { mail: false, chat: true, commerce: false, translation: false },
+          },
+          {
+            providerId: 'frankfurter',
+            enabled: true,
+            configured: true,
+            health: 'healthy',
+            connectedAccounts: 0,
+            runtimeState: 'running',
+            capabilities: { mail: false, chat: false, commerce: true, translation: false },
+          },
         ],
       });
     }
@@ -216,18 +260,23 @@ regression: try {
       receipts.push(JSON.parse(request.postData).receipt);
       return reply(200, { accepted: true });
     }
-    if (chatOnly && path === '/api/integrations/nylas/mail/notification-preview') {
+    if (chatOnly && path === '/api/mail/notification-preview') {
       previewRequests++;
       return reply(200, { messages: [] });
     }
-    if (path === '/api/integrations/nylas/status') {
+    if (path === '/api/integrations/gmail') {
       return reply(200, {
-        configured: { name: 'Fixture', applicationId: 'fixture', region: 'us', accounts: [] },
-        callbackUrl: '',
-        trackingAvailable: false,
+        configured: true,
+        enabled: true,
+        syncEnabled: true,
+        pubsubEnabled: false,
+        trackingEnabled: true,
+        clientId: 'fixture-client',
+        hasClientSecret: true,
+        callbackUrl: 'http://127.0.0.1:4189/api/integrations/gmail/callback',
       });
     }
-    if (path === '/api/integrations/nylas/mail/accounts') {
+    if (path === '/api/mail/accounts') {
       directoryReads++;
       if (failDirectory) return reply(500, { error: 'storage_error' });
       return reply(200, {
@@ -237,22 +286,22 @@ regression: try {
         ],
       });
     }
-    if (path === '/api/integrations/nylas/mail/unread-count') {
+    if (path === '/api/mail/unread-count') {
       return reply(200, { unreadCount: 3 });
     }
-    if (path === '/api/integrations/nylas/mail/sidebar-counts') {
+    if (path === '/api/mail/sidebar-counts') {
       mailTotalRequests++;
       return reply(200, { allCount: mailTotalCount, importantCount: 7 });
     }
-    if (path === '/api/integrations/nylas/mail/sync-status') {
+    if (path === '/api/mail/sync-status') {
       return reply(200, url.searchParams.get('account') === ACC_2
         ? { enabled: false, state: 'disabled', syncedCount: 0, totalCount: null, lastCompletedAt: null }
         : { enabled: true, state: 'complete', syncedCount: 42, totalCount: 42, lastCompletedAt: null, lastSyncedAt: '2026-12-16T10:00:00Z' });
     }
-    if (path === '/api/integrations/nylas/mail/contact-picture') {
+    if (path === '/api/mail/contact-picture') {
       return reply(200, { url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' });
     }
-    if (path === '/api/integrations/nylas/mail/send-history') {
+    if (path === '/api/mail/send-history') {
       sendHistoryAccounts.push(url.searchParams.get('account'));
       if (sendFailureAudit) assert.equal(url.searchParams.get('includeThreadRefs'), 'true');
       const base = { submittedAt: '2026-12-20T10:00:00Z', updatedAt: '2026-12-20T10:01:00Z' };
@@ -263,11 +312,20 @@ regression: try {
           deliveryFailure: { smtpCode: 550, reportedAt: base.updatedAt, threadIds: [T_SENT] } },
       ] : [] });
     }
-    if (path === '/api/integrations/nylas/mail/inbox') {
+    if (path === '/api/mail/inbox') {
       const account = url.searchParams.get('account') || ACC_1;
       const view = url.searchParams.get('view') || 'inbox';
       const cursor = url.searchParams.get('cursor') || '';
       inboxRequests.push({ account, view, cursor });
+      if (folderMembershipAudit && account === ACC_1) {
+        const thread = { id: T_COLD, subject: 'Cold Inbox Thread', snippet: 'Original', unread: false,
+          starred: false, hasAttachments: false, timestamp: 1700000090, count: 1, participants: [] };
+        const visible = trashedFixture ? view === 'trash' : view === 'all' ||
+          (archivedFixture ? view === 'archive' : view === 'inbox');
+        const threads = visible ? [thread] : [];
+        if (view === 'sent' && receiptFormal) threads.push({ ...thread, id: T_SENT, subject: 'Accepted Fixture' });
+        return reply(200, { threads, nextCursor: null, source: 'archive' });
+      }
       if (archiveSiblingAudit && siblingArrived) {
         return reply(200, { threads: [{ id: T_COLD, subject: 'New sibling stays in Inbox',
           snippet: 'New reply', unread: true, starred: false, hasAttachments: false, timestamp: 1700000190,
@@ -328,7 +386,7 @@ regression: try {
         nextCursor: CURSOR_P2,
       });
     }
-    if ((replyOptionsAudit || archiveSiblingAudit) && (path.endsWith('/mail/thread') || path.endsWith('/mail/message'))) {
+    if ((replyOptionsAudit || archiveSiblingAudit || folderMembershipAudit) && (path.endsWith('/mail/thread') || path.endsWith('/mail/message'))) {
       if (replyOptionsAudit && path.endsWith('/mail/message') && url.searchParams.get('purpose') === 'compose') {
         composeOriginalReads += 1;
         await wait(140); // Typing during source verification may not restart this GET.
@@ -339,8 +397,17 @@ regression: try {
         bodyMissing: false, truncated: false, inlineIds: [], files: [], attachments: [] };
       return reply(200, path.endsWith('/thread') ? { messages: [message], nextCursor: null } : { message });
     }
-    if (path === '/api/integrations/nylas/mail/archive') {
+    if (path === '/api/mail/trash' && folderMembershipAudit) {
+      const body = request.postData ? JSON.parse(request.postData) : {};
+      trashedFixture = !body.restore;
+      return reply(200, body.restore ? { restored: true } : { trashed: true });
+    }
+    if (path === '/api/mail/archive') {
       await wait(80);
+      if (folderMembershipAudit) {
+        archivedFixture = true;
+        return reply(200, { archived: true });
+      }
       if (archiveSiblingAudit) {
         siblingArrived = true;
         return reply(200, { archived: true });
@@ -350,7 +417,7 @@ regression: try {
       }
       return reply(200, { archived: true });
     }
-    if (path === '/api/integrations/nylas/mail/send') {
+    if (path === '/api/mail/send') {
       const body = request.postData ? JSON.parse(request.postData) : {};
       sendRequests.push(body);
       if (replyOptionsAudit) {
@@ -362,7 +429,10 @@ regression: try {
         retryConfirmed = true;
         return reply(200, { sent: true });
       }
-      return reply(200, { sent: false, jobId: '00000000-0000-0000-0000-000000000099', state: 'pending' });
+      const undoUntil = body.delaySeconds > 0
+        ? new Date(Date.now() + body.delaySeconds * 1000).toISOString()
+        : null;
+      return reply(200, { sent: false, jobId: '00000000-0000-0000-0000-000000000099', state: 'pending', undoUntil });
     }
     if (replyOptionsAudit && /\/mail\/send\/90000000-0000-4000-8000-[0-9]{12}$/.test(path)) {
       const jobId = path.split('/').at(-1);
@@ -372,12 +442,27 @@ regression: try {
           ? { errorCode: 'mail_sent_archive_failed' } : {}
       ) });
     }
-    if (path === '/api/integrations/nylas/mail/send/00000000-0000-0000-0000-000000000099/cancel') {
+    if (path === '/api/mail/send/00000000-0000-0000-0000-000000000099/cancel') {
       cancelRequests.push(path);
       return reply(200, { jobId: '00000000-0000-0000-0000-000000000099', cancelled: true, state: 'cancelled' });
     }
-    if (path === '/api/integrations/nylas/mail/send/00000000-0000-0000-0000-000000000099') {
+    if (path === '/api/mail/send/00000000-0000-0000-0000-000000000099') {
       sendPollCount += 1;
+      if (!noUndo && sendRequests.length === 1) {
+        return reply(200, {
+          jobId: '00000000-0000-0000-0000-000000000099',
+          state: 'pending',
+        });
+      }
+      if (!noUndo && sendPollCount >= 2) {
+        retryConfirmed = true;
+        return reply(200, {
+          jobId: '00000000-0000-0000-0000-000000000099',
+          state: 'sent',
+          messageId: 'gm-confirmed-1',
+          threadId: 'th-confirmed-1',
+        });
+      }
       return reply(200, {
         jobId: '00000000-0000-0000-0000-000000000099',
         state: 'unconfirmed',
@@ -427,7 +512,11 @@ regression: try {
   if (preferencesAudit) {
     const until = async (expression) => {
       for (let i = 0; i < 200; i++) {
-        if (await evaluate(expression)) return;
+        try {
+          if (await evaluate(expression)) return;
+        } catch (error) {
+          if (!isNavigationContextError(error)) throw error;
+        }
         await wait(40);
       }
       throw new Error('Mail preference did not become available: ' + expression);
@@ -454,7 +543,7 @@ regression: try {
   if (corruptDirectory) {
     await call('Page.addScriptToEvaluateOnNewDocument', { source: `
       const scope = location.origin + '::admin@example.com::live';
-      localStorage.setItem('fcj-cache:nylasAccounts:' + scope, JSON.stringify({
+      localStorage.setItem('fcj-cache:mailAccounts:' + scope, JSON.stringify({
         v: 1, scope, savedAt: Date.now(),
         payload: [{ id: '${ACC_1}', email: {}, provider: 'google' }],
       }));
@@ -474,7 +563,7 @@ regression: try {
       };
       tick();
     })`);
-    assert.equal(await evaluate(`Object.keys(localStorage).some(k => k.startsWith('fcj-cache:nylasAccounts:'))`), false);
+    assert.equal(await evaluate(`Object.keys(localStorage).some(k => k.startsWith('fcj-cache:mailAccounts:'))`), false);
     failDirectory = false;
     await evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '重试').click()`);
   }
@@ -488,6 +577,97 @@ regression: try {
     };
     tick();
   })`);
+  if (folderMembershipAudit) {
+    assert.deepEqual(await evaluate(`(async () => {
+      const c = await import('/src/lib/query-client.ts');
+      const r = await import('/src/features/mail/mail-read-queries.ts');
+      const scope = c.getMemoryCacheScope();
+      const key = (...args) => c.queryKeys.mail.threadPage(...args);
+      const previous = key(scope, 'reader-a', 'thread-a', 'old', 'conversation');
+      c.appQueryClient.setQueryData(previous, { pages: [{ messages: [{ id: 'first' }] },
+        { messages: [{ id: 'older' }] }], pageParams: [null, 'old-page'] });
+      const current = key(scope, 'reader-a', 'thread-a', 'new', 'conversation');
+      const result = { pages: r.previousThreadReaderPages(current)?.pages.length,
+        stillEmpty: !c.appQueryClient.getQueryData(current),
+        otherScope: !r.previousThreadReaderPages(key('another-scope', 'reader-a', 'thread-a', 'new')),
+        otherMailbox: !r.previousThreadReaderPages(key(scope, 'reader-b', 'thread-a', 'new')),
+        otherThread: !r.previousThreadReaderPages(key(scope, 'reader-a', 'thread-b', 'new')),
+        otherMode: !r.previousThreadReaderPages(key(scope, 'reader-a', 'thread-a', 'new', 'original_thread')),
+        offline: r.transientMailReadError(new TypeError('offline')),
+        forbidden: !r.transientMailReadError({ status: 403 }),
+        missing: !r.transientMailReadError({ status: 404 }) };
+      c.appQueryClient.removeQueries({ queryKey: c.queryKeys.mail.account('reader-a') });
+      return result;
+    })()`), { pages: 2, stillEmpty: true, otherScope: true, otherMailbox: true, otherThread: true,
+      otherMode: true, offline: true, forbidden: true, missing: true });
+    const until = async (expression) => {
+      for (let i = 0; i < 150; i++) {
+        try {
+          if (await evaluate(expression)) return;
+        } catch (error) {
+          if (!isNavigationContextError(error)) throw error;
+        }
+        await wait(40);
+      }
+      throw new Error('Not observed: ' + expression + '; ' + await evaluate('document.body.innerText.slice(0,750)'));
+    };
+    const nav = async (label) => {
+      const selector = '.workspace-nav-row[data-workspace-row="' + label + '"]';
+      await until('Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
+      await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+    };
+    const row = '[data-mail-row-key="' + T_COLD + '"]';
+    await nav('所有邮件');
+    await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
+    await evaluate('document.querySelector(' + JSON.stringify(row) + ').click()');
+    await until("Boolean(document.querySelector('[data-mail-action=archive]:not(:disabled)'))");
+    await evaluate("document.querySelector('[data-mail-action=archive]').click()");
+    await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
+    await until("!document.querySelector('[data-mail-action=archive]')");
+    for (let i = 0; i < 60 && !archivedFixture; i++) await wait(40);
+    assert.ok(archivedFixture);
+    await nav('已归档');
+    await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
+    await evaluate('document.querySelector(' + JSON.stringify(row) + ').click()');
+    await until("Boolean(document.querySelector('[data-mail-action=trash]:not(:disabled)'))");
+    await evaluate("document.querySelector('[data-mail-action=trash]').click()");
+    await nav('废纸篓');
+    await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
+    await evaluate('document.querySelector(' + JSON.stringify(row) + ').click()');
+    await until("Boolean(document.querySelector('[data-mail-action=trash]:not(:disabled)'))");
+    await evaluate("document.querySelector('[data-mail-action=trash]').click()");
+    await until('!document.querySelector(' + JSON.stringify(row) + ')');
+    await nav('收件箱');
+    await until("!document.querySelector('[data-mail-row-key]')");
+    await nav('已归档');
+    await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
+    for (let i = 0; i < 60 && trashedFixture; i++) await wait(40);
+    assert.equal(trashedFixture, false);
+
+    // Seed an authoritative receipt, then reload the same browser. The scope
+    // must survive a document replacement, not another session or server.
+    await evaluate(`(async () => {
+      const c = await import('/src/lib/query-client.ts');
+      const journal = await import('/src/lib/mail-receipt-journal.ts');
+      journal.recordMailSentReceipt({ requestKey: 'receipt-fixture', accountId: '${ACC_1}',
+        timestamp: Math.floor(Date.now()/1000), subject: 'Accepted Fixture', recipient: 'Alice',
+        jobId: '00000000-0000-4000-8000-000000000099', threadId: '${T_SENT}', body: 'must not persist' },
+        c.getActiveCacheScopeKey(), c.getCacheSessionGeneration());
+      return true;
+    })()`);
+    await nav('已发送');
+    await navigateDocument(call, evaluate);
+    await until(`Boolean(document.querySelector('[data-mail-row-key="send-attempt:receipt-fixture"]'))`);
+    assert.equal(sendRequests.length, 0);
+    assert.equal(await evaluate("Object.keys(localStorage).filter(k=>k.includes('mailSentReceipts')).some(k=>localStorage.getItem(k).includes('must not persist'))"), false);
+    receiptFormal = true;
+    await navigateDocument(call, evaluate);
+    await until(`Boolean(document.querySelector('[data-mail-row-key="${T_SENT}"]'))`);
+    await until(`!document.querySelector('[data-mail-row-key="send-attempt:receipt-fixture"]')`);
+    assert.equal(sendRequests.length, 0);
+    console.log('Verified archived membership, restore without fake Inbox, confirmed receipt reload and canonical settlement; no send.');
+    break regression;
+  }
   if (sendFailureAudit) {
     const until = async (expression) => {
       for (let i = 0; i < 150; i++) {
@@ -538,15 +718,15 @@ regression: try {
   }
   if (process.argv.includes('--peer-clear')) {
     await evaluate(`(async () => {
-      const mail = await import('/src/services/integrations/nylas.ts');
+      const mail = await import('/src/services/integrations/mail.ts');
       const { integrationStatuses } = await import('/src/services/integrations/connection-state.ts');
       mail.invalidateMailAccountDirectory();
-      await mail.readNylasMailAccounts();
+      await mail.readMailAccounts();
       integrationStatuses.set('lifecycle', { integrations: [] });
     })()`);
     const before = directoryReads;
     const result = await evaluate(`(async () => {
-      const mail = await import('/src/services/integrations/nylas.ts');
+      const mail = await import('/src/services/integrations/mail.ts');
       const { integrationStatuses } = await import('/src/services/integrations/connection-state.ts');
       const cache = await import('/src/lib/query-client.ts');
       const previous = cache.getCacheSessionGeneration();
@@ -561,7 +741,7 @@ regression: try {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
       integrationStatuses.set('lifecycle', { integrations: [] }, generation);
-      await mail.readNylasMailAccounts();
+      await mail.readMailAccounts();
       return {
         retained: Boolean(integrationStatuses.getSnapshot().lifecycle),
         restored: Object.keys(localStorage).some(key => key.startsWith('fcj-cache:integrationStatuses:')),
@@ -572,14 +752,14 @@ regression: try {
     break regression;
   }
   if (process.argv.includes('--directory-error')) {
-    assert.ok(await evaluate(`Object.keys(localStorage).some(k => k.startsWith('fcj-cache:nylasAccounts:') &&
+    assert.ok(await evaluate(`Object.keys(localStorage).some(k => k.startsWith('fcj-cache:mailAccounts:') &&
       JSON.parse(localStorage.getItem(k)).payload.length === 2)`));
     console.log('Verified mailbox directory failure, retry and successful cache update.');
     break regression;
   }
   if (corruptDirectory) {
     const accounts = await evaluate(`JSON.parse(localStorage.getItem(
-      'fcj-cache:nylasAccounts:' + location.origin + '::admin@example.com::live'
+      'fcj-cache:mailAccounts:' + location.origin + '::admin@example.com::live'
     )).payload`);
     assert.deepEqual(accounts.map(a => a.email), ['alice@example.com', 'bob@example.com']);
     console.log('Verified malformed mailbox cache recovery and replacement.');
@@ -775,7 +955,7 @@ regression: try {
     console.log(JSON.stringify({ wide, narrow, avatar: true, refreshControl: true, incoming: true, outgoing: true, allMailCount: true }));
     break regression;
   }
-  const initialCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'all').length;
+  const initialCount = inboxRequests.filter((r) => r.account === ACC_1 && (r.view === 'inbox' || r.view === 'all')).length;
   assert.ok(initialCount >= 1 && initialCount <= 2, 'Expected 1 initial inbox request (plus optional auto-fill page 2), got ' + initialCount);
 
   // 1. Pagination (wait for auto-fill or click Load More if still needed)
@@ -807,10 +987,10 @@ regression: try {
     tick();
   })`);
 
-  const beforeHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'all').length;
+  const beforeHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'inbox').length;
   const hotStart = performance.now();
   await evaluate(`(() => {
-    const link = [...document.querySelectorAll('a,button')].find((el) => el.querySelector('.workspace-nav-label')?.textContent === '所有邮件');
+    const link = [...document.querySelectorAll('a,button')].find((el) => el.querySelector('.workspace-nav-label')?.textContent === '收件箱');
     if (!link) throw new Error('Inbox nav missing');
     link.click();
   })()`);
@@ -824,7 +1004,7 @@ regression: try {
     tick();
   })`);
   const hotSwitchMs = Math.round((performance.now() - hotStart) * 100) / 100;
-  const afterHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'all').length;
+  const afterHotCount = inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'inbox').length;
   assert.equal(afterHotCount, beforeHotCount, 'Hot cache switch must fire 0 duplicate inbox requests');
 
   // 3. Slow network + out-of-order response check (Starred delayed, Sent fast)
@@ -940,7 +1120,7 @@ regression: try {
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 8000;
     const tick = () => {
-      if (document.body.innerText.includes('未能确认发送结果')) return resolve(true);
+      if (document.body.innerText.includes('暂未确认邮件已发送')) return resolve(true);
       if (Date.now() > deadline) return reject(new Error('Unconfirmed toast did not appear'));
       setTimeout(tick, 50);
     };
@@ -949,20 +1129,14 @@ regression: try {
   const bodyAfterUnconfirmed = await evaluate(`document.body.innerText`);
   assert.ok(!bodyAfterUnconfirmed.includes('邮箱服务已受理'), 'Unconfirmed send must never display success');
 
-  // Confirm the same send on retry. Rendering the refreshed result must not start another read.
+  // Confirm the same send via status reconciliation (查看状态, never re-POSTing).
   const sentReads = () => inboxRequests.filter((r) => r.account === ACC_1 && r.view === 'sent').length;
   const beforeConfirmation = sentReads();
   await evaluate(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 5000;
     const button = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
-    button('继续处理').click();
-    let submitted = false;
+    button('查看状态').click();
     const tick = () => {
-      const send = button('发送');
-      if (!submitted && send && !send.disabled) {
-        submitted = true;
-        send.click();
-      }
       if (document.body.innerText.includes('Confirmed Thread')) return resolve(true);
       if (Date.now() > deadline) return reject(new Error('Sent folder did not refresh after confirmation'));
       setTimeout(tick, 30);
@@ -970,9 +1144,8 @@ regression: try {
     tick();
   })`);
   await wait(300);
-  assert.equal(sendRequests.length, 3);
+  assert.equal(sendRequests.length, 2, 'Status check must reconcile without issuing a duplicate POST');
   assert.ok(sendRequests[1].requestKey);
-  assert.equal(sendRequests[2].requestKey, sendRequests[1].requestKey);
   assert.equal(sentReads() - beforeConfirmation, 1, 'Each confirmed send must refresh the active folder once');
 
   // 5. Virtualized rendering check with 1,000 native inbox items.
@@ -1017,7 +1190,7 @@ regression: try {
 } finally {
   ws?.close();
   chrome.kill('SIGKILL');
-  vite.kill('SIGKILL');
+  vite?.kill('SIGKILL');
   await rm(folder, { recursive: true, force: true, maxRetries: 3 });
 }
 process.exit(0);

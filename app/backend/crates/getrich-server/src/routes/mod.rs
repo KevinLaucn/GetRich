@@ -3,13 +3,13 @@ pub mod agent;
 pub mod codex;
 pub mod commerce_integrations;
 pub mod crm;
+pub mod gmail;
 pub mod google_translate;
 pub mod integration_settings;
 pub mod mail;
 pub mod mail_conversations;
 pub(crate) mod mail_drafts;
 mod mail_translation;
-pub mod nylas;
 pub mod shipping_integrations;
 mod social_inbox;
 mod social_webhook;
@@ -82,7 +82,7 @@ pub fn is_json_content_type(headers: &HeaderMap) -> bool {
 
 pub fn build_openapi_router(
     account_enabled: bool,
-    nylas_enabled: bool,
+    mail_enabled: bool,
 ) -> OpenApiRouter<Arc<AppState>> {
     let mut router = OpenApiRouter::with_openapi(GetRichApiDoc::openapi())
         .routes(routes!(account::get_system_capabilities));
@@ -109,11 +109,12 @@ pub fn build_openapi_router(
             .routes(routes!(integration_settings::get_lifecycle_list))
             .routes(routes!(integration_settings::patch_integration_enabled))
             .routes(routes!(
-                integration_settings::get_nylas,
-                integration_settings::put_nylas
+                gmail::get_gmail_integration,
+                gmail::put_gmail_integration
             ))
-            .routes(routes!(integration_settings::post_nylas_disable))
-            .routes(routes!(integration_settings::test_nylas))
+            .routes(routes!(gmail::test_gmail_integration))
+            .routes(routes!(gmail::authorize_gmail))
+            .routes(routes!(gmail::get_mail_migration_report))
             .routes(routes!(
                 integration_settings::get_zernio,
                 integration_settings::put_zernio
@@ -250,13 +251,8 @@ pub fn build_openapi_router(
             .routes(routes!(agent::get_usage));
     }
 
-    if nylas_enabled {
+    if mail_enabled {
         router = router
-            .routes(routes!(nylas::get_status))
-            .routes(routes!(nylas::post_test))
-            .routes(routes!(nylas::post_save))
-            .routes(routes!(nylas::post_authorize))
-            .routes(routes!(nylas::get_callback))
             .routes(routes!(mail::get_accounts))
             .routes(routes!(mail::get_contact_picture))
             .routes(routes!(mail::get_inbox))
@@ -315,8 +311,9 @@ pub fn build_openapi_router(
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     let account_enabled = state.sessions.as_ref().is_some_and(|s| s.is_configured());
-    let nylas_enabled = state.config.is_nylas_enabled() || state.nylas.is_some();
-    let (router, _openapi) = build_openapi_router(account_enabled, nylas_enabled).split_for_parts();
+    let mail_enabled =
+        state.config.is_mail_enabled() || state.mail.is_some() || state.gmail_store.is_some();
+    let (router, _openapi) = build_openapi_router(account_enabled, mail_enabled).split_for_parts();
 
     router
         .route(
@@ -326,6 +323,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             commerce_integrations::ETSY_CALLBACK_PATH,
             axum::routing::get(commerce_integrations::etsy_oauth_callback),
+        )
+        .route(
+            gmail::GMAIL_CALLBACK_PATH,
+            axum::routing::get(gmail::gmail_oauth_callback),
         )
         .route(
             "/api/account/crm/files/{id}/content",

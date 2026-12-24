@@ -11,14 +11,10 @@
 | `shadcn`                | 查找、安装、组合或更新 shadcn/ReUI 组件       | [SKILL.md](skills/shadcn/SKILL.md)                       |
 | `migrate-radix-to-base` | 只有明确需要把 Radix 组件改为 Base UI 时      | [SKILL.md](skills/migrate-radix-to-base/SKILL.md)        |
 | `facai-api-contracts` | 新增、修改或验收 API、数据访问和接口兼容性 | [SKILL.md](skills/facai-api-contracts/SKILL.md) → [共享契约](../docs/contracts/README.md) · [后台任务](../docs/background-jobs.md) |
-| `nylas-api` | 开发 Nylas v3 邮件集成：OAuth、收发、线程、附件、同步与通知 | [SKILL.md](skills/nylas-api/SKILL.md) |
-| `facai-mail-deploy` | 部署邮件服务、配置 Webhook、验收增量同步或对账 | [SKILL.md](skills/facai-mail-deploy/SKILL.md) → [部署说明](../docs/nylas-webhook.md) |
-| `nylas-cli` | 仅在任务明确涉及 Nylas CLI 时，查阅命令和诊断说明 | [SKILL.md](skills/nylas-cli/SKILL.md) |
-| `nylas-email-templates` | 开发和测试 Nylas 邮件模板与工作流 | [SKILL.md](skills/nylas-email-templates/SKILL.md) |
+| `gmail-api` | 开发或排查 Gmail 官方 REST API 集成：OAuth、Watch+History、MIME、Labels、发件对账、DSN 与 Restricted Scopes | [SKILL.md](skills/gmail-api/SKILL.md) → [验收指南](../docs/gmail-migration-acceptance.md) |
+| `facai-mail-deploy` | 部署邮件服务、配置 Gmail Pub/Sub Push、验收增量同步或对账 | [SKILL.md](skills/facai-mail-deploy/SKILL.md) → [部署说明](../docs/production-https.md) |
 | `zernio-api` | 开发 Zernio 集成：账号、社媒收件箱、发布与 Webhook，按需查阅 | [SKILL.md](skills/zernio-api/SKILL.md) → [项目接入说明](../docs/zernio.md) |
 | `getrich-zernio-inbox` | 搞钱办 Zernio 私信、回复、Webhook 和验收 | [SKILL.md](skills/getrich-zernio-inbox/SKILL.md) |
-
-**Nylas 来源：** [官方技能仓库固定版本](https://github.com/nylas/skills/tree/59f2c3616cf0fdc077d04b4ead7b04fb9d3a1993/skills)。技能文件是开发参考，不是访问真实邮箱的授权。默认使用模拟数据；安装技能不安装 Nylas CLI、不配置密钥，也不运行技能里的示例命令。连接邮箱、访问真实数据或实发邮件须在相应任务中另行授权。
 
 **Zernio 来源：** [官方 API 技能固定版本](https://github.com/zernio-dev/zernio-api/tree/ecd706bf86b09504d7326ead36189fddbfd7e4b9)（MIT）。项目后端由 Rust 适配器直接调用 REST API v2；新增功能先核对 v2 契约，不混用 v1 的响应结构。Codex MCP OAuth 与后端 API Key 是两套独立凭据。技能仅作开发参考，默认用模拟数据，不运行示例命令；读取真实私信、发帖、发消息或修改账号、广告及追踪配置需另行授权。
 

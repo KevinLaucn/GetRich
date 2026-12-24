@@ -1,0 +1,1759 @@
+use std::sync::Arc;
+use uuid::Uuid;
+
+use getrich_core::contracts::{
+    MailAliasesResponse, MailArchivedResponse, MailHealthState, MailSendRequest,
+    MailSpammedResponse, MailStarResponse, MailTrashResponse, MailUnreadResponse, Mailbox,
+};
+use getrich_core::crypto::CredentialCrypto;
+use getrich_core::validation::is_thread_id;
+use getrich_db::gmail::StoredGmailAccount;
+use getrich_db::jobs::{BackgroundJobQueue, SYSTEM_WORKSPACE_ID};
+use getrich_integrations::gmail::types::{GmailError, GmailErrorKind, GmailSettings};
+use getrich_integrations::gmail::{
+    OutboundAttachment, OutboundMimeSpec, RequestPriority, build_outbound_mime, decode_base64url,
+    revoke_token,
+};
+
+use crate::gmail_send::GmailSendJobPayload;
+use crate::gmail_sync::GmailSyncEngine;
+use crate::integration_settings::SavedGmailSettings;
+use crate::state::AppState;
+
+pub fn scopes_allow_send(scopes: &[String]) -> bool {
+    scopes.iter().any(|s| {
+        matches!(
+            s.as_str(),
+            "https://www.googleapis.com/auth/gmail.send"
+                | "https://www.googleapis.com/auth/gmail.modify"
+                | "https://www.googleapis.com/auth/gmail.compose"
+                | "https://mail.google.com/"
+        )
+    })
+}
+
+pub fn gmail_account_opaque_id(crypto: Option<&CredentialCrypto>, grant_id: &str) -> String {
+    if let Some(c) = crypto {
+        c.stable_id("mail-account", &["gmail", grant_id])
+    } else {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(format!("gmail:{grant_id}").as_bytes()))
+    }
+}
+
+pub fn to_contract_mailbox(
+    crypto: Option<&CredentialCrypto>,
+    acct: StoredGmailAccount,
+    can_write: bool,
+    can_manage: bool,
+    tracking_available: bool,
+) -> Mailbox {
+    let id = gmail_account_opaque_id(crypto, &acct.grant_id);
+    Mailbox {
+        id,
+        email: acct.email,
+        provider: "google".to_string(),
+        can_write: Some(can_write && acct.auth_status == "active"),
+        can_disconnect: Some(can_manage),
+        can_set_sender_name: Some(can_manage),
+        sender_name: Some(acct.sender_name),
+        signature_html: Some(acct.signature_html),
+        can_set_signature: Some(can_manage),
+        reply_to: Some(acct.reply_to),
+        aliases: Some(acct.aliases),
+        default_new_signature: Some(acct.default_new_signature),
+        default_reply_signature: Some(acct.default_reply_signature),
+        can_set_sender_defaults: Some(can_manage),
+        can_track: Some(tracking_available && can_write && acct.auth_status == "active"),
+        auth_status: Some(acct.auth_status),
+        reauth_reason: acct.reauth_reason,
+    }
+}
+
+pub async fn resolve_gmail_account_by_opaque_id(
+    state: &AppState,
+    opaque_id: &str,
+) -> Result<Option<(StoredGmailAccount, Uuid, Uuid)>, &'static str> {
+    let Some(ref store) = state.gmail_store else {
+        return Err("database_unavailable");
+    };
+    let accounts = store
+        .list_accounts()
+        .await
+        .map_err(|_| "database_unavailable")?;
+    for acct in accounts {
+        let id = gmail_account_opaque_id(state.crypto.as_ref(), &acct.grant_id);
+        if id == opaque_id {
+            let scope = store
+                .resolve_account_scope(&acct.grant_id)
+                .await
+                .map_err(|_| "database_unavailable")?;
+            if let Some((ws, account_uuid, _, _)) = scope {
+                return Ok(Some((acct, ws, account_uuid)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub fn load_gmail_settings(
+    state: &AppState,
+) -> Result<(SavedGmailSettings, GmailSettings), &'static str> {
+    let Some(admin) = state.integrations.as_ref() else {
+        return Err("missing_configuration");
+    };
+    let saved = admin
+        .gmail
+        .borrow()
+        .clone()
+        .ok_or("missing_configuration")?;
+    if !saved.enabled {
+        return Err("integration_disabled");
+    }
+    let settings = saved.settings(admin.gmail_origin_override.clone());
+    Ok((saved, settings))
+}
+
+pub async fn access_token_for_account(
+    state: &AppState,
+    settings: &GmailSettings,
+    ws: Uuid,
+    account_uuid: Uuid,
+) -> Result<String, GmailError> {
+    let store = state
+        .gmail_store
+        .as_ref()
+        .expect("gmail_store checked before token lookup");
+    state
+        .gmail_token_manager
+        .get_valid_access_token(
+            store,
+            &state.gmail_client,
+            settings,
+            ws,
+            account_uuid,
+            false,
+        )
+        .await
+}
+
+pub async fn fetch_gmail_aliases(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+) -> Result<MailAliasesResponse, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(|code| {
+        GmailError::new(
+            getrich_integrations::gmail::types::GmailErrorKind::AuthRevoked,
+            code,
+            "Gmail integration not available",
+        )
+    })?;
+    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
+    let res = state
+        .gmail_client
+        .list_send_as(
+            &settings,
+            &account.grant_id,
+            &token,
+            RequestPriority::Interactive,
+        )
+        .await?;
+    let aliases = res
+        .send_as
+        .into_iter()
+        .filter(|sa| {
+            sa.verification_status
+                .as_deref()
+                .is_none_or(|s| s.eq_ignore_ascii_case("accepted"))
+        })
+        .map(|sa| sa.send_as_email)
+        .collect();
+    Ok(MailAliasesResponse {
+        aliases,
+        provider_sender_name: Some(account.sender_name.clone()).filter(|s| !s.is_empty()),
+    })
+}
+
+pub async fn fetch_raw_eml(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+    external_message_id: &str,
+) -> Result<Vec<u8>, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(|code| {
+        GmailError::new(
+            getrich_integrations::gmail::types::GmailErrorKind::AuthRevoked,
+            code,
+            "Gmail integration not available",
+        )
+    })?;
+    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
+    let msg = state
+        .gmail_client
+        .get_message(
+            &settings,
+            &account.grant_id,
+            &token,
+            external_message_id,
+            "raw",
+            RequestPriority::Interactive,
+        )
+        .await?;
+    let raw_b64 = msg.raw.ok_or_else(|| {
+        GmailError::new(
+            getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
+            "raw_mime_unavailable",
+            "Gmail raw MIME missing",
+        )
+    })?;
+    decode_base64url(&raw_b64).ok_or_else(|| {
+        GmailError::new(
+            getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
+            "raw_mime_unavailable",
+            "Invalid base64url raw MIME",
+        )
+    })
+}
+
+pub async fn fetch_attachment_bytes(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+    external_message_id: &str,
+    attachment_id: &str,
+) -> Result<Vec<u8>, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(|code| {
+        GmailError::new(
+            getrich_integrations::gmail::types::GmailErrorKind::AuthRevoked,
+            code,
+            "Gmail integration not available",
+        )
+    })?;
+    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
+    if attachment_id.starts_with("part-") || attachment_id.contains('.') {
+        let msg = state
+            .gmail_client
+            .get_message(
+                &settings,
+                &account.grant_id,
+                &token,
+                external_message_id,
+                "full",
+                RequestPriority::Interactive,
+            )
+            .await?;
+        if let Some(ref payload) = msg.payload
+            && let Some(bytes) =
+                getrich_integrations::gmail::find_inline_part_bytes(payload, attachment_id)
+        {
+            return Ok(bytes);
+        }
+    }
+    let att = state
+        .gmail_client
+        .get_attachment(
+            &settings,
+            &account.grant_id,
+            &token,
+            external_message_id,
+            attachment_id,
+            RequestPriority::Interactive,
+        )
+        .await?;
+    let data = att.data.ok_or_else(|| {
+        GmailError::new(
+            getrich_integrations::gmail::types::GmailErrorKind::NotFound,
+            "provider_not_found",
+            "Attachment data missing",
+        )
+    })?;
+    decode_base64url(&data).ok_or_else(|| {
+        GmailError::new(
+            getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
+            "invalid_response",
+            "Invalid attachment base64url",
+        )
+    })
+}
+
+#[derive(Debug, Clone)]
+struct ActionMessageTarget {
+    external_message_id: String,
+    folder: String,
+    unread: bool,
+    starred: bool,
+    label_ids: Vec<String>,
+}
+
+impl ActionMessageTarget {
+    fn is_draft(&self) -> bool {
+        self.folder.eq_ignore_ascii_case("draft") || self.label_ids.iter().any(|l| l == "DRAFT")
+    }
+
+    fn is_sent(&self) -> bool {
+        self.label_ids.iter().any(|l| l == "SENT")
+    }
+
+    fn has_label(&self, label: &str) -> bool {
+        self.label_ids.iter().any(|l| l == label)
+    }
+
+    fn in_inbox(&self) -> bool {
+        self.has_label("INBOX") || self.folder.eq_ignore_ascii_case("inbox")
+    }
+
+    fn in_trash(&self) -> bool {
+        self.has_label("TRASH") || self.folder.eq_ignore_ascii_case("trash")
+    }
+
+    fn in_spam(&self) -> bool {
+        self.has_label("SPAM") || self.folder.eq_ignore_ascii_case("spam")
+    }
+}
+
+async fn resolve_action_messages(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    settings: &GmailSettings,
+    token: &str,
+    thread_ref: &str,
+) -> Result<Vec<ActionMessageTarget>, GmailError> {
+    let Some(ref mail) = state.mail else {
+        return Err(GmailError::new(
+            GmailErrorKind::Unavailable,
+            "mail_archive_unavailable",
+            "Mail runtime unavailable",
+        ));
+    };
+
+    let members = if is_thread_id(thread_ref) && uuid::Uuid::parse_str(thread_ref).is_ok() {
+        let Some(ref archive) = mail.archive else {
+            return Err(GmailError::new(
+                GmailErrorKind::Unavailable,
+                "mail_archive_unavailable",
+                "Mail archive unavailable",
+            ));
+        };
+        let rows = archive
+            .resolve_gmail_action_threads(
+                &settings.client_id,
+                "google",
+                &account.grant_id,
+                thread_ref,
+                true,
+            )
+            .await
+            .map_err(|_| {
+                GmailError::new(
+                    GmailErrorKind::Unavailable,
+                    "storage_error",
+                    "Failed resolving mail thread",
+                )
+            })?;
+        if rows.is_empty() {
+            return Err(GmailError::new(
+                GmailErrorKind::NotFound,
+                "provider_not_found",
+                "Thread not found in account scope",
+            ));
+        }
+        rows
+    } else {
+        let scope = mail.opaque_handle(&["scope", &settings.client_id, &account.grant_id]);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let Some(crate::state::HandleEntry::Thread {
+            scope: h_scope,
+            provider_id,
+            ..
+        }) = mail.handles.get(thread_ref, now_ms)
+        else {
+            return Err(GmailError::new(
+                GmailErrorKind::NotFound,
+                "mail_cursor_expired",
+                "Thread handle expired or invalid",
+            ));
+        };
+        if h_scope != scope {
+            return Err(GmailError::new(
+                GmailErrorKind::NotFound,
+                "provider_not_found",
+                "Thread handle out of account scope",
+            ));
+        }
+        if let Some(ref archive) = mail.archive {
+            let rows = archive
+                .resolve_gmail_action_threads(
+                    &settings.client_id,
+                    "google",
+                    &account.grant_id,
+                    &provider_id,
+                    false,
+                )
+                .await
+                .map_err(|_| {
+                    GmailError::new(
+                        GmailErrorKind::Unavailable,
+                        "storage_error",
+                        "Failed resolving mail thread",
+                    )
+                })?;
+            if rows.is_empty() {
+                return fetch_live_thread_targets(state, account, settings, token, &provider_id)
+                    .await;
+            }
+            rows
+        } else {
+            return fetch_live_thread_targets(state, account, settings, token, &provider_id).await;
+        }
+    };
+
+    let mut out = Vec::new();
+    let mut missing_ext_threads: Vec<String> = Vec::new();
+    for m in members {
+        if let Some(ext_mid) = m.external_message_id {
+            out.push(ActionMessageTarget {
+                external_message_id: ext_mid,
+                folder: m.folder.unwrap_or_else(|| "archive".to_string()),
+                unread: m.unread,
+                starred: m.starred,
+                label_ids: m.label_ids,
+            });
+        } else if !missing_ext_threads.contains(&m.external_thread_id) {
+            missing_ext_threads.push(m.external_thread_id);
+        }
+    }
+    for ext_tid in missing_ext_threads {
+        let mut live = fetch_live_thread_targets(state, account, settings, token, &ext_tid).await?;
+        for item in live.drain(..) {
+            if !out
+                .iter()
+                .any(|existing| existing.external_message_id == item.external_message_id)
+            {
+                out.push(item);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(GmailError::new(
+            GmailErrorKind::NotFound,
+            "provider_not_found",
+            "No actionable messages found in thread",
+        ));
+    }
+    Ok(out)
+}
+
+async fn fetch_live_thread_targets(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    settings: &GmailSettings,
+    token: &str,
+    external_thread_id: &str,
+) -> Result<Vec<ActionMessageTarget>, GmailError> {
+    let thread = state
+        .gmail_client
+        .get_thread(
+            settings,
+            &account.grant_id,
+            token,
+            external_thread_id,
+            "minimal",
+            RequestPriority::Interactive,
+        )
+        .await?;
+    Ok(thread
+        .messages
+        .into_iter()
+        .map(|msg| {
+            let unread = msg.label_ids.iter().any(|l| l == "UNREAD");
+            let starred = msg.label_ids.iter().any(|l| l == "STARRED");
+            let folder = if msg.label_ids.iter().any(|l| l == "DRAFT") {
+                "draft"
+            } else if msg.label_ids.iter().any(|l| l == "TRASH") {
+                "trash"
+            } else if msg.label_ids.iter().any(|l| l == "SPAM") {
+                "spam"
+            } else if msg.label_ids.iter().any(|l| l == "INBOX") {
+                "inbox"
+            } else if msg.label_ids.iter().any(|l| l == "SENT") {
+                "sent"
+            } else {
+                "archive"
+            }
+            .to_string();
+            ActionMessageTarget {
+                external_message_id: msg.id,
+                folder,
+                unread,
+                starred,
+                label_ids: msg.label_ids,
+            }
+        })
+        .collect())
+}
+
+const MUTATION_QUEUE: &str = "mail_mutations";
+const MUTATION_KIND: &str = "mail.mutate";
+const MUTATION_LEASE_MS: i64 = 120_000;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MutationIntent {
+    grant_id: String,
+    workspace_id: Uuid,
+    account_id: Uuid,
+    client_id: String,
+    auth_generation: i32,
+    #[serde(default)]
+    owner_scope: String,
+    #[serde(default)]
+    thread_ref: Option<Uuid>,
+    steps: Vec<MutationStep>,
+    next_step: usize,
+    #[serde(default)]
+    failed_steps: usize,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum MutationStep {
+    Labels {
+        ids: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    Trash {
+        id: String,
+        trashed: bool,
+    },
+    DiscardDraft {
+        id: String,
+        local_id: Uuid,
+        revision: String,
+        owner_scope: String,
+    },
+}
+
+fn label_steps(ids: Vec<String>, add: &[&str], remove: &[&str]) -> Vec<MutationStep> {
+    ids.chunks(1000)
+        .map(|chunk| MutationStep::Labels {
+            ids: chunk.to_vec(),
+            add: add.iter().map(|s| (*s).to_owned()).collect(),
+            remove: remove.iter().map(|s| (*s).to_owned()).collect(),
+        })
+        .collect()
+}
+
+fn mutation_error(code: &'static str) -> GmailError {
+    GmailError::new(
+        GmailErrorKind::Unavailable,
+        code,
+        "Mail mutation did not reach confirmed completion",
+    )
+}
+
+pub(crate) async fn mutation_generation(
+    state: &AppState,
+    account: &StoredGmailAccount,
+) -> Result<i32, GmailError> {
+    let identity = state
+        .gmail_store
+        .as_ref()
+        .ok_or_else(|| mutation_error("storage_error"))?
+        .resolve_account_identity(&account.grant_id)
+        .await
+        .map_err(|_| mutation_error("storage_error"))?
+        .ok_or_else(|| mutation_error("mail_not_connected"))?;
+    if identity.3 != "active" {
+        return Err(mutation_error("mail_reauth_required"));
+    }
+    Ok(identity.5)
+}
+
+pub(crate) async fn submit_mutation(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    settings: &GmailSettings,
+    expected_generation: i32,
+    owner_scope: &str,
+    thread_ref: Option<&str>,
+    steps: Vec<MutationStep>,
+) -> Result<(), GmailError> {
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let store = state
+        .gmail_store
+        .as_ref()
+        .ok_or_else(|| mutation_error("storage_error"))?;
+    let identity = store
+        .resolve_account_identity(&account.grant_id)
+        .await
+        .map_err(|_| mutation_error("storage_error"))?
+        .ok_or_else(|| mutation_error("mail_not_connected"))?;
+    if identity.3 != "active" || identity.5 != expected_generation {
+        return Err(mutation_error("mail_mutation_identity_changed"));
+    }
+    let intent = MutationIntent {
+        grant_id: account.grant_id.clone(),
+        workspace_id: identity.0,
+        account_id: identity.1,
+        client_id: settings.client_id.clone(),
+        auth_generation: identity.5,
+        owner_scope: owner_scope.to_owned(),
+        thread_ref: thread_ref.and_then(|id| Uuid::parse_str(id).ok()),
+        steps,
+        next_step: 0,
+        failed_steps: 0,
+    };
+    let queue = BackgroundJobQueue::new(store.pool().clone(), SYSTEM_WORKSPACE_ID, MUTATION_QUEUE)
+        .map_err(|_| mutation_error("storage_error"))?;
+    let key = Uuid::new_v4().to_string();
+    let payload = serde_json::to_value(&intent).map_err(|_| mutation_error("storage_error"))?;
+    let job = queue
+        .enqueue_with_payload(
+            MUTATION_KIND,
+            &intent.account_id.to_string(),
+            &key,
+            chrono::Utc::now(),
+            8,
+            Some(&payload),
+        )
+        .await
+        .map_err(|_| mutation_error("storage_error"))?
+        .job;
+    let _ = queue.notify_due().await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(mutation_error("mail_mutation_pending"));
+        }
+        match queue.get(job.id).await {
+            Ok(Some(j)) if j.status == "succeeded" => return Ok(()),
+            Ok(Some(j)) if matches!(j.status.as_str(), "failed" | "blocked" | "cancelled") => {
+                let code = queue.latest_error_code(job.id).await.ok().flatten();
+                return Err(mutation_error(
+                    if code.as_deref() == Some("mail_draft_conflict") {
+                        "mail_draft_conflict"
+                    } else {
+                        "mail_mutation_partial"
+                    },
+                ));
+            }
+            Ok(Some(_)) => {}
+            _ => return Err(mutation_error("mail_mutation_pending")),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(125)).await;
+    }
+}
+
+async fn check_mutation_identity(
+    state: &AppState,
+    intent: &MutationIntent,
+) -> Result<GmailSettings, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(mutation_error)?;
+    if settings.client_id != intent.client_id {
+        return Err(mutation_error("mail_mutation_identity_changed"));
+    }
+    let identity = state
+        .gmail_store
+        .as_ref()
+        .ok_or_else(|| mutation_error("storage_error"))?
+        .resolve_account_identity(&intent.grant_id)
+        .await
+        .map_err(|_| mutation_error("storage_error"))?
+        .ok_or_else(|| mutation_error("mail_mutation_identity_changed"))?;
+    if identity.0 != intent.workspace_id
+        || identity.1 != intent.account_id
+        || identity.3 != "active"
+        || identity.5 != intent.auth_generation
+    {
+        return Err(mutation_error("mail_mutation_identity_changed"));
+    }
+    Ok(settings)
+}
+
+async fn perform_mutation_step(
+    state: &AppState,
+    intent: &MutationIntent,
+    step: &MutationStep,
+) -> Result<(), GmailError> {
+    let settings = check_mutation_identity(state, intent).await?;
+    let token =
+        access_token_for_account(state, &settings, intent.workspace_id, intent.account_id).await?;
+    // Do not use a token from a later identity generation.
+    check_mutation_identity(state, intent).await?;
+    let (ids, add, remove) = match step {
+        MutationStep::Labels { ids, add, remove } => {
+            let add_refs: Vec<_> = add.iter().map(String::as_str).collect();
+            let remove_refs: Vec<_> = remove.iter().map(String::as_str).collect();
+            state
+                .gmail_client
+                .batch_modify_messages(
+                    &settings,
+                    &intent.grant_id,
+                    &token,
+                    ids,
+                    &add_refs,
+                    &remove_refs,
+                )
+                .await?;
+            (ids.clone(), add.clone(), remove.clone())
+        }
+        MutationStep::Trash { id, trashed } => {
+            let result = if *trashed {
+                state
+                    .gmail_client
+                    .trash_message(&settings, &intent.grant_id, &token, id)
+                    .await
+            } else {
+                state
+                    .gmail_client
+                    .untrash_message(&settings, &intent.grant_id, &token, id)
+                    .await
+            }?;
+            // Gmail decides whether untrash restores INBOX. Use the actual
+            // reply for these folder labels, not a guessed local patch.
+            let (add, remove): (Vec<_>, Vec<_>) = ["TRASH", "INBOX", "SPAM"]
+                .into_iter()
+                .map(str::to_owned)
+                .partition(|label| result.label_ids.contains(label));
+            (vec![id.clone()], add, remove)
+        }
+        MutationStep::DiscardDraft {
+            id,
+            local_id,
+            revision,
+            owner_scope,
+        } => {
+            crate::routes::mail_drafts::perform_durable_discard(
+                state,
+                &settings,
+                &intent.grant_id,
+                &token,
+                id,
+                *local_id,
+                revision,
+                owner_scope,
+            )
+            .await?;
+            state
+                .invalidate_mail_scope(&settings.client_id, "google", &intent.grant_id)
+                .await;
+            return Ok(());
+        }
+    };
+    check_mutation_identity(state, intent).await?;
+    if let Some(archive) = state.mail.as_ref().and_then(|m| m.archive.as_ref()) {
+        let add_refs: Vec<_> = add.iter().map(String::as_str).collect();
+        let remove_refs: Vec<_> = remove.iter().map(String::as_str).collect();
+        archive
+            .patch_gmail_message_labels(
+                &settings.client_id,
+                "google",
+                &intent.grant_id,
+                &ids,
+                &add_refs,
+                &remove_refs,
+            )
+            .await
+            .map_err(|_| mutation_error("storage_error"))?;
+    }
+    state
+        .invalidate_mail_scope(&settings.client_id, "google", &intent.grant_id)
+        .await;
+    Ok(())
+}
+
+async fn execute_mutation_job(
+    state: &AppState,
+    queue: &BackgroundJobQueue,
+    job: getrich_db::jobs::BackgroundJob,
+) {
+    let Some(lease) = job.lease_token else {
+        return;
+    };
+    let intent = job
+        .payload
+        .clone()
+        .and_then(|v| serde_json::from_value::<MutationIntent>(v).ok());
+    let Some(intent) = intent else {
+        let _ = queue
+            .finish(job.id, lease, "failed", Some("invalid_mail_mutation"), None)
+            .await;
+        return;
+    };
+    let mut failed_steps = intent.failed_steps;
+    for index in intent.next_step..intent.steps.len() {
+        if !matches!(
+            queue.renew(job.id, lease, MUTATION_LEASE_MS).await,
+            Ok(true)
+        ) {
+            return;
+        }
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(45),
+            perform_mutation_step(state, &intent, &intent.steps[index]),
+        )
+        .await
+        .unwrap_or_else(|_| Err(mutation_error("mail_mutation_timeout")));
+        if let Err(error) = result {
+            let retryable = error.is_retryable_read()
+                && !matches!(
+                    error.code,
+                    "mail_mutation_identity_changed"
+                        | "mail_not_connected"
+                        | "mail_reauth_required"
+                        | "mail_draft_conflict"
+                        | "missing_configuration"
+                );
+            // Account generation and draft conflicts are terminal; never
+            // operate on a changed identity or altered draft.
+            if matches!(
+                error.code,
+                "mail_mutation_identity_changed"
+                    | "mail_not_connected"
+                    | "mail_reauth_required"
+                    | "mail_draft_conflict"
+                    | "missing_configuration"
+            ) || error.is_auth_failure()
+                || matches!(error.kind, GmailErrorKind::InsufficientScope)
+            {
+                let _ = queue
+                    .finish(job.id, lease, "failed", Some(error.code), None)
+                    .await;
+                return;
+            }
+            if retryable && job.attempts < i32::from(job.max_attempts) {
+                let backoff =
+                    getrich_core::contracts::job_queue::compute_backoff_secs(job.attempts, 2, 120);
+                let seconds = backoff.max(error.retry_after.map(|d| d.as_secs()).unwrap_or(0));
+                let retry_at =
+                    chrono::Utc::now() + chrono::Duration::seconds(seconds.min(3600) as i64);
+                let _ = queue
+                    .finish(job.id, lease, "failed", Some(error.code), Some(retry_at))
+                    .await;
+                return;
+            }
+            // One permanently failed target must not prevent later targets.
+            // Persist the partial outcome before proceeding.
+            failed_steps += 1;
+        }
+        if !matches!(
+            queue
+                .checkpoint_mail_mutation(job.id, lease, index + 1, failed_steps)
+                .await,
+            Ok(true)
+        ) {
+            return;
+        }
+    }
+    let (status, error) = if failed_steps == 0 {
+        ("succeeded", None)
+    } else {
+        ("failed", Some("mail_mutation_partial"))
+    };
+    let _ = queue.finish(job.id, lease, status, error, None).await;
+}
+
+/// Multiple lanes share the same durable queue. Claiming enforces FIFO within
+/// a mailbox, not across unrelated mailboxes or outgoing email tasks.
+pub fn start_mutation_workers(
+    state: &Arc<AppState>,
+    pool: sqlx::PgPool,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let Ok(queue) = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, MUTATION_QUEUE)
+        else {
+            return;
+        };
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool).await.ok();
+        if let Some(ref mut l) = listener
+            && l.listen(&queue.notify_channel_name()).await.is_err()
+        {
+            listener = None;
+        }
+        let mut lanes = tokio::task::JoinSet::new();
+        loop {
+            if *stop.borrow() {
+                break;
+            }
+            if load_gmail_settings(&state).is_ok() {
+                while lanes.len() < 4 {
+                    match queue.claim(&[MUTATION_KIND], MUTATION_LEASE_MS).await {
+                        Ok(Some(job)) => {
+                            let queue = queue.clone();
+                            let state = Arc::clone(&state);
+                            lanes.spawn(
+                                async move { execute_mutation_job(&state, &queue, job).await },
+                            );
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            tracing::warn!(%error, "Mail mutation claim failed");
+                            break;
+                        }
+                    }
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
+                result = stop.changed() => if result.is_err() || *stop.borrow() { break; },
+                _ = lanes.join_next(), if !lanes.is_empty() => {},
+                result = async { listener.as_mut().expect("notification listener").recv().await }, if listener.is_some() => {
+                    if result.is_err() { listener = None; }
+                }
+            }
+        }
+        // No new work during shutdown. Cancel local futures; leases let the
+        // next process resume from the last confirmed step.
+        lanes.abort_all();
+        while lanes.join_next().await.is_some() {}
+    });
+}
+
+async fn guard_pending_mutation_targets(state: &AppState, account: Uuid) -> Result<(), GmailError> {
+    let store = state
+        .gmail_store
+        .as_ref()
+        .ok_or_else(|| mutation_error("storage_error"))?;
+    let queue = BackgroundJobQueue::new(store.pool().clone(), SYSTEM_WORKSPACE_ID, MUTATION_QUEUE)
+        .map_err(|_| mutation_error("storage_error"))?;
+    if queue
+        .has_pending_mail_mutation(&account.to_string())
+        .await
+        .map_err(|_| mutation_error("storage_error"))?
+    {
+        return Err(mutation_error("mail_mutation_busy"));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_thread_unread(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+    owner_scope: &str,
+    thread_ref: &str,
+    message_ext_id: Option<&str>,
+    unread: bool,
+) -> Result<MailUnreadResponse, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(|code| {
+        GmailError::new(
+            GmailErrorKind::AuthRevoked,
+            code,
+            "Gmail integration not available",
+        )
+    })?;
+    let _plan_guard =
+        crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
+            .await
+            .map_err(|_| mutation_error("mail_mutation_busy"))?;
+    guard_pending_mutation_targets(state, account_uuid).await?;
+    let generation = mutation_generation(state, account).await?;
+    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
+    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+
+    let non_drafts: Vec<&ActionMessageTarget> = messages
+        .iter()
+        .filter(|m| !m.is_draft())
+        .filter(|m| message_ext_id.is_none_or(|mid| m.external_message_id == mid))
+        .collect();
+    if non_drafts.is_empty() {
+        return Ok(MailUnreadResponse { unread });
+    }
+    let target_ids: Vec<String> = if unread {
+        let candidates: Vec<String> = non_drafts
+            .iter()
+            .filter(|m| !m.in_trash() && !m.in_spam() && !m.unread && !m.has_label("UNREAD"))
+            .map(|m| m.external_message_id.clone())
+            .collect();
+        if candidates.is_empty() {
+            non_drafts
+                .last()
+                .map(|m| vec![m.external_message_id.clone()])
+                .unwrap_or_default()
+        } else {
+            candidates
+        }
+    } else {
+        non_drafts
+            .iter()
+            .filter(|m| m.unread || m.has_label("UNREAD"))
+            .map(|m| m.external_message_id.clone())
+            .collect()
+    };
+    if !target_ids.is_empty() {
+        let (add, rem): (&[&str], &[&str]) = if unread {
+            (&["UNREAD"], &[])
+        } else {
+            (&[], &["UNREAD"])
+        };
+        submit_mutation(
+            state,
+            account,
+            &settings,
+            generation,
+            owner_scope,
+            Some(thread_ref),
+            label_steps(target_ids, add, rem),
+        )
+        .await?;
+    }
+    Ok(MailUnreadResponse { unread })
+}
+
+pub async fn apply_thread_star(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+    owner_scope: &str,
+    thread_ref: &str,
+    starred: bool,
+) -> Result<MailStarResponse, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(|code| {
+        GmailError::new(
+            GmailErrorKind::AuthRevoked,
+            code,
+            "Gmail integration not available",
+        )
+    })?;
+    let _plan_guard =
+        crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
+            .await
+            .map_err(|_| mutation_error("mail_mutation_busy"))?;
+    guard_pending_mutation_targets(state, account_uuid).await?;
+    let generation = mutation_generation(state, account).await?;
+    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
+    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+
+    let non_drafts: Vec<&ActionMessageTarget> = messages.iter().filter(|m| !m.is_draft()).collect();
+    if non_drafts.is_empty() {
+        return Ok(MailStarResponse { starred });
+    }
+    let target_ids: Vec<String> = if starred {
+        if non_drafts
+            .iter()
+            .any(|m| m.starred || m.has_label("STARRED"))
+        {
+            Vec::new()
+        } else {
+            non_drafts
+                .last()
+                .map(|m| vec![m.external_message_id.clone()])
+                .unwrap_or_default()
+        }
+    } else {
+        non_drafts
+            .iter()
+            .filter(|m| m.starred || m.has_label("STARRED"))
+            .map(|m| m.external_message_id.clone())
+            .collect()
+    };
+    if !target_ids.is_empty() {
+        let (add, rem): (&[&str], &[&str]) = if starred {
+            (&["STARRED"], &[])
+        } else {
+            (&[], &["STARRED"])
+        };
+        submit_mutation(
+            state,
+            account,
+            &settings,
+            generation,
+            owner_scope,
+            Some(thread_ref),
+            label_steps(target_ids, add, rem),
+        )
+        .await?;
+    }
+    Ok(MailStarResponse { starred })
+}
+
+pub async fn apply_thread_archive(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+    owner_scope: &str,
+    thread_ref: &str,
+    archived: bool,
+) -> Result<MailArchivedResponse, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(|code| {
+        GmailError::new(
+            GmailErrorKind::AuthRevoked,
+            code,
+            "Gmail integration not available",
+        )
+    })?;
+    let _plan_guard =
+        crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
+            .await
+            .map_err(|_| mutation_error("mail_mutation_busy"))?;
+    guard_pending_mutation_targets(state, account_uuid).await?;
+    let generation = mutation_generation(state, account).await?;
+    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
+    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+
+    let target_ids: Vec<String> = if archived {
+        // Archive only removes INBOX from messages actually in INBOX; never touches SENT-only or DRAFTs.
+        messages
+            .iter()
+            .filter(|m| !m.is_draft() && m.in_inbox())
+            .map(|m| m.external_message_id.clone())
+            .collect()
+    } else {
+        // Unarchive only restores INBOX to inbound non-draft/non-trash/non-spam messages;
+        // never forces SENT-only messages into INBOX.
+        messages
+            .iter()
+            .filter(|m| {
+                !m.is_draft() && !m.is_sent() && !m.in_trash() && !m.in_spam() && !m.in_inbox()
+            })
+            .map(|m| m.external_message_id.clone())
+            .collect()
+    };
+    if !target_ids.is_empty() {
+        let (add, rem): (&[&str], &[&str]) = if archived {
+            (&[], &["INBOX"])
+        } else {
+            (&["INBOX"], &[])
+        };
+        submit_mutation(
+            state,
+            account,
+            &settings,
+            generation,
+            owner_scope,
+            Some(thread_ref),
+            label_steps(target_ids, add, rem),
+        )
+        .await?;
+    }
+    Ok(MailArchivedResponse { archived })
+}
+
+pub async fn apply_thread_spam(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+    owner_scope: &str,
+    thread_ref: &str,
+    spammed: bool,
+) -> Result<MailSpammedResponse, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(|code| {
+        GmailError::new(
+            GmailErrorKind::AuthRevoked,
+            code,
+            "Gmail integration not available",
+        )
+    })?;
+    let _plan_guard =
+        crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
+            .await
+            .map_err(|_| mutation_error("mail_mutation_busy"))?;
+    guard_pending_mutation_targets(state, account_uuid).await?;
+    let generation = mutation_generation(state, account).await?;
+    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
+    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+
+    let non_drafts: Vec<&ActionMessageTarget> = messages.iter().filter(|m| !m.is_draft()).collect();
+    let steps = if spammed {
+        label_steps(
+            non_drafts
+                .iter()
+                .filter(|m| !m.in_spam())
+                .map(|m| m.external_message_id.clone())
+                .collect(),
+            &["SPAM"],
+            &["INBOX"],
+        )
+    } else {
+        let mut steps = label_steps(
+            non_drafts
+                .iter()
+                .filter(|m| m.in_spam() && !m.is_sent())
+                .map(|m| m.external_message_id.clone())
+                .collect(),
+            &["INBOX"],
+            &["SPAM"],
+        );
+        steps.extend(label_steps(
+            non_drafts
+                .iter()
+                .filter(|m| m.in_spam() && m.is_sent())
+                .map(|m| m.external_message_id.clone())
+                .collect(),
+            &[],
+            &["SPAM"],
+        ));
+        steps
+    };
+    submit_mutation(
+        state,
+        account,
+        &settings,
+        generation,
+        owner_scope,
+        Some(thread_ref),
+        steps,
+    )
+    .await?;
+    Ok(MailSpammedResponse { spammed })
+}
+
+pub async fn apply_thread_trash(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+    owner_scope: &str,
+    thread_ref: &str,
+    trashed: bool,
+) -> Result<MailTrashResponse, GmailError> {
+    let (_, settings) = load_gmail_settings(state).map_err(|code| {
+        GmailError::new(
+            GmailErrorKind::AuthRevoked,
+            code,
+            "Gmail integration not available",
+        )
+    })?;
+    let _plan_guard =
+        crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
+            .await
+            .map_err(|_| mutation_error("mail_mutation_busy"))?;
+    guard_pending_mutation_targets(state, account_uuid).await?;
+    let generation = mutation_generation(state, account).await?;
+    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
+    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+
+    let non_drafts: Vec<&ActionMessageTarget> = messages.iter().filter(|m| !m.is_draft()).collect();
+    let steps = non_drafts
+        .iter()
+        .filter(|m| m.in_trash() != trashed)
+        .map(|m| MutationStep::Trash {
+            id: m.external_message_id.clone(),
+            trashed,
+        })
+        .collect();
+    submit_mutation(
+        state,
+        account,
+        &settings,
+        generation,
+        owner_scope,
+        Some(thread_ref),
+        steps,
+    )
+    .await?;
+    Ok(if trashed {
+        MailTrashResponse::Trashed { trashed: true }
+    } else {
+        MailTrashResponse::Restored { restored: true }
+    })
+}
+
+pub async fn disconnect_gmail_account(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    ws: Uuid,
+    account_uuid: Uuid,
+) -> Result<bool, &'static str> {
+    let Some(ref store) = state.gmail_store else {
+        return Err("database_unavailable");
+    };
+    if let Ok((_, settings)) = load_gmail_settings(state)
+        && let Ok(Some(creds)) = store.read_credentials(ws, account_uuid).await
+    {
+        let _ = state
+            .gmail_client
+            .stop_watch(&settings, &account.grant_id, &creds.tokens.access_token)
+            .await;
+        let _ = revoke_token(
+            state.gmail_client.http(),
+            &settings,
+            &creds.tokens.refresh_token,
+        )
+        .await;
+    }
+    store
+        .disconnect_account(&account.grant_id)
+        .await
+        .map_err(|_| "database_unavailable")
+}
+
+pub struct GmailSendEnqueueContext<'a> {
+    pub owner_scope: &'a str,
+    pub app_id: &'a str,
+    pub region: &'a str,
+    pub external_thread_id: Option<String>,
+    pub reply_external_message_id: Option<String>,
+    pub undo_seconds: i32,
+}
+
+pub async fn enqueue_gmail_send(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    req: &MailSendRequest,
+    ctx: GmailSendEnqueueContext<'_>,
+) -> Result<(getrich_db::jobs::BackgroundJob, bool), &'static str> {
+    let GmailSendEnqueueContext {
+        owner_scope,
+        app_id,
+        region,
+        external_thread_id,
+        reply_external_message_id,
+        undo_seconds,
+    } = ctx;
+    if account.auth_status != "active" {
+        return Err("provider_auth");
+    }
+    let Some(ref store) = state.gmail_store else {
+        return Err("database_unavailable");
+    };
+    let (saved, settings) = load_gmail_settings(state)?;
+    if !saved.enabled {
+        return Err("integration_disabled");
+    }
+    let (ws, account_uuid, _, _, _, auth_gen) = store
+        .resolve_account_identity(&account.grant_id)
+        .await
+        .map_err(|_| "database_unavailable")?
+        .ok_or("mail_not_connected")?;
+
+    let creds = store
+        .read_credentials(ws, account_uuid)
+        .await
+        .map_err(|_| "database_unavailable")?
+        .ok_or("mail_not_connected")?;
+    if !scopes_allow_send(&creds.tokens.scopes) {
+        return Err("provider_auth");
+    }
+
+    let from_email = req
+        .from_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&account.email)
+        .to_string();
+    if !from_email.eq_ignore_ascii_case(&account.email) {
+        let aliases = fetch_gmail_aliases(state, account, ws, account_uuid)
+            .await
+            .map_err(|e| e.code)?;
+        let allowed = aliases
+            .aliases
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&from_email));
+        if !allowed {
+            return Err("invalid_mail_input");
+        }
+    }
+
+    let access_token = access_token_for_account(state, &settings, ws, account_uuid)
+        .await
+        .map_err(|e| e.code)?;
+
+    // Resolve true RFC Message-ID & References ONLY for Reply (never inject reply headers on Forward).
+    let mut in_reply_to: Option<String> = None;
+    let mut references: Option<String> = None;
+    if req.kind == getrich_core::contracts::MailSendKind::Reply
+        && let Some(ref reply_mid) = reply_external_message_id
+    {
+        let msg = state
+            .gmail_client
+            .get_message(
+                &settings,
+                &account.grant_id,
+                &access_token,
+                reply_mid,
+                "metadata",
+                RequestPriority::Interactive,
+            )
+            .await
+            .map_err(|e| e.code)?;
+        if let Some(payload) = msg.payload {
+            let msg_id_hdr = payload
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("Message-ID"))
+                .map(|h| h.value.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let refs_hdr = payload
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("References"))
+                .map(|h| h.value.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let Some(mid_val) = msg_id_hdr {
+                references = Some(match refs_hdr {
+                    Some(prev) => format!("{prev} {mid_val}"),
+                    None => mid_val.clone(),
+                });
+                in_reply_to = Some(mid_val);
+            }
+        }
+    }
+
+    // Freeze baseline and eligible INBOX message IDs at admission time for archive-after-send.
+    let mut baseline_last_message_id: Option<String> = None;
+    let mut frozen_inbox_message_ids: Vec<String> = Vec::new();
+    if req.archive_after_send.unwrap_or(false)
+        && let Some(ref tid) = external_thread_id
+    {
+        let thread = state
+            .gmail_client
+            .get_thread(
+                &settings,
+                &account.grant_id,
+                &access_token,
+                tid,
+                "minimal",
+                RequestPriority::Interactive,
+            )
+            .await
+            .map_err(|e| e.code)?;
+        baseline_last_message_id = thread
+            .messages
+            .iter()
+            .max_by_key(|m| m.internal_date.unwrap_or(0))
+            .map(|m| m.id.clone());
+        frozen_inbox_message_ids = thread
+            .messages
+            .into_iter()
+            .filter(|m| m.label_ids.iter().any(|l| l == "INBOX"))
+            .map(|m| m.id)
+            .collect();
+    }
+
+    let draft_id = req.draft.as_ref().and_then(|d| d.id.clone());
+    let draft_revision = req.draft.as_ref().and_then(|d| d.revision.clone());
+    if let (Some(did), Some(draft_ref)) = (draft_id.as_deref(), req.draft.as_ref()) {
+        let remote = state
+            .gmail_client
+            .get_draft(&settings, &account.grant_id, &access_token, did)
+            .await
+            .map_err(|e| e.code)?;
+        let expected_local = Uuid::parse_str(&draft_ref.local_id).ok();
+        let actual_local = crate::routes::mail_drafts::gmail_draft_local_id(&remote);
+        let actual_rev = crate::routes::mail_drafts::gmail_draft_revision(&remote);
+        if expected_local != actual_local || draft_revision.as_deref() != actual_rev.as_deref() {
+            return Err("mail_draft_conflict");
+        }
+    }
+
+    let rfc_message_id = format!("{}@getrich.mail", Uuid::new_v4());
+
+    let dedupe_contacts =
+        |items: &[getrich_core::contracts::MailSendRecipient]| -> Vec<(Option<String>, String)> {
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::with_capacity(items.len());
+            for r in items {
+                let key = r.email.trim().to_ascii_lowercase();
+                if seen.insert(key) {
+                    out.push((r.name.clone(), r.email.trim().to_string()));
+                }
+            }
+            out
+        };
+    let to_list = dedupe_contacts(&req.to);
+    let cc_list = req.cc.as_deref().map(dedupe_contacts).unwrap_or_default();
+    let bcc_list = req.bcc.as_deref().map(dedupe_contacts).unwrap_or_default();
+
+    let mut attachments = Vec::new();
+    if let Some(ref files) = req.files {
+        use base64::Engine as _;
+        for f in files {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&f.content)
+                .map_err(|_| "invalid_mail_input")?;
+            attachments.push(OutboundAttachment {
+                filename: f.filename.clone(),
+                content_type: f
+                    .content_type
+                    .clone()
+                    .unwrap_or_else(|| "application/octet-stream".to_string()),
+                bytes,
+                content_id: f.content_id.clone(),
+                is_inline: f.content_id.is_some(),
+            });
+        }
+    }
+
+    let from_name = if account.sender_name.trim().is_empty() {
+        None
+    } else {
+        Some(account.sender_name.clone())
+    };
+    let reply_to = if account.reply_to.trim().is_empty() {
+        None
+    } else {
+        Some(account.reply_to.clone())
+    };
+
+    let mut body_html = req.body.clone();
+    let mut tracking_token_digest: Option<String> = None;
+    if req.tracking == Some(true) {
+        let tracking_available = saved.tracking_enabled
+            && state
+                .integrations
+                .as_ref()
+                .is_some_and(|i| i.tracking_available);
+        let pixel_origin = state.config.mail_pixel_origin.as_deref();
+        let archive = state.mail.as_ref().and_then(|m| m.archive.as_ref());
+        let (Some(origin), Some(archive)) = (pixel_origin.filter(|_| tracking_available), archive)
+        else {
+            return Err("mail_tracking_unavailable");
+        };
+        use base64::Engine as _;
+        use rand::RngCore as _;
+        use sha2::{Digest, Sha256};
+        let mut raw = [0u8; 32];
+        rand::rng().fill_bytes(&mut raw);
+        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+        let digest = hex::encode(Sha256::digest(token.as_bytes()));
+        let ready = archive
+            .prepare_receipt(app_id, region, &account.grant_id, &digest)
+            .await
+            .map_err(|_| "database_unavailable")?;
+        if !ready {
+            return Err("mail_tracking_unavailable");
+        }
+        let img_tag = format!(
+            "<img src=\"{}/mail-open/{}.png\" alt=\"\" width=\"1\" height=\"1\" style=\"display:none;width:1px;height:1px;border:0;\" />",
+            origin.trim_end_matches('/'),
+            token
+        );
+        if let Some(idx) = body_html.rfind("</body>") {
+            body_html.insert_str(idx, &img_tag);
+        } else {
+            body_html.push_str(&img_tag);
+        }
+        tracking_token_digest = Some(digest);
+    }
+
+    let attachment_digests: Vec<(String, String, Option<String>, String)> = {
+        use sha2::{Digest, Sha256};
+        attachments
+            .iter()
+            .map(|a| {
+                (
+                    a.filename.clone(),
+                    a.content_type.clone(),
+                    a.content_id.clone(),
+                    hex::encode(Sha256::digest(&a.bytes)),
+                )
+            })
+            .collect()
+    };
+
+    let spec = OutboundMimeSpec {
+        from_email: from_email.clone(),
+        from_name,
+        to: to_list,
+        cc: cc_list,
+        bcc: bcc_list,
+        reply_to,
+        subject: req.subject.clone(),
+        body_html,
+        body_text: None,
+        rfc_message_id: rfc_message_id.clone(),
+        in_reply_to,
+        references,
+        attachments,
+    };
+
+    let (_, raw_mime_b64) = build_outbound_mime(&spec).map_err(|e| e.code)?;
+    let content_digest = {
+        use sha2::{Digest, Sha256};
+        let canonical = serde_json::json!({
+            "kind": format!("{:?}", req.kind),
+            "grant": account.grant_id,
+            "from": from_email,
+            "to": req.to,
+            "cc": req.cc,
+            "bcc": req.bcc,
+            "subject": req.subject,
+            "body": req.body,
+            "thread": external_thread_id,
+            "replyMessage": reply_external_message_id,
+            "archive": req.archive_after_send.unwrap_or(false),
+            "tracking": req.tracking.unwrap_or(false),
+            "draft": req.draft.as_ref().map(|d| (&d.local_id, &d.id, &d.revision)),
+            "files": attachment_digests,
+        });
+        hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
+    };
+
+    let job_payload = GmailSendJobPayload {
+        provider: "gmail".to_string(),
+        owner_scope: owner_scope.to_string(),
+        app_id: app_id.to_string(),
+        region: region.to_string(),
+        account_id: account.grant_id.clone(),
+        account_grant: account.grant_id.clone(),
+        account_uuid: Some(account_uuid),
+        auth_generation: Some(auth_gen),
+        request_key: req.request_key.clone(),
+        content_digest: content_digest.clone(),
+        rfc_message_id,
+        recipient_emails: spec
+            .to
+            .iter()
+            .chain(spec.cc.iter())
+            .chain(spec.bcc.iter())
+            .map(|(_, email)| email.to_ascii_lowercase())
+            .collect(),
+        raw_mime_b64,
+        thread_id: external_thread_id.clone(),
+        draft_id: draft_id.clone(),
+        draft_revision,
+        tracking_token_digest,
+        auto_archive_thread_id: if req.archive_after_send.unwrap_or(false) {
+            external_thread_id
+        } else {
+            None
+        },
+        frozen_inbox_message_ids,
+        baseline_last_message_id,
+        submission_phase: "pending".to_string(),
+        gmail_message_id: None,
+        gmail_thread_id: None,
+        provider_message_id: None,
+        provider_thread_id: None,
+        sent_copy_confirmed_at: None,
+        archive_error: None,
+        reconcile_attempt: 0,
+    };
+
+    let queue = BackgroundJobQueue::new(store.pool().clone(), SYSTEM_WORKSPACE_ID, "mail_send")
+        .map_err(|_| "database_unavailable")?;
+    let run_at = chrono::Utc::now() + chrono::Duration::seconds(i64::from(undo_seconds.max(0)));
+    let subject_ref = format!("mail/{}/{}", account.account_id, req.request_key);
+    let payload_val = serde_json::to_value(&job_payload).map_err(|_| "invalid_mail_input")?;
+
+    let outcome = if let Some(ref draft) = req.draft {
+        let local_draft_id = Uuid::parse_str(&draft.local_id).map_err(|_| "invalid_mail_input")?;
+        let source = getrich_db::jobs::MailDraftSendSource {
+            owner_scope: owner_scope.to_string(),
+            app_id: app_id.to_string(),
+            region: region.to_string(),
+            grant_ref: account.grant_id.clone(),
+            local_draft_id,
+            provider_draft_id: draft.id.clone(),
+            provider_revision: draft.revision.clone(),
+        };
+        queue
+            .enqueue_mail_from_draft(
+                &source,
+                &subject_ref,
+                &req.request_key,
+                run_at,
+                &payload_val,
+            )
+            .await
+            .map_err(|_| "database_unavailable")?
+            .ok_or("mail_draft_conflict")?
+    } else {
+        queue
+            .enqueue_with_payload(
+                "mail.send",
+                &subject_ref,
+                &req.request_key,
+                run_at,
+                12,
+                Some(&payload_val),
+            )
+            .await
+            .map_err(|_| "database_unavailable")?
+    };
+
+    if !outcome.created {
+        let same_job = outcome.job.payload.as_ref().is_some_and(|p| {
+            p.get("owner_scope").and_then(|v| v.as_str()) == Some(owner_scope)
+                && p.get("account_id").and_then(|v| v.as_str()) == Some(account.grant_id.as_str())
+                && p.get("not_admitted").and_then(|v| v.as_bool()) != Some(true)
+                && p.get("contentDigest").and_then(|v| v.as_str()) == Some(content_digest.as_str())
+        });
+        if !same_job {
+            return Err("mail_send_conflict");
+        }
+    }
+
+    Ok((outcome.job, outcome.created))
+}
+
+pub async fn trigger_gmail_sync_for_account(
+    state: &AppState,
+    account: &StoredGmailAccount,
+) -> Result<(), &'static str> {
+    let (saved, _) = load_gmail_settings(state)?;
+    let Some(ref store) = state.gmail_store else {
+        return Err("database_unavailable");
+    };
+    let engine = Arc::new(
+        GmailSyncEngine::new(
+            store.clone(),
+            state.gmail_client.clone(),
+            state.gmail_token_manager.clone(),
+        )
+        .with_notification_config(&state.config),
+    );
+    let override_origin = state
+        .integrations
+        .as_ref()
+        .and_then(|a| a.gmail_origin_override.clone());
+    engine
+        .sync_account(&saved, override_origin.as_deref(), account)
+        .await
+        .map_err(|e| e.code)
+}
+
+pub async fn trigger_gmail_sync_now(state: &AppState) -> Result<(), &'static str> {
+    let (saved, _) = load_gmail_settings(state)?;
+    let Some(ref store) = state.gmail_store else {
+        return Err("database_unavailable");
+    };
+    let accounts = store
+        .list_accounts()
+        .await
+        .map_err(|_| "database_unavailable")?;
+    let engine = Arc::new(
+        GmailSyncEngine::new(
+            store.clone(),
+            state.gmail_client.clone(),
+            state.gmail_token_manager.clone(),
+        )
+        .with_notification_config(&state.config),
+    );
+    let override_origin = state
+        .integrations
+        .as_ref()
+        .and_then(|a| a.gmail_origin_override.clone());
+    for acct in accounts {
+        let _ = engine
+            .sync_account(&saved, override_origin.as_deref(), &acct)
+            .await;
+    }
+    Ok(())
+}
+
+pub fn health_state_from_sync(sync_status: &str, auth_status: &str) -> MailHealthState {
+    if auth_status != "active" {
+        return MailHealthState::Reauthorize;
+    }
+    match sync_status {
+        "idle" | "syncing" | "bootstrapping" => MailHealthState::Connected,
+        _ => MailHealthState::Unknown,
+    }
+}

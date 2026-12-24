@@ -4,16 +4,13 @@ use super::commerce_integrations::{
     medusa_lifecycle_summary,
 };
 use super::google_translate::google_translate_lifecycle_summary;
-use super::nylas::CALLBACK_PATH;
 use super::shipping_integrations::{
     fedex_lifecycle_summary, ups_lifecycle_summary, yuntu_lifecycle_summary,
 };
 use super::{json_error, json_ok};
 use crate::integration_settings::{
-    IntegrationAdministration, SavedNylasSettings, SavedZernioSettings, valid_ident, valid_key,
-    valid_webhook_secret,
+    IntegrationAdministration, SavedGmailSettings, SavedZernioSettings, valid_key,
 };
-use crate::public_mail::webhook::WEBHOOK_PATH;
 use crate::state::AppState;
 use axum::{
     body::Bytes,
@@ -23,21 +20,18 @@ use axum::{
 };
 use getrich_core::agent::{CODEX_PROVIDER_ID, ProviderHealthState};
 use getrich_core::contracts::{
-    ApiErrorResponse, IntegrationCallbackState as Callback, IntegrationCapabilities,
-    IntegrationCredential, IntegrationCredentialRevealRequest, IntegrationCredentialRevealResponse,
-    IntegrationLifecycleListResponse, IntegrationLifecycleSummary, IntegrationNylasDisableRequest,
-    IntegrationNylasDraft, IntegrationNylasTestState as Test, IntegrationNylasUpdateRequest,
-    IntegrationToggleRequest, IntegrationToggleResponse, IntegrationWebhookState,
-    IntegrationZernioDraft, IntegrationZernioUpdateRequest, NylasIntegrationConfigurationResponse,
-    NylasIntegrationTestResponse, ZernioIntegrationConfigurationResponse, ZernioStatusResponse,
+    ApiErrorResponse, IntegrationCapabilities, IntegrationCredential,
+    IntegrationCredentialRevealRequest, IntegrationCredentialRevealResponse,
+    IntegrationLifecycleListResponse, IntegrationLifecycleSummary, IntegrationToggleRequest,
+    IntegrationToggleResponse, IntegrationZernioDraft, IntegrationZernioUpdateRequest,
+    ZernioIntegrationConfigurationResponse, ZernioStatusResponse,
 };
 use getrich_db::frankfurter::{default_frankfurter_settings, frankfurter_subject};
 use getrich_db::integration_settings::Provider;
-use getrich_integrations::{nylas::NylasClient, zernio::check_zernio_connection_with_client};
+use getrich_integrations::zernio::check_zernio_connection_with_client;
 use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
-const NYLAS_MAX_CONFIG_BYTES: usize = 24 * 1024;
 const ZERNIO_MAX_CONFIG_BYTES: usize = 8 * 1024;
 
 pub(super) async fn require_admin<'a>(
@@ -122,21 +116,11 @@ pub async fn reveal_credential(
         return invalid();
     };
     let saved = match request.credential {
-        IntegrationCredential::NylasApiKey | IntegrationCredential::NylasWebhookSecret => admin
+        IntegrationCredential::GmailClientSecret => admin
             .store
-            .read::<SavedNylasSettings>(Provider::Nylas)
+            .read::<SavedGmailSettings>(Provider::Gmail)
             .await
-            .map(|row| {
-                row.map(|(rev, config)| {
-                    (
-                        rev,
-                        match request.credential {
-                            IntegrationCredential::NylasWebhookSecret => config.webhook_secret,
-                            _ => Some(config.api_key),
-                        },
-                    )
-                })
-            }),
+            .map(|row| row.map(|(rev, config)| (rev, Some(config.client_secret)))),
         IntegrationCredential::ZernioApiKey | IntegrationCredential::ZernioWebhookSecret => admin
             .store
             .read::<SavedZernioSettings>(Provider::Zernio)
@@ -244,80 +228,6 @@ pub(super) fn normal_text(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-struct NylasCandidateInput<'a> {
-    application_id: &'a str,
-    region: getrich_core::contracts::NylasRegion,
-    api_key: Option<String>,
-    webhook_secret: Option<String>,
-    webhook_destination_id: Option<Option<String>>,
-    webhook_enabled: Option<bool>,
-    sync_enabled: Option<bool>,
-}
-
-fn make_nylas_candidate(
-    input: NylasCandidateInput<'_>,
-    previous: Option<&SavedNylasSettings>,
-    admin: &IntegrationAdministration,
-) -> Result<SavedNylasSettings, Response> {
-    let id = input.application_id.trim().to_owned();
-    if !valid_ident(&id) {
-        return Err(invalid());
-    }
-    // Webhooks and credentials are application/region-specific. Never silently
-    // carry a previously saved secret into a different Nylas application's scope.
-    let same_scope =
-        previous.filter(|config| config.application_id == id && config.region == input.region);
-    let api_key = normal_text(input.api_key)
-        .or_else(|| same_scope.map(|config| config.api_key.clone()))
-        .filter(|value| valid_key(value))
-        .ok_or_else(invalid)?;
-    let webhook_secret = normal_text(input.webhook_secret)
-        .or_else(|| same_scope.and_then(|config| config.webhook_secret.clone()));
-    if webhook_secret
-        .as_deref()
-        .is_some_and(|value| !valid_webhook_secret(value))
-    {
-        return Err(invalid());
-    }
-    let webhook_destination_id = match input.webhook_destination_id {
-        Some(Some(value)) => normal_text(Some(value)),
-        Some(None) => None,
-        None => same_scope.and_then(|config| config.webhook_destination_id.clone()),
-    };
-    if webhook_destination_id
-        .as_deref()
-        .is_some_and(|value| !valid_ident(value))
-    {
-        return Err(invalid());
-    }
-    let webhook_enabled = input
-        .webhook_enabled
-        .unwrap_or_else(|| same_scope.is_some_and(|config| config.webhook_enabled));
-    let sync_enabled = input
-        .sync_enabled
-        .unwrap_or_else(|| same_scope.is_some_and(|config| config.sync_enabled));
-    let tracking_enabled = same_scope.is_none_or(|config| config.tracking_enabled);
-    if webhook_enabled && !admin.webhook_available {
-        return Err(json_error(StatusCode::CONFLICT, "mail_webhook_unavailable"));
-    }
-    if sync_enabled && !admin.sync_available {
-        return Err(json_error(StatusCode::CONFLICT, "mail_sync_unavailable"));
-    }
-    Ok(SavedNylasSettings {
-        enabled: previous.is_none_or(|old| old.enabled),
-        application_id: id,
-        region: input.region,
-        api_key,
-        webhook_secret,
-        webhook_destination_id,
-        webhook_enabled,
-        sync_enabled,
-        tracking_enabled,
-        callback_state: Callback::Unknown,
-        callback_checked_url: None,
-    })
-}
-
 pub(super) fn verify_expected_revision(
     submitted: &Option<Option<String>>,
     current: Option<Uuid>,
@@ -334,380 +244,6 @@ pub(super) fn verify_expected_revision(
         (Some(_), _) => Err(changed()),
         (None, None | Some(None)) => Ok(None),
         (None, Some(Some(_))) => Err(changed()),
-    }
-}
-
-fn is_nylas_disable_only(
-    req: &IntegrationNylasUpdateRequest,
-    previous: Option<&SavedNylasSettings>,
-    candidate: &SavedNylasSettings,
-) -> bool {
-    let Some(prev) = previous else {
-        return false;
-    };
-    if prev.application_id != candidate.application_id || prev.region != candidate.region {
-        return false;
-    }
-    if normal_text(req.api_key.clone()).is_some()
-        || normal_text(req.webhook_secret.clone()).is_some()
-        || candidate.webhook_destination_id != prev.webhook_destination_id
-    {
-        return false;
-    }
-    let no_enable = (!candidate.webhook_enabled || prev.webhook_enabled)
-        && (!candidate.sync_enabled || prev.sync_enabled);
-    let any_disabled = (!candidate.webhook_enabled && prev.webhook_enabled)
-        || (!candidate.sync_enabled && prev.sync_enabled);
-    no_enable && any_disabled
-}
-
-fn nylas_public(
-    state: &AppState,
-    admin: &IntegrationAdministration,
-    origin: &str,
-    row: Option<(Uuid, &SavedNylasSettings)>,
-) -> NylasIntegrationConfigurationResponse {
-    let callback_url = state.config.integration_callback_url(origin, CALLBACK_PATH);
-    let revision = row.map(|(rev, _)| rev.to_string());
-    let saved = row.map(|(_, settings)| settings);
-    NylasIntegrationConfigurationResponse {
-        configured: saved.is_some(),
-        enabled: saved.is_some_and(|settings| settings.enabled),
-        revision,
-        application_id: saved.map(|settings| settings.application_id.clone()),
-        region: saved.map(|settings| settings.region),
-        has_api_key: saved.is_some(),
-        has_webhook_secret: saved.is_some_and(|settings| settings.webhook_secret.is_some()),
-        webhook_destination_id: saved.and_then(|settings| settings.webhook_destination_id.clone()),
-        webhook_state: saved.map_or(
-            IntegrationWebhookState::Disabled,
-            SavedNylasSettings::webhook_state,
-        ),
-        webhook_enabled: saved.is_some_and(|settings| settings.webhook_enabled),
-        sync_enabled: saved.is_some_and(|settings| settings.sync_enabled),
-        // Compatibility for older clients that still query the former switch.
-        tracking_enabled: admin.tracking_available
-            && saved.is_some_and(|settings| settings.enabled && settings.tracking_enabled),
-        tracking_available: admin.tracking_available,
-        callback_state: saved.map_or(Callback::Unknown, |settings| {
-            settings.callback_at(&callback_url)
-        }),
-        callback_url,
-        webhook_url: state.config.integration_callback_url(origin, WEBHOOK_PATH),
-    }
-}
-
-async fn probe_nylas(
-    state: &AppState,
-    admin: &IntegrationAdministration,
-    origin: &str,
-    saved: &SavedNylasSettings,
-) -> NylasIntegrationTestResponse {
-    let callback_url = state.config.integration_callback_url(origin, CALLBACK_PATH);
-    let candidate = saved.settings(admin.nylas_origin_override.clone());
-    let client = NylasClient::new();
-    let connection = match client.application(&candidate).await {
-        Ok(app) if app.application_id == saved.application_id => Test::Verified,
-        Ok(_) => Test::ApplicationMismatch,
-        Err(error) => match error.code {
-            "provider_auth" => Test::InvalidKey,
-            "provider_limit" => Test::RateLimited,
-            _ => Test::Unavailable,
-        },
-    };
-    let callback_state = if matches!(connection, Test::Verified) {
-        match client.callback_registered(&candidate, &callback_url).await {
-            Ok(true) => Callback::Registered,
-            Ok(false) => Callback::NotRegistered,
-            Err(_) => Callback::Unknown,
-        }
-    } else {
-        Callback::Unknown
-    };
-    NylasIntegrationTestResponse {
-        state: connection,
-        callback_state,
-        callback_url,
-    }
-}
-
-#[utoipa::path(get, path = "/api/account/integrations/nylas/configuration", operation_id = "nylasConfigurationRead",
-    responses((status = 200, description = "Configuration metadata (never secrets)", body = NylasIntegrationConfigurationResponse),
-              (status = 401, description = "Login required", body = ApiErrorResponse), (status = 403, description = "Administrator required", body = ApiErrorResponse))
-)]
-pub async fn get_nylas(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Response {
-    let (admin, origin) = match require_admin(&state, &headers, "GET", &uri).await {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-    match admin
-        .store
-        .read::<SavedNylasSettings>(Provider::Nylas)
-        .await
-    {
-        Ok(row) => json_ok(
-            StatusCode::OK,
-            &nylas_public(
-                &state,
-                admin,
-                &origin,
-                row.as_ref().map(|(rev, settings)| (*rev, settings)),
-            ),
-        ),
-        Err(_) => unavailable(),
-    }
-}
-
-async fn nylas_test_candidate(
-    admin: &IntegrationAdministration,
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Result<(Option<(Uuid, SavedNylasSettings)>, SavedNylasSettings), Response> {
-    let draft: IntegrationNylasDraft =
-        parse_json_body(headers, body, NYLAS_MAX_CONFIG_BYTES).map_err(|_| invalid())?;
-    let row = admin
-        .store
-        .read::<SavedNylasSettings>(Provider::Nylas)
-        .await
-        .map_err(|_| unavailable())?;
-    let candidate = make_nylas_candidate(
-        NylasCandidateInput {
-            application_id: &draft.application_id,
-            region: draft.region,
-            api_key: draft.api_key,
-            webhook_secret: draft.webhook_secret,
-            webhook_destination_id: draft.webhook_destination_id,
-            webhook_enabled: draft.webhook_enabled,
-            sync_enabled: draft.sync_enabled,
-        },
-        row.as_ref().map(|(_, settings)| settings),
-        admin,
-    )?;
-    Ok((row, candidate))
-}
-
-#[utoipa::path(post, path = "/api/account/integrations/nylas/test", operation_id = "nylasConfigurationTest", request_body = IntegrationNylasDraft,
-    responses((status = 200, description = "Read-only candidate check", body = NylasIntegrationTestResponse),
-              (status = 400, description = "Invalid request", body = ApiErrorResponse))
-)]
-pub async fn test_nylas(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    uri: Uri,
-    body: Bytes,
-) -> Response {
-    let (admin, origin) = match require_admin(&state, &headers, "POST", &uri).await {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-    let (saved_row, candidate) = match nylas_test_candidate(admin, &headers, &body).await {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-    let result = probe_nylas(&state, admin, &origin, &candidate).await;
-    // Only refresh persisted callback_state when probing the exact already-saved
-    // credentials; unsaved drafts must never mutate persisted configuration.
-    if matches!(result.state, Test::Verified)
-        && let Some((expected_rev, mut saved)) = saved_row
-        && saved.application_id == candidate.application_id
-        && saved.region == candidate.region
-        && saved.api_key == candidate.api_key
-        && (saved.callback_state != result.callback_state
-            || saved.callback_checked_url.as_deref() != Some(result.callback_url.as_str()))
-    {
-        saved.callback_state = result.callback_state;
-        saved.callback_checked_url = Some(result.callback_url.clone());
-        let _guard = admin.nylas_write.lock().await;
-        if let Ok(Some(_)) = admin
-            .store
-            .write(Provider::Nylas, Some(expected_rev), &saved)
-            .await
-        {
-            admin.nylas.send_replace(Some(saved));
-        }
-    }
-    json_ok(StatusCode::OK, &result)
-}
-
-#[utoipa::path(put, path = "/api/account/integrations/nylas/configuration", operation_id = "nylasConfigurationUpdate", request_body = IntegrationNylasUpdateRequest,
-    responses((status = 200, description = "Verified and saved", body = NylasIntegrationConfigurationResponse),
-              (status = 409, description = "Configuration changed", body = ApiErrorResponse),
-              (status = 422, description = "Provider did not verify candidate", body = ApiErrorResponse))
-)]
-pub async fn put_nylas(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    uri: Uri,
-    body: Bytes,
-) -> Response {
-    let (admin, origin) = match require_admin(&state, &headers, "PUT", &uri).await {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-    let req: IntegrationNylasUpdateRequest =
-        match parse_json_body(&headers, &body, NYLAS_MAX_CONFIG_BYTES) {
-            Ok(value) => value,
-            Err(_) => return invalid(),
-        };
-    let row = match admin
-        .store
-        .read::<SavedNylasSettings>(Provider::Nylas)
-        .await
-    {
-        Ok(row) => row,
-        Err(_) => return unavailable(),
-    };
-    let expected_revision =
-        match verify_expected_revision(&req.revision, row.as_ref().map(|(rev, _)| *rev)) {
-            Ok(rev) => rev,
-            Err(error) => return error,
-        };
-    let previous = row.map(|(_, settings)| settings);
-    let mut candidate = match make_nylas_candidate(
-        NylasCandidateInput {
-            application_id: &req.application_id,
-            region: req.region,
-            api_key: req.api_key.clone(),
-            webhook_secret: req.webhook_secret.clone(),
-            webhook_destination_id: req.webhook_destination_id.clone(),
-            webhook_enabled: req.webhook_enabled,
-            sync_enabled: req.sync_enabled,
-        },
-        previous.as_ref(),
-        admin,
-    ) {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-
-    if is_nylas_disable_only(&req, previous.as_ref(), &candidate) {
-        if let Some(prev) = previous.as_ref() {
-            candidate.callback_state = prev.callback_state;
-            candidate.callback_checked_url = prev.callback_checked_url.clone();
-        }
-    } else {
-        let tested = probe_nylas(&state, admin, &origin, &candidate).await;
-        let error = match tested.state {
-            Test::Verified => None,
-            Test::InvalidKey => Some("invalid_key"),
-            Test::ApplicationMismatch => Some("application_mismatch"),
-            Test::Unavailable => Some("provider_unavailable"),
-            Test::InsufficientAccess => Some("insufficient_access"),
-            Test::RateLimited => Some("provider_limit"),
-        };
-        if let Some(error) = error {
-            return json_error(StatusCode::UNPROCESSABLE_ENTITY, error);
-        }
-        candidate.callback_state = tested.callback_state;
-        candidate.callback_checked_url = Some(tested.callback_url);
-    }
-
-    let _guard = admin.nylas_write.lock().await;
-    // A settings rotation and an OAuth bind may not commit concurrently.
-    let _mail_guard = match state.nylas.as_ref() {
-        Some(nylas) => match nylas.op_lock.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(_) => return json_error(StatusCode::CONFLICT, "integration_busy"),
-        },
-        None => None,
-    };
-    match admin
-        .store
-        .write(Provider::Nylas, expected_revision, &candidate)
-        .await
-    {
-        Ok(Some(new_revision)) => {
-            let result = nylas_public(&state, admin, &origin, Some((new_revision, &candidate)));
-            admin.nylas.send_replace(Some(candidate));
-            if let Some(nylas) = state.nylas.as_ref() {
-                nylas.picture_cache.invalidate_all();
-            }
-            json_ok(StatusCode::OK, &result)
-        }
-        Ok(None) => changed(),
-        Err(_) => unavailable(),
-    }
-}
-
-#[utoipa::path(post, path = "/api/account/integrations/nylas/disable", operation_id = "nylasConfigurationDisable", request_body = IntegrationNylasDisableRequest,
-    responses((status = 200, description = "Runtime flags disabled locally without calling Nylas", body = NylasIntegrationConfigurationResponse),
-              (status = 400, description = "Invalid request", body = ApiErrorResponse),
-              (status = 409, description = "Configuration changed or not configured", body = ApiErrorResponse))
-)]
-pub async fn post_nylas_disable(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    uri: Uri,
-    body: Bytes,
-) -> Response {
-    let (admin, origin) = match require_admin(&state, &headers, "POST", &uri).await {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-    let req: IntegrationNylasDisableRequest =
-        match parse_json_body(&headers, &body, NYLAS_MAX_CONFIG_BYTES) {
-            Ok(value) => value,
-            Err(_) => return invalid(),
-        };
-    let disable_webhook = req.disable_webhook.unwrap_or(false);
-    let disable_sync = req.disable_sync.unwrap_or(false);
-    let disable_tracking = req.disable_tracking.unwrap_or(false);
-    if !disable_webhook && !disable_sync && !disable_tracking {
-        return invalid();
-    }
-    let expected_revision = match Uuid::parse_str(req.revision.trim()) {
-        Ok(rev) => rev,
-        Err(_) => return changed(),
-    };
-    let _guard = admin.nylas_write.lock().await;
-    let _mail_guard = match state.nylas.as_ref() {
-        Some(nylas) => match nylas.op_lock.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(_) => return json_error(StatusCode::CONFLICT, "integration_busy"),
-        },
-        None => None,
-    };
-    let row = match admin
-        .store
-        .read::<SavedNylasSettings>(Provider::Nylas)
-        .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => return changed(),
-        Err(_) => return unavailable(),
-    };
-    if row.0 != expected_revision {
-        return changed();
-    }
-    let mut updated = row.1;
-    if disable_webhook {
-        updated.webhook_enabled = false;
-    }
-    if disable_sync {
-        updated.sync_enabled = false;
-    }
-    if disable_tracking {
-        updated.tracking_enabled = false;
-    }
-    match admin
-        .store
-        .write(Provider::Nylas, Some(expected_revision), &updated)
-        .await
-    {
-        Ok(Some(new_revision)) => {
-            let result = nylas_public(&state, admin, &origin, Some((new_revision, &updated)));
-            admin.nylas.send_replace(Some(updated));
-            if let Some(nylas) = state.nylas.as_ref() {
-                nylas.picture_cache.invalidate_all();
-            }
-            json_ok(StatusCode::OK, &result)
-        }
-        Ok(None) => changed(),
-        Err(_) => unavailable(),
     }
 }
 
@@ -956,8 +492,8 @@ pub async fn put_zernio(
     }
 }
 
-fn nylas_lifecycle_summary(
-    saved: Option<(Uuid, &SavedNylasSettings)>,
+fn gmail_lifecycle_summary(
+    saved: Option<(Uuid, &SavedGmailSettings)>,
     connected_accounts: Option<i64>,
 ) -> IntegrationLifecycleSummary {
     let configured = saved.is_some();
@@ -966,16 +502,17 @@ fn nylas_lifecycle_summary(
     let (health, runtime_state) = match saved {
         None => ("not_connected", "unconfigured"),
         Some((_, cfg)) if !cfg.enabled => ("disabled", "paused"),
-        Some((_, cfg)) => {
-            let health = match cfg.callback_state {
-                Callback::Registered => "healthy",
-                Callback::NotRegistered | Callback::Unknown => "unverified",
+        Some((_, _)) => {
+            let health = if connected_accounts.unwrap_or(0) > 0 {
+                "healthy"
+            } else {
+                "unverified"
             };
             (health, "active")
         }
     };
     IntegrationLifecycleSummary {
-        provider_id: "nylas".to_string(),
+        provider_id: "gmail".to_string(),
         enabled,
         configured,
         health: health.to_string(),
@@ -1145,24 +682,22 @@ pub async fn get_lifecycle_list(
         .is_some_and(|sessions| sessions.is_super_admin(&session.email));
     let mut integrations = Vec::new();
     if is_super_admin && let Some(admin) = state.integrations.as_ref() {
-        let nylas_row = match admin
+        let gmail_row = match admin
             .store
-            .read::<SavedNylasSettings>(Provider::Nylas)
+            .read::<SavedGmailSettings>(Provider::Gmail)
             .await
         {
             Ok(row) => row,
             Err(_) => return unavailable(),
         };
-        let connected_nylas = if let Some(ref nylas) = state.nylas
-            && let Some((_, _, pg)) = nylas.saved_configuration()
-        {
-            pg.list_accounts().await.ok().map(|rows| rows.len() as i64)
+        let connected_gmail = if let Some(ref gs) = state.gmail_store {
+            gs.list_accounts().await.ok().map(|rows| rows.len() as i64)
         } else {
             None
         };
-        integrations.push(nylas_lifecycle_summary(
-            nylas_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
-            connected_nylas,
+        integrations.push(gmail_lifecycle_summary(
+            gmail_row.as_ref().map(|(rev, cfg)| (*rev, cfg)),
+            connected_gmail,
         ));
         let zernio_row = match admin
             .store
@@ -1355,22 +890,15 @@ pub async fn patch_integration_enabled(
     };
 
     match provider_id.as_str() {
-        "nylas" => {
+        "gmail" => {
             let (admin, _) = match require_admin(&state, &headers, "PATCH", &uri).await {
                 Ok(value) => value,
                 Err(error) => return error,
             };
-            let _guard = admin.nylas_write.lock().await;
-            let _mail_guard = match state.nylas.as_ref() {
-                Some(nylas) => match nylas.op_lock.try_lock() {
-                    Ok(guard) => Some(guard),
-                    Err(_) => return json_error(StatusCode::CONFLICT, "integration_busy"),
-                },
-                None => None,
-            };
+            let _guard = admin.gmail_write.lock().await;
             let row = match admin
                 .store
-                .read::<SavedNylasSettings>(Provider::Nylas)
+                .read::<SavedGmailSettings>(Provider::Gmail)
                 .await
             {
                 Ok(Some(row)) => row,
@@ -1389,25 +917,20 @@ pub async fn patch_integration_enabled(
             updated.enabled = req.enabled;
             match admin
                 .store
-                .write(Provider::Nylas, Some(current_rev), &updated)
+                .write(Provider::Gmail, Some(current_rev), &updated)
                 .await
             {
                 Ok(Some(new_rev)) => {
-                    admin.nylas.send_replace(Some(updated.clone()));
-                    if let Some(nylas) = state.nylas.as_ref() {
-                        nylas.picture_cache.invalidate_all();
-                    }
-                    let connected_accounts = if let Some(ref nylas) = state.nylas
-                        && let Some((_, _, pg)) = nylas.saved_configuration()
-                    {
-                        pg.list_accounts().await.ok().map(|rows| rows.len() as i64)
+                    admin.gmail.send_replace(Some(updated.clone()));
+                    let connected_accounts = if let Some(ref gs) = state.gmail_store {
+                        gs.list_accounts().await.ok().map(|rows| rows.len() as i64)
                     } else {
                         None
                     };
                     json_ok(
                         StatusCode::OK,
                         &IntegrationToggleResponse {
-                            integration: nylas_lifecycle_summary(
+                            integration: gmail_lifecycle_summary(
                                 Some((new_rev, &updated)),
                                 connected_accounts,
                             ),

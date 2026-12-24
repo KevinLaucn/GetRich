@@ -379,12 +379,118 @@ impl MailArchiveStore {
 
     pub async fn has_overdue_webhooks(&self, app_id: &str, region: &str) -> Result<bool, DbError> {
         Ok(
-            sqlx::query_scalar("SELECT facai.has_overdue_nylas_webhooks($1,$2)")
+            sqlx::query_scalar("SELECT facai.has_overdue_mail_sync($1,$2)")
                 .bind(app_id)
                 .bind(region)
                 .fetch_one(&self.pool)
                 .await?,
         )
+    }
+
+    pub async fn resolve_gmail_action_threads(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        target_ref: &str,
+        target_is_uuid: bool,
+    ) -> Result<Vec<ResolvedGmailActionMember>, DbError> {
+        let rows = sqlx::query(
+            "SELECT thread_id, external_thread_id, message_id, external_message_id, folder, unread, starred, label_ids
+             FROM facai.resolve_gmail_action_threads($1, $2, $3, $4, $5)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(target_ref)
+        .bind(target_is_uuid)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let labels_val: Option<Value> = r.try_get("label_ids").ok();
+                let label_ids = labels_val
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect();
+                ResolvedGmailActionMember {
+                    thread_id: r.get("thread_id"),
+                    external_thread_id: r.get("external_thread_id"),
+                    message_id: r.try_get("message_id").ok(),
+                    external_message_id: r.try_get("external_message_id").ok(),
+                    folder: r.try_get("folder").ok(),
+                    unread: r.try_get("unread").unwrap_or(false),
+                    starred: r.try_get("starred").unwrap_or(false),
+                    label_ids,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn patch_gmail_message_labels(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        ext_message_ids: &[String],
+        add_labels: &[&str],
+        remove_labels: &[&str],
+    ) -> Result<(), DbError> {
+        if ext_message_ids.is_empty() {
+            return Ok(());
+        }
+        let add: Vec<String> = add_labels.iter().map(|s| (*s).to_string()).collect();
+        let rem: Vec<String> = remove_labels.iter().map(|s| (*s).to_string()).collect();
+        sqlx::query("SELECT facai.patch_gmail_message_labels($1, $2, $3, $4, $5, $6)")
+            .bind(app_id)
+            .bind(region)
+            .bind(grant_id)
+            .bind(ext_message_ids)
+            .bind(&add)
+            .bind(&rem)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_gmail_delivery_failure(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        orig_rfc_message_id: &str,
+        dsn_gmail_message_id: &str,
+        event_digest: &str,
+        smtp_code: i16,
+        failure_kind: &str,
+        action: Option<&str>,
+        dsn_status: Option<&str>,
+        final_recipient: Option<&str>,
+        reported_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, DbError> {
+        let recorded: bool = sqlx::query_scalar(
+            "SELECT facai.record_gmail_delivery_failure($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(app_id)
+        .bind(region)
+        .bind(grant_id)
+        .bind(orig_rfc_message_id)
+        .bind(dsn_gmail_message_id)
+        .bind(event_digest)
+        .bind(smtp_code)
+        .bind(failure_kind)
+        .bind(action)
+        .bind(dsn_status)
+        .bind(final_recipient)
+        .bind(reported_at)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(recorded)
     }
 
     pub async fn claim(
@@ -971,4 +1077,16 @@ pub fn sanitize_archive_message_row(
     }
 
     Ok(Value::Object(out))
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedGmailActionMember {
+    pub thread_id: Uuid,
+    pub external_thread_id: String,
+    pub message_id: Option<Uuid>,
+    pub external_message_id: Option<String>,
+    pub folder: Option<String>,
+    pub unread: bool,
+    pub starred: bool,
+    pub label_ids: Vec<String>,
 }

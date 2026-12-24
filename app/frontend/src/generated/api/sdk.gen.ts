@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { AccountLoginData, AccountLoginErrors, AccountLoginResponses, AccountLogoutData, AccountLogoutErrors, AccountLogoutResponses, AccountSessionData, AccountSessionErrors, AccountSessionResponses, AgentMessagesListData, AgentMessagesListResponses, AgentModelsListData, AgentModelsListResponses, AgentPreferencesReadData, AgentPreferencesReadResponses, AgentPreferencesUpdateData, AgentPreferencesUpdateResponses, AgentProvidersListData, AgentProvidersListResponses, AgentRunsCancelData, AgentRunsCancelResponses, AgentRunsStreamData, AgentRunsStreamErrors, AgentRunsStreamResponse, AgentRunsStreamResponses, AgentSessionsCreateData, AgentSessionsCreateResponses, AgentSessionsDeleteData, AgentSessionsDeleteResponses, AgentSessionsGetData, AgentSessionsGetErrors, AgentSessionsGetResponses, AgentSessionsListData, AgentSessionsListResponses, AgentUsageReadData, AgentUsageReadResponses, AmazonAdsConfigGetData, AmazonAdsConfigGetErrors, AmazonAdsConfigGetResponses, AmazonAdsConfigUpdateData, AmazonAdsConfigUpdateErrors, AmazonAdsConfigUpdateResponses, AmazonAdsDisconnectData, AmazonAdsDisconnectErrors, AmazonAdsDisconnectResponses, AmazonAdsOAuthStartData, AmazonAdsOAuthStartErrors, AmazonAdsOAuthStartResponses, AmazonAdsVerifyProfilesData, AmazonAdsVerifyProfilesErrors, AmazonAdsVerifyProfilesResponses, AmazonSpApiConfigGetData, AmazonSpApiConfigGetErrors, AmazonSpApiConfigGetResponses, AmazonSpApiConfigTestData, AmazonSpApiConfigTestErrors, AmazonSpApiConfigTestResponses, AmazonSpApiConfigUpdateData, AmazonSpApiConfigUpdateErrors, AmazonSpApiConfigUpdateResponses, CodexLoginCancelData, CodexLoginCancelResponses, CodexLoginStartData, CodexLoginStartErrors, CodexLoginStartResponses, CodexLogoutData, CodexLogoutResponses, CodexModelsData, CodexModelsResponses, CodexStatusData, CodexStatusErrors, CodexStatusResponses, CodexTestData, CodexTestResponses, CodexUsageData, CodexUsageResponses, CrmAddIdentityData, CrmAddIdentityResponses, CrmBulkPatchData, CrmBulkPatchErrors, CrmBulkPatchResponses, CrmCreateClassificationData, CrmCreateClassificationErrors, CrmCreateClassificationResponses, CrmCreateRecordData, CrmCreateRecordErrors, CrmCreateRecordResponses, CrmCreateTaskData, CrmCreateTaskResponses, CrmDeleteClassificationData, CrmDeleteClassificationErrors, CrmDeleteClassificationResponses, CrmDeleteFileData, CrmDeleteFileResponses, CrmDeleteRecordData, CrmDeleteRecordErrors, CrmDeleteRecordResponses, CrmDeleteTaskData, CrmDeleteTaskResponses, CrmGetDetailData, CrmGetDetailErrors, CrmGetDetailResponses, CrmGetSnapshotData, CrmGetSnapshotErrors, CrmGetSnapshotResponses, CrmImportSnapshotData, CrmImportSnapshotErrors, CrmImportSnapshotResponses, CrmListContactMailData, CrmListContactMailErrors, CrmListContactMailResponses, CrmListFilesData, CrmListFilesErrors, CrmListFilesResponses, CrmListTasksData, CrmListTasksResponses, CrmLookupIdentityData, CrmLookupIdentityResponses, CrmPatchRecordData, CrmPatchRecordErrors, CrmPatchRecordResponses, CrmPatchTaskData, CrmPatchTaskResponses, CrmRemoveIdentityData, CrmRemoveIdentityResponses, CrmReorderClassificationsData, CrmReorderClassificationsResponses, CrmSearchRecordsData, CrmSearchRecordsErrors, CrmSearchRecordsResponses, CrmSetPrimaryIdentityData, CrmSetPrimaryIdentityResponses, CrmUpdateClassificationData, CrmUpdateClassificationErrors, CrmUpdateClassificationResponses, CrmUploadFileData, CrmUploadFileResponses, DesktopSessionRefreshData, DesktopSessionRefreshErrors, DesktopSessionRefreshResponses, DiscardNylasMailDraftData, DiscardNylasMailDraftErrors, DiscardNylasMailDraftResponses, EtsyConfigGetData, EtsyConfigGetErrors, EtsyConfigGetResponses, EtsyConfigUpdateData, EtsyConfigUpdateErrors, EtsyConfigUpdateResponses, EtsyDisconnectData, EtsyDisconnectErrors, EtsyDisconnectResponses, EtsyOAuthStartData, EtsyOAuthStartErrors, EtsyOAuthStartResponses, EtsyVerifyShopsData, EtsyVerifyShopsErrors, EtsyVerifyShopsResponses, FedexConfigGetData, FedexConfigGetErrors, FedexConfigGetResponses, FedexConfigTestData, FedexConfigTestErrors, FedexConfigTestResponses, FedexConfigUpdateData, FedexConfigUpdateErrors, FedexConfigUpdateResponses, FrankfurterReadData, FrankfurterReadResponses, FrankfurterTestData, FrankfurterTestResponses, FrankfurterUpdateData, FrankfurterUpdateResponses, GoogleTranslateConfigGetData, GoogleTranslateConfigGetErrors, GoogleTranslateConfigGetResponses, GoogleTranslateConfigTestData, GoogleTranslateConfigTestErrors, GoogleTranslateConfigTestResponses, GoogleTranslateConfigUpdateData, GoogleTranslateConfigUpdateErrors, GoogleTranslateConfigUpdateResponses, GoogleTranslateTextsData, GoogleTranslateTextsErrors, GoogleTranslateTextsResponses, IntegrationCredentialRevealData, IntegrationCredentialRevealErrors, IntegrationCredentialRevealResponses, IntegrationLifecycleListData, IntegrationLifecycleListErrors, IntegrationLifecycleListResponses, IntegrationSetEnabledData, IntegrationSetEnabledErrors, IntegrationSetEnabledResponses, ListNylasMailDraftsData, ListNylasMailDraftsErrors, ListNylasMailDraftsResponses, MailAccountsData, MailAccountsResponses, MailAliasesData, MailAliasesResponses, MailArchiveData, MailArchiveResponses, MailAttachmentData, MailAttachmentResponses, MailConnectionCheckData, MailConnectionCheckResponses, MailConnectionDetailsData, MailConnectionDetailsResponses, MailConnectionTestData, MailConnectionTestResponses, MailContactPictureData, MailContactPictureResponses, MailConversationMergeData, MailConversationMergeResponses, MailConversationMetaData, MailConversationMetaResponses, MailConversationRenameData, MailConversationRenameResponses, MailConversationSearchData, MailConversationSearchResponses, MailConversationSplitData, MailConversationSplitResponses, MailConversationUnlinkData, MailConversationUnlinkResponses, MailDesktopSyncData, MailDesktopSyncResponses, MailDisconnectData, MailDisconnectResponses, MailHealthSummaryData, MailHealthSummaryResponses, MailInboxData, MailInboxResponses, MailInlineImageData, MailInlineImageResponses, MailMessageData, MailMessageResponses, MailNotificationPreviewData, MailNotificationPreviewResponses, MailRawMessageData, MailRawMessageResponses, MailResyncData, MailResyncResponses, MailSendCancelData, MailSendCancelResponses, MailSendData, MailSenderDefaultsData, MailSenderDefaultsResponses, MailSenderNameData, MailSenderNameResponses, MailSendHistoryData, MailSendHistoryResponses, MailSendReleaseData, MailSendReleaseResponses, MailSendResponses, MailSendStatusData, MailSendStatusResponses, MailSidebarCountsData, MailSidebarCountsResponses, MailSignatureData, MailSignatureResponses, MailSpamData, MailSpamResponses, MailStarData, MailStarResponses, MailSyncData, MailSyncResponses, MailSyncRetryData, MailSyncRetryResponses, MailThreadData, MailThreadErrors, MailThreadResponses, MailThreadRouteData, MailThreadRouteResponses, MailTotalCountData, MailTotalCountResponses, MailTranslationMessageGetData, MailTranslationMessageGetErrors, MailTranslationMessageGetResponses, MailTranslationMessageRunData, MailTranslationMessageRunErrors, MailTranslationMessageRunResponses, MailTranslationPreferencesGetData, MailTranslationPreferencesGetErrors, MailTranslationPreferencesGetResponses, MailTranslationPreferencesUpdateData, MailTranslationPreferencesUpdateErrors, MailTranslationPreferencesUpdateResponses, MailTrashData, MailTrashResponses, MailUnreadCountData, MailUnreadCountResponses, MailUnreadData, MailUnreadResponses, MailWebhookStatusData, MailWebhookStatusResponses, MedusaConfigGetData, MedusaConfigGetErrors, MedusaConfigGetResponses, MedusaConfigTestData, MedusaConfigTestErrors, MedusaConfigTestResponses, MedusaConfigUpdateData, MedusaConfigUpdateErrors, MedusaConfigUpdateResponses, NylasAuthorizeData, NylasAuthorizeResponses, NylasCallbackData, NylasConfigurationDisableData, NylasConfigurationDisableErrors, NylasConfigurationDisableResponses, NylasConfigurationReadData, NylasConfigurationReadErrors, NylasConfigurationReadResponses, NylasConfigurationTestData, NylasConfigurationTestErrors, NylasConfigurationTestResponses, NylasConfigurationUpdateData, NylasConfigurationUpdateErrors, NylasConfigurationUpdateResponses, NylasSaveData, NylasSaveResponses, NylasStatusData, NylasStatusResponses, NylasTestData, NylasTestResponses, PreferencesReadData, PreferencesReadResponses, PreferencesUpdateData, PreferencesUpdateResponses, PushAckData, PushAckErrors, PushAckResponses, PushDeleteData, PushDeleteResponses, PushForegroundData, PushForegroundResponse, PushForegroundResponses, PushStatusData, PushStatusResponses, PushSubscribeData, PushSubscribeResponses, PushTestData, PushTestErrors, PushTestResponses, ReadNylasMailDraftVersionData, ReadNylasMailDraftVersionErrors, ReadNylasMailDraftVersionResponses, SaveNylasMailDraftData, SaveNylasMailDraftErrors, SaveNylasMailDraftResponses, ShippingQuoteRatesData, ShippingQuoteRatesErrors, ShippingQuoteRatesResponses, SocialInboxChannelUpdateData, SocialInboxChannelUpdateErrors, SocialInboxChannelUpdateResponses, SocialInboxConfigurationReadData, SocialInboxConfigurationReadErrors, SocialInboxConfigurationReadResponses, SocialInboxConfigurationUpdateData, SocialInboxConfigurationUpdateErrors, SocialInboxConfigurationUpdateResponses, SocialInboxMessagesReadData, SocialInboxMessagesReadErrors, SocialInboxMessagesReadResponses, SocialInboxPageReadData, SocialInboxPageReadErrors, SocialInboxPageReadResponses, SocialInboxReadData, SocialInboxReadErrors, SocialInboxReadResponses, SocialInboxReplyData, SocialInboxReplyErrors, SocialInboxReplyResponses, SocialInboxWebhookStatusReadData, SocialInboxWebhookStatusReadErrors, SocialInboxWebhookStatusReadResponses, SystemCapabilitiesData, SystemCapabilitiesResponses, TasksAddLinkData, TasksAddLinkResponses, TasksAddNoteData, TasksAddNoteResponses, TasksBatchLookupLinksData, TasksBatchLookupLinksResponses, TasksCreateData, TasksCreateErrors, TasksCreateResponses, TasksDeleteReminderData, TasksDeleteReminderResponses, TasksGetData, TasksGetErrors, TasksGetResponses, TasksListActivitiesData, TasksListActivitiesResponses, TasksListData, TasksListErrors, TasksListResponses, TasksRemoveLinkData, TasksRemoveLinkResponses, TasksSummaryData, TasksSummaryErrors, TasksSummaryResponses, TasksUpdateData, TasksUpdateErrors, TasksUpdateResponses, TasksUpdateStatusData, TasksUpdateStatusErrors, TasksUpdateStatusResponses, TasksUpsertReminderData, TasksUpsertReminderResponses, UpsConfigGetData, UpsConfigGetErrors, UpsConfigGetResponses, UpsConfigTestData, UpsConfigTestErrors, UpsConfigTestResponses, UpsConfigUpdateData, UpsConfigUpdateErrors, UpsConfigUpdateResponses, YuntuConfigGetData, YuntuConfigGetErrors, YuntuConfigGetResponses, YuntuConfigTestData, YuntuConfigTestErrors, YuntuConfigTestResponses, YuntuConfigUpdateData, YuntuConfigUpdateErrors, YuntuConfigUpdateResponses, ZernioConfigurationReadData, ZernioConfigurationReadResponses, ZernioConfigurationTestData, ZernioConfigurationTestErrors, ZernioConfigurationTestResponses, ZernioConfigurationUpdateData, ZernioConfigurationUpdateErrors, ZernioConfigurationUpdateResponses, ZernioStatusData, ZernioStatusResponses } from './types.gen.ts';
+import type { AccountLoginData, AccountLoginErrors, AccountLoginResponses, AccountLogoutData, AccountLogoutErrors, AccountLogoutResponses, AccountSessionData, AccountSessionErrors, AccountSessionResponses, AgentMessagesListData, AgentMessagesListResponses, AgentModelsListData, AgentModelsListResponses, AgentPreferencesReadData, AgentPreferencesReadResponses, AgentPreferencesUpdateData, AgentPreferencesUpdateResponses, AgentProvidersListData, AgentProvidersListResponses, AgentRunsCancelData, AgentRunsCancelResponses, AgentRunsStreamData, AgentRunsStreamErrors, AgentRunsStreamResponse, AgentRunsStreamResponses, AgentSessionsCreateData, AgentSessionsCreateResponses, AgentSessionsDeleteData, AgentSessionsDeleteResponses, AgentSessionsGetData, AgentSessionsGetErrors, AgentSessionsGetResponses, AgentSessionsListData, AgentSessionsListResponses, AgentUsageReadData, AgentUsageReadResponses, AmazonAdsConfigGetData, AmazonAdsConfigGetErrors, AmazonAdsConfigGetResponses, AmazonAdsConfigUpdateData, AmazonAdsConfigUpdateErrors, AmazonAdsConfigUpdateResponses, AmazonAdsDisconnectData, AmazonAdsDisconnectErrors, AmazonAdsDisconnectResponses, AmazonAdsOAuthStartData, AmazonAdsOAuthStartErrors, AmazonAdsOAuthStartResponses, AmazonAdsVerifyProfilesData, AmazonAdsVerifyProfilesErrors, AmazonAdsVerifyProfilesResponses, AmazonSpApiConfigGetData, AmazonSpApiConfigGetErrors, AmazonSpApiConfigGetResponses, AmazonSpApiConfigTestData, AmazonSpApiConfigTestErrors, AmazonSpApiConfigTestResponses, AmazonSpApiConfigUpdateData, AmazonSpApiConfigUpdateErrors, AmazonSpApiConfigUpdateResponses, AuthorizeGmailData, AuthorizeGmailErrors, AuthorizeGmailResponses, CodexLoginCancelData, CodexLoginCancelResponses, CodexLoginStartData, CodexLoginStartErrors, CodexLoginStartResponses, CodexLogoutData, CodexLogoutResponses, CodexModelsData, CodexModelsResponses, CodexStatusData, CodexStatusErrors, CodexStatusResponses, CodexTestData, CodexTestResponses, CodexUsageData, CodexUsageResponses, CrmAddIdentityData, CrmAddIdentityResponses, CrmBulkPatchData, CrmBulkPatchErrors, CrmBulkPatchResponses, CrmCreateClassificationData, CrmCreateClassificationErrors, CrmCreateClassificationResponses, CrmCreateRecordData, CrmCreateRecordErrors, CrmCreateRecordResponses, CrmCreateTaskData, CrmCreateTaskResponses, CrmDeleteClassificationData, CrmDeleteClassificationErrors, CrmDeleteClassificationResponses, CrmDeleteFileData, CrmDeleteFileResponses, CrmDeleteRecordData, CrmDeleteRecordErrors, CrmDeleteRecordResponses, CrmDeleteTaskData, CrmDeleteTaskResponses, CrmGetDetailData, CrmGetDetailErrors, CrmGetDetailResponses, CrmGetSnapshotData, CrmGetSnapshotErrors, CrmGetSnapshotResponses, CrmImportSnapshotData, CrmImportSnapshotErrors, CrmImportSnapshotResponses, CrmListContactMailData, CrmListContactMailErrors, CrmListContactMailResponses, CrmListFilesData, CrmListFilesErrors, CrmListFilesResponses, CrmListTasksData, CrmListTasksResponses, CrmLookupIdentityData, CrmLookupIdentityResponses, CrmPatchRecordData, CrmPatchRecordErrors, CrmPatchRecordResponses, CrmPatchTaskData, CrmPatchTaskResponses, CrmRemoveIdentityData, CrmRemoveIdentityResponses, CrmReorderClassificationsData, CrmReorderClassificationsResponses, CrmSearchRecordsData, CrmSearchRecordsErrors, CrmSearchRecordsResponses, CrmSetPrimaryIdentityData, CrmSetPrimaryIdentityResponses, CrmUpdateClassificationData, CrmUpdateClassificationErrors, CrmUpdateClassificationResponses, CrmUploadFileData, CrmUploadFileResponses, DesktopSessionRefreshData, DesktopSessionRefreshErrors, DesktopSessionRefreshResponses, DiscardMailDraftData, DiscardMailDraftErrors, DiscardMailDraftResponses, EtsyConfigGetData, EtsyConfigGetErrors, EtsyConfigGetResponses, EtsyConfigUpdateData, EtsyConfigUpdateErrors, EtsyConfigUpdateResponses, EtsyDisconnectData, EtsyDisconnectErrors, EtsyDisconnectResponses, EtsyOAuthStartData, EtsyOAuthStartErrors, EtsyOAuthStartResponses, EtsyVerifyShopsData, EtsyVerifyShopsErrors, EtsyVerifyShopsResponses, FedexConfigGetData, FedexConfigGetErrors, FedexConfigGetResponses, FedexConfigTestData, FedexConfigTestErrors, FedexConfigTestResponses, FedexConfigUpdateData, FedexConfigUpdateErrors, FedexConfigUpdateResponses, FrankfurterReadData, FrankfurterReadResponses, FrankfurterTestData, FrankfurterTestResponses, FrankfurterUpdateData, FrankfurterUpdateResponses, GetGmailIntegrationData, GetGmailIntegrationErrors, GetGmailIntegrationResponses, GetMailMigrationReportData, GetMailMigrationReportResponses, GoogleTranslateConfigGetData, GoogleTranslateConfigGetErrors, GoogleTranslateConfigGetResponses, GoogleTranslateConfigTestData, GoogleTranslateConfigTestErrors, GoogleTranslateConfigTestResponses, GoogleTranslateConfigUpdateData, GoogleTranslateConfigUpdateErrors, GoogleTranslateConfigUpdateResponses, GoogleTranslateTextsData, GoogleTranslateTextsErrors, GoogleTranslateTextsResponses, IntegrationCredentialRevealData, IntegrationCredentialRevealErrors, IntegrationCredentialRevealResponses, IntegrationLifecycleListData, IntegrationLifecycleListErrors, IntegrationLifecycleListResponses, IntegrationSetEnabledData, IntegrationSetEnabledErrors, IntegrationSetEnabledResponses, ListMailDraftsData, ListMailDraftsErrors, ListMailDraftsResponses, MailAccountsData, MailAccountsResponses, MailAliasesData, MailAliasesResponses, MailArchiveData, MailArchiveResponses, MailAttachmentData, MailAttachmentResponses, MailConnectionCheckData, MailConnectionCheckResponses, MailConnectionDetailsData, MailConnectionDetailsResponses, MailConnectionTestData, MailConnectionTestResponses, MailContactPictureData, MailContactPictureResponses, MailConversationMergeData, MailConversationMergeResponses, MailConversationMetaData, MailConversationMetaResponses, MailConversationRenameData, MailConversationRenameResponses, MailConversationSearchData, MailConversationSearchResponses, MailConversationSplitData, MailConversationSplitResponses, MailConversationUnlinkData, MailConversationUnlinkResponses, MailDesktopSyncData, MailDesktopSyncResponses, MailDisconnectData, MailDisconnectResponses, MailHealthSummaryData, MailHealthSummaryResponses, MailInboxData, MailInboxResponses, MailInlineImageData, MailInlineImageResponses, MailMessageData, MailMessageResponses, MailNotificationPreviewData, MailNotificationPreviewResponses, MailRawMessageData, MailRawMessageResponses, MailResyncData, MailResyncResponses, MailSendCancelData, MailSendCancelResponses, MailSendData, MailSenderDefaultsData, MailSenderDefaultsResponses, MailSenderNameData, MailSenderNameResponses, MailSendHistoryData, MailSendHistoryResponses, MailSendReleaseData, MailSendReleaseResponses, MailSendResponses, MailSendStatusData, MailSendStatusResponses, MailSidebarCountsData, MailSidebarCountsResponses, MailSignatureData, MailSignatureResponses, MailSpamData, MailSpamResponses, MailStarData, MailStarResponses, MailSyncData, MailSyncResponses, MailSyncRetryData, MailSyncRetryResponses, MailThreadData, MailThreadErrors, MailThreadResponses, MailThreadRouteData, MailThreadRouteResponses, MailTotalCountData, MailTotalCountResponses, MailTranslationMessageGetData, MailTranslationMessageGetErrors, MailTranslationMessageGetResponses, MailTranslationMessageRunData, MailTranslationMessageRunErrors, MailTranslationMessageRunResponses, MailTranslationPreferencesGetData, MailTranslationPreferencesGetErrors, MailTranslationPreferencesGetResponses, MailTranslationPreferencesUpdateData, MailTranslationPreferencesUpdateErrors, MailTranslationPreferencesUpdateResponses, MailTrashData, MailTrashResponses, MailUnreadCountData, MailUnreadCountResponses, MailUnreadData, MailUnreadResponses, MailWebhookStatusData, MailWebhookStatusResponses, MedusaConfigGetData, MedusaConfigGetErrors, MedusaConfigGetResponses, MedusaConfigTestData, MedusaConfigTestErrors, MedusaConfigTestResponses, MedusaConfigUpdateData, MedusaConfigUpdateErrors, MedusaConfigUpdateResponses, PreferencesReadData, PreferencesReadResponses, PreferencesUpdateData, PreferencesUpdateResponses, PushAckData, PushAckErrors, PushAckResponses, PushDeleteData, PushDeleteResponses, PushForegroundData, PushForegroundResponse, PushForegroundResponses, PushStatusData, PushStatusResponses, PushSubscribeData, PushSubscribeResponses, PushTestData, PushTestErrors, PushTestResponses, PutGmailIntegrationData, PutGmailIntegrationErrors, PutGmailIntegrationResponses, ReadMailDraftVersionData, ReadMailDraftVersionErrors, ReadMailDraftVersionResponses, SaveMailDraftData, SaveMailDraftErrors, SaveMailDraftResponses, ShippingQuoteRatesData, ShippingQuoteRatesErrors, ShippingQuoteRatesResponses, SocialInboxChannelUpdateData, SocialInboxChannelUpdateErrors, SocialInboxChannelUpdateResponses, SocialInboxConfigurationReadData, SocialInboxConfigurationReadErrors, SocialInboxConfigurationReadResponses, SocialInboxConfigurationUpdateData, SocialInboxConfigurationUpdateErrors, SocialInboxConfigurationUpdateResponses, SocialInboxMessagesReadData, SocialInboxMessagesReadErrors, SocialInboxMessagesReadResponses, SocialInboxPageReadData, SocialInboxPageReadErrors, SocialInboxPageReadResponses, SocialInboxReadData, SocialInboxReadErrors, SocialInboxReadResponses, SocialInboxReplyData, SocialInboxReplyErrors, SocialInboxReplyResponses, SocialInboxWebhookStatusReadData, SocialInboxWebhookStatusReadErrors, SocialInboxWebhookStatusReadResponses, SystemCapabilitiesData, SystemCapabilitiesResponses, TasksAddLinkData, TasksAddLinkResponses, TasksAddNoteData, TasksAddNoteResponses, TasksBatchLookupLinksData, TasksBatchLookupLinksResponses, TasksCreateData, TasksCreateErrors, TasksCreateResponses, TasksDeleteReminderData, TasksDeleteReminderResponses, TasksGetData, TasksGetErrors, TasksGetResponses, TasksListActivitiesData, TasksListActivitiesResponses, TasksListData, TasksListErrors, TasksListResponses, TasksRemoveLinkData, TasksRemoveLinkResponses, TasksSummaryData, TasksSummaryErrors, TasksSummaryResponses, TasksUpdateData, TasksUpdateErrors, TasksUpdateResponses, TasksUpdateStatusData, TasksUpdateStatusErrors, TasksUpdateStatusResponses, TasksUpsertReminderData, TasksUpsertReminderResponses, TestGmailIntegrationData, TestGmailIntegrationResponses, UpsConfigGetData, UpsConfigGetErrors, UpsConfigGetResponses, UpsConfigTestData, UpsConfigTestErrors, UpsConfigTestResponses, UpsConfigUpdateData, UpsConfigUpdateErrors, UpsConfigUpdateResponses, YuntuConfigGetData, YuntuConfigGetErrors, YuntuConfigGetResponses, YuntuConfigTestData, YuntuConfigTestErrors, YuntuConfigTestResponses, YuntuConfigUpdateData, YuntuConfigUpdateErrors, YuntuConfigUpdateResponses, ZernioConfigurationReadData, ZernioConfigurationReadResponses, ZernioConfigurationTestData, ZernioConfigurationTestErrors, ZernioConfigurationTestResponses, ZernioConfigurationUpdateData, ZernioConfigurationUpdateErrors, ZernioConfigurationUpdateResponses, ZernioStatusData, ZernioStatusResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -423,35 +423,6 @@ export const medusaConfigTest = <ThrowOnError extends boolean = false>(options: 
     }
 });
 
-export const nylasConfigurationRead = <ThrowOnError extends boolean = false>(options?: Options<NylasConfigurationReadData, ThrowOnError>): RequestResult<NylasConfigurationReadResponses, NylasConfigurationReadErrors, ThrowOnError> => (options?.client ?? client).get<NylasConfigurationReadResponses, NylasConfigurationReadErrors, ThrowOnError>({ url: '/api/account/integrations/nylas/configuration', ...options });
-
-export const nylasConfigurationUpdate = <ThrowOnError extends boolean = false>(options: Options<NylasConfigurationUpdateData, ThrowOnError>): RequestResult<NylasConfigurationUpdateResponses, NylasConfigurationUpdateErrors, ThrowOnError> => (options.client ?? client).put<NylasConfigurationUpdateResponses, NylasConfigurationUpdateErrors, ThrowOnError>({
-    url: '/api/account/integrations/nylas/configuration',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-export const nylasConfigurationDisable = <ThrowOnError extends boolean = false>(options: Options<NylasConfigurationDisableData, ThrowOnError>): RequestResult<NylasConfigurationDisableResponses, NylasConfigurationDisableErrors, ThrowOnError> => (options.client ?? client).post<NylasConfigurationDisableResponses, NylasConfigurationDisableErrors, ThrowOnError>({
-    url: '/api/account/integrations/nylas/disable',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-export const nylasConfigurationTest = <ThrowOnError extends boolean = false>(options: Options<NylasConfigurationTestData, ThrowOnError>): RequestResult<NylasConfigurationTestResponses, NylasConfigurationTestErrors, ThrowOnError> => (options.client ?? client).post<NylasConfigurationTestResponses, NylasConfigurationTestErrors, ThrowOnError>({
-    url: '/api/account/integrations/nylas/test',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
 export const shippingQuoteRates = <ThrowOnError extends boolean = false>(options: Options<ShippingQuoteRatesData, ThrowOnError>): RequestResult<ShippingQuoteRatesResponses, ShippingQuoteRatesErrors, ThrowOnError> => (options.client ?? client).post<ShippingQuoteRatesResponses, ShippingQuoteRatesErrors, ThrowOnError>({
     url: '/api/account/integrations/shipping/rates',
     ...options,
@@ -693,8 +664,10 @@ export const tasksUpdateStatus = <ThrowOnError extends boolean = false>(options:
     }
 });
 
-export const nylasAuthorize = <ThrowOnError extends boolean = false>(options: Options<NylasAuthorizeData, ThrowOnError>): RequestResult<NylasAuthorizeResponses, unknown, ThrowOnError> => (options.client ?? client).post<NylasAuthorizeResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/authorize',
+export const getGmailIntegration = <ThrowOnError extends boolean = false>(options?: Options<GetGmailIntegrationData, ThrowOnError>): RequestResult<GetGmailIntegrationResponses, GetGmailIntegrationErrors, ThrowOnError> => (options?.client ?? client).get<GetGmailIntegrationResponses, GetGmailIntegrationErrors, ThrowOnError>({ url: '/api/integrations/gmail', ...options });
+
+export const putGmailIntegration = <ThrowOnError extends boolean = false>(options: Options<PutGmailIntegrationData, ThrowOnError>): RequestResult<PutGmailIntegrationResponses, PutGmailIntegrationErrors, ThrowOnError> => (options.client ?? client).put<PutGmailIntegrationResponses, PutGmailIntegrationErrors, ThrowOnError>({
+    url: '/api/integrations/gmail',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -702,14 +675,30 @@ export const nylasAuthorize = <ThrowOnError extends boolean = false>(options: Op
     }
 });
 
-export const nylasCallback = <ThrowOnError extends boolean = false>(options: Options<NylasCallbackData, ThrowOnError>): RequestResult<unknown, unknown, ThrowOnError> => (options.client ?? client).get<unknown, unknown, ThrowOnError>({ url: '/api/integrations/nylas/callback', ...options });
+export const authorizeGmail = <ThrowOnError extends boolean = false>(options: Options<AuthorizeGmailData, ThrowOnError>): RequestResult<AuthorizeGmailResponses, AuthorizeGmailErrors, ThrowOnError> => (options.client ?? client).post<AuthorizeGmailResponses, AuthorizeGmailErrors, ThrowOnError>({
+    url: '/api/integrations/gmail/authorize',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
-export const mailAccounts = <ThrowOnError extends boolean = false>(options?: Options<MailAccountsData, ThrowOnError>): RequestResult<MailAccountsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<MailAccountsResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/accounts', ...options });
+export const testGmailIntegration = <ThrowOnError extends boolean = false>(options: Options<TestGmailIntegrationData, ThrowOnError>): RequestResult<TestGmailIntegrationResponses, unknown, ThrowOnError> => (options.client ?? client).post<TestGmailIntegrationResponses, unknown, ThrowOnError>({
+    url: '/api/integrations/gmail/test',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
-export const mailAliases = <ThrowOnError extends boolean = false>(options: Options<MailAliasesData, ThrowOnError>): RequestResult<MailAliasesResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailAliasesResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/aliases', ...options });
+export const mailAccounts = <ThrowOnError extends boolean = false>(options?: Options<MailAccountsData, ThrowOnError>): RequestResult<MailAccountsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<MailAccountsResponses, unknown, ThrowOnError>({ url: '/api/mail/accounts', ...options });
+
+export const mailAliases = <ThrowOnError extends boolean = false>(options: Options<MailAliasesData, ThrowOnError>): RequestResult<MailAliasesResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailAliasesResponses, unknown, ThrowOnError>({ url: '/api/mail/aliases', ...options });
 
 export const mailArchive = <ThrowOnError extends boolean = false>(options: Options<MailArchiveData, ThrowOnError>): RequestResult<MailArchiveResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailArchiveResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/archive',
+    url: '/api/mail/archive',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -717,20 +706,20 @@ export const mailArchive = <ThrowOnError extends boolean = false>(options: Optio
     }
 });
 
-export const mailAttachment = <ThrowOnError extends boolean = false>(options: Options<MailAttachmentData, ThrowOnError>): RequestResult<MailAttachmentResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailAttachmentResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/attachment', ...options });
+export const mailAttachment = <ThrowOnError extends boolean = false>(options: Options<MailAttachmentData, ThrowOnError>): RequestResult<MailAttachmentResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailAttachmentResponses, unknown, ThrowOnError>({ url: '/api/mail/attachment', ...options });
 
-export const mailConnectionCheck = <ThrowOnError extends boolean = false>(options: Options<MailConnectionCheckData, ThrowOnError>): RequestResult<MailConnectionCheckResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConnectionCheckResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/connection-check', ...options });
+export const mailConnectionCheck = <ThrowOnError extends boolean = false>(options: Options<MailConnectionCheckData, ThrowOnError>): RequestResult<MailConnectionCheckResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConnectionCheckResponses, unknown, ThrowOnError>({ url: '/api/mail/connection-check', ...options });
 
-export const mailConnectionDetails = <ThrowOnError extends boolean = false>(options: Options<MailConnectionDetailsData, ThrowOnError>): RequestResult<MailConnectionDetailsResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConnectionDetailsResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/connection-details', ...options });
+export const mailConnectionDetails = <ThrowOnError extends boolean = false>(options: Options<MailConnectionDetailsData, ThrowOnError>): RequestResult<MailConnectionDetailsResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConnectionDetailsResponses, unknown, ThrowOnError>({ url: '/api/mail/connection-details', ...options });
 
-export const mailConnectionTest = <ThrowOnError extends boolean = false>(options: Options<MailConnectionTestData, ThrowOnError>): RequestResult<MailConnectionTestResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConnectionTestResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/connection-test', ...options });
+export const mailConnectionTest = <ThrowOnError extends boolean = false>(options: Options<MailConnectionTestData, ThrowOnError>): RequestResult<MailConnectionTestResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConnectionTestResponses, unknown, ThrowOnError>({ url: '/api/mail/connection-test', ...options });
 
-export const mailContactPicture = <ThrowOnError extends boolean = false>(options: Options<MailContactPictureData, ThrowOnError>): RequestResult<MailContactPictureResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailContactPictureResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/contact-picture', ...options });
+export const mailContactPicture = <ThrowOnError extends boolean = false>(options: Options<MailContactPictureData, ThrowOnError>): RequestResult<MailContactPictureResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailContactPictureResponses, unknown, ThrowOnError>({ url: '/api/mail/contact-picture', ...options });
 
-export const mailConversationMeta = <ThrowOnError extends boolean = false>(options: Options<MailConversationMetaData, ThrowOnError>): RequestResult<MailConversationMetaResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConversationMetaResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/conversation', ...options });
+export const mailConversationMeta = <ThrowOnError extends boolean = false>(options: Options<MailConversationMetaData, ThrowOnError>): RequestResult<MailConversationMetaResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConversationMetaResponses, unknown, ThrowOnError>({ url: '/api/mail/conversation', ...options });
 
 export const mailConversationMerge = <ThrowOnError extends boolean = false>(options: Options<MailConversationMergeData, ThrowOnError>): RequestResult<MailConversationMergeResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailConversationMergeResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/conversations/merge',
+    url: '/api/mail/conversations/merge',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -738,10 +727,10 @@ export const mailConversationMerge = <ThrowOnError extends boolean = false>(opti
     }
 });
 
-export const mailConversationSearch = <ThrowOnError extends boolean = false>(options: Options<MailConversationSearchData, ThrowOnError>): RequestResult<MailConversationSearchResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConversationSearchResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/conversations/search', ...options });
+export const mailConversationSearch = <ThrowOnError extends boolean = false>(options: Options<MailConversationSearchData, ThrowOnError>): RequestResult<MailConversationSearchResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailConversationSearchResponses, unknown, ThrowOnError>({ url: '/api/mail/conversations/search', ...options });
 
 export const mailConversationSplit = <ThrowOnError extends boolean = false>(options: Options<MailConversationSplitData, ThrowOnError>): RequestResult<MailConversationSplitResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailConversationSplitResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/conversations/split',
+    url: '/api/mail/conversations/split',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -750,7 +739,7 @@ export const mailConversationSplit = <ThrowOnError extends boolean = false>(opti
 });
 
 export const mailConversationRename = <ThrowOnError extends boolean = false>(options: Options<MailConversationRenameData, ThrowOnError>): RequestResult<MailConversationRenameResponses, unknown, ThrowOnError> => (options.client ?? client).patch<MailConversationRenameResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/conversations/subject',
+    url: '/api/mail/conversations/subject',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -759,7 +748,7 @@ export const mailConversationRename = <ThrowOnError extends boolean = false>(opt
 });
 
 export const mailConversationUnlink = <ThrowOnError extends boolean = false>(options: Options<MailConversationUnlinkData, ThrowOnError>): RequestResult<MailConversationUnlinkResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailConversationUnlinkResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/conversations/unlink',
+    url: '/api/mail/conversations/unlink',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -767,10 +756,10 @@ export const mailConversationUnlink = <ThrowOnError extends boolean = false>(opt
     }
 });
 
-export const mailDesktopSync = <ThrowOnError extends boolean = false>(options: Options<MailDesktopSyncData, ThrowOnError>): RequestResult<MailDesktopSyncResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailDesktopSyncResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/desktop-sync', ...options });
+export const mailDesktopSync = <ThrowOnError extends boolean = false>(options: Options<MailDesktopSyncData, ThrowOnError>): RequestResult<MailDesktopSyncResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailDesktopSyncResponses, unknown, ThrowOnError>({ url: '/api/mail/desktop-sync', ...options });
 
 export const mailDisconnect = <ThrowOnError extends boolean = false>(options: Options<MailDisconnectData, ThrowOnError>): RequestResult<MailDisconnectResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailDisconnectResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/disconnect',
+    url: '/api/mail/disconnect',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -778,10 +767,10 @@ export const mailDisconnect = <ThrowOnError extends boolean = false>(options: Op
     }
 });
 
-export const listNylasMailDrafts = <ThrowOnError extends boolean = false>(options: Options<ListNylasMailDraftsData, ThrowOnError>): RequestResult<ListNylasMailDraftsResponses, ListNylasMailDraftsErrors, ThrowOnError> => (options.client ?? client).get<ListNylasMailDraftsResponses, ListNylasMailDraftsErrors, ThrowOnError>({ url: '/api/integrations/nylas/mail/drafts', ...options });
+export const listMailDrafts = <ThrowOnError extends boolean = false>(options: Options<ListMailDraftsData, ThrowOnError>): RequestResult<ListMailDraftsResponses, ListMailDraftsErrors, ThrowOnError> => (options.client ?? client).get<ListMailDraftsResponses, ListMailDraftsErrors, ThrowOnError>({ url: '/api/mail/drafts', ...options });
 
-export const discardNylasMailDraft = <ThrowOnError extends boolean = false>(options: Options<DiscardNylasMailDraftData, ThrowOnError>): RequestResult<DiscardNylasMailDraftResponses, DiscardNylasMailDraftErrors, ThrowOnError> => (options.client ?? client).post<DiscardNylasMailDraftResponses, DiscardNylasMailDraftErrors, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/drafts/discard',
+export const discardMailDraft = <ThrowOnError extends boolean = false>(options: Options<DiscardMailDraftData, ThrowOnError>): RequestResult<DiscardMailDraftResponses, DiscardMailDraftErrors, ThrowOnError> => (options.client ?? client).post<DiscardMailDraftResponses, DiscardMailDraftErrors, ThrowOnError>({
+    url: '/api/mail/drafts/discard',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -789,8 +778,8 @@ export const discardNylasMailDraft = <ThrowOnError extends boolean = false>(opti
     }
 });
 
-export const saveNylasMailDraft = <ThrowOnError extends boolean = false>(options: Options<SaveNylasMailDraftData, ThrowOnError>): RequestResult<SaveNylasMailDraftResponses, SaveNylasMailDraftErrors, ThrowOnError> => (options.client ?? client).post<SaveNylasMailDraftResponses, SaveNylasMailDraftErrors, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/drafts/save',
+export const saveMailDraft = <ThrowOnError extends boolean = false>(options: Options<SaveMailDraftData, ThrowOnError>): RequestResult<SaveMailDraftResponses, SaveMailDraftErrors, ThrowOnError> => (options.client ?? client).post<SaveMailDraftResponses, SaveMailDraftErrors, ThrowOnError>({
+    url: '/api/mail/drafts/save',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -798,22 +787,24 @@ export const saveNylasMailDraft = <ThrowOnError extends boolean = false>(options
     }
 });
 
-export const readNylasMailDraftVersion = <ThrowOnError extends boolean = false>(options: Options<ReadNylasMailDraftVersionData, ThrowOnError>): RequestResult<ReadNylasMailDraftVersionResponses, ReadNylasMailDraftVersionErrors, ThrowOnError> => (options.client ?? client).get<ReadNylasMailDraftVersionResponses, ReadNylasMailDraftVersionErrors, ThrowOnError>({ url: '/api/integrations/nylas/mail/drafts/version', ...options });
+export const readMailDraftVersion = <ThrowOnError extends boolean = false>(options: Options<ReadMailDraftVersionData, ThrowOnError>): RequestResult<ReadMailDraftVersionResponses, ReadMailDraftVersionErrors, ThrowOnError> => (options.client ?? client).get<ReadMailDraftVersionResponses, ReadMailDraftVersionErrors, ThrowOnError>({ url: '/api/mail/drafts/version', ...options });
 
-export const mailHealthSummary = <ThrowOnError extends boolean = false>(options?: Options<MailHealthSummaryData, ThrowOnError>): RequestResult<MailHealthSummaryResponses, unknown, ThrowOnError> => (options?.client ?? client).get<MailHealthSummaryResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/health-summary', ...options });
+export const mailHealthSummary = <ThrowOnError extends boolean = false>(options?: Options<MailHealthSummaryData, ThrowOnError>): RequestResult<MailHealthSummaryResponses, unknown, ThrowOnError> => (options?.client ?? client).get<MailHealthSummaryResponses, unknown, ThrowOnError>({ url: '/api/mail/health-summary', ...options });
 
-export const mailInbox = <ThrowOnError extends boolean = false>(options: Options<MailInboxData, ThrowOnError>): RequestResult<MailInboxResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailInboxResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/inbox', ...options });
+export const mailInbox = <ThrowOnError extends boolean = false>(options: Options<MailInboxData, ThrowOnError>): RequestResult<MailInboxResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailInboxResponses, unknown, ThrowOnError>({ url: '/api/mail/inbox', ...options });
 
-export const mailInlineImage = <ThrowOnError extends boolean = false>(options: Options<MailInlineImageData, ThrowOnError>): RequestResult<MailInlineImageResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailInlineImageResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/inline-image', ...options });
+export const mailInlineImage = <ThrowOnError extends boolean = false>(options: Options<MailInlineImageData, ThrowOnError>): RequestResult<MailInlineImageResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailInlineImageResponses, unknown, ThrowOnError>({ url: '/api/mail/inline-image', ...options });
 
-export const mailMessage = <ThrowOnError extends boolean = false>(options: Options<MailMessageData, ThrowOnError>): RequestResult<MailMessageResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailMessageResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/message', ...options });
+export const mailMessage = <ThrowOnError extends boolean = false>(options: Options<MailMessageData, ThrowOnError>): RequestResult<MailMessageResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailMessageResponses, unknown, ThrowOnError>({ url: '/api/mail/message', ...options });
 
-export const mailNotificationPreview = <ThrowOnError extends boolean = false>(options: Options<MailNotificationPreviewData, ThrowOnError>): RequestResult<MailNotificationPreviewResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailNotificationPreviewResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/notification-preview', ...options });
+export const getMailMigrationReport = <ThrowOnError extends boolean = false>(options?: Options<GetMailMigrationReportData, ThrowOnError>): RequestResult<GetMailMigrationReportResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetMailMigrationReportResponses, unknown, ThrowOnError>({ url: '/api/mail/migration-report', ...options });
 
-export const mailRawMessage = <ThrowOnError extends boolean = false>(options: Options<MailRawMessageData, ThrowOnError>): RequestResult<MailRawMessageResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailRawMessageResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/raw-message', ...options });
+export const mailNotificationPreview = <ThrowOnError extends boolean = false>(options: Options<MailNotificationPreviewData, ThrowOnError>): RequestResult<MailNotificationPreviewResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailNotificationPreviewResponses, unknown, ThrowOnError>({ url: '/api/mail/notification-preview', ...options });
+
+export const mailRawMessage = <ThrowOnError extends boolean = false>(options: Options<MailRawMessageData, ThrowOnError>): RequestResult<MailRawMessageResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailRawMessageResponses, unknown, ThrowOnError>({ url: '/api/mail/raw-message', ...options });
 
 export const mailResync = <ThrowOnError extends boolean = false>(options: Options<MailResyncData, ThrowOnError>): RequestResult<MailResyncResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailResyncResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/resync',
+    url: '/api/mail/resync',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -822,7 +813,7 @@ export const mailResync = <ThrowOnError extends boolean = false>(options: Option
 });
 
 export const mailSend = <ThrowOnError extends boolean = false>(options: Options<MailSendData, ThrowOnError>): RequestResult<MailSendResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSendResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/send',
+    url: '/api/mail/send',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -830,14 +821,14 @@ export const mailSend = <ThrowOnError extends boolean = false>(options: Options<
     }
 });
 
-export const mailSendHistory = <ThrowOnError extends boolean = false>(options: Options<MailSendHistoryData, ThrowOnError>): RequestResult<MailSendHistoryResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailSendHistoryResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/send-history', ...options });
+export const mailSendHistory = <ThrowOnError extends boolean = false>(options: Options<MailSendHistoryData, ThrowOnError>): RequestResult<MailSendHistoryResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailSendHistoryResponses, unknown, ThrowOnError>({ url: '/api/mail/send-history', ...options });
 
-export const mailSendStatus = <ThrowOnError extends boolean = false>(options: Options<MailSendStatusData, ThrowOnError>): RequestResult<MailSendStatusResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailSendStatusResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/send/{jobId}', ...options });
+export const mailSendStatus = <ThrowOnError extends boolean = false>(options: Options<MailSendStatusData, ThrowOnError>): RequestResult<MailSendStatusResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailSendStatusResponses, unknown, ThrowOnError>({ url: '/api/mail/send/{jobId}', ...options });
 
-export const mailSendCancel = <ThrowOnError extends boolean = false>(options: Options<MailSendCancelData, ThrowOnError>): RequestResult<MailSendCancelResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSendCancelResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/send/{jobId}/cancel', ...options });
+export const mailSendCancel = <ThrowOnError extends boolean = false>(options: Options<MailSendCancelData, ThrowOnError>): RequestResult<MailSendCancelResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSendCancelResponses, unknown, ThrowOnError>({ url: '/api/mail/send/{jobId}/cancel', ...options });
 
 export const mailSendRelease = <ThrowOnError extends boolean = false>(options: Options<MailSendReleaseData, ThrowOnError>): RequestResult<MailSendReleaseResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSendReleaseResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/send/{jobId}/release',
+    url: '/api/mail/send/{jobId}/release',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -846,7 +837,7 @@ export const mailSendRelease = <ThrowOnError extends boolean = false>(options: O
 });
 
 export const mailSenderDefaults = <ThrowOnError extends boolean = false>(options: Options<MailSenderDefaultsData, ThrowOnError>): RequestResult<MailSenderDefaultsResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSenderDefaultsResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/sender-defaults',
+    url: '/api/mail/sender-defaults',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -855,7 +846,7 @@ export const mailSenderDefaults = <ThrowOnError extends boolean = false>(options
 });
 
 export const mailSenderName = <ThrowOnError extends boolean = false>(options: Options<MailSenderNameData, ThrowOnError>): RequestResult<MailSenderNameResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSenderNameResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/sender-name',
+    url: '/api/mail/sender-name',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -863,10 +854,10 @@ export const mailSenderName = <ThrowOnError extends boolean = false>(options: Op
     }
 });
 
-export const mailSidebarCounts = <ThrowOnError extends boolean = false>(options: Options<MailSidebarCountsData, ThrowOnError>): RequestResult<MailSidebarCountsResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailSidebarCountsResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/sidebar-counts', ...options });
+export const mailSidebarCounts = <ThrowOnError extends boolean = false>(options: Options<MailSidebarCountsData, ThrowOnError>): RequestResult<MailSidebarCountsResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailSidebarCountsResponses, unknown, ThrowOnError>({ url: '/api/mail/sidebar-counts', ...options });
 
 export const mailSignature = <ThrowOnError extends boolean = false>(options: Options<MailSignatureData, ThrowOnError>): RequestResult<MailSignatureResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSignatureResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/signature',
+    url: '/api/mail/signature',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -875,7 +866,7 @@ export const mailSignature = <ThrowOnError extends boolean = false>(options: Opt
 });
 
 export const mailSpam = <ThrowOnError extends boolean = false>(options: Options<MailSpamData, ThrowOnError>): RequestResult<MailSpamResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSpamResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/spam',
+    url: '/api/mail/spam',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -884,7 +875,7 @@ export const mailSpam = <ThrowOnError extends boolean = false>(options: Options<
 });
 
 export const mailStar = <ThrowOnError extends boolean = false>(options: Options<MailStarData, ThrowOnError>): RequestResult<MailStarResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailStarResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/star',
+    url: '/api/mail/star',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -893,7 +884,7 @@ export const mailStar = <ThrowOnError extends boolean = false>(options: Options<
 });
 
 export const mailSyncRetry = <ThrowOnError extends boolean = false>(options: Options<MailSyncRetryData, ThrowOnError>): RequestResult<MailSyncRetryResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailSyncRetryResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/sync-retry',
+    url: '/api/mail/sync-retry',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -901,16 +892,16 @@ export const mailSyncRetry = <ThrowOnError extends boolean = false>(options: Opt
     }
 });
 
-export const mailSync = <ThrowOnError extends boolean = false>(options: Options<MailSyncData, ThrowOnError>): RequestResult<MailSyncResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailSyncResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/sync-status', ...options });
+export const mailSync = <ThrowOnError extends boolean = false>(options: Options<MailSyncData, ThrowOnError>): RequestResult<MailSyncResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailSyncResponses, unknown, ThrowOnError>({ url: '/api/mail/sync-status', ...options });
 
-export const mailThread = <ThrowOnError extends boolean = false>(options: Options<MailThreadData, ThrowOnError>): RequestResult<MailThreadResponses, MailThreadErrors, ThrowOnError> => (options.client ?? client).get<MailThreadResponses, MailThreadErrors, ThrowOnError>({ url: '/api/integrations/nylas/mail/thread', ...options });
+export const mailThread = <ThrowOnError extends boolean = false>(options: Options<MailThreadData, ThrowOnError>): RequestResult<MailThreadResponses, MailThreadErrors, ThrowOnError> => (options.client ?? client).get<MailThreadResponses, MailThreadErrors, ThrowOnError>({ url: '/api/mail/thread', ...options });
 
-export const mailThreadRoute = <ThrowOnError extends boolean = false>(options: Options<MailThreadRouteData, ThrowOnError>): RequestResult<MailThreadRouteResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailThreadRouteResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/thread-route', ...options });
+export const mailThreadRoute = <ThrowOnError extends boolean = false>(options: Options<MailThreadRouteData, ThrowOnError>): RequestResult<MailThreadRouteResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailThreadRouteResponses, unknown, ThrowOnError>({ url: '/api/mail/thread-route', ...options });
 
-export const mailTotalCount = <ThrowOnError extends boolean = false>(options: Options<MailTotalCountData, ThrowOnError>): RequestResult<MailTotalCountResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailTotalCountResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/total-count', ...options });
+export const mailTotalCount = <ThrowOnError extends boolean = false>(options: Options<MailTotalCountData, ThrowOnError>): RequestResult<MailTotalCountResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailTotalCountResponses, unknown, ThrowOnError>({ url: '/api/mail/total-count', ...options });
 
 export const mailTrash = <ThrowOnError extends boolean = false>(options: Options<MailTrashData, ThrowOnError>): RequestResult<MailTrashResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailTrashResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/trash',
+    url: '/api/mail/trash',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -919,7 +910,7 @@ export const mailTrash = <ThrowOnError extends boolean = false>(options: Options
 });
 
 export const mailUnread = <ThrowOnError extends boolean = false>(options: Options<MailUnreadData, ThrowOnError>): RequestResult<MailUnreadResponses, unknown, ThrowOnError> => (options.client ?? client).post<MailUnreadResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/mail/unread',
+    url: '/api/mail/unread',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -927,28 +918,8 @@ export const mailUnread = <ThrowOnError extends boolean = false>(options: Option
     }
 });
 
-export const mailUnreadCount = <ThrowOnError extends boolean = false>(options: Options<MailUnreadCountData, ThrowOnError>): RequestResult<MailUnreadCountResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailUnreadCountResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/unread-count', ...options });
+export const mailUnreadCount = <ThrowOnError extends boolean = false>(options: Options<MailUnreadCountData, ThrowOnError>): RequestResult<MailUnreadCountResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailUnreadCountResponses, unknown, ThrowOnError>({ url: '/api/mail/unread-count', ...options });
 
-export const mailWebhookStatus = <ThrowOnError extends boolean = false>(options: Options<MailWebhookStatusData, ThrowOnError>): RequestResult<MailWebhookStatusResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailWebhookStatusResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/mail/webhook-status', ...options });
-
-export const nylasSave = <ThrowOnError extends boolean = false>(options: Options<NylasSaveData, ThrowOnError>): RequestResult<NylasSaveResponses, unknown, ThrowOnError> => (options.client ?? client).post<NylasSaveResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/save',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-export const nylasStatus = <ThrowOnError extends boolean = false>(options?: Options<NylasStatusData, ThrowOnError>): RequestResult<NylasStatusResponses, unknown, ThrowOnError> => (options?.client ?? client).get<NylasStatusResponses, unknown, ThrowOnError>({ url: '/api/integrations/nylas/status', ...options });
-
-export const nylasTest = <ThrowOnError extends boolean = false>(options: Options<NylasTestData, ThrowOnError>): RequestResult<NylasTestResponses, unknown, ThrowOnError> => (options.client ?? client).post<NylasTestResponses, unknown, ThrowOnError>({
-    url: '/api/integrations/nylas/test',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
+export const mailWebhookStatus = <ThrowOnError extends boolean = false>(options: Options<MailWebhookStatusData, ThrowOnError>): RequestResult<MailWebhookStatusResponses, unknown, ThrowOnError> => (options.client ?? client).get<MailWebhookStatusResponses, unknown, ThrowOnError>({ url: '/api/mail/webhook-status', ...options });
 
 export const systemCapabilities = <ThrowOnError extends boolean = false>(options?: Options<SystemCapabilitiesData, ThrowOnError>): RequestResult<SystemCapabilitiesResponses, unknown, ThrowOnError> => (options?.client ?? client).get<SystemCapabilitiesResponses, unknown, ThrowOnError>({ url: '/api/system/capabilities', ...options });

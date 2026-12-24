@@ -101,14 +101,14 @@ scenarios: try {
       const u=new URL(uri instanceof Request?uri.url:uri,location.origin);
       const m=init?.method??(uri instanceof Request?uri.method:'GET');
       if(u.pathname==='/api/account/session') return Response.json({email,isSuperAdmin:false});
-      if(u.pathname==='/api/integrations/nylas/status') return Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}});
+      if(u.pathname==='/api/integrations/gmail') return Response.json({configured:true,enabled:true,syncEnabled:true,pubsubEnabled:false,trackingEnabled:true,clientId:'fixture',hasClientSecret:true,callbackUrl:''});
       if(u.pathname==='/api/account/mail-preferences') return Response.json({
         mailRemoteImagesEnabled:false,mailRemoteImagesMode:'manual',mailOpenTrackingEnabled:false,mailBlockTrackersEnabled:true,
         mailNotificationsEnabled:false,mailNotificationScope:'all',mailNotificationPreview:true,mailNotificationSound:false,
         quietHoursEnabled:false,quietHoursStart:'22:00',quietHoursEnd:'08:00',browserNotificationsEnabled:false,
         mailDefaultSendAccount:'primary',mailDefaultReplyMode:'reply',mailUndoSendSeconds:0,mailAutoArchiveOnSend:false,mailBlockedSenders:[]
       });
-      const path='/api/integrations/nylas/mail/';
+      const path='/api/mail/';
       if(u.pathname===path+'accounts')
         return Response.json({accounts:[{id:account,email:'first@example.test',provider:'google',canWrite:true}]});
       if(u.pathname===path+'inbox') {

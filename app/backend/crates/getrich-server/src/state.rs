@@ -8,19 +8,17 @@ use getrich_db::account::AccountMailPreferencesStore;
 use getrich_db::agent::AgentStore;
 use getrich_db::crm::CrmStore;
 use getrich_db::frankfurter::FrankfurterStore;
+use getrich_db::gmail::PostgresGmailStore;
 use getrich_db::mail_archive::MailArchiveStore;
 use getrich_db::mail_translation::MailTranslationStore;
 use getrich_db::notifications::UnifiedNotificationStore;
-use getrich_db::nylas_bindings::PostgresNylasStore;
 use getrich_db::push::MailPushStore;
 use getrich_db::tasks::TaskStore;
 use getrich_infra::{CacheKeyBuilder, InfraRuntime, InfraSignal};
 use getrich_integrations::codex::CodexRuntimeManager;
-use getrich_integrations::nylas::{NylasClient, NylasSettings};
+use getrich_integrations::gmail::GmailClient;
 use getrich_integrations::web_push::VapidConfig;
-use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,27 +27,19 @@ use uuid::Uuid;
 
 use crate::auth::SharedSessionStore;
 use crate::config::AppConfig;
-use crate::integration_settings::{IntegrationAdministration, SavedNylasSettings};
+use crate::gmail_auth::GmailTokenManager;
+use crate::integration_settings::IntegrationAdministration;
 
 #[derive(Debug, Clone)]
-pub struct PendingOAuthState {
+pub struct PendingGmailOAuthState {
     pub state: String,
     pub origin: String,
     pub session_id: Option<String>,
+    pub client_id: String,
+    pub expected_email: Option<String>,
+    pub code_verifier: String,
     pub expires_ms: i64,
-    pub revision: String,
     pub return_to: Option<String>,
-    pub grant_ref: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PendingNylasDraft {
-    pub test_id: String,
-    pub expires_ms: i64,
-    pub settings: NylasSettings,
-    pub name: String,
-    pub environment: Option<String>,
-    pub callback_state: String,
 }
 
 #[derive(Debug, Clone)]
@@ -518,72 +508,14 @@ impl MailForegroundHub {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LocalNylasJsonAccount {
-    pub id: String,
-    pub email: Option<String>,
-    pub provider: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LocalNylasJsonConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    pub name: String,
-    #[serde(rename = "applicationId")]
-    pub application_id: String,
-    pub region: getrich_core::contracts::NylasRegion,
-    #[serde(rename = "apiKey")]
-    pub api_key: String,
-    pub environment: Option<String>,
-    pub callback: Option<String>,
-    pub revision: String,
-    pub accounts: Vec<LocalNylasJsonAccount>,
-}
-
-pub struct NylasRuntime {
-    pub client: NylasClient,
-    pub managed: bool,
-    pub tracking_available: bool,
-    pub sync_available: bool,
-    pub persisted: Option<PersistedNylasRuntime>,
+pub struct MailRuntime {
     pub archive: Option<MailArchiveStore>,
-    pub local_json_path: std::path::PathBuf,
-    pub draft: Mutex<Option<PendingNylasDraft>>,
-    pub authorization: Mutex<Option<PendingOAuthState>>,
-    pub op_lock: Mutex<()>,
     pub handles: HandleStore,
     pub handle_secret: [u8; 32],
     pub picture_cache: PictureCache,
 }
 
-pub struct PersistedNylasRuntime {
-    pub pool: PgPool,
-    pub settings: watch::Receiver<Option<SavedNylasSettings>>,
-    pub api_origin_override: Option<String>,
-}
-
-impl NylasRuntime {
-    pub fn saved_configuration(
-        &self,
-    ) -> Option<(SavedNylasSettings, NylasSettings, PostgresNylasStore)> {
-        let persisted = self.persisted.as_ref()?;
-        let stored = persisted.settings.borrow().clone()?;
-        let settings = stored.settings(persisted.api_origin_override.clone());
-        let bindings = PostgresNylasStore::new(
-            persisted.pool.clone(),
-            &settings.application_id,
-            settings.region_str(),
-            &settings.api_key,
-            true,
-        );
-        Some((stored, settings, bindings))
-    }
-
+impl MailRuntime {
     pub fn opaque_handle(&self, parts: &[&str]) -> String {
         use hmac::{Hmac, Mac};
         type HmacSha256 = Hmac<Sha256>;
@@ -641,7 +573,11 @@ pub struct AppState {
     pub frankfurter_store: Option<FrankfurterStore>,
     pub frankfurter_mem: Mutex<HashMap<String, getrich_core::contracts::FrankfurterSettings>>,
     pub http_client: reqwest::Client,
-    pub nylas: Option<Arc<NylasRuntime>>,
+    pub gmail_client: GmailClient,
+    pub gmail_store: Option<PostgresGmailStore>,
+    pub gmail_token_manager: GmailTokenManager,
+    pub gmail_oauth_states: Mutex<HashMap<String, PendingGmailOAuthState>>,
+    pub mail: Option<Arc<MailRuntime>>,
     pub push: Option<Arc<PushRuntime>>,
     pub notifications: Option<Arc<NotificationRuntime>>,
     pub tasks: Option<TaskStore>,
@@ -760,13 +696,13 @@ mod foreground_shutdown_tests {
         use std::sync::atomic::AtomicUsize;
         let cache = PictureCache::default();
         let key_a = PictureCacheKey {
-            provider: "nylas",
+            provider: "gmail",
             config_scope: "app-1:us".into(),
             account_id: "acc-a".into(),
             email: "alice@example.com".into(),
         };
         let key_b = PictureCacheKey {
-            provider: "nylas",
+            provider: "gmail",
             config_scope: "app-1:us".into(),
             account_id: "acc-b".into(),
             email: "alice@example.com".into(),
@@ -825,7 +761,7 @@ mod foreground_shutdown_tests {
         assert_eq!(cache.get_fresh(&key_b, 1000), Some(None));
 
         // Account invalidation removes only acc-a.
-        cache.invalidate_account("nylas", "acc-a");
+        cache.invalidate_account("gmail", "acc-a");
         assert!(cache.get_fresh(&key_a, 1000).is_none());
         assert_eq!(cache.get_fresh(&key_b, 1000), Some(None));
     }
@@ -834,7 +770,7 @@ mod foreground_shutdown_tests {
     async fn picture_cache_rejects_excess_lookups_without_caching_the_error() {
         let cache = PictureCache::default();
         let key = |i: usize| PictureCacheKey {
-            provider: "nylas",
+            provider: "gmail",
             config_scope: "app-1:us".into(),
             account_id: "acc-a".into(),
             email: format!("person{i}@example.com"),
@@ -859,7 +795,7 @@ mod foreground_shutdown_tests {
     async fn picture_cache_cleans_up_on_cancellation_and_ignores_stale_generation() {
         let cache = Arc::new(PictureCache::default());
         let key = PictureCacheKey {
-            provider: "nylas",
+            provider: "gmail",
             config_scope: "app-1:us".into(),
             account_id: "acc-1".into(),
             email: "bob@example.com".into(),

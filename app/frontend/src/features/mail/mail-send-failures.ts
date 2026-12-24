@@ -1,4 +1,4 @@
-import type { MailSendHistory } from '@/services/integrations/nylas';
+import type { MailSendHistory } from '@/services/integrations/mail';
 
 export type MailSendHistoryEntry = MailSendHistory['items'][number];
 export type MailRowSendFailure = '未发送' | '退信';

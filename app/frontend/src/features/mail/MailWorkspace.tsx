@@ -768,7 +768,7 @@ export function MailWorkspace({
         onConnect={example ? () => setConnect(true) : onConnectAccount}
         onFolderChange={changeFolder}
         note={example ? '当前演示账号 · 未连接邮箱服务' : undefined}
-        status={example ? '演示邮箱 · 未连接 Nylas' : undefined}
+        status={example ? '演示邮箱 · 未连接 Gmail' : undefined}
         inboxUnreadCount={items.filter((x) => inInbox(x) && x.unread).length}
         junkUnreadCount={items.filter((x) => x.folder === '垃圾邮件' && x.unread).length}
         trashUnreadCount={items.filter((x) => x.folder === '废纸篓' && x.unread).length}

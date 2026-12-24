@@ -28,9 +28,9 @@ pub fn start(state: &Arc<AppState>, stop: watch::Receiver<bool>) -> Option<Infra
     {
         let infra = Arc::clone(&state.infra);
         let pg_pool = state
-            .nylas
+            .gmail_store
             .as_ref()
-            .and_then(|n| n.persisted.as_ref().map(|p| p.pool.clone()))
+            .map(|g| g.pool().clone())
             .or_else(|| state.tasks.as_ref().map(|t| t.pool().clone()));
         let mut stop_rx = stop.clone();
         tasks.push(tokio::spawn(async move {

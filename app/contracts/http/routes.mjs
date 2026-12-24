@@ -68,9 +68,9 @@ const make = (
   { query = empty, params, body, response, transport = 'json', bodyError, failure } = {},
 ) => Object.freeze({ method, path, query, params, body, response, transport, bodyError, failure });
 const accountRoot = '/api/account';
-const nylasRoot = '/api/integrations/nylas';
+const mailRoot = '/api/mail';
 const a = (method, path, opts) => make(method, accountRoot + path, opts);
-const n = (method, path, opts) => make(method, nylasRoot + path, opts);
+const m = (method, path, opts) => make(method, mailRoot + path, opts);
 const response = (schema) => ({ response: schema });
 const account = z.strictObject({ account: opaqueId });
 const mailbox = z.strictObject({
@@ -239,9 +239,9 @@ const mailSendHistoryResult = z.strictObject({
   truncated: b,
 });
 const mailRead = (path, result, query = account) =>
-  n('GET', '/mail/' + path, { query, response: result });
+  m('GET', '/' + path, { query, response: result });
 const mailWrite = (path, body, result, bodyError = 'invalid_mail_input') =>
-  n('POST', '/mail/' + path, { query: account, body, response: result, bodyError });
+  m('POST', '/' + path, { query: account, body, response: result, bodyError });
 
 const frankfurterSettings = z.strictObject({
   apiUrl: s.optional(),
@@ -263,7 +263,7 @@ export const routes = Object.freeze({
       minDesktopVersion: s,
       recommendedDesktopVersion: s,
       accountApiEnabled: b,
-      nylasEnabled: b,
+      mailEnabled: b,
       capabilities: z.array(s),
     }),
   }),
@@ -360,40 +360,6 @@ export const routes = Object.freeze({
     failure: z.strictObject({ accepted: z.literal(false) }),
   }),
   pushForeground: a('GET', '/mail-push/foreground', { transport: 'sse' }),
-  nylasStatus: n(
-    'GET',
-    '/status',
-    response(
-      z.strictObject({
-        managed: optBool,
-        trackingAvailable: b,
-        configured: publicConfig.nullable(),
-        callbackUrl: s,
-      }),
-    ),
-  ),
-  nylasTest: n('POST', '/test', {
-    body: z.strictObject({
-      name: s.max(120).refine((v) => v.trim().length > 0),
-      region: z.enum(['us', 'eu']),
-      apiKey: s.trim().regex(/^[\x21-\x7e]{1,4096}$/),
-    }),
-    response: z.strictObject({ testId: s, result: publicConfig }),
-  }),
-  nylasSave: n('POST', '/save', {
-    body: z.strictObject({ testId: s }),
-    response: z.strictObject({ configured: publicConfig, callbackUrl: s }),
-    bodyError: 'stale_test',
-  }),
-  nylasAuthorize: n('POST', '/authorize', {
-    body: z.strictObject({
-      returnTo: z.literal('mail').optional(),
-      provider: z.enum(['google', 'microsoft', 'imap', 'yahoo', 'icloud']).optional(),
-      reauthorizeEmail: s.max(320).optional(),
-    }),
-    response: z.strictObject({ url: s }),
-  }),
-  nylasCallback: n('GET', '/callback', { transport: 'redirect' }),
   mailAccounts: mailRead('accounts', z.strictObject({ accounts: z.array(mailbox) }), empty),
   mailContactPicture: mailRead(
     'contact-picture',
@@ -423,8 +389,8 @@ export const routes = Object.freeze({
     z.strictObject({ url: s }),
     messageQuery.extend({ cid: s.regex(/^[\w.@+-]{1,256}$/), purpose: z.literal('forward').optional() }),
   ),
-  mailRawMessage: n('GET', '/mail/raw-message', { query: messageQuery, transport: 'binary' }),
-  mailAttachment: n('GET', '/mail/attachment', {
+  mailRawMessage: m('GET', '/raw-message', { query: messageQuery, transport: 'binary' }),
+  mailAttachment: m('GET', '/attachment', {
     query: messageQuery.extend({
       attachment: opaqueId,
       preview: z.literal('pdf').optional(),
@@ -448,13 +414,13 @@ export const routes = Object.freeze({
     z.strictObject({ messages: z.array(preview) }),
   ),
   mailSync: mailRead('sync-status', sync),
-  mailSyncRetry: n('POST', '/mail/sync-retry', {
+  mailSyncRetry: m('POST', '/sync-retry', {
     query: account,
     body: empty.optional(),
     response: sync,
   }),
-  mailResync: n('POST', '/mail/resync', { query: account, body: empty.optional(), response: sync }),
-  mailHealthSummary: n('GET', '/mail/health-summary', {
+  mailResync: m('POST', '/resync', { query: account, body: empty.optional(), response: sync }),
+  mailHealthSummary: m('GET', '/health-summary', {
     response: z.strictObject({
       overallStatus: s,
       windowDescription: s,
@@ -528,15 +494,15 @@ export const routes = Object.freeze({
   mailSendHistory: mailRead('send-history', mailSendHistoryResult, account.extend({
     includeThreadRefs: z.enum(['true', 'false']).optional(),
   })),
-  mailSendStatus: n('GET', '/mail/send/{jobId}', {
+  mailSendStatus: m('GET', '/send/{jobId}', {
     params: z.strictObject({ jobId: s }),
     response: mailSendStatusResult,
   }),
-  mailSendCancel: n('POST', '/mail/send/{jobId}/cancel', {
+  mailSendCancel: m('POST', '/send/{jobId}/cancel', {
     params: z.strictObject({ jobId: s }),
     response: mailSendCancelResult,
   }),
-  mailSendRelease: n('POST', '/mail/send/{jobId}/release', {
+  mailSendRelease: m('POST', '/send/{jobId}/release', {
     params: z.strictObject({ jobId: s }),
     body: z.strictObject({ account: opaqueId }),
     response: z.strictObject({ released: b }),

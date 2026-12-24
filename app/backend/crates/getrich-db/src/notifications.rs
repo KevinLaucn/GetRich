@@ -187,6 +187,47 @@ impl UnifiedNotificationStore {
         Ok(jobs.len())
     }
 
+    /// Terminal mailbox mutations can finish long after the HTTP caller has
+    /// gone away. Persist the user's failure notice and consume the marker in
+    /// the same transaction; a crash or retry cannot silently lose the notice.
+    pub async fn enqueue_mail_mutation_failure_notices(
+        &self,
+        owner_scope: &str,
+        build_event: impl Fn(Uuid, Option<Uuid>) -> NewNotificationEvent,
+    ) -> Result<usize, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let jobs = sqlx::query(
+            "SELECT id, payload->>'threadRef' AS thread_ref FROM facai.background_jobs
+             WHERE workspace_id=$1 AND queue='mail_mutations' AND job_type='mail.mutate'
+               AND status IN ('failed','blocked') AND payload->>'ownerScope'=$2
+               AND payload->>'noticeEmitted' IS DISTINCT FROM 'true'
+             ORDER BY updated_at,id LIMIT 20 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(SYSTEM_WORKSPACE_ID)
+        .bind(owner_scope)
+        .fetch_all(&mut *tx)
+        .await?;
+        if jobs.is_empty() {
+            return Ok(0);
+        }
+        let mut ids = Vec::with_capacity(jobs.len());
+        for job in &jobs {
+            let id: Uuid = job.try_get("id")?;
+            let thread = job
+                .try_get::<Option<String>, _>("thread_ref")?
+                .and_then(|value| Uuid::parse_str(&value).ok());
+            Self::enqueue_event_within_tx(&mut tx, &build_event(id, thread)).await?;
+            ids.push(id);
+        }
+        sqlx::query(
+            "UPDATE facai.background_jobs SET payload=jsonb_set(payload,'{noticeEmitted}','true'::jsonb,true)
+             WHERE workspace_id=$1 AND queue='mail_mutations' AND id=ANY($2)"
+        ).bind(SYSTEM_WORKSPACE_ID).bind(&ids).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let _ = self.job_queue().notify_due().await;
+        Ok(ids.len())
+    }
+
     pub async fn read_event(
         &self,
         event_id: Uuid,

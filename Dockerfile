@@ -22,6 +22,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY app/backend/crates ./app/backend/crates
 COPY app/backend/migrations ./app/backend/migrations
 COPY app/desktop ./app/desktop
+# Optional cap for resource-constrained local smoke builds; CI keeps Cargo defaults.
+ARG CARGO_BUILD_JOBS
 RUN cargo build --locked --release --bin getrich-app --bin getrich-bootstrap
 
 # Fetch the pinned native Codex CLI binary for the target platform without shipping Node.js in production

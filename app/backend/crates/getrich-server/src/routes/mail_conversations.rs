@@ -19,17 +19,17 @@ use super::mail::{
     trunc_text, valid_ts,
 };
 use super::{json_error, json_ok};
-use crate::state::{AppState, HandleEntry, NylasRuntime};
+use crate::state::{AppState, HandleEntry, MailRuntime};
 
 const MAX_CONVERSATION_JSON_BYTES: usize = 32 * 1024;
 
-pub(super) fn resolve_target_string(nylas: &NylasRuntime, scope: &str, raw: &str) -> String {
+pub(super) fn resolve_target_string(mail: &MailRuntime, scope: &str, raw: &str) -> String {
     let now = chrono::Utc::now().timestamp_millis();
     if let Some(HandleEntry::Thread {
         scope: h_scope,
         provider_id,
         ..
-    }) = nylas.handles.get(raw, now)
+    }) = mail.handles.get(raw, now)
         && h_scope == scope
     {
         return provider_id;
@@ -105,7 +105,7 @@ pub(super) fn parse_conversation_meta(val: &Value) -> MailConversationMeta {
 
 #[utoipa::path(
     get,
-    path = "/api/integrations/nylas/mail/conversation",
+    path = "/api/mail/conversation",
     operation_id = "mailConversationMeta",
     params(MailConversationQuery),
     responses((status = 200, description = "mailConversationMeta", body = MailConversationMeta))
@@ -116,38 +116,29 @@ pub async fn get_conversation_meta(
     uri: Uri,
     Query(q): Query<MailConversationQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
-    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+    let (acc, scope) = match resolve_scoped_account(&state, &mail, &cfg, &q.account).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(ref archive) = nylas.archive else {
+    let Some(ref archive) = mail.archive else {
         return json_error(StatusCode::CONFLICT, "mail_archive_unavailable");
     };
     let store = MailConversationStore::new(archive.pool().clone());
-    let target = resolve_target_string(&nylas, &scope, &q.target);
+    let target = resolve_target_string(&mail, &scope, &q.target);
     match store
-        .get_meta(
-            &cfg.settings.application_id,
-            cfg.settings.region_str(),
-            &acc.id,
-            &target,
-        )
+        .get_meta(&cfg.app_id, cfg.region, &acc.grant_id, &target)
         .await
     {
         Ok(Some(val)) => {
             state
-                .invalidate_mail_scope(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                )
+                .invalidate_mail_scope(&cfg.app_id, cfg.region, &acc.grant_id)
                 .await;
             json_ok(StatusCode::OK, &parse_conversation_meta(&val))
         }
@@ -158,7 +149,7 @@ pub async fn get_conversation_meta(
 
 #[utoipa::path(
     get,
-    path = "/api/integrations/nylas/mail/conversations/search",
+    path = "/api/mail/conversations/search",
     operation_id = "mailConversationSearch",
     params(MailConversationSearchQuery),
     responses((status = 200, description = "mailConversationSearch", body = MailConversationSearchResponse))
@@ -169,31 +160,31 @@ pub async fn search_conversations_for_merge(
     uri: Uri,
     Query(q): Query<MailConversationSearchQuery>,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
-    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &q.account).await {
+    let (acc, scope) = match resolve_scoped_account(&state, &mail, &cfg, &q.account).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(ref archive) = nylas.archive else {
+    let Some(ref archive) = mail.archive else {
         return json_error(StatusCode::CONFLICT, "mail_archive_unavailable");
     };
     let store = MailConversationStore::new(archive.pool().clone());
     let exclude = q
         .exclude
         .as_deref()
-        .map(|ex| resolve_target_string(&nylas, &scope, ex));
+        .map(|ex| resolve_target_string(&mail, &scope, ex));
     let limit = i32::from(q.limit.unwrap_or(20));
     match store
         .search_for_merge(
-            &cfg.settings.application_id,
-            cfg.settings.region_str(),
-            &acc.id,
+            &cfg.app_id,
+            cfg.region,
+            &acc.grant_id,
             q.q.as_deref(),
             exclude.as_deref(),
             limit,
@@ -259,7 +250,7 @@ pub async fn search_conversations_for_merge(
 
 #[utoipa::path(
     post,
-    path = "/api/integrations/nylas/mail/conversations/merge",
+    path = "/api/mail/conversations/merge",
     operation_id = "mailConversationMerge",
     request_body = MailConversationMergeRequest,
     responses((status = 200, description = "mailConversationMerge", body = MailConversationMeta))
@@ -270,7 +261,7 @@ pub async fn post_merge_conversations(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -284,11 +275,11 @@ pub async fn post_merge_conversations(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_input"),
         Err(r) => return r,
     };
-    let (acc, scope) = match resolve_scoped_account(&state, &nylas, &cfg, &req.account).await {
+    let (acc, scope) = match resolve_scoped_account(&state, &mail, &cfg, &req.account).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(ref archive) = nylas.archive else {
+    let Some(ref archive) = mail.archive else {
         return json_error(StatusCode::CONFLICT, "mail_archive_unavailable");
     };
     let preferred_conv = req
@@ -298,14 +289,14 @@ pub async fn post_merge_conversations(
     let targets: Vec<String> = req
         .targets
         .iter()
-        .map(|t| resolve_target_string(&nylas, &scope, t))
+        .map(|t| resolve_target_string(&mail, &scope, t))
         .collect();
     let store = MailConversationStore::new(archive.pool().clone());
     match store
         .merge(
-            &cfg.settings.application_id,
-            cfg.settings.region_str(),
-            &acc.id,
+            &cfg.app_id,
+            cfg.region,
+            &acc.grant_id,
             &targets,
             None,
             preferred_conv,
@@ -314,11 +305,7 @@ pub async fn post_merge_conversations(
     {
         Ok(Some(val)) => {
             state
-                .invalidate_mail_scope(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                )
+                .invalidate_mail_scope(&cfg.app_id, cfg.region, &acc.grant_id)
                 .await;
             json_ok(StatusCode::OK, &parse_conversation_meta(&val))
         }
@@ -334,7 +321,7 @@ pub async fn post_merge_conversations(
 
 #[utoipa::path(
     post,
-    path = "/api/integrations/nylas/mail/conversations/unlink",
+    path = "/api/mail/conversations/unlink",
     operation_id = "mailConversationUnlink",
     request_body = MailConversationUnlinkRequest,
     responses((status = 200, description = "mailConversationUnlink", body = MailConversationUnlinkResponse))
@@ -345,7 +332,7 @@ pub async fn post_unlink_thread(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -359,11 +346,11 @@ pub async fn post_unlink_thread(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_input"),
         Err(r) => return r,
     };
-    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &req.account).await {
+    let (acc, _) = match resolve_scoped_account(&state, &mail, &cfg, &req.account).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(ref archive) = nylas.archive else {
+    let Some(ref archive) = mail.archive else {
         return json_error(StatusCode::CONFLICT, "mail_archive_unavailable");
     };
     let (Ok(conv_id), Ok(thread_id)) = (
@@ -375,9 +362,9 @@ pub async fn post_unlink_thread(
     let store = MailConversationStore::new(archive.pool().clone());
     match store
         .unlink_thread(
-            &cfg.settings.application_id,
-            cfg.settings.region_str(),
-            &acc.id,
+            &cfg.app_id,
+            cfg.region,
+            &acc.grant_id,
             conv_id,
             thread_id,
             None,
@@ -386,11 +373,7 @@ pub async fn post_unlink_thread(
     {
         Ok(Some(val)) => {
             state
-                .invalidate_mail_scope(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                )
+                .invalidate_mail_scope(&cfg.app_id, cfg.region, &acc.grant_id)
                 .await;
             json_ok(
                 StatusCode::OK,
@@ -420,7 +403,7 @@ pub async fn post_unlink_thread(
 
 #[utoipa::path(
     post,
-    path = "/api/integrations/nylas/mail/conversations/split",
+    path = "/api/mail/conversations/split",
     operation_id = "mailConversationSplit",
     request_body = MailConversationSplitRequest,
     responses((status = 200, description = "mailConversationSplit", body = MailConversationSplitResponse))
@@ -431,7 +414,7 @@ pub async fn post_split_conversation(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "POST", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -445,11 +428,11 @@ pub async fn post_split_conversation(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_input"),
         Err(r) => return r,
     };
-    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &req.account).await {
+    let (acc, _) = match resolve_scoped_account(&state, &mail, &cfg, &req.account).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(ref archive) = nylas.archive else {
+    let Some(ref archive) = mail.archive else {
         return json_error(StatusCode::CONFLICT, "mail_archive_unavailable");
     };
     let Ok(conv_id) = Uuid::parse_str(&req.conversation_id) else {
@@ -457,22 +440,12 @@ pub async fn post_split_conversation(
     };
     let store = MailConversationStore::new(archive.pool().clone());
     match store
-        .split_conversation(
-            &cfg.settings.application_id,
-            cfg.settings.region_str(),
-            &acc.id,
-            conv_id,
-            None,
-        )
+        .split_conversation(&cfg.app_id, cfg.region, &acc.grant_id, conv_id, None)
         .await
     {
         Ok(Some(val)) => {
             state
-                .invalidate_mail_scope(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                )
+                .invalidate_mail_scope(&cfg.app_id, cfg.region, &acc.grant_id)
                 .await;
             json_ok(
                 StatusCode::OK,
@@ -493,7 +466,7 @@ pub async fn post_split_conversation(
 
 #[utoipa::path(
     patch,
-    path = "/api/integrations/nylas/mail/conversations/subject",
+    path = "/api/mail/conversations/subject",
     operation_id = "mailConversationRename",
     request_body = MailConversationRenameRequest,
     responses((status = 200, description = "mailConversationRename", body = MailConversationMeta))
@@ -504,7 +477,7 @@ pub async fn patch_conversation_subject(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (nylas, cfg) = match guard_mail_request(&state, &headers, "PATCH", &uri).await {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "PATCH", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -518,11 +491,11 @@ pub async fn patch_conversation_subject(
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_input"),
         Err(r) => return r,
     };
-    let (acc, _) = match resolve_scoped_account(&state, &nylas, &cfg, &req.account).await {
+    let (acc, _) = match resolve_scoped_account(&state, &mail, &cfg, &req.account).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Some(ref archive) = nylas.archive else {
+    let Some(ref archive) = mail.archive else {
         return json_error(StatusCode::CONFLICT, "mail_archive_unavailable");
     };
     let Ok(conv_id) = Uuid::parse_str(&req.conversation_id) else {
@@ -531,9 +504,9 @@ pub async fn patch_conversation_subject(
     let store = MailConversationStore::new(archive.pool().clone());
     match store
         .rename_conversation(
-            &cfg.settings.application_id,
-            cfg.settings.region_str(),
-            &acc.id,
+            &cfg.app_id,
+            cfg.region,
+            &acc.grant_id,
             conv_id,
             req.custom_subject.as_deref(),
         )
@@ -541,11 +514,7 @@ pub async fn patch_conversation_subject(
     {
         Ok(Some(val)) => {
             state
-                .invalidate_mail_scope(
-                    &cfg.settings.application_id,
-                    cfg.settings.region_str(),
-                    &acc.id,
-                )
+                .invalidate_mail_scope(&cfg.app_id, cfg.region, &acc.grant_id)
                 .await;
             json_ok(StatusCode::OK, &parse_conversation_meta(&val))
         }

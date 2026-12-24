@@ -288,7 +288,7 @@ pub async fn handle_request(
         "public, max-age=300, must-revalidate"
     };
 
-    let connect_src = if state.config.is_docker() || state.config.is_nylas_enabled() {
+    let connect_src = if state.config.is_docker() || state.config.is_mail_enabled() {
         "'self'"
     } else {
         "'none'"

@@ -13,6 +13,7 @@ export function canClearThreadUnread(
 
 export function isTransientReadAckFailure(error: unknown): boolean {
   const { code, status } = (error as { code?: string; status?: number } | null) ?? {};
+  if (code === 'mail_mutation_pending' || code === 'mail_mutation_partial') return false;
   if (code === 'provider_rejected' || code === 'provider_limit' || code === 'provider_auth') return false;
   // Tauri's network bridge rejects with the string from NetworkError::Request.
   const desktopNetworkFailure = typeof error === 'string' && error.startsWith('请求失败: ');

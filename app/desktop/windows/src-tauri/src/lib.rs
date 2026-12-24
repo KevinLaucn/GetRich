@@ -329,7 +329,7 @@ async fn run_mail_sync_loop(
                 server_origin,
                 DesktopHttpRequest {
                     method: "GET".to_string(),
-                    path: "/api/integrations/nylas/mail/accounts".to_string(),
+                    path: "/api/mail/accounts".to_string(),
                     headers: HashMap::new(),
                     body: None,
                 },
@@ -411,7 +411,9 @@ async fn run_single_mailbox_sync(
 ) -> Result<bool, String> {
     let is_still_current = || runtime.mail_sync_current(generation, scope);
     let db_path = runtime.paths.account_db_path(scope);
-    let since_at = history_range.since_rfc3339();
+    let boundary = history_range.since_boundary();
+    let since_at = boundary.as_ref().map(|(text, _)| text);
+    let minimum_new_timestamp = boundary.as_ref().map(|(_, ts)| *ts);
     let range_key = history_range.as_key();
     if !is_still_current() {
         return Ok(false);
@@ -419,15 +421,11 @@ async fn run_single_mailbox_sync(
     let cursor_key = format!("{mail_account_id}:{range_key}");
     let mut checkpoint = {
         let path = db_path.clone();
-        let ck = cursor_key.clone();
+        let account = mail_account_id.to_owned();
         tokio::task::spawn_blocking(move || -> Result<MailSyncCheckpoint, String> {
             let db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
-            let existing = db
-                .get_sync_cursor("mail_sync", &ck)
-                .map_err(|e| e.to_string())?;
-            Ok(existing
-                .and_then(|c| serde_json::from_str::<MailSyncCheckpoint>(&c.cursor).ok())
-                .unwrap_or_default())
+            db.load_mail_sync_checkpoint(&account, range_key)
+                .map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())??
@@ -439,15 +437,13 @@ async fn run_single_mailbox_sync(
             if !is_still_current() {
                 return Ok(false);
             }
-            let mut url = url::Url::parse(&format!(
-                "{server_origin}/api/integrations/nylas/mail/desktop-sync"
-            ))
-            .map_err(|e| e.to_string())?;
+            let mut url = url::Url::parse(&format!("{server_origin}/api/mail/desktop-sync"))
+                .map_err(|e| e.to_string())?;
             {
                 let mut pairs = url.query_pairs_mut();
                 pairs.append_pair("account", mail_account_id);
                 pairs.append_pair("limit", "25");
-                if let Some(ref sa) = since_at {
+                if let Some(sa) = since_at {
                     pairs.append_pair("sinceAt", sa);
                 }
                 if let (Some(cts), Some(cid)) = (&checkpoint.cursor_ts, &checkpoint.cursor_id) {
@@ -560,16 +556,14 @@ async fn run_single_mailbox_sync(
             if !is_still_current() {
                 return Ok(false);
             }
-            let mut url = url::Url::parse(&format!(
-                "{server_origin}/api/integrations/nylas/mail/desktop-sync"
-            ))
-            .map_err(|e| e.to_string())?;
+            let mut url = url::Url::parse(&format!("{server_origin}/api/mail/desktop-sync"))
+                .map_err(|e| e.to_string())?;
             {
                 let mut pairs = url.query_pairs_mut();
                 pairs.append_pair("account", mail_account_id);
                 pairs.append_pair("limit", "25");
                 pairs.append_pair("updatedAfter", &watermark);
-                if let Some(ref sa) = since_at {
+                if let Some(sa) = since_at {
                     pairs.append_pair("sinceAt", sa);
                 }
                 if let (Some(cts), Some(cid)) = (&inc_ts, &inc_id) {
@@ -640,9 +634,15 @@ async fn run_single_mailbox_sync(
                     return Ok(None);
                 }
                 let mut db = LocalDatabase::open(&path).map_err(|e| e.to_string())?;
-                db.apply_mail_sync_batch(&acc_id, &items, &ck, Some(&cp_to_save))
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                db.apply_mail_sync_batch_with_range(
+                    &acc_id,
+                    &items,
+                    &ck,
+                    Some(&cp_to_save),
+                    minimum_new_timestamp,
+                )
+                .map(Some)
+                .map_err(|e| e.to_string())
             })
             .await
             .map_err(|e| e.to_string())??

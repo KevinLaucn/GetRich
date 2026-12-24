@@ -41,8 +41,8 @@ import { AccountChoice } from '../components/AccountChoice';
 import { useWatchMailSyncAccounts } from '@/features/mail/MailSyncProvider';
 import {
   resolveMailRemoteImagesMode,
-  useCachedNylasConnection,
-  useCachedNylasMailAccounts,
+  useCachedMailConnection,
+  useCachedMailAccounts,
 } from '@/features/mail/useAccountMailPreferences';
 import { MailSyncStatus } from '@/features/mail/MailSyncStatus';
 import {
@@ -51,13 +51,12 @@ import {
 } from '@/features/mail/data/mailbox-settings-fixtures';
 import { MailboxConnectionDetails, type MailboxAccount } from './MailboxConnectionDetails';
 import { MailTranslationSettings } from './MailTranslationSettings';
-import { clearNylasAuthOutcome, readNylasAuthOutcome } from '@/features/mail/mailbox-auth-outcome';
+import { clearMailAuthOutcome, readMailAuthOutcome } from '@/features/mail/mailbox-auth-outcome';
 import {
-  authorizeNylasMailbox,
-  canUseNylasEndpoint,
-  readNylasConnection,
-  readNylasMailAccounts,
-} from '@/services/integrations/nylas';
+  authorizeGmailMailbox,
+  canUseMailEndpoint,
+  readMailMigrationReport,
+} from '@/services/integrations/mail';
 
 const remoteImageModeOptions = [
   { value: 'manual', label: '询问后加载' },
@@ -209,15 +208,12 @@ export function MailboxSettings({
           return true;
         },
       };
-  const [local] = useState<boolean>(() => live && canUseNylasEndpoint());
+  const [local] = useState<boolean>(() => live && canUseMailEndpoint());
   const [outcome] = useState<string | false>(
-    () => live && (readNylasAuthOutcome(window.location.search) as string | false),
+    () => live && (readMailAuthOutcome(window.location.search) as string | false),
   );
-  const connectionQuery = useCachedNylasConnection<{
-    configured: MailboxConfigured | null;
-    trackingAvailable?: boolean;
-  }>(local);
-  const accountsQuery = useCachedNylasMailAccounts<MailboxAccount>(local);
+  const connectionQuery = useCachedMailConnection(local);
+  const accountsQuery = useCachedMailAccounts<MailboxAccount>(local);
   const [sampleState, setSampleState] = useState<MailboxSettingsState>(() =>
     sample
       ? {
@@ -262,7 +258,7 @@ export function MailboxSettings({
       window.history.replaceState(
         window.history.state,
         '',
-        clearNylasAuthOutcome(new URL(window.location.href)),
+        clearMailAuthOutcome(new URL(window.location.href)),
       );
   }, [outcome]);
 
@@ -292,21 +288,16 @@ export function MailboxSettings({
     setBusyProvider(provider);
     setError('');
     try {
-      await authorizeNylasMailbox(
-        state.configured.region ?? 'us',
-        'mail',
-        provider === 'auto' ? undefined : (provider as Parameters<typeof authorizeNylasMailbox>[2]),
-        reauthorizeEmail ?? '',
-      );
+      await authorizeGmailMailbox('mail', reauthorizeEmail ?? '');
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : '暂时无法发起授权。');
+      setError(reason instanceof Error ? reason.message : '暂时无法发起 Google OAuth 授权。');
       setBusyProvider(null);
     }
   }
 
   const missingCallback =
     live && ['missing', 'not_registered'].includes(state.configured?.callback ?? '');
-  const needsNylas = live && local && !state.loading && !state.loadFailed && !state.configured;
+  const needsGmail = live && local && !state.loading && !state.loadFailed && !state.configured;
   const accounts = state.mailAccounts ?? state.configured?.accounts ?? [];
   const defaultAccountOptions = [
     { value: 'primary', label: '主邮箱' },
@@ -367,12 +358,12 @@ export function MailboxSettings({
           isSuperAdmin === true ? (
             <a
               className={buttonVariants({ variant: 'ghost', size: 'sm', className: 'shrink-0' })}
-              href="https://dashboard-v3.nylas.com/"
+              href="https://console.cloud.google.com/"
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Nylas 控制台（在新窗口打开）"
+              aria-label="Google Cloud 控制台（在新窗口打开）"
             >
-              <span>Nylas 控制台</span>
+              <span>Google Cloud 控制台</span>
               <ExternalLink
                 className="size-3 text-muted-foreground/75"
                 data-icon="inline-end"
@@ -464,17 +455,17 @@ export function MailboxSettings({
           <Empty>
             <EmptyHeader>
               <EmptyTitle>
-                {needsNylas ? '先连接 Nylas' : state.configured ? '还没有授权邮箱' : '邮箱暂不可用'}
+                {needsGmail ? '先配置 Gmail 集成' : state.configured ? '还没有授权邮箱' : '邮箱暂不可用'}
               </EmptyTitle>
               <EmptyDescription>
                 {!live && !sample
                   ? '当前没有邮箱。'
                   : !local && !sample
                     ? '当前入口不支持邮箱授权。'
-                    : needsNylas
+                    : needsGmail
                       ? isSuperAdmin
-                        ? '配置 Nylas 后，即可授权添加邮箱。'
-                        : '请联系管理员配置 Nylas。'
+                        ? '配置 Gmail 后，即可授权添加邮箱。'
+                        : '请联系管理员配置 Gmail。'
                       : '选择邮箱服务商，完成授权后自动添加。'}
               </EmptyDescription>
             </EmptyHeader>
@@ -488,7 +479,7 @@ export function MailboxSettings({
             </AlertDescription>
           </Alert>
         ) : null}
-        {needsNylas && isSuperAdmin ? (
+        {needsGmail && isSuperAdmin ? (
           <Empty>
             <Button
               variant="outline"
@@ -496,20 +487,20 @@ export function MailboxSettings({
               nativeButton={false}
               render={
                 <a
-                  href={integrationSettingsPath('nylas')}
+                  href={integrationSettingsPath('gmail')}
                   onClick={(event) => {
                     event.preventDefault();
-                    navigateTo(integrationSettingsPath('nylas'));
+                    navigateTo(integrationSettingsPath('gmail'));
                   }}
                 />
               }
             >
-              配置 Nylas
+              配置 Gmail
             </Button>
           </Empty>
         ) : null}
-        {state.configured && !needsNylas ? <Separator /> : null}
-        {state.configured && !needsNylas ? (
+        {state.configured && !needsGmail ? <Separator /> : null}
+        {state.configured && !needsGmail ? (
           <ItemGroup aria-label="添加邮箱" className="gap-0 has-data-[size=sm]:gap-0">
             <AccountRow
               account={{

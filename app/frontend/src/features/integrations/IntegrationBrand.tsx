@@ -7,10 +7,10 @@ import etsyLogo from '@/assets/brands/integrations/etsy.png?inline';
 import facebookLogo from '@/assets/brands/integrations/facebook.png?inline';
 import fedexLogo from '@/assets/brands/integrations/fedex.png?inline';
 import frankfurterLogo from '@/assets/brands/integrations/frankfurter.svg';
+import gmailLogo from '@/assets/brands/integrations/gmail.svg';
 import googleTranslateLogo from '@/assets/brands/integrations/google-translate.png?inline';
 import instagramLogo from '@/assets/brands/integrations/instagram.png?inline';
 import medusaLogo from '@/assets/brands/integrations/medusa.svg';
-import nylasLogo from '@/assets/brands/integrations/nylas.png?inline';
 import openaiLogo from '@/assets/brands/integrations/openai.png?inline';
 import upsLogo from '@/assets/brands/integrations/ups.svg';
 import wechatLogo from '@/assets/brands/integrations/wechat.svg';
@@ -35,7 +35,7 @@ const serviceDisplay: Record<string, ServiceBrandDisplay> = {
   ups: { logo: upsLogo },
   yuntu: { icon: Package, rainbow: true },
   zernio: { logo: zernioLogo, logoClass: 'rounded-lg' },
-  nylas: { logo: nylasLogo, logoClass: 'rounded-full' },
+  gmail: { logo: gmailLogo },
   'site-analytics': { icon: BarChart3, rainbow: true },
   'openai-codex': { logo: openaiLogo },
   'custom-ai-api': { icon: Braces, rainbow: true },

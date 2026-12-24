@@ -15,6 +15,14 @@ export const zDraftVersion = z.object({
     revision: z.string()
 });
 
+export const zLegacyMailboxNotice = z.object({
+    accountId: z.string(),
+    authStatus: z.string(),
+    email: z.string(),
+    reauthReason: z.string().nullish(),
+    reboundGmailAccountId: z.string().nullish()
+});
+
 export const zMailAccountHealthSummary = z.object({
     accountId: z.string(),
     address: z.string(),
@@ -230,6 +238,11 @@ export const zMailInlineImageResponse = z.object({
     url: z.string()
 });
 
+export const zMailMigrationReportResponse = z.object({
+    blockedLegacySendJobs: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    legacyAccounts: z.array(zLegacyMailboxNotice)
+});
+
 export const zMailNotificationHealthSummary = z.object({
     activeSubscriptions: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     failedJobs7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
@@ -435,11 +448,15 @@ export const zMailSyncStatus = z.object({
     finishedAt: z.string().nullish(),
     lastCompletedAt: z.string().nullish(),
     lastManualCompletedAt: z.string().nullish(),
+    lastObservedAt: z.string().nullish(),
     lastSyncedAt: z.string().nullish(),
+    observedLatestHistoryId: z.string().nullish(),
+    processedHistoryId: z.string().nullish(),
     requested: z.boolean().nullish(),
     state: z.string(),
     syncedCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    totalCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
+    totalCount: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish(),
+    unresolvedBadMessages: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).nullish()
 });
 
 export const zMailThreadActionRequest = z.object({
@@ -644,17 +661,17 @@ export const zMailDisconnectBody = zMailDisconnectRequest;
 
 export const zMailDisconnectResponse = zMailDisconnectedResponse;
 
-export const zListNylasMailDraftsResponse = zMailDraftList;
+export const zListMailDraftsResponse = zMailDraftList;
 
-export const zDiscardNylasMailDraftBody = zMailDraftDiscard;
+export const zDiscardMailDraftBody = zMailDraftDiscard;
 
-export const zDiscardNylasMailDraftResponse = zMailDraftDiscarded;
+export const zDiscardMailDraftResponse = zMailDraftDiscarded;
 
-export const zSaveNylasMailDraftBody = zMailDraftWrite;
+export const zSaveMailDraftBody = zMailDraftWrite;
 
-export const zSaveNylasMailDraftResponse = zMailDraft;
+export const zSaveMailDraftResponse = zMailDraft;
 
-export const zReadNylasMailDraftVersionResponse = zDraftVersion;
+export const zReadMailDraftVersionResponse = zDraftVersion;
 
 export const zMailHealthSummaryResponse2 = zMailHealthSummaryResponse;
 
@@ -663,6 +680,8 @@ export const zMailInboxResponse2 = zMailInboxResponse;
 export const zMailInlineImageResponse2 = zMailInlineImageResponse;
 
 export const zMailMessageResponse2 = zMailMessageResponse;
+
+export const zGetMailMigrationReportResponse = zMailMigrationReportResponse;
 
 export const zMailNotificationPreviewResponse2 = zMailNotificationPreviewResponse;
 

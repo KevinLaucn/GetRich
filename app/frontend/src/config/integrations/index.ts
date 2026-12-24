@@ -192,12 +192,12 @@ const yuntu: IntegrationProvider = {
   },
 };
 
-const nylas: IntegrationProvider = {
-  id: 'nylas',
+const gmail: IntegrationProvider = {
+  id: 'gmail',
   category: 'social',
-  name: 'Nylas',
-  purpose: '连接 Gmail、Outlook 和 IMAP 邮箱。',
-  homepage: 'https://www.nylas.com/',
+  name: 'Gmail',
+  purpose: '通过 Google Cloud OAuth 2.0 与 Gmail 官方 API 收发邮件、Pub/Sub 推送与增量同步。',
+  homepage: 'https://developers.google.com/workspace/gmail/api',
   implemented: true,
   capabilities: {
     canConfigure: true,
@@ -235,7 +235,7 @@ export const integrationProviders: IntegrationProvider[] = [
   fedex,
   ups,
   yuntu,
-  nylas,
+  gmail,
   zernio,
   wechatBot,
   openaiCodex,

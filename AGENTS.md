@@ -2,9 +2,9 @@
 
 - 前端位于 `app/frontend/`；Rust 后端位于 `app/backend/crates/`，SQL 迁移和数据库回归位于 `app/backend/migrations/`、`app/backend/tests/`。PostgreSQL 基础见 [初始化说明](docs/postgresql.md)。
 - 先读 `docs/architecture.md`、`docs/development.md`；主题变更再读 `docs/theme.md`。
-- 从 [项目技能入口](.agents/README.md) 按任务选择技能，包括 UI 和 Nylas 邮件集成。
+- 从 [项目技能入口](.agents/README.md) 按任务选择技能，包括 UI、Gmail 官方 API 邮件集成与 Zernio 社媒集成。
 - 所有问题修复必须先读 [根因修复技能](.agents/skills/getrich-bugfix/SKILL.md)：凭证据定位根因，在责任层做最小充分修复，禁止只遮盖症状。
-- 部署或验收邮件 Webhook 前，先走 [项目邮件部署技能](.agents/skills/facai-mail-deploy/SKILL.md) 和 [Webhook 部署说明](docs/nylas-webhook.md)。普通应用上线不代表 Webhook 已启用。
+- 部署或验收邮件 Pub/Sub Push 前，先走 [项目邮件部署技能](.agents/skills/facai-mail-deploy/SKILL.md) 和 [Gmail 迁移验收指南](docs/gmail-migration-acceptance.md)。普通应用上线不代表 Pub/Sub Push 已启用。
 - UI 任务先读 [UI 开发规范](docs/ui.md)，使用 `facai-ui` 技能；即使技能未自动加载，也要先读这份规范。所有 UI 优先用现有 ReUI 等组件库，包括基础控件和微交互；官方方案不满足时先说明缺口、征得用户确认再自定义。不在业务代码里硬编码视觉值、交互规则或复制组件。
 - 每次 UI 开发遵守 [UI 技能的硬性规则](.agents/skills/facai-ui/SKILL.md#硬性规则所有代理与-ide-一律执行)：不手搓或复制现成组件，不在业务层写死字体等视觉值，确需新增自定义组件先说明并获确认；异步区块按最终布局复用骨架。
 - 根目录使用 npm workspaces。统一执行 `npm run check`、`npm run build`；只维护根目录 `package-lock.json`。

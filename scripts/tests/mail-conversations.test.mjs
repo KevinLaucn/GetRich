@@ -9,12 +9,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 test('openapi contract exposes all logical mail conversation endpoints and schemas', () => {
   const openapi = JSON.parse(readFileSync(join(root, 'app/contracts/openapi.json'), 'utf8'));
   const expectedPaths = [
-    '/api/integrations/nylas/mail/conversation',
-    '/api/integrations/nylas/mail/conversations/search',
-    '/api/integrations/nylas/mail/conversations/merge',
-    '/api/integrations/nylas/mail/conversations/unlink',
-    '/api/integrations/nylas/mail/conversations/split',
-    '/api/integrations/nylas/mail/conversations/subject',
+    '/api/mail/conversation',
+    '/api/mail/conversations/search',
+    '/api/mail/conversations/merge',
+    '/api/mail/conversations/unlink',
+    '/api/mail/conversations/split',
+    '/api/mail/conversations/subject',
   ];
   for (const path of expectedPaths) {
     assert.ok(openapi.paths[path], `Expected OpenAPI path ${path}`);

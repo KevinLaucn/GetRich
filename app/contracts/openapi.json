@@ -3646,172 +3646,6 @@
         }
       }
     },
-    "/api/account/integrations/nylas/configuration": {
-      "get": {
-        "operationId": "nylasConfigurationRead",
-        "responses": {
-          "200": {
-            "description": "Configuration metadata (never secrets)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NylasIntegrationConfigurationResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Login required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Administrator required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "operationId": "nylasConfigurationUpdate",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/IntegrationNylasUpdateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Verified and saved",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NylasIntegrationConfigurationResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Configuration changed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Provider did not verify candidate",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/account/integrations/nylas/disable": {
-      "post": {
-        "operationId": "nylasConfigurationDisable",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/IntegrationNylasDisableRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Runtime flags disabled locally without calling Nylas",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NylasIntegrationConfigurationResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Configuration changed or not configured",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/account/integrations/nylas/test": {
-      "post": {
-        "operationId": "nylasConfigurationTest",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/IntegrationNylasDraft"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Read-only candidate check",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NylasIntegrationTestResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/account/integrations/shipping/rates": {
       "post": {
         "operationId": "shippingQuoteRates",
@@ -5776,14 +5610,55 @@
         }
       }
     },
-    "/api/integrations/nylas/authorize": {
-      "post": {
-        "operationId": "nylasAuthorize",
+    "/api/integrations/gmail": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "getGmailIntegration",
+        "responses": {
+          "200": {
+            "description": "Gmail integration configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GmailIntegrationConfigurationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Login required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "putGmailIntegration",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NylasAuthorizeRequest"
+                "$ref": "#/components/schemas/IntegrationGmailUpdateRequest"
               }
             }
           },
@@ -5791,11 +5666,31 @@
         },
         "responses": {
           "200": {
-            "description": "nylasAuthorize",
+            "description": "Updated Gmail integration configuration",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NylasAuthorizeResponse"
+                  "$ref": "#/components/schemas/GmailIntegrationConfigurationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -5803,46 +5698,77 @@
         }
       }
     },
-    "/api/integrations/nylas/callback": {
-      "get": {
-        "operationId": "nylasCallback",
-        "parameters": [
-          {
-            "name": "state",
-            "in": "query",
-            "description": "Authorization attempt state",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "code",
-            "in": "query",
-            "description": "Authorization code on approval",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "error",
-            "in": "query",
-            "description": "Provider error on denial",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
+    "/api/integrations/gmail/authorize": {
+      "post": {
+        "tags": [
+          "mail"
         ],
+        "operationId": "authorizeGmail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GmailAuthorizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "303": {
-            "description": "nylasCallback"
+          "200": {
+            "description": "Google OAuth authorization URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GmailAuthorizeResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Gmail integration disabled or missing configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           }
         }
       }
     },
-    "/api/integrations/nylas/mail/accounts": {
+    "/api/integrations/gmail/test": {
+      "post": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "testGmailIntegration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationGmailTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Gmail configuration test result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GmailIntegrationTestResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mail/accounts": {
       "get": {
         "operationId": "mailAccounts",
         "responses": {
@@ -5859,7 +5785,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/aliases": {
+    "/api/mail/aliases": {
       "get": {
         "operationId": "mailAliases",
         "parameters": [
@@ -5886,7 +5812,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/archive": {
+    "/api/mail/archive": {
       "post": {
         "operationId": "mailArchive",
         "parameters": [
@@ -5923,7 +5849,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/attachment": {
+    "/api/mail/attachment": {
       "get": {
         "operationId": "mailAttachment",
         "parameters": [
@@ -5995,7 +5921,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/connection-check": {
+    "/api/mail/connection-check": {
       "get": {
         "operationId": "mailConnectionCheck",
         "parameters": [
@@ -6022,7 +5948,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/connection-details": {
+    "/api/mail/connection-details": {
       "get": {
         "operationId": "mailConnectionDetails",
         "parameters": [
@@ -6049,7 +5975,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/connection-test": {
+    "/api/mail/connection-test": {
       "get": {
         "operationId": "mailConnectionTest",
         "parameters": [
@@ -6076,7 +6002,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/contact-picture": {
+    "/api/mail/contact-picture": {
       "get": {
         "operationId": "mailContactPicture",
         "parameters": [
@@ -6111,7 +6037,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/conversation": {
+    "/api/mail/conversation": {
       "get": {
         "operationId": "mailConversationMeta",
         "parameters": [
@@ -6146,7 +6072,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/conversations/merge": {
+    "/api/mail/conversations/merge": {
       "post": {
         "operationId": "mailConversationMerge",
         "requestBody": {
@@ -6173,7 +6099,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/conversations/search": {
+    "/api/mail/conversations/search": {
       "get": {
         "operationId": "mailConversationSearch",
         "parameters": [
@@ -6235,7 +6161,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/conversations/split": {
+    "/api/mail/conversations/split": {
       "post": {
         "operationId": "mailConversationSplit",
         "requestBody": {
@@ -6262,7 +6188,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/conversations/subject": {
+    "/api/mail/conversations/subject": {
       "patch": {
         "operationId": "mailConversationRename",
         "requestBody": {
@@ -6289,7 +6215,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/conversations/unlink": {
+    "/api/mail/conversations/unlink": {
       "post": {
         "operationId": "mailConversationUnlink",
         "requestBody": {
@@ -6316,7 +6242,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/desktop-sync": {
+    "/api/mail/desktop-sync": {
       "get": {
         "operationId": "mailDesktopSync",
         "parameters": [
@@ -6400,7 +6326,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/disconnect": {
+    "/api/mail/disconnect": {
       "post": {
         "operationId": "mailDisconnect",
         "parameters": [
@@ -6437,9 +6363,9 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/drafts": {
+    "/api/mail/drafts": {
       "get": {
-        "operationId": "listNylasMailDrafts",
+        "operationId": "listMailDrafts",
         "parameters": [
           {
             "name": "account",
@@ -6495,9 +6421,9 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/drafts/discard": {
+    "/api/mail/drafts/discard": {
       "post": {
-        "operationId": "discardNylasMailDraft",
+        "operationId": "discardMailDraft",
         "parameters": [
           {
             "name": "account",
@@ -6552,9 +6478,9 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/drafts/save": {
+    "/api/mail/drafts/save": {
       "post": {
-        "operationId": "saveNylasMailDraft",
+        "operationId": "saveMailDraft",
         "parameters": [
           {
             "name": "account",
@@ -6609,9 +6535,9 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/drafts/version": {
+    "/api/mail/drafts/version": {
       "get": {
-        "operationId": "readNylasMailDraftVersion",
+        "operationId": "readMailDraftVersion",
         "parameters": [
           {
             "name": "account",
@@ -6664,7 +6590,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/health-summary": {
+    "/api/mail/health-summary": {
       "get": {
         "operationId": "mailHealthSummary",
         "responses": {
@@ -6681,7 +6607,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/inbox": {
+    "/api/mail/inbox": {
       "get": {
         "operationId": "mailInbox",
         "parameters": [
@@ -6745,7 +6671,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/inline-image": {
+    "/api/mail/inline-image": {
       "get": {
         "operationId": "mailInlineImage",
         "parameters": [
@@ -6811,7 +6737,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/message": {
+    "/api/mail/message": {
       "get": {
         "operationId": "mailMessage",
         "parameters": [
@@ -6874,7 +6800,27 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/notification-preview": {
+    "/api/mail/migration-report": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "operationId": "getMailMigrationReport",
+        "responses": {
+          "200": {
+            "description": "Legacy Nylas migration status report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailMigrationReportResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mail/notification-preview": {
       "get": {
         "operationId": "mailNotificationPreview",
         "parameters": [
@@ -6901,7 +6847,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/raw-message": {
+    "/api/mail/raw-message": {
       "get": {
         "operationId": "mailRawMessage",
         "parameters": [
@@ -6940,7 +6886,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/resync": {
+    "/api/mail/resync": {
       "post": {
         "operationId": "mailResync",
         "parameters": [
@@ -6977,7 +6923,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/send": {
+    "/api/mail/send": {
       "post": {
         "operationId": "mailSend",
         "parameters": [
@@ -7014,7 +6960,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/send-history": {
+    "/api/mail/send-history": {
       "get": {
         "operationId": "mailSendHistory",
         "parameters": [
@@ -7053,7 +6999,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/send/{jobId}": {
+    "/api/mail/send/{jobId}": {
       "get": {
         "operationId": "mailSendStatus",
         "parameters": [
@@ -7081,7 +7027,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/send/{jobId}/cancel": {
+    "/api/mail/send/{jobId}/cancel": {
       "post": {
         "operationId": "mailSendCancel",
         "parameters": [
@@ -7109,7 +7055,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/send/{jobId}/release": {
+    "/api/mail/send/{jobId}/release": {
       "post": {
         "operationId": "mailSendRelease",
         "parameters": [
@@ -7147,7 +7093,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/sender-defaults": {
+    "/api/mail/sender-defaults": {
       "post": {
         "operationId": "mailSenderDefaults",
         "parameters": [
@@ -7184,7 +7130,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/sender-name": {
+    "/api/mail/sender-name": {
       "post": {
         "operationId": "mailSenderName",
         "parameters": [
@@ -7221,7 +7167,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/sidebar-counts": {
+    "/api/mail/sidebar-counts": {
       "get": {
         "operationId": "mailSidebarCounts",
         "parameters": [
@@ -7248,7 +7194,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/signature": {
+    "/api/mail/signature": {
       "post": {
         "operationId": "mailSignature",
         "parameters": [
@@ -7285,7 +7231,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/spam": {
+    "/api/mail/spam": {
       "post": {
         "operationId": "mailSpam",
         "parameters": [
@@ -7322,7 +7268,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/star": {
+    "/api/mail/star": {
       "post": {
         "operationId": "mailStar",
         "parameters": [
@@ -7359,7 +7305,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/sync-retry": {
+    "/api/mail/sync-retry": {
       "post": {
         "operationId": "mailSyncRetry",
         "parameters": [
@@ -7396,7 +7342,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/sync-status": {
+    "/api/mail/sync-status": {
       "get": {
         "operationId": "mailSync",
         "parameters": [
@@ -7423,7 +7369,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/thread": {
+    "/api/mail/thread": {
       "get": {
         "operationId": "mailThread",
         "parameters": [
@@ -7515,7 +7461,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/thread-route": {
+    "/api/mail/thread-route": {
       "get": {
         "operationId": "mailThreadRoute",
         "parameters": [
@@ -7542,7 +7488,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/total-count": {
+    "/api/mail/total-count": {
       "get": {
         "operationId": "mailTotalCount",
         "parameters": [
@@ -7569,7 +7515,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/trash": {
+    "/api/mail/trash": {
       "post": {
         "operationId": "mailTrash",
         "parameters": [
@@ -7606,7 +7552,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/unread": {
+    "/api/mail/unread": {
       "post": {
         "operationId": "mailUnread",
         "parameters": [
@@ -7643,7 +7589,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/unread-count": {
+    "/api/mail/unread-count": {
       "get": {
         "operationId": "mailUnreadCount",
         "parameters": [
@@ -7670,7 +7616,7 @@
         }
       }
     },
-    "/api/integrations/nylas/mail/webhook-status": {
+    "/api/mail/webhook-status": {
       "get": {
         "operationId": "mailWebhookStatus",
         "parameters": [
@@ -7690,77 +7636,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MailWebhookStatusResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/integrations/nylas/save": {
-      "post": {
-        "operationId": "nylasSave",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NylasSaveRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "nylasSave",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NylasSaveResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/integrations/nylas/status": {
-      "get": {
-        "operationId": "nylasStatus",
-        "responses": {
-          "200": {
-            "description": "nylasStatus",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NylasStatusResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/integrations/nylas/test": {
-      "post": {
-        "operationId": "nylasTest",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NylasTestRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "nylasTest",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NylasTestResponse"
                 }
               }
             }
@@ -11581,6 +11456,153 @@
         },
         "additionalProperties": false
       },
+      "GmailAuthorizeRequest": {
+        "type": "object",
+        "properties": {
+          "reauthorizeEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "returnTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "GmailAuthorizeResponse": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GmailIntegrationConfigurationResponse": {
+        "type": "object",
+        "required": [
+          "configured",
+          "enabled",
+          "hasClientSecret",
+          "pubsubEnabled",
+          "syncEnabled",
+          "trackingEnabled",
+          "trackingAvailable",
+          "callbackUrl",
+          "pubsubWebhookUrl",
+          "requiredScopes"
+        ],
+        "properties": {
+          "callbackUrl": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hasClientSecret": {
+            "type": "boolean"
+          },
+          "pubsubAudience": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubEnabled": {
+            "type": "boolean"
+          },
+          "pubsubProjectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubServiceAccountEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubSubscription": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubTopic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubWebhookUrl": {
+            "type": "string"
+          },
+          "requiredScopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "syncEnabled": {
+            "type": "boolean"
+          },
+          "trackingAvailable": {
+            "type": "boolean"
+          },
+          "trackingEnabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GmailIntegrationTestResponse": {
+        "type": "object",
+        "required": [
+          "state",
+          "callbackUrl",
+          "pubsubWebhookUrl"
+        ],
+        "properties": {
+          "callbackUrl": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubWebhookUrl": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/IntegrationGmailTestState"
+          }
+        }
+      },
       "GoogleTranslateConfigurationResponse": {
         "type": "object",
         "required": [
@@ -11761,14 +11783,6 @@
         },
         "additionalProperties": false
       },
-      "IntegrationCallbackState": {
-        "type": "string",
-        "enum": [
-          "unknown",
-          "registered",
-          "not_registered"
-        ]
-      },
       "IntegrationCapabilities": {
         "type": "object",
         "required": [
@@ -11803,8 +11817,7 @@
       "IntegrationCredential": {
         "type": "string",
         "enum": [
-          "nylas_api_key",
-          "nylas_webhook_secret",
+          "gmail_client_secret",
           "zernio_api_key",
           "zernio_webhook_secret",
           "google_translate_api_key",
@@ -11861,6 +11874,151 @@
             "type": "string"
           }
         }
+      },
+      "IntegrationGmailTestRequest": {
+        "type": "object",
+        "required": [
+          "clientId"
+        ],
+        "properties": {
+          "clientId": {
+            "type": "string"
+          },
+          "clientSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "pubsubAudience": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "pubsubProjectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubServiceAccountEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubSubscription": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubTopic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "IntegrationGmailTestState": {
+        "type": "string",
+        "enum": [
+          "verified",
+          "invalid_client_id",
+          "missing_secret",
+          "invalid_pubsub_config",
+          "unavailable"
+        ]
+      },
+      "IntegrationGmailUpdateRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "clientId"
+        ],
+        "properties": {
+          "clientId": {
+            "type": "string"
+          },
+          "clientSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "pubsubAudience": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "pubsubProjectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubServiceAccountEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubSubscription": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pubsubTopic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "syncEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "trackingEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "IntegrationLifecycleListResponse": {
         "type": "object",
@@ -11931,182 +12089,6 @@
             ]
           }
         }
-      },
-      "IntegrationNylasDisableRequest": {
-        "type": "object",
-        "required": [
-          "revision"
-        ],
-        "properties": {
-          "disableSync": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "disableTracking": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "disableWebhook": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "revision": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "IntegrationNylasDraft": {
-        "type": "object",
-        "required": [
-          "applicationId",
-          "region"
-        ],
-        "properties": {
-          "apiKey": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "writeOnly": true
-          },
-          "applicationId": {
-            "type": "string"
-          },
-          "region": {
-            "$ref": "#/components/schemas/NylasRegion"
-          },
-          "syncEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "trackingEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "webhookDestinationId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "webhookEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "webhookSecret": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "writeOnly": true
-          },
-          "webhookState": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/IntegrationWebhookState"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false
-      },
-      "IntegrationNylasTestState": {
-        "type": "string",
-        "enum": [
-          "verified",
-          "invalid_key",
-          "application_mismatch",
-          "unavailable",
-          "insufficient_access",
-          "rate_limited"
-        ]
-      },
-      "IntegrationNylasUpdateRequest": {
-        "type": "object",
-        "required": [
-          "revision",
-          "applicationId",
-          "region"
-        ],
-        "properties": {
-          "apiKey": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "writeOnly": true
-          },
-          "applicationId": {
-            "type": "string"
-          },
-          "region": {
-            "$ref": "#/components/schemas/NylasRegion"
-          },
-          "revision": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "syncEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "trackingEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "webhookDestinationId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "webhookEnabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "webhookSecret": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "writeOnly": true
-          },
-          "webhookState": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/IntegrationWebhookState"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false
       },
       "IntegrationToggleRequest": {
         "type": "object",
@@ -12183,6 +12165,38 @@
               "null"
             ],
             "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "LegacyMailboxNotice": {
+        "type": "object",
+        "required": [
+          "accountId",
+          "email",
+          "authStatus"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "authStatus": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "reauthReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reboundGmailAccountId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -13424,6 +13438,26 @@
         },
         "additionalProperties": false
       },
+      "MailMigrationReportResponse": {
+        "type": "object",
+        "required": [
+          "legacyAccounts",
+          "blockedLegacySendJobs"
+        ],
+        "properties": {
+          "blockedLegacySendJobs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "legacyAccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LegacyMailboxNotice"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "MailNotificationHealthSummary": {
         "type": "object",
         "required": [
@@ -14393,7 +14427,25 @@
               "null"
             ]
           },
+          "lastObservedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "lastSyncedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observedLatestHistoryId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "processedHistoryId": {
             "type": [
               "string",
               "null"
@@ -14414,6 +14466,14 @@
             "minimum": 0
           },
           "totalCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "unresolvedBadMessages": {
             "type": [
               "integer",
               "null"
@@ -14983,6 +15043,12 @@
               "type": "string"
             }
           },
+          "authStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "canDisconnect": {
             "type": [
               "boolean",
@@ -15039,6 +15105,12 @@
           },
           "provider": {
             "type": "string"
+          },
+          "reauthReason": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "replyTo": {
             "type": [
@@ -15372,318 +15444,6 @@
             }
           }
         ]
-      },
-      "NylasAuthProvider": {
-        "type": "string",
-        "enum": [
-          "google",
-          "microsoft",
-          "imap",
-          "yahoo",
-          "icloud"
-        ]
-      },
-      "NylasAuthorizeRequest": {
-        "type": "object",
-        "properties": {
-          "provider": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/NylasAuthProvider"
-              }
-            ]
-          },
-          "reauthorizeEmail": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "returnTo": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
-      },
-      "NylasAuthorizeResponse": {
-        "type": "object",
-        "required": [
-          "url"
-        ],
-        "properties": {
-          "url": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "NylasIntegrationConfigurationResponse": {
-        "type": "object",
-        "required": [
-          "configured",
-          "enabled",
-          "hasApiKey",
-          "hasWebhookSecret",
-          "webhookState",
-          "webhookEnabled",
-          "syncEnabled",
-          "trackingEnabled",
-          "trackingAvailable",
-          "callbackUrl",
-          "webhookUrl",
-          "callbackState"
-        ],
-        "properties": {
-          "applicationId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "callbackState": {
-            "$ref": "#/components/schemas/IntegrationCallbackState"
-          },
-          "callbackUrl": {
-            "type": "string"
-          },
-          "configured": {
-            "type": "boolean"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "hasApiKey": {
-            "type": "boolean"
-          },
-          "hasWebhookSecret": {
-            "type": "boolean"
-          },
-          "region": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/NylasRegion"
-              }
-            ]
-          },
-          "revision": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "syncEnabled": {
-            "type": "boolean"
-          },
-          "trackingAvailable": {
-            "type": "boolean"
-          },
-          "trackingEnabled": {
-            "type": "boolean"
-          },
-          "webhookDestinationId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "webhookEnabled": {
-            "type": "boolean"
-          },
-          "webhookState": {
-            "$ref": "#/components/schemas/IntegrationWebhookState"
-          },
-          "webhookUrl": {
-            "type": "string"
-          }
-        }
-      },
-      "NylasIntegrationTestResponse": {
-        "type": "object",
-        "required": [
-          "state",
-          "callbackState",
-          "callbackUrl"
-        ],
-        "properties": {
-          "callbackState": {
-            "$ref": "#/components/schemas/IntegrationCallbackState"
-          },
-          "callbackUrl": {
-            "type": "string"
-          },
-          "state": {
-            "$ref": "#/components/schemas/IntegrationNylasTestState"
-          }
-        }
-      },
-      "NylasPublicAccount": {
-        "type": "object",
-        "properties": {
-          "email": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "provider": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
-      },
-      "NylasPublicConfig": {
-        "type": "object",
-        "required": [
-          "name",
-          "applicationId",
-          "region",
-          "accounts"
-        ],
-        "properties": {
-          "accounts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/NylasPublicAccount"
-            }
-          },
-          "applicationId": {
-            "type": "string"
-          },
-          "callback": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "environment": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "name": {
-            "type": "string"
-          },
-          "region": {
-            "$ref": "#/components/schemas/NylasRegion"
-          }
-        },
-        "additionalProperties": false
-      },
-      "NylasRegion": {
-        "type": "string",
-        "enum": [
-          "us",
-          "eu"
-        ]
-      },
-      "NylasSaveRequest": {
-        "type": "object",
-        "required": [
-          "testId"
-        ],
-        "properties": {
-          "testId": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "NylasSaveResponse": {
-        "type": "object",
-        "required": [
-          "configured",
-          "callbackUrl"
-        ],
-        "properties": {
-          "callbackUrl": {
-            "type": "string"
-          },
-          "configured": {
-            "$ref": "#/components/schemas/NylasPublicConfig"
-          }
-        },
-        "additionalProperties": false
-      },
-      "NylasStatusResponse": {
-        "type": "object",
-        "required": [
-          "trackingAvailable",
-          "callbackUrl"
-        ],
-        "properties": {
-          "callbackUrl": {
-            "type": "string"
-          },
-          "configured": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/NylasPublicConfig"
-              }
-            ]
-          },
-          "managed": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "trackingAvailable": {
-            "type": "boolean"
-          }
-        },
-        "additionalProperties": false
-      },
-      "NylasTestRequest": {
-        "type": "object",
-        "required": [
-          "name",
-          "region",
-          "apiKey"
-        ],
-        "properties": {
-          "apiKey": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "region": {
-            "$ref": "#/components/schemas/NylasRegion"
-          }
-        },
-        "additionalProperties": false
-      },
-      "NylasTestResponse": {
-        "type": "object",
-        "required": [
-          "testId",
-          "result"
-        ],
-        "properties": {
-          "result": {
-            "$ref": "#/components/schemas/NylasPublicConfig"
-          },
-          "testId": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
       },
       "ProviderHealth": {
         "type": "object",
@@ -16682,7 +16442,7 @@
           "minDesktopVersion",
           "recommendedDesktopVersion",
           "accountApiEnabled",
-          "nylasEnabled",
+          "mailEnabled",
           "capabilities"
         ],
         "properties": {
@@ -16697,6 +16457,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "mailEnabled": {
+            "type": "boolean"
           },
           "minDesktopVersion": {
             "type": "string"

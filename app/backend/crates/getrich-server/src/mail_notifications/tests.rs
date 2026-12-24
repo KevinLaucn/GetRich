@@ -1,12 +1,9 @@
 use super::*;
-use crate::integration_settings::SavedNylasSettings;
-use crate::state::{ForegroundNotificationItem, MailForegroundHub, PersistedNylasRuntime};
-use axum::{Json, Router, routing::get};
+use crate::integration_settings::SavedGmailSettings;
+use crate::state::{ForegroundNotificationItem, MailForegroundHub};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use getrich_core::contracts::NylasRegion;
-use getrich_db::mail_archive::MailArchiveStore;
+use getrich_db::gmail::PostgresGmailStore;
 use getrich_db::pool::open_url_pool;
-use getrich_integrations::nylas::NylasClient;
 use getrich_integrations::web_push::VapidConfig;
 use std::sync::Mutex;
 
@@ -119,13 +116,13 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         "getrich_mail_app",
     );
     let crypto = test_crypto();
-    let local_id = crypto.stable_id("mail-account", &[APP_ID, GRANT_ID]);
-    sqlx::query(
-        "SELECT facai.upsert_local_nylas_binding($1,'us',$2,'fixture@example.test','google')",
+    let local_id = crypto.stable_id("mail-account", &["gmail", GRANT_ID]);
+    let (ws, acct): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT workspace_id, account_id FROM facai.gmail_upsert_account_with_sub($1, $2, 'fixture@example.test', 'fixture-push-sub', NULL)",
     )
     .bind(APP_ID)
     .bind(GRANT_ID)
-    .execute(&owner)
+    .fetch_one(&owner)
     .await
     .unwrap();
     let push_store = MailPushStore::new(pool.clone());
@@ -183,56 +180,31 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         ("fixture-history", "inbound", 6),
         ("fixture-outgoing", "outbound", 2),
     ] {
-        sqlx::query("SELECT facai.write_local_mail_archive($1,'us',$2,
+        sqlx::query("SELECT facai.gmail_upsert_message($1,$2,
           jsonb_build_object('id',$3::text,'thread_id','fixture-thread','direction',$4::text,
-            'folders',jsonb_build_array('box'),
+            'label_ids',jsonb_build_array('INBOX'),
             'subject','Sample subject','snippet','Sample summary','body','Never include full body',
             'from',jsonb_build_array(jsonb_build_object('name','Sample sender','email','sender@example.test')),
             'date',extract(epoch from now()-make_interval(mins=>$5))::bigint),now())")
-            .bind(APP_ID).bind(GRANT_ID).bind(id).bind(direction).bind(minutes)
+            .bind(ws).bind(acct).bind(id).bind(direction).bind(minutes)
             .execute(&owner).await.unwrap();
     }
 
-    let mock = Router::new().route(
-        "/v3/grants/{grant}/folders",
-        get(|| async { Json(json!({"data":[{"id":"box","attributes":["\\Inbox"]}]})) }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
-
-    let nylas = NylasRuntime {
-        client: NylasClient::new(),
-        managed: true,
-        tracking_available: false,
-        sync_available: false,
-        persisted: Some(PersistedNylasRuntime {
-            pool: pool.clone(),
-            settings: tokio::sync::watch::channel(Some(SavedNylasSettings {
-                enabled: true,
-                application_id: APP_ID.into(),
-                region: NylasRegion::Us,
-                api_key: "synthetic".into(),
-                webhook_secret: None,
-                webhook_destination_id: None,
-                webhook_enabled: false,
-                sync_enabled: false,
-                tracking_enabled: true,
-                callback_state: Default::default(),
-                callback_checked_url: None,
-            }))
-            .1,
-            api_origin_override: Some(format!("http://{addr}")),
-        }),
-        archive: Some(MailArchiveStore::new(pool.clone())),
-        local_json_path: Default::default(),
-        draft: Default::default(),
-        authorization: Default::default(),
-        op_lock: Default::default(),
-        handles: Default::default(),
-        handle_secret: [0; 32],
-        picture_cache: Default::default(),
-    };
+    let gmail_store = PostgresGmailStore::new(pool.clone(), crypto.clone());
+    let gmail_settings = tokio::sync::watch::channel(Some(SavedGmailSettings {
+        enabled: true,
+        client_id: APP_ID.into(),
+        client_secret: "synthetic".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
+        sync_enabled: false,
+        tracking_enabled: true,
+    }))
+    .1;
     let push = PushRuntime {
         store: push_store,
         vapid: VapidConfig {
@@ -263,7 +235,7 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
         let ForegroundNotificationItem::Mail(event) =
             tokio::time::timeout(Duration::from_secs(3), rx.recv())
                 .await
-                .expect("mock Nylas and archive should emit an event")
+                .expect("Gmail archive should emit an event")
                 .unwrap()
         else {
             panic!("expected mail foreground notification");
@@ -283,7 +255,8 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
     let (result, event) = tokio::join!(
         scan_accounts(
             &push,
-            &nylas,
+            &gmail_store,
+            &gmail_settings,
             &crypto,
             "local-preview",
             &mut scan_state,
@@ -295,7 +268,8 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
     assert_eq!(*seen.lock().unwrap(), vec![(event.path, event.id)]);
     scan_accounts(
         &push,
-        &nylas,
+        &gmail_store,
+        &gmail_settings,
         &crypto,
         "local-preview",
         &mut scan_state,
@@ -377,5 +351,4 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
             "failed device is retried"
         );
     }
-    server.abort();
 }

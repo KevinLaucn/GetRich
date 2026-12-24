@@ -61,17 +61,18 @@ import { useMailSyncStatus } from '@/features/mail/MailSyncProvider';
 import {
   isSyncInProgress,
   lastSyncTimestamp,
+  syncLagSummary,
   syncProgressLabel,
 } from '@/features/mail/mail-sync-status';
 import { sampleMailboxConnection } from '@/features/mail/data/mailbox-settings-fixtures';
 import {
-  disconnectNylasMailbox,
-  readNylasMailboxAliases,
-  readNylasMailboxConnectionDetails,
-  readNylasMailboxWebhook,
-  setNylasSenderDefaults,
-  testNylasMailboxConnection,
-} from '@/services/integrations/nylas';
+  disconnectMailbox,
+  readMailboxAliases,
+  readMailboxConnectionDetails,
+  readMailboxWebhook,
+  setMailSenderDefaults,
+  testMailboxConnection,
+} from '@/services/integrations/mail';
 import type { MailSenderDefaultsPatch } from '@/services/http-client';
 import { AccountChoice } from '../components/AccountChoice';
 
@@ -142,7 +143,7 @@ const webhookStates: StateMap = {
   receiver_disabled: ['接收已关闭', 'secondary'],
   pending_secret: ['待填签名密钥', 'warning-light'],
   receiver_enabled: ['接收已启用', 'success-light'],
-  active: ['Nylas 已启用', 'success-light'],
+  active: ['Gmail 已启用', 'success-light'],
   failing: ['投递异常', 'warning-light'],
   failed: ['投递失败', 'destructive-light'],
   inactive: ['已暂停', 'secondary'],
@@ -343,7 +344,7 @@ function ConnectionReport({
   useEffect(() => {
     if (sample) return;
     const controller = new AbortController();
-    readNylasMailboxConnectionDetails(account.id, controller.signal).then(
+    readMailboxConnectionDetails(account.id, controller.signal).then(
       (result: ConnectionDetailsData) => {
         if (controller.signal.aborted) return;
         setDetails(result);
@@ -353,7 +354,7 @@ function ConnectionReport({
         if (!controller.signal.aborted) setDetails({ state: 'unknown' });
       },
     );
-    readNylasMailboxWebhook(account.id, controller.signal).then(
+    readMailboxWebhook(account.id, controller.signal).then(
       (result: WebhookData) => {
         if (!controller.signal.aborted) setWebhook(result);
       },
@@ -374,7 +375,7 @@ function ConnectionReport({
     try {
       const result = (sample
         ? { ...sampleMailboxConnection.test, checkedAt: new Date().toISOString() }
-        : await testNylasMailboxConnection(account.id, controller.signal)) as ConnectionTestResult;
+        : await testMailboxConnection(account.id, controller.signal)) as ConnectionTestResult;
       if (controller.signal.aborted) return;
       if (!dateLabel(result.checkedAt)) {
         setTestError('未能确认测试时间，请稍后重试。');
@@ -440,8 +441,8 @@ function ConnectionReport({
             <dl className="divide-y divide-border">
               <InfoRow label="连接服务">
                 <span className="inline-flex items-center gap-1.5">
-                  <IntegrationBrand id="nylas" compact className="h-3.5" />
-                  <span>Nylas</span>
+                  <IntegrationBrand id="gmail" compact className="h-3.5" />
+                  <span>Gmail</span>
                 </span>
               </InfoRow>
               {regionLabel && <InfoRow label="服务区域">{regionLabel}</InfoRow>}
@@ -455,6 +456,14 @@ function ConnectionReport({
                   </InfoRow>
                   <InfoRow label="已同步邮件" pending={syncLoading}>
                     {progressLabel || '—'}
+                  </InfoRow>
+                  <InfoRow label="增量水位" pending={syncLoading}>
+                    {syncLagSummary(syncStatus) ?? '—'}
+                  </InfoRow>
+                  <InfoRow label="待修复邮件" pending={syncLoading}>
+                    {syncStatus?.enabled && syncStatus.unresolvedBadMessages != null
+                      ? `${syncStatus.unresolvedBadMessages} 封`
+                      : '—'}
                   </InfoRow>
                 </>
               )}
@@ -559,7 +568,7 @@ function DisconnectMailboxDialog({
     try {
       const result = (sample
         ? { disconnected: true }
-        : await disconnectNylasMailbox(account.id, confirmEmail.trim())) as { disconnected?: boolean };
+        : await disconnectMailbox(account.id, confirmEmail.trim())) as { disconnected?: boolean };
       if (!result.disconnected) throw new Error('尚未确认邮箱已断开，请重试。');
       onRemoved(account.id);
       close();
@@ -585,7 +594,7 @@ function DisconnectMailboxDialog({
             <AlertDialogDescription>
               {sample
                 ? '只会移除此示例邮箱连接。'
-                : '将撤销此邮箱的 Nylas 授权并停止同步。原邮箱里的邮件和本地归档都会保留。'}
+                : '将撤销此邮箱的 Gmail 授权并停止同步。原邮箱里的邮件和本地归档都会保留。'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <label className="grid gap-2 text-sm">
@@ -693,7 +702,7 @@ function AccountSettingsDialog({
     if (sample) return undefined;
     const controller = new AbortController();
     setAliasesState('loading');
-    readNylasMailboxAliases(account.id, controller.signal)
+    readMailboxAliases(account.id, controller.signal)
       .then((result: { aliases?: string[]; providerSenderName?: unknown } | null) => {
         if (controller.signal.aborted) return;
         const list = Array.isArray(result?.aliases) ? result.aliases : [];
@@ -733,7 +742,7 @@ function AccountSettingsDialog({
     setPending(true);
     setError('');
     try {
-      const saved = sample ? { ...baseline, ...patch } : await setNylasSenderDefaults(account.id, patch);
+      const saved = sample ? { ...baseline, ...patch } : await setMailSenderDefaults(account.id, patch);
       onUpdated?.(account.id, {
         ...(saved.senderName != null ? { senderName: saved.senderName } : {}),
         replyTo: saved.replyTo ?? baseline.replyTo,

@@ -17,7 +17,7 @@ const project = 'getrich-pause-e2e-' + randomBytes(6).toString('hex');
 const env = Object.fromEntries(
   Object.entries(process.env).filter(
     ([k]) =>
-      !/^(GETRICH_|FACAI_|POSTGRES_|DATABASE_|NYLAS_|ZERNIO_|COMPOSE_|DOCKER_HOST$|DOCKER_CONTEXT$|PORT$)/.test(
+      !/^(GETRICH_|FACAI_|POSTGRES_|DATABASE_|GMAIL_|GOOGLE_|ZERNIO_|COMPOSE_|DOCKER_HOST$|DOCKER_CONTEXT$|PORT$)/.test(
         k,
       ),
   ),
@@ -68,10 +68,10 @@ let cookie = '';
 let started = false;
 const actor = 'fixture-admin@example.test',
   pass = randomBytes(24).toString('base64url');
-const grant = 'fixture-grant',
+const grant = 'gmail:sender@example.test',
   app = 'fixture-application';
-const ep = '/api/integrations/nylas/mail';
-const admin = '/api/account/integrations/nylas/configuration';
+const ep = '/api/mail';
+const admin = '/api/integrations/gmail';
 const json = async (method, url, payload, ok = 200) => {
   const r = await fetch(origin + url, {
     method,
@@ -81,6 +81,9 @@ const json = async (method, url, payload, ok = 200) => {
       'X-GetRich-Mail-Send-Protocol': '2',
       Referer: origin + '/app/mail',
       'Content-Type': 'application/json',
+      // Container replacement invalidates pooled sockets; fixture requests
+      // must connect to the actual replacement, never retry a write blindly.
+      Connection: 'close',
       ...(cookie ? { Cookie: cookie } : {}),
     },
     ...(payload ? { body: JSON.stringify(payload) } : {}),
@@ -139,8 +142,14 @@ const status = async (id, expect) => {
 const untilValue = async (message, timeoutMs, check) => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const value = await check();
-    if (value) return value;
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (error) {
+      // Only read-only polls use this helper. A restart can race a read
+      // socket; wait for the verified result, not for an arbitrary success.
+      if (!['ECONNRESET', 'ECONNREFUSED', 'UND_ERR_SOCKET'].includes(error?.cause?.code)) throw error;
+    }
     await sleep(300);
   }
   assert.fail(message);
@@ -153,10 +162,10 @@ try {
     )
     .replace(
       '      GETRICH_RUNTIME: docker',
-      '      GETRICH_RUNTIME: docker\n      GETRICH_ISOLATED_TEST_MODE: 1\n      GETRICH_TEST_NYLAS_API_ORIGIN: http://mock:9033',
+      '      GETRICH_RUNTIME: docker\n      GETRICH_ISOLATED_TEST_MODE: 1\n      GETRICH_TEST_GMAIL_API_ORIGIN: http://mock:9033',
     );
   assert.ok(
-    base.includes('GETRICH_TEST_NYLAS_API_ORIGIN: http://mock:9033') &&
+    base.includes('GETRICH_TEST_GMAIL_API_ORIGIN: http://mock:9033') &&
       base.includes('    image: node:22-bookworm'),
     'Production Compose structure changed; update the test-only mock injection',
   );
@@ -166,31 +175,60 @@ try {
     `
 import http from 'node:http';
 const counts=new Map();
+const sentMsgs=[];
 let bodyAvailable=false;
-const inbound={id:'repair-inbound',thread_id:'repair-thread',grant_id:'${grant}',
-  date:Math.floor(Date.now()/1000),subject:'Synthetic repair only',
-  from:[{email:'outside@example.test'}],to:[{email:'sender@example.test'}],folders:['INBOX'],unread:true};
 http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://mock:9033');
-  let body={data:[]}, code=200;
+  let body={}, code=200;
   if(u.pathname==='/count'){res.writeHead(200);res.end(String(counts.get(u.searchParams.get('subject'))||0));return;}
   if(u.pathname==='/enable-body'&&req.method==='POST'){bodyAvailable=true;res.writeHead(204);res.end();return;}
-  if(u.pathname==='/v3/applications'){body={data:{application_id:'${app}',region:'us',environment:'sandbox'}};}
-  else if(u.pathname==='/v3/applications/redirect-uris'){body={data:[{url:'${origin}/api/integrations/nylas/callback'}]};}
-  else if(u.pathname==='/v3/grants/${grant}/messages/send'&&req.method==='POST'){
-    let raw=''; for await(const c of req) raw+=c;const m=JSON.parse(raw);
-    if(!Array.isArray(m.to)||m.to.length!==1||m.to[0].email!=='recipient@example.test'){code=400;body={error:{type:'invalid'}};}
+  if(u.pathname==='/token'&&req.method==='POST'){
+    body={access_token:'mock-access-token',refresh_token:'mock-refresh-token',expires_in:3600,scope:'https://www.googleapis.com/auth/gmail.modify openid email',token_type:'Bearer'};
+  }else if(u.pathname==='/gmail/v1/users/me/profile'){
+    body={emailAddress:'sender@example.test',historyId:'100',messagesTotal:1,threadsTotal:1};
+  }else if(u.pathname==='/oauth2/v3/userinfo'){
+    body={sub:'sub-recovery-1',email:'sender@example.test',name:'Sender',email_verified:true};
+  }else if(u.pathname==='/gmail/v1/users/me/messages/send'&&req.method==='POST'){
+    let raw=''; for await(const c of req) raw+=c;
+    const m=JSON.parse(raw);
+    const mime=Buffer.from(m.raw||'','base64url').toString('utf8');
+    const subj=(mime.match(/^Subject:\\s*(.+)$/mi)?.[1]||'').trim();
+    const msgid=(mime.match(/^Message-ID:\\s*<?([^>\\r\\n]+)>?/mi)?.[1]||'').trim();
+    if(!mime.includes('recipient@example.test')){code=400;body={error:{message:'invalid'}};}
     else{
-      const count=(counts.get(m.subject)||0)+1;counts.set(m.subject,count);
-      body={data:{id:'sent-'+m.subject,thread_id:'thread-'+m.subject,grant_id:'${grant}',object:'message'}};
+      const count=(counts.get(subj)||0)+1;counts.set(subj,count);
+      const id='sent-'+subj;
+      sentMsgs.push({id,threadId:'thread-'+subj,labelIds:['SENT'],rfc_message_id:msgid,internalDate:String(Date.now()),historyId:'104'});
+      body={id,threadId:'thread-'+subj,labelIds:['SENT']};
     }
-  }
-  else if(u.pathname==='/v3/grants/${grant}') {body={data:{id:'${grant}',provider:'google',email:'sender@example.test'}};}
-  else if(u.pathname==='/v3/grants/${grant}/folders') {body={data:[{id:'INBOX',name:'Inbox'}]};}
-  else if(u.pathname==='/v3/grants/${grant}/messages') {body={data:[inbound]};}
-  else if(u.pathname==='/v3/grants/${grant}/messages/repair-inbound'){
-    if(bodyAvailable){body={data:{...inbound,body:'<p>Synthetic body now available</p>'}};}
-    else{code=503;body={request_id:'fixture-body-unavailable',error:{type:'api.service_unavailable_error',message:'Try again'}};}
+  }else if(u.pathname==='/gmail/v1/users/me/messages'){
+    const q=u.searchParams.get('q')||'';
+    if(q.startsWith('rfc822msgid:')){
+      const target=q.replace(/^rfc822msgid:<?|>?$/g,'');
+      body={messages:sentMsgs.filter(m=>m.rfc_message_id===target).map(m=>({id:m.id,threadId:m.threadId}))};
+    }else{
+      body={messages:[{id:'repair-inbound',threadId:'repair-thread'},{id:'healthy-inbound',threadId:'healthy-thread'}]};
+    }
+  }else if(u.pathname==='/gmail/v1/users/me/history'){
+    body={historyId:'105',history:Number(u.searchParams.get('startHistoryId')||0)>=105?[]:[{id:'105',messagesAdded:[{message:{id:'repair-inbound',threadId:'repair-thread'}},{message:{id:'healthy-inbound',threadId:'healthy-thread'}}]}]};
+  }else if(u.pathname==='/gmail/v1/users/me/messages/repair-inbound'){
+    if(bodyAvailable){
+      body={id:'repair-inbound',threadId:'repair-thread',labelIds:['INBOX','UNREAD'],internalDate:String(Date.now()),historyId:'105',
+        payload:{mimeType:'text/html',headers:[{name:'Message-ID',value:'<repair@example.test>'},{name:'From',value:'outside@example.test'},{name:'To',value:'sender@example.test'},{name:'Subject',value:'Synthetic repair only'}],
+          body:{data:Buffer.from('<p>Synthetic body now available</p>').toString('base64url')}}};
+    }else{
+      code=503;body={error:{message:'Try again'}};
+    }
+  }else if(u.pathname==='/gmail/v1/users/me/messages/healthy-inbound'){
+    body={id:'healthy-inbound',threadId:'healthy-thread',labelIds:['INBOX','UNREAD'],internalDate:String(Date.now()),historyId:'105',
+      payload:{mimeType:'text/plain',headers:[{name:'Message-ID',value:'<healthy@example.test>'},{name:'From',value:'outside@example.test'},{name:'To',value:'sender@example.test'},{name:'Subject',value:'Healthy message after bad message'}],
+        body:{data:Buffer.from('Healthy message available').toString('base64url')}}};
+  }else if(u.pathname.startsWith('/gmail/v1/users/me/messages/')){
+    const id=u.pathname.split('/').pop();
+    const found=sentMsgs.find(m=>m.id===id);
+    if(found){
+      body={...found,payload:{headers:[{name:'Message-ID',value:'<'+found.rfc_message_id+'>'}]}};
+    }else{code=404;body={error:{message:'not found'}};}
   }
   res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(body));
 }).listen(9033,'0.0.0.0');
@@ -235,15 +273,19 @@ http.createServer(async(req,res)=>{
   await login();
   const { data: setup } = await json('PUT', admin, {
     revision: null,
-    applicationId: app,
-    region: 'us',
-    apiKey: 'fixture-only',
-    webhookEnabled: false,
+    clientId: app,
+    clientSecret: 'fixture-secret-value',
+    pubsubEnabled: false,
     syncEnabled: false,
   });
-  pg(
-    `SELECT facai.upsert_local_nylas_binding('${app}','us','${grant}','sender@example.test','google')`,
+  const authStart = await json('POST', admin + '/authorize', { returnTo: 'mail' });
+  const stateParam = new URL(authStart.data.url).searchParams.get('state');
+  const cbRes = await fetch(
+    origin + admin + '/callback?' + new URLSearchParams({ state: stateParam, code: 'test-code' }),
+    { headers: { Cookie: cookie + '; ' + (authStart.cookie || '') }, redirect: 'manual', signal: AbortSignal.timeout(8000) },
   );
+  assert.equal(cbRes.status, 302);
+  assert.match(cbRes.headers.get('location') || '', /gmail_oauth=connected/);
   const { data: accounts } = await json('GET', ep + '/accounts');
   assert.equal(accounts.accounts.length, 1, JSON.stringify(accounts));
   const account = accounts.accounts[0].id;
@@ -338,38 +380,30 @@ http.createServer(async(req,res)=>{
   );
   console.log('PASS', 'Redis reconnect rebuilt a PostgreSQL-only pending deadline');
 
-  // A scan advanced the pagination/repair markers, but one body is still
-  // pending. The user-facing successful-sync time must not advance yet.
+  // A bad message must not block the rest of the History page. Its durable
+  // repair obligation is separate from the processed cursor and freshness.
   const baseline = new Date(Date.now() - 90 * 60_000).toISOString();
-  pg(`INSERT INTO facai.mail_sync_state(workspace_id,account_id,sync_scope,checkpoint)
-      SELECT workspace_id,id,'nylas-archive-v1',jsonb_build_object(
-        'state','complete','lastFullAt','${baseline}','lastRepairAt','${baseline}',
-        'lastSyncedAt','${baseline}','lastRunAt','${baseline}')
-      FROM facai.mail_accounts WHERE grant_id='${grant}'`);
+  pg(`INSERT INTO facai.gmail_mailbox_sync(workspace_id,account_id,history_id,last_history_sync_at,last_full_sync_at,sync_status)
+      SELECT workspace_id,id,100,'${baseline}','${baseline}','idle'
+      FROM facai.mail_accounts WHERE grant_id='${grant}'
+      ON CONFLICT (workspace_id,account_id) DO UPDATE SET
+        history_id=100,last_history_sync_at='${baseline}',last_full_sync_at='${baseline}',sync_status='idle'`);
   await json('PUT', admin, {
     revision: setup.revision,
-    applicationId: app,
-    region: 'us',
-    webhookEnabled: false,
+    clientId: app,
+    pubsubEnabled: false,
     syncEnabled: true,
   });
-  const readCheckpoint = () =>
-    JSON.parse(
-      pg("SELECT checkpoint FROM facai.mail_sync_state WHERE sync_scope='nylas-archive-v1'"),
-    );
-  await untilValue('repair should finish listing and leave one pending body', 25_000, () => {
-    const cp = readCheckpoint();
-    return (
-      cp.state === 'retrying' &&
-      Date.parse(cp.lastRepairAt) > Date.parse(baseline) &&
-      cp.deferredMessages?.['repair-inbound']?.attempts === 1 &&
-      !cp.lease
-    );
-  });
   const sync = async () => (await json('GET', ep + '/sync-status?account=' + account)).data;
-  const partial = await sync();
-  assert.equal(partial.state, 'retrying');
-  assert.equal(Date.parse(partial.lastSyncedAt), Date.parse(baseline));
+  const hasMail = id => pg(`SELECT count(*) FROM facai.mail_messages m JOIN facai.mail_accounts a ON a.id=m.account_id AND a.workspace_id=m.workspace_id WHERE a.grant_id='${grant}' AND m.external_id='${id}' AND m.deleted_at IS NULL`) === '1';
+  await untilValue('bad message remains pending while healthy mail and cursor advance', 35_000, async () => {
+    const data = await sync();
+    return (data.unresolvedBadMessages ?? 0) >= 1 &&
+      ['repair_needed','repair_pending'].includes(data.state) &&
+      data.processedHistoryId === '105' &&
+      Date.parse(data.lastSyncedAt) > Date.parse(baseline) &&
+      hasMail('healthy-inbound') && !hasMail('repair-inbound') && data;
+  });
   compose(
     'exec',
     '-T',
@@ -378,27 +412,38 @@ http.createServer(async(req,res)=>{
     '-e',
     "fetch('http://127.0.0.1:9033/enable-body',{method:'POST'}).then(r=>{if(!r.ok)process.exit(1)})",
   );
+  // Production's compensation interval is five minutes. Recreate only the
+  // isolated application to exercise immediate startup compensation instead
+  // of shortening production timing or waiting for the next periodic poll.
+  const repairApp = appId();
+  compose('up', '-d', '--no-deps', '--force-recreate', '--wait', '--wait-timeout', '50', 'app');
+  assert.notEqual(appId(), repairApp);
   const repaired = await untilValue(
     'sync freshness should advance after body recovery',
     45_000,
     async () => {
       const data = await sync();
       return (
-        data.state === 'complete' && Date.parse(data.lastSyncedAt) > Date.parse(baseline) && data
+        data.state === 'idle' &&
+        (data.unresolvedBadMessages ?? 0) === 0 &&
+        data.processedHistoryId === '105' &&
+        Date.parse(data.lastSyncedAt) > Date.parse(baseline) &&
+        hasMail('healthy-inbound') && hasMail('repair-inbound') &&
+        data
       );
     },
   );
-  assert.equal(repaired.syncedCount, 1);
+  assert.ok(repaired.syncedCount >= 2);
   console.log(
     'PASS',
-    'partial repair retained the old successful-sync time; body recovery advanced it once',
+    'healthy mail and cursor advanced despite bad message; durable repair restored the missing body once',
   );
 } catch (e) {
   console.error(e);
   if (started) {
     try {
       console.error(compose('ps', '-a'));
-      console.error(compose('logs', '--tail', '24', 'app', 'mock'));
+      console.error(compose('logs', '--tail', '24', 'app', 'mock', 'postgres', 'redis', 'migrate'));
     } catch {
       /* Preserve the test failure. */
     }

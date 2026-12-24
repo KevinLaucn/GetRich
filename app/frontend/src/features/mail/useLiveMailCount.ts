@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
-import { readNylasMailboxCounts, readNylasUnreadCount } from '@/services/integrations/nylas';
+import { readMailCounts, readMailUnreadCount } from '@/services/integrations/mail';
 
 interface CountLoaderResult {
   count: number | null;
@@ -11,7 +11,7 @@ interface CountLoaderResult {
 type CountLoader = (account: string, signal: AbortSignal) => Promise<CountLoaderResult>;
 
 const loadUnread: CountLoader = async (account, signal) => {
-  const { unreadCount } = await readNylasUnreadCount(account, signal);
+  const { unreadCount } = await readMailUnreadCount(account, signal);
   return { count: unreadCount ?? null, incomplete: unreadCount == null };
 };
 
@@ -81,7 +81,7 @@ export function useLiveMailTotal(account: string | null | undefined, archiveRevi
     refetchOnWindowFocus: true,
     queryFn: async ({ signal }) => {
       if (!account) return null;
-      const res = await readNylasMailboxCounts(account, signal);
+      const res = await readMailCounts(account, signal);
       return {
         count: visibleCount(res.allCount),
         importantCount: visibleCount(res.importantCount),

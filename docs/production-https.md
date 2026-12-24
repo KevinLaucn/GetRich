@@ -41,7 +41,7 @@ printf '%s' "$password" | node scripts/admin-password-verifier.mjs admin@example
 unset password
 ```
 
-业务集成的凭据在后台集成设置中保存，运行时应用从数据库读取。Nylas API 凭据不等于授权邮箱；新站点还需主动完成邮箱 OAuth，或用项目支持的方式连接邮箱。由旧环境迁入集成设置见下方升级步骤。
+业务集成的凭据在后台集成设置中保存，运行时应用从数据库读取。Gmail OAuth Client ID/Secret 凭据不等于已授权邮箱；新站点还需在「设置 → 邮件」中完成真实 Google OAuth 授权连接邮箱。由旧环境迁入集成设置见下方升级步骤。
 
 ## 2. 首次启动
 
@@ -89,8 +89,8 @@ networks:
 
 这个例子要求外部网络 `getrich-proxy` 已创建，并已在 Caddy 自身的编排中配置；先用 `docker compose config --quiet` 检查合并后的配置。保留默认应用出口网络和内部数据库网络。复用 Caddy 只新增 GetRich 专属站点，不改已有应用的域名、证书和路由。
 
-- 关闭 OAuth 回调路径上的访问日志或移除查询参数，避免记录授权码。启用 Nylas 时，在控制台登记 **`GETRICH_PUBLIC_ORIGIN` + `/api/integrations/nylas/callback`**。只修改内部端口不需要重新登记。
-- 在 Nylas 集成设置中开启 [Webhook](nylas-webhook.md) 和后台同步。在「设置 → 邮件」按账号开启[邮件打开跟踪](nylas-local.md#图片与邮件打开跟踪)。Webhook 和像素在同一个 Rust 应用内各用独立路由和数据库角色。像素可使用专用 HTTPS 域名，也可将 `GETRICH_MAIL_PIXEL_ORIGIN` 配置为与 `GETRICH_PUBLIC_ORIGIN` 相同的 HTTPS 域名，只对 `/mail-open/` 像素路径免登录放行并关闭访问日志。
+- 关闭 OAuth 回调路径上的访问日志或移除查询参数，避免记录授权码。启用 Gmail 时，在 Google Cloud Console 登记 **`GETRICH_PUBLIC_ORIGIN` + `/api/integrations/gmail/callback`**。只修改内部端口不需要重新登记。
+- 在后台 Gmail 集成设置中填写 Google Cloud OAuth 凭据、Pub/Sub Project / Topic / Subscription、OIDC Audience 与专用推送 Service Account 邮箱，并在 Google Cloud Pub/Sub 登记推送地址 **`GETRICH_PUBLIC_ORIGIN` + `/webhooks/gmail/pubsub`**；同时在「设置 → 邮件」按账号开启邮件打开跟踪。Pub/Sub 推送与像素在同一个 Rust 应用内各用独立路由和数据库角色。像素可使用专用 HTTPS 域名，也可将 `GETRICH_MAIL_PIXEL_ORIGIN` 配置为与 `GETRICH_PUBLIC_ORIGIN` 相同的 HTTPS 域名，只对 `/mail-open/` 像素路径免登录放行并关闭访问日志。
 
 至少从公网验证证书可信、登录页能访问、未登录的受保护 API 被拒绝。仅容器健康不等于公网证书、正式邮箱授权、Webhook 投递或像素已验收。启用邮件能力应另做测试邮箱端到端验收。同一应用内的收发和邮件状态写入仍要求有效会话、同源请求及实际邮箱授权；公开入口上线不等于各项集成都已验收。
 
@@ -107,7 +107,7 @@ networks:
 | `GETRICH_MASTER_KEY`（旧 `FACAI_MASTER_KEY`，或旧密钥文件原值）、像素域名 | `config/app.env` |
 | `POSTGRES_PASSWORD`（旧 `FACAI_PG_PASSWORD`，或旧密码文件原值） | `config/postgres.env` |
 | 邮件各角色口令 `GETRICH_{MAIL,WEBHOOK,SYNC,PIXEL}_DB_PASSWORD`（旧 `FACAI_` 同后缀，或各自旧密码文件原值） | `config/database-roles.env` |
-| 旧 Nylas / Zernio 凭据及邮件开关 | 后台集成设置，或走下方一次性导入；不要放进长期环境文件 |
+| Gmail / Zernio 凭据及邮件开关 | 后台集成设置，或走下方一次性导入；不要放进长期环境文件；升级自旧版 Nylas 时需在后台重新配置 Gmail OAuth 并重新授权邮箱 |
 | Frankfurter 等旧业务参数 | 如仅旧环境配置过汇率，用一次性导入；数据库已有设置优先，不要把原环境变量整份注入新容器 |
 
 只在旧角色从未配置口令且新版本需要时，生成该角色的独立新口令；不要整组覆盖。旧 PostgreSQL 库中的工作区、邮箱授权和 SQL 历史原样保留。切换时若有旧版独立同步进程，先停旧进程再启用应用内同步。不要让新旧进程同时处理相同邮箱。

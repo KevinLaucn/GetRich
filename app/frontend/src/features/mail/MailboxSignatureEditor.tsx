@@ -7,7 +7,7 @@ import { Badge } from '@/components/reui/badge';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
 import { Button } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
-import { setNylasMailboxSignature } from '@/services/integrations/nylas';
+import { setMailboxSignature } from '@/services/integrations/mail';
 import { MailSignaturePreview } from './MailSignaturePreview';
 import {
   maxMailboxSignatureBytes,
@@ -79,7 +79,7 @@ export function MailboxSignatureEditor({
   sample = false,
   close,
   onSaved,
-  saveSignature = setNylasMailboxSignature,
+  saveSignature = setMailboxSignature,
 }: MailboxSignatureEditorProps) {
   const saved = account.signatureHtml ?? '';
   const [initialValue] = useState(() => {

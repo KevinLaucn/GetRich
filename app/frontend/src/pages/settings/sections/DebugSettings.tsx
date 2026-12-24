@@ -8,10 +8,10 @@ import { navigateTo } from '@/lib/browser-navigation';
 import { formatCompactDateTime } from '@/lib/datetime';
 import { appQueryClient } from '@/lib/query-client';
 import {
-  canUseNylasEndpoint,
-  readNylasMailHealthSummary,
-  resyncNylasMail,
-} from '@/services/integrations/nylas';
+  canUseMailEndpoint,
+  readMailHealthSummary,
+  resyncMail,
+} from '@/services/integrations/mail';
 import type { MailHealthSummaryResponse } from '@/services/http-client';
 import { SettingsGroup, SettingsRow } from '../components/SettingsGroup';
 import { settingsSectionPath } from '../settings-sections';
@@ -97,7 +97,7 @@ const webhookFailureStatusLabel: Record<string, string> = {
 };
 
 export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
-  const canInspectServer = live && isSuperAdmin && canUseNylasEndpoint();
+  const canInspectServer = live && isSuperAdmin && canUseMailEndpoint();
   const [healthSummary, setHealthSummary] = useState<MailHealthSummaryResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
@@ -117,7 +117,7 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
       setHealthLoading(true);
       setHealthError('');
       try {
-        const data = await readNylasMailHealthSummary(signal);
+        const data = await readMailHealthSummary(signal);
         if (!signal?.aborted) setHealthSummary(data);
       } catch (err) {
         if (!signal?.aborted) {
@@ -331,7 +331,7 @@ export function DebugSettings({ live, isSuperAdmin }: DebugSettingsProps) {
                         onClick={async () => {
                           setResyncingAccountId(acc.accountId);
                           try {
-                            const res = await resyncNylasMail(acc.accountId);
+                            const res = await resyncMail(acc.accountId);
                             if (res.requested) notify.success({ title: '已开始手动对账与同步' });
                             else notify.info({ title: '同步正在进行中' });
                             await loadHealthSummary();

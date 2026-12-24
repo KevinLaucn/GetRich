@@ -50,9 +50,20 @@ test('production preflight rejects mutable tags and mismatched app/migrate image
 });
 
 test('production preflight rejects test or origin override variables in compose environment', () => {
-  for (const key of ['NYLAS_API_ORIGIN_OVERRIDE', 'GETRICH_TEST_NYLAS_API_ORIGIN', 'GETRICH_ISOLATED_TEST_MODE']) {
+  for (const key of [
+    'NYLAS_API_ORIGIN_OVERRIDE',
+    'GETRICH_TEST_NYLAS_API_ORIGIN',
+    'GETRICH_TEST_GMAIL_API_ORIGIN',
+    'GETRICH_ISOLATED_TEST_MODE',
+    'FACAI_TEST_DB_URL',
+  ]) {
     const config = makeBaseConfig();
     config.services.app.environment[key] = '1';
     assert.throws(() => validateProductionComposeConfig(config), new RegExp(key));
+  }
+  for (const providerKey of ['FACAI_MAIL_PROVIDER', 'GETRICH_MAIL_PROVIDER']) {
+    const config = makeBaseConfig();
+    config.services.app.environment[providerKey] = 'nylas';
+    assert.throws(() => validateProductionComposeConfig(config), /no longer supported/);
   }
 });

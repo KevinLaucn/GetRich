@@ -165,10 +165,10 @@ test('a rejected service toggle does not roll back a different successful servic
   assert.deepEqual(integrationStatuses.getSnapshot().lifecycle.data.integrations, [google, updatedMedusa]);
 });
 
-test('integration directory contains each service once, including Nylas', () => {
+test('integration directory contains each service once, including Gmail', () => {
   const all = listIntegrationCatalog();
   assert.equal(all.length, 15);
-  assert.equal(all.find(({ id }) => id === 'nylas')?.category, 'social');
+  assert.equal(all.find(({ id }) => id === 'gmail')?.category, 'social');
   assert.equal(new Set(all.map(({ id }) => id)).size, all.length);
   assert.ok(all.every((app) => !Object.hasOwn(app, 'setup') && !Object.hasOwn(app, 'connectionStatus')));
   const categorized = integrationCategories
@@ -186,7 +186,7 @@ test('the directory retains category filtering', () => {
   assert.equal(integrationCategoryFromLocation('connections', '?category=tools'), 'tools');
   assert.deepEqual(
     listIntegrationCatalog('social').map(({ id }) => id),
-    ['site-analytics', 'nylas', 'zernio', 'wechat-bot'],
+    ['site-analytics', 'gmail', 'zernio', 'wechat-bot'],
   );
   assert.deepEqual(
     listIntegrationCatalog('ai').map(({ id }) => id),

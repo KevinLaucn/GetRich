@@ -1,4 +1,5 @@
 import type { LiveMailComposerSpec } from './LiveMailComposer';
+import { isDesktopRuntime } from '@/lib/platform';
 
 const storeName = 'drafts';
 const indexName = 'draft-index';
@@ -121,60 +122,121 @@ export function projectThreadDraftSummaries(rows: readonly MailDraftIndexRow[]):
   return summaries;
 }
 
+async function draftTransaction<T>(
+  mode: IDBTransactionMode,
+  stores: string | string[],
+  work: (tx: IDBTransaction) => () => T,
+): Promise<T> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(databaseName, 2);
+    let blocked = false;
+    request.onupgradeneeded = ({ oldVersion }) => {
+      const database = request.result;
+      const tx = request.transaction as IDBTransaction;
+      const index = database.createObjectStore(indexName);
+      index.createIndex(sendIndexName, 'intentLookup');
+      if (oldVersion === 0) {
+        database.createObjectStore(storeName);
+        return;
+      }
+      // Rebuild the lightweight index once from pre-existing authoritative
+      // drafts. An upgrade failure aborts the whole transaction, not data.
+      const cursorRequest = tx.objectStore(storeName).openCursor();
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) return;
+        index.put(indexDraft(cursor.value as StoredMailDraft, (cursor.primaryKey as string[]).slice(0, 2)), cursor.primaryKey);
+        cursor.continue();
+      };
+    };
+    request.onsuccess = () => {
+      if (blocked) request.result.close();
+      else resolve(request.result);
+    };
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error('Local draft storage is blocked'));
+    };
+  });
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(stores, mode);
+      const result = work(tx);
+      tx.oncomplete = () => resolve(result());
+      tx.onabort = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export interface UnboundMailDraft {
+  mailbox: string;
+  id: string;
+  updatedAt: number;
+  subject: string;
+  pending: boolean;
+}
+
+/**
+ * Recovery only: neither the previous opaque mailbox ID nor its address proves
+ * that a newly-authorized Google identity owns the previous mailbox. Inspect
+ * the signed-in owner's local index; never enumerate another owner's records
+ * or return orphan rows to the normal composer/send reconciliation paths.
+ */
+export function canRecoverUnboundMailDrafts(): boolean {
+  // Web IndexedDB is isolated by a real server origin. Tauri uses one WebView
+  // origin across server profiles and the legacy keys contain no server ID.
+  // Never enumerate or export orphan data from this ambiguous namespace.
+  return !isDesktopRuntime() && ['http:', 'https:'].includes(globalThis.location?.protocol ?? '');
+}
+
+export async function listUnboundMailDrafts(
+  owner: string,
+  connectedMailboxes: readonly string[],
+): Promise<UnboundMailDraft[]> {
+  if (!canRecoverUnboundMailDrafts()) throw new Error('旧本机草稿缺少可验证的服务器归属。');
+  const normalizedOwner = owner.trim().toLowerCase();
+  if (!normalizedOwner) throw new Error('Missing local draft owner');
+  const connected = new Set(connectedMailboxes);
+  return draftTransaction('readonly', indexName, (tx) => {
+    const rows: UnboundMailDraft[] = [];
+    // IndexedDB orders strings before array keys, so this range contains all
+    // [owner, mailbox, draft] keys for exactly this owner, including Unicode.
+    const range = IDBKeyRange.bound([normalizedOwner], [normalizedOwner, []]);
+    const cursorRequest = tx.objectStore(indexName).openCursor(range);
+    cursorRequest.onsuccess = () => {
+      const cursor = cursorRequest.result;
+      if (!cursor) return;
+      const key = cursor.primaryKey;
+      if (Array.isArray(key) && key.length === 3 &&
+          key[0] === normalizedOwner && typeof key[1] === 'string' &&
+          typeof key[2] === 'string' && !connected.has(key[1])) {
+        const row = cursor.value as MailDraftIndexRow;
+        rows.push({
+          mailbox: key[1], id: key[2], updatedAt: row.updatedAt,
+          subject: row.subject, pending: Boolean(row.sendIntent),
+        });
+      }
+      cursor.continue();
+    };
+    return () => rows.sort((a, b) => b.updatedAt - a.updatedAt);
+  });
+}
+
 // Scope keys by both the signed-in workspace account and the connected mailbox.
 export function localMailDraftStore(owner: string, mailbox: string) {
   const scope = [owner.trim().toLowerCase(), mailbox];
   const key = (id: string) => [...scope, id];
-
-  async function transaction<T>(
+  function transaction<T>(
     mode: IDBTransactionMode,
     stores: string | string[],
     work: (tx: IDBTransaction) => () => T,
   ): Promise<T> {
-    if (!scope.every(Boolean)) throw new Error('Missing local draft scope');
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(databaseName, 2);
-      let blocked = false;
-      request.onupgradeneeded = ({ oldVersion }) => {
-        const database = request.result;
-        const tx = request.transaction as IDBTransaction;
-        const index = database.createObjectStore(indexName);
-        index.createIndex(sendIndexName, 'intentLookup');
-        if (oldVersion === 0) {
-          database.createObjectStore(storeName);
-          return;
-        }
-        // Rebuild the lightweight index once from pre-existing authoritative
-        // drafts. An upgrade failure aborts the whole transaction, not data.
-        const cursorRequest = tx.objectStore(storeName).openCursor();
-        cursorRequest.onsuccess = () => {
-          const cursor = cursorRequest.result;
-          if (!cursor) return;
-          index.put(indexDraft(cursor.value as StoredMailDraft, (cursor.primaryKey as string[]).slice(0, 2)), cursor.primaryKey);
-          cursor.continue();
-        };
-      };
-      request.onsuccess = () => {
-        if (blocked) request.result.close();
-        else resolve(request.result);
-      };
-      request.onerror = () => reject(request.error);
-      request.onblocked = () => {
-        blocked = true;
-        reject(new Error('Local draft storage is blocked'));
-      };
-    });
-    try {
-      return await new Promise<T>((resolve, reject) => {
-        const tx = db.transaction(stores, mode);
-        const result = work(tx);
-        tx.oncomplete = () => resolve(result());
-        tx.onabort = () => reject(tx.error);
-        tx.onerror = () => reject(tx.error);
-      });
-    } finally {
-      db.close();
-    }
+    if (!scope.every(Boolean)) return Promise.reject(new Error('Missing local draft scope'));
+    return draftTransaction(mode, stores, work);
   }
 
   const range = () => IDBKeyRange.bound(scope, [...scope, '\uffff']);

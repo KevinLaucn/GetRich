@@ -110,12 +110,72 @@ jobs:
           df -h -- "$GITHUB_WORKSPACE"
           df -i -- "$GITHUB_WORKSPACE"
           docker system df || true
-      - name: Smoke-test HTTPS reverse proxy and simulated Nylas OAuth
+      - name: Smoke-test HTTPS reverse proxy and simulated Gmail OAuth
         run: node scripts/check-https-image.mjs getrich:ci
+      - name: Smoke-test mail container recovery and Gmail reconciliation (pre-release)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: node scripts/check-mail-container-recovery.mjs getrich:ci
+
+  browser-regression:
+    name: Browser Mail & Integration Regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Run core Gmail browser gate (every change)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PORT=4195
+          URL="http://127.0.0.1:$PORT"
+          GETRICH_PRODUCTION_BUILD=1 FACAI_ACCOUNT_API_BUILD=1 npm run dev --workspace @getrich/frontend -- --host 127.0.0.1 --port "$PORT" --strictPort >/tmp/vite-browser-ci.log 2>&1 &
+          VITE_PID=$!
+          trap "kill $VITE_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "$URL/" >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          export GETRICH_PREVIEW_URL="$URL"
+          export GETRICH_TEST_PREVIEW_ORIGIN="$URL"
+          export GETRICH_BROWSER_BASE_URL="$URL"
+          node scripts/browser/mail-query-cache-and-send.mjs
+          node scripts/browser/mail-local-drafts.mjs
+          node scripts/browser/mail-thread-preload.mjs
+          node scripts/browser/settings-sections.mjs --web-account-only
+      - name: Run full mail browser suite (pre-release)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PORT=4196
+          URL="http://127.0.0.1:$PORT"
+          GETRICH_PRODUCTION_BUILD=1 FACAI_ACCOUNT_API_BUILD=1 npm run dev --workspace @getrich/frontend -- --host 127.0.0.1 --port "$PORT" --strictPort >/tmp/vite-browser-full-ci.log 2>&1 &
+          VITE_PID=$!
+          trap "kill $VITE_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "$URL/" >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          export GETRICH_PREVIEW_URL="$URL"
+          export GETRICH_TEST_PREVIEW_ORIGIN="$URL"
+          export GETRICH_BROWSER_BASE_URL="$URL"
+          node scripts/browser/mail-reader.mjs
+          node scripts/browser/mail-sync.mjs
+          node scripts/browser/integration-settings.mjs
+          node scripts/browser/focus-audit.mjs
+          node scripts/browser/chat-workspace-unified.mjs
 
   build-amd64:
     name: Build linux/amd64
-    needs: validate
+    needs: [validate, browser-regression]
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_image)

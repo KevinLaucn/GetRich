@@ -448,7 +448,11 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
         http_client: reqwest::Client::new(),
-        nylas: None,
+        gmail_client: getrich_integrations::gmail::GmailClient::new(),
+        gmail_store: None,
+        gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
+        gmail_oauth_states: Mutex::default(),
+        mail: None,
         push: None,
         notifications: None,
         tasks: None,
@@ -1046,7 +1050,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         .map(|i| i["providerId"].as_str().unwrap())
         .collect();
     for expected in [
-        "nylas",
+        "gmail",
         "zernio",
         "frankfurter",
         "google-translate",

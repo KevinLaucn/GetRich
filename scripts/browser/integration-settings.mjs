@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
-const base = process.env.GETRICH_BROWSER_BASE_URL || 'http://localhost:4178';
+const base = process.env.GETRICH_BROWSER_BASE_URL || process.env.GETRICH_PREVIEW_URL || 'http://localhost:4178';
 const fixtureOrigin = new URL(base);
 const fixtureTls = process.env.GETRICH_BROWSER_FIXTURE_TLS_SPKI;
 const fixtureLoopback =
@@ -27,7 +27,9 @@ const chrome = spawn(
     '--no-first-run',
     ...fixtureLoopback,
     '--disable-background-networking',
+    '--no-proxy-server',
     '--remote-debugging-port=0',
+    '--remote-debugging-address=127.0.0.1',
     '--user-data-dir=' + folder,
     'about:blank',
   ],
@@ -36,7 +38,7 @@ const chrome = spawn(
 let ws;
 integrationAudit: try {
   let dev;
-  for (let n = 0; n < 50; n++) {
+  for (let n = 0; n < 200; n++) {
     try {
       dev = (await readFile(join(folder, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
       break;
@@ -129,7 +131,25 @@ integrationAudit: try {
         };
       };
       window.frankfurter={apiUrl:'https://api.frankfurter.dev/v2',enabled:false,baseCurrency:'CNY',enabledAssets:['USD','EUR'],syncFrequency:'hourly',lastStatus:'unverified',lastCheckedAt:null};
-      window.nylas={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookState:'disabled',webhookEnabled:false,syncEnabled:false,trackingEnabled:false,trackingAvailable:false,callbackState:'unknown',callbackUrl:'https://test.example.test/api/integrations/nylas/callback',webhookUrl:'https://test.example.test/webhooks/nylas'};
+      window.gmail={
+        configured:false,
+        enabled:true,
+        revision:null,
+        clientId:null,
+        hasClientSecret:false,
+        pubsubProjectId:null,
+        pubsubTopic:null,
+        pubsubSubscription:null,
+        pubsubAudience:null,
+        pubsubServiceAccountEmail:null,
+        pubsubEnabled:false,
+        syncEnabled:true,
+        trackingEnabled:false,
+        trackingAvailable:false,
+        callbackUrl:'https://test.example.test/api/integrations/gmail/callback',
+        pubsubWebhookUrl:'https://test.example.test/webhooks/gmail/pubsub',
+        requiredScopes:['https://www.googleapis.com/auth/gmail.modify','https://www.googleapis.com/auth/gmail.settings.basic'],
+      };
       window.zernio={configured:false,enabled:true,revision:null,hasApiKey:false,hasWebhookSecret:false,webhookUrl:'https://test.example.test/webhooks/zernio'};
       window.googleTranslate={configured:false,enabled:true,revision:null,health:'not_connected',defaultTargetLanguage:'zh-CN'};
       window.aiTranslation={configured:false,enabled:false,revision:null,verified:false,model:'gpt-5-mini'};
@@ -138,7 +158,7 @@ integrationAudit: try {
       const caps={canConfigure:true,canToggle:true,canAuthorize:true,canSync:true,canWebhook:true,canHealthCheck:true};
       const summary=(providerId, cfg)=>({providerId,enabled:cfg.enabled,configured:cfg.configured,health:cfg.health,runtimeState:!cfg.configured?'unconfigured':cfg.enabled?'active':'paused',revision:cfg.revision,capabilities:{...caps,canToggle:cfg.configured}});
       const lifecycleList=()=>({integrations:[
-        {providerId:'nylas',enabled:window.nylas.enabled,configured:window.nylas.configured,health:window.nylas.configured?(window.nylas.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.nylas.configured?(window.nylas.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.nylas.configured?0:null,lastCheckedAt:null,updatedAt:null,revision:window.nylas.revision,capabilities:{...caps,canToggle:window.nylas.configured}},
+        {providerId:'gmail',enabled:window.gmail.enabled,configured:window.gmail.configured,health:window.gmail.configured?(window.gmail.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.gmail.configured?(window.gmail.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.gmail.configured?0:null,lastCheckedAt:null,updatedAt:null,revision:window.gmail.revision,capabilities:{...caps,canToggle:window.gmail.configured}},
         {providerId:'zernio',enabled:window.zernio.enabled,configured:window.zernio.configured,health:window.zernio.configured?(window.zernio.enabled?'healthy':'disabled'):'not_connected',runtimeState:window.zernio.configured?(window.zernio.enabled?'active':'paused'):'unconfigured',connectedAccounts:window.zernio.configured?2:null,lastCheckedAt:null,updatedAt:null,revision:window.zernio.revision,capabilities:{...caps,canSync:false,canToggle:window.zernio.configured}},
         {providerId:'frankfurter',enabled:window.frankfurter.enabled,configured:true,health:window.frankfurter.enabled?'healthy':'disabled',runtimeState:window.frankfurter.enabled?'active':'paused',connectedAccounts:null,lastCheckedAt:window.frankfurter.lastCheckedAt,updatedAt:null,revision:null,capabilities:{...caps,canAuthorize:false,canSync:false,canWebhook:false}},
         summary('google-translate',window.googleTranslate),
@@ -213,26 +233,26 @@ integrationAudit: try {
           if(method!=='POST' || req.cache!=='no-store') throw Error('Unsafe reveal request');
           const {credential,revision}=await readBody();
           window.revealCalls.push(credential);
-          const keys={nylas_api_key:'fixture-nylas-key',nylas_webhook_secret:'fixture-nylas-webhook-key',zernio_api_key:'fixture-zernio-key'};
-          const expected=credential==='zernio_api_key'?window.zernio.revision:window.nylas.revision;
+          const keys={gmail_client_secret:'fixture-gmail-key',zernio_api_key:'fixture-zernio-key'};
+          const expected=credential==='zernio_api_key'?window.zernio.revision:window.gmail.revision;
           if(revision!==expected || !(credential in keys)) return Response.json({error:'integration_changed'},{status:409});
           return Response.json({value:keys[credential]});
         }
-        if(pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({
-          callbackUrl:window.nylas.callbackUrl, trackingAvailable:false,
-          configured:window.nylas.configured ? {name:'Nylas',applicationId:window.nylas.applicationId,region:'us',callback:'missing',accounts:[]} : null
-        }));
-        if(pathname==='/api/integrations/nylas/mail/accounts') return Promise.resolve(Response.json({accounts:[]}));
-        if(pathname==='/api/account/integrations/nylas/configuration'){
+        if(pathname==='/api/integrations/gmail'){
           if(method==='PUT'){
-            const {applicationId,apiKey}=await readBody();
-            if(applicationId!=='fixture-app'||apiKey!=='fixture-nylas-key') throw Error('Wrong Nylas draft');
-            window.nylas={...window.nylas,applicationId,region:'us',configured:true,revision:'rev-1',hasApiKey:true,hasWebhookSecret:true,callbackState:'not_registered'};
+            const body=await readBody();
+            if(body.clientId!=='fixture-app'||body.clientSecret!=='fixture-gmail-key') throw Error('Wrong Gmail draft');
+            window.gmail={...window.gmail,clientId:body.clientId,configured:true,revision:'rev-1',hasClientSecret:true,enabled:true};
           }
-          return Promise.resolve(Response.json(window.nylas));
+          return Promise.resolve(Response.json(window.gmail));
         }
-        if(pathname==='/api/account/integrations/nylas/test')
-          return Promise.resolve(Response.json({state:'verified',callbackState:'not_registered',callbackUrl:window.nylas.callbackUrl}));
+        if(pathname==='/api/integrations/gmail/test')
+          return Promise.resolve(Response.json({
+            state:'verified',
+            message:'Gmail OAuth 已就绪',
+            callbackUrl:window.gmail.callbackUrl,
+            pubsubWebhookUrl:window.gmail.pubsubWebhookUrl,
+          }));
         if(pathname==='/api/account/integrations/zernio/configuration'){
           if(method==='PUT'){
             if((await readBody()).apiKey!=='fixture-zernio-key') throw Error('Wrong Zernio draft');
@@ -243,6 +263,7 @@ integrationAudit: try {
           }
           return Promise.resolve(Response.json(window.zernio));
         }
+        if(pathname==='/api/mail/accounts') return Promise.resolve(Response.json({accounts:[]}));
         if(pathname==='/api/account/integrations/lifecycle'){
           return Promise.resolve(Response.json(lifecycleList()));
         }
@@ -270,7 +291,7 @@ integrationAudit: try {
           const input=await readBody();
           window.integrationRequests.push({method:'PATCH',providerId,input});
           if(window.failNextToggle){ window.failNextToggle=false; return Response.json({error:'integration_changed'},{status:409}); }
-          if(providerId==='nylas'){ window.nylas={...window.nylas,enabled:input.enabled}; }
+          if(providerId==='gmail'){ window.gmail={...window.gmail,enabled:input.enabled}; }
           if(providerId==='zernio'){ window.zernio={...window.zernio,enabled:input.enabled}; window.zernioStatus=input.enabled?{state:'verified',accountCount:3,connectedCount:2,reconnectCount:1,parkedCount:0,authorizedAccounts:[],channels:{}}: {state:'disabled'}; }
           if(providerId==='frankfurter'){ window.frankfurter={...window.frankfurter,enabled:input.enabled,lastStatus:input.enabled?'healthy':'unverified',lastCheckedAt:input.enabled?now:null}; }
           if(providerId==='google-translate'){ window.googleTranslate={...window.googleTranslate,enabled:input.enabled,health:input.enabled?'unverified':'disabled'}; }
@@ -395,41 +416,47 @@ integrationAudit: try {
     break integrationAudit;
   }
   await call('Page.navigate', { url: base + '/app/settings/mail' });
-  await check("window.isSecureContext && document.body.textContent.includes('先连接 Nylas')");
+  await check("window.isSecureContext && document.body.textContent.includes('先配置 Gmail 集成')");
   assert.equal(
     await evaluate("!!document.querySelector('button[aria-label=添加邮箱账户]')"),
     false,
   );
-  await evaluate(`document.querySelector('a[href*="service=nylas"]').click()`);
-  await check(connectionHeading);
-  await check("!!document.querySelector('[role=dialog] input[type=password]')");
-  await enter('[role=dialog] input[type=text]', 'fixture-app');
-  await enter('[role=dialog] input[type=password]', 'fixture-nylas-key');
-  await check(testButton + ' && !' + testButton + '.disabled');
-  await evaluate(testButton + '.click()');
-  await check("document.querySelector('[role=dialog]').textContent.includes('尚未在 Nylas 登记')");
-  assert.equal(await evaluate('window.nylas.configured'), false);
-  await evaluate(saveButton + '.click()');
-  await check("document.querySelector('[role=dialog]').textContent.includes('已保存配置')");
-  assert.equal(
-    await evaluate("document.querySelector('[role=dialog] input[type=password]').value"),
-    '',
-  );
-  assert.equal(await evaluate("JSON.stringify(localStorage).includes('fixture-nylas-key')"), false);
-  assert.deepEqual(await evaluate('window.revealCalls'), []);
-  await revealSaved('API Key', 'nylas_api_key', 'fixture-nylas-key');
-  await revealSaved('Webhook 签名密钥', 'nylas_webhook_secret', 'fixture-nylas-webhook-key', true);
-  assert.deepEqual(await evaluate('window.revealCalls'), ['nylas_api_key', 'nylas_webhook_secret']);
-  await evaluate("document.querySelector('[role=dialog] button[aria-label=关闭]')?.click()");
+  await evaluate(`document.querySelector('a[href*="service=gmail"]').click()`);
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('配置 Gmail')");
+  await check("!!document.querySelector('[role=dialog] input:not([type=password]):not(:disabled)')");
+  await check("!!document.querySelector('[role=dialog] input[type=password]:not(:disabled)')");
+  await enter('[role=dialog] input:not([type=password])', 'fixture-app');
+  await enter('[role=dialog] input[type=password]', 'fixture-gmail-key');
+  const gmailTestBtn = buttonByText('测试配置');
+  const gmailSaveBtn = buttonByText('保存');
+  await check(gmailTestBtn + ' && !' + gmailTestBtn + '.disabled');
+  await evaluate(gmailTestBtn + '.click()');
+  await check("document.querySelector('[role=dialog]').textContent.includes('Gmail OAuth 已就绪')");
+  assert.equal(await evaluate('window.gmail.configured'), false);
+  await evaluate(gmailSaveBtn + '.click()');
   await check("!document.querySelector('[role=dialog][data-open]')");
-  const nylasSwitch = 'document.querySelector(\'[role=switch][aria-label="启用 Nylas"]\')';
-  await check(nylasSwitch + "?.getAttribute('aria-checked')==='true'");
-  await evaluate(nylasSwitch + '.click()');
-  await check(nylasSwitch + "?.getAttribute('aria-checked')==='false' && " + nylasSwitch + "?.getAttribute('aria-disabled')!=='true'");
-  await evaluate('window.failNextToggle=true;' + nylasSwitch + '.click()');
-  await check("document.body.textContent.includes('配置已在其他窗口更新') && " + nylasSwitch + "?.getAttribute('aria-checked')==='false' && " + nylasSwitch + "?.getAttribute('aria-disabled')!=='true'");
-  await evaluate(nylasSwitch + '.click()');
-  await check(nylasSwitch + "?.getAttribute('aria-checked')==='true'");
+  assert.equal(await evaluate('window.gmail.configured'), true);
+  assert.equal(await evaluate("JSON.stringify(localStorage).includes('fixture-gmail-key')"), false);
+  assert.deepEqual(await evaluate('window.revealCalls'), []);
+  await evaluate("document.querySelector('[role=article][aria-label=\"Gmail\"] button')?.click()");
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('配置 Gmail')");
+  await check("!!document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]')");
+  await evaluate("document.querySelector('[role=dialog] button[aria-label=\"查看已保存密钥\"]').click()");
+  await check("document.querySelector('[role=dialog] input[type=text][readonly]')?.value === 'fixture-gmail-key'");
+  assert.equal(await evaluate("[JSON.stringify(localStorage),JSON.stringify(sessionStorage)].some(x=>x.includes('fixture-gmail-key'))"), false);
+  await evaluate("document.querySelector('[role=dialog] button[aria-label=\"隐藏密钥\"]')?.click()");
+  await check("!!document.querySelector('[role=dialog] input[type=password]')");
+  assert.deepEqual(await evaluate('window.revealCalls'), ['gmail_client_secret']);
+  await evaluate(buttonByText('取消') + '?.click()');
+  await check("!document.querySelector('[role=dialog][data-open]')");
+  const gmailSwitch = 'document.querySelector(\'[role=switch][aria-label="启用 Gmail"]\')';
+  await check(gmailSwitch + "?.getAttribute('aria-checked')==='true'");
+  await evaluate(gmailSwitch + '.click()');
+  await check(gmailSwitch + "?.getAttribute('aria-checked')==='false' && " + gmailSwitch + "?.getAttribute('aria-disabled')!=='true'");
+  await evaluate('window.failNextToggle=true;' + gmailSwitch + '.click()');
+  await check("document.body.textContent.includes('未能更新 Gmail 启用状态，请重试。') && " + gmailSwitch + "?.getAttribute('aria-checked')==='false' && " + gmailSwitch + "?.getAttribute('aria-disabled')!=='true'");
+  await evaluate(gmailSwitch + '.click()');
+  await check(gmailSwitch + "?.getAttribute('aria-checked')==='true'");
   await call('Page.navigate', { url: base + '/app/settings/chat' });
   const zernioGuide = 'section[aria-labelledby="zernio-channel-connection"]';
   const zernioGuideLink = zernioGuide + ' a[href*="service=zernio"]';
@@ -458,7 +485,7 @@ integrationAudit: try {
   await check("document.querySelector('[role=article][aria-label=WhatsApp]')?.textContent.includes('配置')");
   assert.equal(await evaluate("document.querySelector('[role=article][aria-label=WhatsApp]').textContent.includes('管理授权')"), false);
   assert.equal(await evaluate("!!document.querySelector('#social-inbox-accounts')"), false);
-  assert.equal(await evaluate("document.querySelector('[role=article][aria-label=Instagram]').textContent.includes('需要重新授权')"), true);
+  await check("document.querySelector('[role=article][aria-label=Instagram]')?.textContent.includes('需要重新授权')");
   assert.equal(await evaluate("document.querySelector('[role=article][aria-label=Facebook]').textContent.includes('配置')"), true);
   assert.equal(await evaluate(`!!document.querySelector('${zernioGuide}')`), false);
   await goTo('/app/chat');
@@ -563,8 +590,14 @@ integrationAudit: try {
     ...closePoint,
   });
   await check("!document.querySelector('[role=dialog][data-open]')");
+  // Closing the editor and saving its configuration can trigger a background
+  // refresh. Wait for the confirmed enabled switch before issuing a disable.
+  await check(toggle + "?.getAttribute('aria-checked')==='true' && !" + toggle + ".disabled");
+  const requestsBeforeDisable = await evaluate('window.integrationRequests.length');
   await evaluate(toggle + '.click()');
+  await check('window.integrationRequests.length > ' + requestsBeforeDisable);
   await check(toggle + "?.getAttribute('aria-checked')==='false'");
+  assert.equal(await evaluate('window.integrationRequests.length'), requestsBeforeDisable + 1);
   assert.deepEqual(await evaluate('window.integrationRequests.at(-1)'), {
     method: 'PATCH',
     providerId: 'frankfurter',
@@ -612,7 +645,7 @@ integrationAudit: try {
     "location.pathname === '/sign-in' && !!document.querySelector('input[type=password]')",
   );
   console.log(
-    'Verified channel tabs, explicit credential reveal, Nylas and Zernio guides, Frankfurter, and sample mode.',
+    'Verified channel tabs, explicit credential reveal, Gmail and Zernio guides, Frankfurter, and sample mode.',
   );
 } finally {
   ws?.close();

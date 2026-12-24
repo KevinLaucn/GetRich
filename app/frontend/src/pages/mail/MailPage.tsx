@@ -4,7 +4,7 @@ import { Modal } from '@/components/common/Modal';
 import { usesEmptyData, usesExampleData, usesLiveData } from '@/config/data-source';
 import { resolveMailRemoteImagesMode } from '@/features/mail/useAccountMailPreferences';
 import { LiveMailWorkspace } from '@/features/mail/LiveMailWorkspace';
-import { canUseNylasEndpoint } from '@/services/integrations/nylas';
+import { canUseMailEndpoint } from '@/services/integrations/mail';
 import { navigateTo } from '@/lib/browser-navigation';
 import { workspaceSettingsPath } from '@/config/page-paths';
 
@@ -28,7 +28,7 @@ export function MailPage({
   accountMailPreferences,
 }: MailPageProps) {
   const example = usesExampleData(profile);
-  const local = canUseNylasEndpoint();
+  const local = canUseMailEndpoint();
   const live = usesLiveData(profile);
   const showUnreadCount = !suppressUnreadHints;
   const workspace = (sourceNotice?: string) => (

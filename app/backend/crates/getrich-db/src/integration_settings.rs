@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 pub enum Provider {
-    Nylas,
+    Gmail,
     Zernio,
     OpenAiCodex,
     OpenAiTranslate,
@@ -25,7 +25,7 @@ impl Provider {
             purpose: "integration-settings",
             workspace_id: "studio",
             record_id: match self {
-                Self::Nylas => "nylas",
+                Self::Gmail => "gmail",
                 Self::Zernio => "zernio",
                 Self::OpenAiCodex => "openai-codex",
                 Self::OpenAiTranslate => "openai-translate",

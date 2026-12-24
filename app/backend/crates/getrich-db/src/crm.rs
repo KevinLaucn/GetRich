@@ -1767,7 +1767,7 @@ impl CrmStore {
                 let filename: String = row.get("filename");
                 let dt: DateTime<Utc> = row.get("message_at");
                 let download_url = format!(
-                    "/api/integrations/nylas/mail/attachment?account={}&thread={}&message={}&attachment={}&filename={}",
+                    "/api/mail/attachment?account={}&thread={}&message={}&attachment={}&filename={}",
                     encode_query_param(&account_id),
                     encode_query_param(&thread_id),
                     encode_query_param(&msg_id),

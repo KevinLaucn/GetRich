@@ -54,18 +54,18 @@ function WebhookSettings({ live, isSuperAdmin }: { live: boolean; isSuperAdmin: 
   return (
     <SettingsGroup id="webhook-endpoints" title="Webhook" icon={Webhook}>
       <SettingsRow
-        title="Nylas Webhook"
+        title="Gmail Pub/Sub 通知"
         description={canConfigure
-          ? '邮箱事件的接收地址、签名密钥和开关在 Nylas 集成中管理。'
-          : live ? '请联系管理员配置 Nylas Webhook。' : '切换到真实数据后可配置。'}
+          ? '邮箱推送的 Pub/Sub 主题、回调地址和开关在 Gmail 集成中管理。'
+          : live ? '请联系管理员配置 Gmail 集成。' : '切换到真实数据后可配置。'}
       >
         {canConfigure && (
           <Button variant="outline" size="sm" nativeButton={false}
-            render={<a href={integrationSettingsPath('nylas')} onClick={(event) => {
+            render={<a href={integrationSettingsPath('gmail')} onClick={(event) => {
               event.preventDefault();
-              navigateTo(integrationSettingsPath('nylas'));
+              navigateTo(integrationSettingsPath('gmail'));
             }} />}>
-            配置 Nylas Webhook
+            配置 Gmail 通知
           </Button>
         )}
       </SettingsRow>

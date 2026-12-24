@@ -5,25 +5,23 @@ use axum::{
     routing::post,
 };
 use chrono::Utc;
-use getrich_core::contracts::{IntegrationCallbackState, NylasRegion};
 use getrich_core::crypto::CredentialCrypto;
 use getrich_db::{
+    gmail::PostgresGmailStore,
     integration_settings::{IntegrationSettingsStore, Provider},
     mail_archive::MailArchiveStore,
     mail_translation::MailTranslationStore,
     pool::open_url_pool,
 };
-use getrich_integrations::nylas::NylasClient;
 use getrich_server::{
     auth::AccountSessionStore,
     config::{AppConfig, MailProviderMode, RuntimeMode},
     integration_settings::{
-        IntegrationAdministration, SavedGoogleTranslateSettings, SavedNylasSettings,
+        IntegrationAdministration, SavedGmailSettings, SavedGoogleTranslateSettings,
     },
     routes::build_router,
     state::{
-        AppState, HandleEntry, HandleStore, NylasRuntime, PersistedNylasRuntime, PictureCache,
-        build_agent_subsystems,
+        AppState, HandleEntry, HandleStore, MailRuntime, PictureCache, build_agent_subsystems,
     },
 };
 use serde_json::{Value, json};
@@ -67,10 +65,12 @@ async fn request(
 }
 
 async fn wait_for(app: &Router, url: &str, cookie: &str, state: &str, code: Option<&str>) -> Value {
-    tokio::time::timeout(Duration::from_secs(6), async {
+    let mut last = Value::Null;
+    let res = tokio::time::timeout(Duration::from_secs(6), async {
         loop {
             let (status, result) = request(app, "GET", url, cookie, None).await;
             assert_eq!(status, StatusCode::OK, "{result}");
+            last = result.clone();
             if result["status"] == state && code.is_none_or(|wanted| result["errorCode"] == wanted)
             {
                 break result;
@@ -78,8 +78,10 @@ async fn wait_for(app: &Router, url: &str, cookie: &str, state: &str, code: Opti
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await
-    .expect("worker state did not transition")
+    .await;
+    res.unwrap_or_else(|_| {
+        panic!("worker state did not transition to {state:?} ({code:?}); last={last}")
+    })
 }
 
 #[tokio::test]
@@ -148,21 +150,21 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     let crypto =
         CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let store = IntegrationSettingsStore::new(pool.clone(), crypto.clone());
-    let nylas_settings = SavedNylasSettings {
+    let gmail_settings = SavedGmailSettings {
         enabled: true,
-        application_id: "fixture-translate".into(),
-        region: NylasRegion::Us,
-        api_key: "fixture-not-a-key".into(),
-        webhook_secret: None,
-        webhook_destination_id: None,
-        webhook_enabled: false,
+        client_id: "fixture-translate".into(),
+        client_secret: "fixture-not-a-secret".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
         sync_enabled: false,
         tracking_enabled: true,
-        callback_state: IntegrationCallbackState::Unknown,
-        callback_checked_url: None,
     };
     store
-        .write(Provider::Nylas, None, &nylas_settings)
+        .write(Provider::Gmail, None, &gmail_settings)
         .await
         .unwrap()
         .unwrap();
@@ -187,23 +189,15 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
         .unwrap();
     admin.google_translate_origin_override = Some(mock_origin.clone());
     let archive = MailArchiveStore::new(pool.clone());
-    sqlx::query("SELECT facai.upsert_local_nylas_binding('fixture-translate','us','grant','desk@example.test','google')")
-        .execute(&pool).await.unwrap();
-    let nylas = Arc::new(NylasRuntime {
-        client: NylasClient::new(),
-        managed: true,
-        sync_available: false,
-        tracking_available: false,
-        persisted: Some(PersistedNylasRuntime {
-            pool: pool.clone(),
-            settings: admin.nylas.subscribe(),
-            api_origin_override: Some(mock_origin),
-        }),
+    let (ws_id, acct_id): (uuid::Uuid, uuid::Uuid) = sqlx::query_as(
+        "SELECT workspace_id, account_id FROM facai.gmail_upsert_account_with_sub('fixture-translate', 'grant', 'desk@example.test', 'fixture-translation-sub', NULL)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let gmail_store = PostgresGmailStore::new(pool.clone(), crypto.clone());
+    let mail = Arc::new(MailRuntime {
         archive: Some(archive.clone()),
-        local_json_path: Default::default(),
-        draft: Mutex::default(),
-        authorization: Mutex::default(),
-        op_lock: Mutex::default(),
         handles: HandleStore::default(),
         handle_secret: [17; 32],
         picture_cache: PictureCache::default(),
@@ -222,7 +216,11 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
         http_client: reqwest::Client::new(),
-        nylas: Some(Arc::clone(&nylas)),
+        gmail_client: getrich_integrations::gmail::GmailClient::new(),
+        gmail_store: Some(gmail_store),
+        gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
+        gmail_oauth_states: Mutex::new(Default::default()),
+        mail: Some(Arc::clone(&mail)),
         push: None,
         notifications: None,
         tasks: None,
@@ -254,35 +252,43 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     assert_eq!(status, StatusCode::OK, "{updated}");
 
     let now = Utc::now();
-    archive.write_message(
-        "fixture-translate","us","grant",Some("desk@example.test"),
-        &json!({"id":"new","thread_id":"thread","body":"<p>Fresh inbound</p><img src='https://private.example.test/hidden'>",
-          "date":now.timestamp()+1,"from":[{"email":"sender@example.test"}],"folders":["INBOX"]}),
-        now,None,
-    ).await.unwrap();
-    let account = crypto.stable_id("mail-account", &["fixture-translate", "grant"]);
-    let scope = nylas.opaque_handle(&["scope", "fixture-translate", "grant"]);
-    nylas
-        .keep_handle(
-            "thread-ref".to_owned(),
-            HandleEntry::Thread {
-                scope: scope.clone(),
-                provider_id: "thread".into(),
-                expires_ms: Utc::now().timestamp_millis() + 60_000,
-            },
-        )
-        .await;
-    nylas
-        .keep_handle(
-            "msg-ref".to_owned(),
-            HandleEntry::Message {
-                scope,
-                provider_id: "new".into(),
-                provider_thread: "thread".into(),
-                expires_ms: Utc::now().timestamp_millis() + 60_000,
-            },
-        )
-        .await;
+    sqlx::query("SELECT facai.gmail_upsert_message($1, $2, $3, $4)")
+        .bind(ws_id)
+        .bind(acct_id)
+        .bind(json!({
+            "id": "new",
+            "thread_id": "thread",
+            "body_html": "<p>Fresh inbound</p><img src='https://private.example.test/hidden'>",
+            "direction": "inbound",
+            "date": now.timestamp() + 1,
+            "from": [{"email": "sender@example.test"}],
+            "label_ids": ["INBOX"],
+        }))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let account = crypto.stable_id("mail-account", &["gmail", "grant"]);
+    let scope = mail.opaque_handle(&["scope", "fixture-translate", "grant"]);
+    mail.keep_handle(
+        "thread-ref".to_owned(),
+        HandleEntry::Thread {
+            scope: scope.clone(),
+            provider_id: "thread".into(),
+            expires_ms: Utc::now().timestamp_millis() + 60_000,
+        },
+    )
+    .await;
+    mail.keep_handle(
+        "msg-ref".to_owned(),
+        HandleEntry::Message {
+            scope,
+            provider_id: "new".into(),
+            provider_thread: "thread".into(),
+            expires_ms: Utc::now().timestamp_millis() + 60_000,
+        },
+    )
+    .await;
     let message_url =
         format!("{MESSAGE}?accountId={account}&threadId=thread-ref&messageId=msg-ref");
     assert!(

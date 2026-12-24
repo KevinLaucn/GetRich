@@ -11,10 +11,10 @@ import {
   writePersistentCache,
 } from '@/lib/query-client';
 import {
-  readNylasConnection,
-  readNylasMailAccounts,
-  type NylasRequestError,
-} from '@/services/integrations/nylas';
+  readGmailConfig,
+  readMailAccounts,
+  type MailRequestError,
+} from '@/services/integrations/mail';
 import {
   readAccountMailPreferences,
   updateAccountMailPreferences,
@@ -22,8 +22,7 @@ import {
   usesAccountApi,
 } from '@/services/auth/account-session';
 import {
-  isValidNylasMailAccounts,
-  isValidNylasStatusResponse,
+  isValidMailAccounts,
   type MailPreferences,
   type MailPreferencesPatch,
 } from '@/services/http-client';
@@ -147,27 +146,23 @@ export function useAccountMailPreferences(accountEmail: string | null | undefine
 }
 
 function isValidAccountArray<T>(payload: unknown): payload is T[] {
-  return isValidNylasMailAccounts(payload);
-}
-
-function isValidNylasConnection<T>(payload: unknown): payload is T {
-  return isValidNylasStatusResponse(payload);
+  return isValidMailAccounts(payload);
 }
 
 function directoryAccessDenied(error: unknown): boolean {
   return ['login_required', 'forbidden', 'integration_disabled'].includes(
-    (error as NylasRequestError | null)?.code ?? '',
+    (error as MailRequestError | null)?.code ?? '',
   );
 }
 
-export function useCachedNylasMailAccounts<T>(enabled: boolean) {
+export function useCachedMailAccounts<T>(enabled: boolean) {
   const queryClient = useQueryClient();
   const scopeKey = getActiveCacheScopeKey() || 'default';
-  const queryKey = useMemo(() => queryKeys.integrations.nylasAccounts(scopeKey), [scopeKey]);
+  const queryKey = useMemo(() => queryKeys.integrations.mailAccounts(scopeKey), [scopeKey]);
   const cachedEntry = useMemo(
     () =>
       enabled
-        ? readPersistentCache<T[]>('nylasAccounts', scopeKey, isValidAccountArray<T>)
+        ? readPersistentCache<T[]>('mailAccounts', scopeKey, isValidAccountArray<T>)
         : undefined,
     [enabled, scopeKey],
   );
@@ -183,15 +178,15 @@ export function useCachedNylasMailAccounts<T>(enabled: boolean) {
     initialDataUpdatedAt: cachedEntry?.updatedAt,
     queryFn: async ({ signal }) => {
       const generation = getCacheSessionGeneration();
-      const result = await readNylasMailAccounts(signal).catch((error: unknown) => {
+      const result = await readMailAccounts(signal).catch((error: unknown) => {
         if (directoryAccessDenied(error)) {
-          removePersistentCacheEntry('nylasAccounts', scopeKey, generation);
+          removePersistentCacheEntry('mailAccounts', scopeKey, generation);
         }
-        if ((error as NylasRequestError | null)?.code === 'mail_not_connected') return { accounts: [] };
+        if ((error as MailRequestError | null)?.code === 'mail_not_connected') return { accounts: [] };
         throw error;
       });
       const accounts = result.accounts as T[];
-      writePersistentCache('nylasAccounts', scopeKey, accounts, generation);
+      writePersistentCache('mailAccounts', scopeKey, accounts, generation);
       return accounts;
     },
   });
@@ -199,7 +194,7 @@ export function useCachedNylasMailAccounts<T>(enabled: boolean) {
   const setAccounts = useCallback(
     (updater: (current: T[]) => T[]) => {
       const next = updater(queryClient.getQueryData<T[]>(queryKey) ?? []);
-      writePersistentCache('nylasAccounts', scopeKey, next, getCacheSessionGeneration());
+      writePersistentCache('mailAccounts', scopeKey, next, getCacheSessionGeneration());
       queryClient.setQueryData<T[]>(queryKey, next);
     },
     [queryClient, queryKey, scopeKey],
@@ -214,32 +209,24 @@ export function useCachedNylasMailAccounts<T>(enabled: boolean) {
   };
 }
 
-export function useCachedNylasConnection<T>(enabled: boolean) {
+export function useCachedMailConnection(enabled: boolean) {
   const scopeKey = getActiveCacheScopeKey() || 'default';
   const queryKey = useMemo(
-    () => queryKeys.integrations.nylasStatus(scopeKey),
+    () => queryKeys.integrations.mailStatus(scopeKey),
     [scopeKey],
   );
-  const cachedEntry = useMemo(
-    () =>
-      enabled
-        ? readPersistentCache<T>('nylasConnection', scopeKey, isValidNylasConnection<T>)
-        : undefined,
-    [enabled, scopeKey],
-  );
-  const query = useQuery<T>({
+  const query = useQuery<{ configured: Record<string, unknown> | null; trackingAvailable?: boolean }>({
     queryKey,
     enabled,
     staleTime: cachePolicies.integrationLifecycle.staleTime,
     gcTime: cachePolicies.integrationLifecycle.gcTime,
     refetchOnWindowFocus: false,
-    initialData: cachedEntry?.data,
-    initialDataUpdatedAt: cachedEntry?.updatedAt,
     queryFn: async ({ signal }) => {
-      const generation = getCacheSessionGeneration();
-      const data = (await readNylasConnection(signal)) as T;
-      writePersistentCache('nylasConnection', scopeKey, data, generation);
-      return data;
+      const data = await readGmailConfig(signal);
+      return {
+        configured: data.configured ? {} : null,
+        trackingAvailable: data.trackingAvailable,
+      };
     },
   });
 

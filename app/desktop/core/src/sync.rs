@@ -38,8 +38,18 @@ impl SyncHistoryRange {
     }
 
     pub fn since_rfc3339(self) -> Option<String> {
-        self.days()
-            .map(|d| (Utc::now() - chrono::Duration::days(d)).to_rfc3339())
+        self.since_boundary().map(|(text, _)| text)
+    }
+
+    /// Return one shared cutoff for the server backfill and local delta insert policy.
+    pub fn since_boundary(self) -> Option<(String, u64)> {
+        self.days().map(|d| {
+            let cutoff = Utc::now() - chrono::Duration::days(d);
+            (
+                cutoff.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                cutoff.timestamp().max(0) as u64,
+            )
+        })
     }
 }
 

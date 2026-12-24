@@ -241,7 +241,7 @@ regression: try {
      window.translationState={status:'pending',translatedText:lastGood};
      return Response.json(window.translationState);
    }
-   if(u.pathname==='/api/integrations/nylas/status') return Promise.resolve(Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
+   if(u.pathname==='/api/integrations/gmail') return Promise.resolve(Response.json({trackingAvailable:false,callbackUrl:'',configured:{name:'Fixture',applicationId:'fixture',region:'us',accounts:[{email:'first@example.test',provider:'google'}]}}));
    if(u.pathname==='/api/account/mail-preferences') return Promise.resolve(Response.json({
      mailRemoteImagesEnabled: sessionStorage.getItem('reader-images')==='on',
      mailRemoteImagesMode:sessionStorage.getItem('reader-images')==='on'?'always':sessionStorage.getItem('reader-images')==='never'?'never':'manual',mailOpenTrackingEnabled:${threadHeaderAudit},mailBlockTrackersEnabled:true,
@@ -1497,7 +1497,7 @@ regression: try {
       const artboard = await loadMailAttachmentPreview(
         async () => new Blob([atob(${JSON.stringify(sample)})]), 'art', 'ai', '', signal,
       );
-      const { readNylasPdfPreview } = await import('/src/services/integrations/nylas.ts');
+      const { readMailPdfPreview } = await import('/src/services/integrations/mail.ts');
       const active = location.origin;
       const routed = [];
       window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
@@ -1506,7 +1506,7 @@ regression: try {
         return { status: 200, bodyBase64: ${JSON.stringify(sample)}, headers: {'Content-Type':'application/pdf'} };
       }};
       localStorage.setItem('getrich.desktop.activeServer', active);
-      const pdf = await readNylasPdfPreview(${JSON.stringify(accountId)},${JSON.stringify(threadId)},${JSON.stringify(messageId)},${JSON.stringify(attachmentId)},new AbortController().signal);
+      const pdf = await readMailPdfPreview(${JSON.stringify(accountId)},${JSON.stringify(threadId)},${JSON.stringify(messageId)},${JSON.stringify(attachmentId)},new AbortController().signal);
       localStorage.removeItem('getrich.desktop.activeServer');
       return {decoded:decoded.kind, imageType:enlarged.type, limits, tiffBytes:tiff.size,
         artboard:artboard.kind, mime:pdf.type, signature:await pdf.text(), routed};
@@ -1519,7 +1519,7 @@ regression: try {
     assert.ok(result.signature.startsWith('%PDF-'));
     assert.equal(result.routed.length, 1);
     const url = new URL(result.routed[0].request.path, origin);
-    assert.equal(url.pathname, '/api/integrations/nylas/mail/attachment');
+    assert.equal(url.pathname, '/api/mail/attachment');
     assert.deepEqual(Object.fromEntries(url.searchParams), {
       account: accountId, thread: threadId, message: messageId, attachment: attachmentId, preview: 'pdf',
     });
@@ -1639,7 +1639,7 @@ regression: try {
     assert.equal(link.noopener && link.noreferrer, true);
     const url = new URL(link.href);
     assert.equal(url.origin, origin.origin);
-    assert.equal(url.pathname, '/api/integrations/nylas/mail/attachment');
+    assert.equal(url.pathname, '/api/mail/attachment');
     assert.equal(url.searchParams.get('attachment'), attachmentId);
     assert.equal(url.searchParams.get('preview'), 'pdf');
     // The fixture server, not the fetch stub, owns the native PDF navigation.
@@ -1944,7 +1944,7 @@ regression: try {
 
     await evaluate(`sessionStorage.setItem('signature-mode','reply');
       for (const key of Object.keys(localStorage)) {
-        if (key.startsWith('fcj-cache:nylasAccounts:')) localStorage.removeItem(key);
+        if (key.startsWith('fcj-cache:mailAccounts:')) localStorage.removeItem(key);
       }`);
     await openLetter();
     await click('[data-mail-action=reply]:not(:disabled)');
@@ -2104,7 +2104,7 @@ regression: try {
   );
   assert.ok(darkGradient.includes('linear-gradient'));
   assert.notEqual(darkGradient, gradient);
-  await openPath('/app/settings/mail?nylas=connected');
+  await openPath('/app/settings/mail?gmail=connected');
   const successText = '邮箱授权成功，已自动保存。';
   await check('document.body.textContent.includes(' + JSON.stringify(successText) + ')');
   const successAt = Date.now();

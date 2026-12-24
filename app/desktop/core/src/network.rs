@@ -35,7 +35,7 @@ pub struct ServerCapabilities {
     pub min_desktop_version: String,
     pub recommended_desktop_version: String,
     pub account_api_enabled: bool,
-    pub nylas_enabled: bool,
+    pub mail_enabled: bool,
     pub capabilities: Vec<String>,
 }
 
@@ -627,7 +627,7 @@ mod tests {
             min_desktop_version: "0.2.0".into(),
             recommended_desktop_version: "0.3.0".into(),
             account_api_enabled: true,
-            nylas_enabled: true,
+            mail_enabled: true,
             capabilities: vec![],
         };
         let old = evaluate_compatibility("https://a.test", "0.1.5", caps.clone());

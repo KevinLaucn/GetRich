@@ -16,12 +16,12 @@ import { mailSeed } from '@/features/mail/data/mail-fixtures';
 import { demoThreadRouteId } from '@/features/mail/mail-threads';
 import { usesExampleData, usesLiveData } from '@/config/data-source';
 import {
-  canUseNylasEndpoint,
-  readNylasContactPicture,
-  readNylasMailAccounts,
-  readNylasNotificationPreview,
-} from '@/services/integrations/nylas';
-import { useCachedNylasMailAccounts } from '@/features/mail/useAccountMailPreferences';
+  canUseMailEndpoint,
+  readMailContactPicture,
+  readMailAccounts,
+  readMailNotificationPreview,
+} from '@/services/integrations/mail';
+import { useCachedMailAccounts } from '@/features/mail/useAccountMailPreferences';
 import { AccountChoice } from '../components/AccountChoice';
 import {
   BrowserNotificationSettings,
@@ -69,9 +69,9 @@ export function NotificationSettings({
   const [feedback, setFeedback] = useState<string>('');
   const [previewPending, setPreviewPending] = useState<boolean>(false);
   const [previewState, setPreviewState] = useState<keyof typeof mailPreviewMessages>();
-  const live = usesLiveData(profile) && canUseNylasEndpoint();
+  const live = usesLiveData(profile) && canUseMailEndpoint();
   const example = usesExampleData(profile);
-  const { accounts: liveAccounts } = useCachedNylasMailAccounts<NotificationMailAccount>(live);
+  const { accounts: liveAccounts } = useCachedMailAccounts<NotificationMailAccount>(live);
 
   const mailAccounts: readonly NotificationMailAccount[] = live
     ? liveAccounts
@@ -129,14 +129,14 @@ export function NotificationSettings({
     }
     if (!live) return { state: usesLiveData(profile) ? 'unsupported' : 'empty' };
     try {
-      const { accounts } = await readNylasMailAccounts();
+      const { accounts } = await readMailAccounts();
       if (!accounts.length) return { state: 'not_connected' };
       const targets = accounts.filter(({ id }) => scopeValue === 'all' || scopeValue === id);
       if (!targets.length) return { state: 'scope_unavailable' };
       const results = await Promise.allSettled(
         targets.map(async ({ id }) => ({
           accountId: id,
-          messages: ((await readNylasNotificationPreview(id)) as {
+          messages: ((await readMailNotificationPreview(id)) as {
             messages?: Array<{ timestamp?: number } & Record<string, unknown>>;
           } | null)?.messages ?? [],
         })),
@@ -167,7 +167,7 @@ export function NotificationSettings({
       const senderEmail = latest.senderEmail ?? latest.fromEmail ?? '';
       let avatarSrc: string | undefined;
       if (showContent && live && latest.accountId && senderEmail) {
-        avatarSrc = await readNylasContactPicture(latest.accountId, senderEmail)
+        avatarSrc = await readMailContactPicture(latest.accountId, senderEmail)
           .then((res: { source?: string | null; url?: string | null } | null) => res?.url || undefined)
           .catch(() => undefined);
       }

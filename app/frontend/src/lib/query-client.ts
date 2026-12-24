@@ -28,7 +28,7 @@ export const PERSISTENT_CACHE_POLICIES = {
     staleTimeMs: 5 * 60_000,
     gcTimeMs: 15 * 60_000,
     diskTtlMs: 30 * 60_000,
-    allowedFields: ['lifecycle', 'zernio', 'nylas', 'frankfurter'],
+    allowedFields: ['lifecycle', 'zernio', 'gmail', 'frankfurter'],
     invalidationTriggers: ['signOut', 'accountChange', 'session401', 'integrationMutation'],
   },
   socialInboxConfig: {
@@ -49,7 +49,7 @@ export const PERSISTENT_CACHE_POLICIES = {
     ],
     invalidationTriggers: ['signOut', 'accountChange', 'session401', 'channelUpdate', 'inboxAccountUpdate'],
   },
-  nylasConnection: {
+  mailConnection: {
     owner: 'mail-settings',
     storage: 'localStorage',
     schemaVersion: 1,
@@ -57,9 +57,9 @@ export const PERSISTENT_CACHE_POLICIES = {
     gcTimeMs: 15 * 60_000,
     diskTtlMs: 30 * 60_000,
     allowedFields: ['callbackUrl', 'configured', 'managed', 'trackingAvailable'],
-    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'nylasConfigUpdate'],
+    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'mailConfigUpdate'],
   },
-  nylasAccounts: {
+  mailAccounts: {
     owner: 'mail',
     storage: 'localStorage',
     schemaVersion: 1,
@@ -68,6 +68,17 @@ export const PERSISTENT_CACHE_POLICIES = {
     diskTtlMs: 30 * 60_000,
     allowedFields: ['id', 'email', 'provider', 'canWrite', 'canTrack', 'aliases', 'senderName', 'signature'],
     invalidationTriggers: ['signOut', 'accountChange', 'session401', 'mailDisconnect', 'mailAuthCallback'],
+  },
+  mailSentReceipts: {
+    owner: 'mail',
+    storage: 'localStorage',
+    schemaVersion: 1,
+    staleTimeMs: 0,
+    gcTimeMs: 15 * 60_000,
+    diskTtlMs: 7 * 24 * 60 * 60_000,
+    maxEntries: 200,
+    allowedFields: ['requestKey', 'accountId', 'timestamp', 'subject', 'recipient', 'jobId', 'threadId'],
+    invalidationTriggers: ['signOut', 'accountChange', 'session401', 'mailDisconnect', 'formalSentArrival'],
   },
   mailLists: {
     owner: 'mail',
@@ -99,8 +110,8 @@ const CACHE_KEY_PREFIX = 'fcj-cache:';
 const LEGACY_CACHE_KEYS = [
   'fcj-social-inbox-config:v1',
   'fcj-integration-statuses:v1',
-  'fcj-nylas-accounts:v1',
-  'fcj-nylas-connection:v1',
+  'fcj-mail-accounts:v1',
+  'fcj-mail-connection:v1',
 ] as const;
 
 let activeScope: { serverOrigin: string; accountEmail: string; dataSource: string } | null = null;
@@ -761,8 +772,8 @@ export const queryKeys = {
     lifecycle: (scope: string) => ['integrations', 'lifecycle', scope] as const,
     provider: (scope: string, providerId: string) =>
       ['integrations', 'provider', scope, providerId] as const,
-    nylasStatus: (scope: string) => ['integrations', 'nylas', 'status', scope] as const,
-    nylasAccounts: (scope: string) => ['integrations', 'nylas', 'accounts', scope] as const,
+    mailStatus: (scope: string) => ['integrations', 'mail', 'status', scope] as const,
+    mailAccounts: (scope: string) => ['integrations', 'mail', 'accounts', scope] as const,
     codexStatus: (scope: string) => ['integrations', 'codex', 'status', scope] as const,
     codexUsage: (scope: string) => ['integrations', 'codex', 'usage', scope] as const,
   },

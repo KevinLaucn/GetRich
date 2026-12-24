@@ -63,7 +63,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
         id: 'mail',
         name: '邮件',
         icon: Mail,
-        keywords: '写信 回复 发件偏好 签名 默认发件人 邮箱连接 邮箱授权 翻译 自动翻译 手动翻译 Google Translate OpenAI Gmail Outlook IMAP Nylas',
+        keywords: '写信 回复 发件偏好 签名 默认发件人 邮箱连接 邮箱授权 翻译 自动翻译 手动翻译 Google Translate OpenAI Gmail',
       },
       {
         id: 'chat',
@@ -125,7 +125,7 @@ export const settingsGroups: readonly SettingsGroupItem[] = [
         id: 'data-source',
         name: '数据来源',
         icon: Database,
-        keywords: '邮件 示例 模拟 真实 开发 测试 生产 Mock Nylas',
+        keywords: '邮件 示例 模拟 真实 开发 测试 生产 Mock Gmail',
       },
       { id: 'system', name: '系统状态', icon: Activity, keywords: '运行状态 服务健康' },
       { id: 'debug', name: '调试日志', icon: Bug, keywords: '调试 日志 错误' },
@@ -163,7 +163,7 @@ export function filterSettingsGroups(query: string): SettingsGroupItem[] {
 }
 
 const integrationSettingsCategories = {
-  nylas: 'social',
+  gmail: 'social',
   zernio: 'social',
   'google-translate': 'tools',
   'openai-codex': 'ai',

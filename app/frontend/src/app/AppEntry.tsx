@@ -23,7 +23,7 @@ import {
 } from '@/config/page-paths';
 import { movedSettingsPath, settingsSectionFromPath } from '@/pages/settings/settings-sections';
 import { navigateTo, readPath, subscribeToPath } from '@/lib/browser-navigation';
-import { invalidateMailAccountDirectory } from '@/services/integrations/nylas';
+import { invalidateMailAccountDirectory } from '@/services/integrations/mail';
 import { integrationStatuses } from '@/services/integrations/connection-state';
 import { subscribeAccountSessionRejected } from '@/services/http-client';
 import {

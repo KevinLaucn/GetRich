@@ -853,6 +853,48 @@ impl LocalDatabase {
         Ok(row)
     }
 
+    /// A new history range has its own backfill cursor, but retained cache
+    /// rows still need changes since the previous range's committed watermark.
+    pub fn load_mail_sync_checkpoint(
+        &self,
+        account: &str,
+        range: &str,
+    ) -> Result<MailSyncCheckpoint, StorageError> {
+        if let Some(existing) = self.get_sync_cursor("mail_sync", &format!("{account}:{range}"))?
+            && let Ok(checkpoint) = serde_json::from_str::<MailSyncCheckpoint>(&existing.cursor)
+        {
+            return Ok(checkpoint);
+        }
+
+        let retained: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mail_messages_cache WHERE account_id = ?1)",
+            [account],
+            |row| row.get(0),
+        )?;
+        let mut result = MailSyncCheckpoint::default();
+        if retained {
+            // Replay from the oldest known committed watermark when switching
+            // ranges. A missing/corrupt checkpoint cannot prove coverage.
+            let mut oldest = None::<DateTime<Utc>>;
+            for other in ["days30", "days90", "days180", "all"] {
+                if let Some(row) =
+                    self.get_sync_cursor("mail_sync", &format!("{account}:{other}"))?
+                    && let Ok(cp) = serde_json::from_str::<MailSyncCheckpoint>(&row.cursor)
+                    && let Some(value) = cp.incremental_watermark.or(cp.scan_started_at)
+                    && let Ok(value) = DateTime::parse_from_rfc3339(&value)
+                {
+                    let value = value.with_timezone(&Utc);
+                    oldest = Some(oldest.map_or(value, |previous| previous.min(value)));
+                }
+            }
+            result.scan_started_at = Some(oldest.map_or_else(
+                || "1970-01-01T00:00:00Z".to_owned(),
+                |date| date.to_rfc3339(),
+            ));
+        }
+        Ok(result)
+    }
+
     pub fn delete_kv(&self, cache_key: &str) -> Result<(), StorageError> {
         self.conn.execute(
             "DELETE FROM kv_cache WHERE cache_key = ?1",
@@ -937,6 +979,26 @@ impl LocalDatabase {
         cursor_resource_key: &str,
         checkpoint: Option<&MailSyncCheckpoint>,
     ) -> Result<MailSyncStats, StorageError> {
+        self.apply_mail_sync_batch_with_range(
+            mail_account_id,
+            items,
+            cursor_resource_key,
+            checkpoint,
+            None,
+        )
+    }
+
+    /// Incremental scans include older changes to refresh retained rows and
+    /// delete tombstones. The current history range gates NEW cache entries
+    /// only; it must never suppress a change to a previously retained entry.
+    pub fn apply_mail_sync_batch_with_range(
+        &mut self,
+        mail_account_id: &str,
+        items: &[DesktopMailSyncItemPayload],
+        cursor_resource_key: &str,
+        checkpoint: Option<&MailSyncCheckpoint>,
+        new_item_since: Option<u64>,
+    ) -> Result<MailSyncStats, StorageError> {
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
         let mut touched_logical_ids: BTreeSet<String> = BTreeSet::new();
@@ -961,6 +1023,16 @@ impl LocalDatabase {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
+            if prev.is_none()
+                && item.deleted_at.is_none()
+                && new_item_since
+                    .zip(item.timestamp)
+                    .is_some_and(|(since, timestamp)| timestamp < since)
+            {
+                // Old remote metadata updates must not populate previously
+                // uncached bodies or reintroduce pruned history.
+                continue;
+            }
             if let Some((old_thread, old_conv, prev_payload)) = &prev {
                 cleanup_row_ids.insert(old_thread.clone());
                 let old_logical = old_conv.as_ref().unwrap_or(old_thread).clone();
@@ -1917,6 +1989,125 @@ mod tests {
             attachments: vec![],
             files: vec![],
         }
+    }
+
+    #[test]
+    fn desktop_range_delta_preserves_retained_rows_and_skips_uncached_old_history() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("range_delta.db");
+        let mut db = LocalDatabase::open(&path).unwrap();
+        let mut old = base_msg(10, "old-msg", "old-thread", None, 1_700_000_000, "Retained");
+        let other = base_msg(
+            11,
+            "other-msg",
+            "other-thread",
+            None,
+            1_700_000_000,
+            "Other account",
+        );
+        let uncached = base_msg(
+            12,
+            "uncached",
+            "uncached-thread",
+            None,
+            1_700_000_001,
+            "Uncached history",
+        );
+        let new = base_msg(13, "new-msg", "new-thread", None, 1_800_000_000, "New mail");
+        let prior = MailSyncCheckpoint {
+            backfill_done: true,
+            incremental_watermark: Some("2026-12-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        db.apply_mail_sync_batch(
+            "account-a",
+            &[old.clone()],
+            "account-a:days180",
+            Some(&prior),
+        )
+        .unwrap();
+        db.apply_mail_sync_batch("account-b", &[other], "account-b:all", Some(&prior))
+            .unwrap();
+        drop(db);
+
+        // New 90-day range must start catchup from old retained cache's watermark.
+        let mut db = LocalDatabase::open(&path).unwrap();
+        let mut cp = db.load_mail_sync_checkpoint("account-a", "days90").unwrap();
+        assert!(!cp.backfill_done);
+        assert_eq!(
+            cp.scan_started_at.as_deref(),
+            Some("2026-12-01T00:00:00+00:00")
+        );
+        cp.record_scan_page("2026-12-24T00:00:00Z", true);
+        cp.backfill_done = true;
+        old.folders = vec!["trash".into()];
+        old.unread = true;
+        let cutoff = Some(1_750_000_000);
+        db.apply_mail_sync_batch_with_range(
+            "account-a",
+            &[old.clone(), uncached, new],
+            "account-a:days90",
+            Some(&cp),
+            cutoff,
+        )
+        .unwrap();
+        assert!(
+            db.read_mail_thread_local("account-a", "old-thread")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            db.read_mail_thread_local("account-a", "uncached-thread")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.read_mail_thread_local("account-a", "new-thread")
+                .unwrap()
+                .is_some()
+        );
+        let raw: String = db.conn.query_row(
+            "SELECT payload_json FROM mail_messages_cache WHERE account_id=?1 AND cache_message_id=?2",
+            params!["account-a", old.cache_message_id],
+            |r| r.get(0),
+        ).unwrap();
+        let retained = serde_json::from_str::<DesktopMailSyncItemPayload>(&raw).unwrap();
+        assert_eq!(retained.folders, vec!["trash"]);
+        assert!(retained.unread);
+        assert_eq!(retained.body, old.body);
+        drop(db);
+
+        let mut db = LocalDatabase::open(&path).unwrap();
+        assert_eq!(
+            db.load_mail_sync_checkpoint("account-a", "days90")
+                .unwrap()
+                .incremental_watermark,
+            cp.incremental_watermark
+        );
+        old.deleted_at = Some("2026-12-24T01:00:00Z".into());
+        db.apply_mail_sync_batch_with_range(
+            "account-a",
+            &[old],
+            "account-a:days90",
+            Some(&cp),
+            cutoff,
+        )
+        .unwrap();
+        assert!(
+            db.read_mail_thread_local("account-a", "old-thread")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.read_mail_thread_local("account-b", "other-thread")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            db.read_mail_thread_local("account-a", "new-thread")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

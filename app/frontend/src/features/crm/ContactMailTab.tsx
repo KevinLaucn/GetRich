@@ -16,7 +16,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { crmScopeKey, fetchCrmMailApi, resolveCrmMode, type CrmDataProfile } from '@/services/crm';
-import { readNylasMailAccounts } from '@/services/integrations/nylas';
+import { readMailAccounts } from '@/services/integrations/mail';
 import { cachePolicies, queryKeys } from '@/lib/query-client';
 import { mailThreadPath, workspacePaths } from '@/config/page-paths';
 import { navigateTo } from '@/lib/browser-navigation';
@@ -47,8 +47,8 @@ export function ContactMailTab({
   const isLive = resolveCrmMode(profile) === 'live';
 
   const accountsQuery = useQuery({
-    queryKey: queryKeys.integrations.nylasAccounts(scope),
-    queryFn: ({ signal }) => readNylasMailAccounts(signal),
+    queryKey: queryKeys.integrations.mailAccounts(scope),
+    queryFn: ({ signal }) => readMailAccounts(signal),
     enabled: isLive,
     staleTime: cachePolicies.staticConfig.staleTime,
     gcTime: cachePolicies.staticConfig.gcTime,

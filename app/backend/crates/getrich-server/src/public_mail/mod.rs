@@ -1,6 +1,6 @@
 //! Public mail routes with their own host and database role boundaries.
+pub mod gmail_pubsub;
 pub mod pixel;
-pub mod webhook;
 
 use axum::http::{HeaderMap, header};
 
