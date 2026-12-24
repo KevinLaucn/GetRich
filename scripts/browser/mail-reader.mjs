@@ -345,7 +345,14 @@ regression: try {
      {id:picture,filename:'design.png',contentType:'image/png',byteSize:68},
      {id:vector,filename:'brand.svg',contentType:'image/svg+xml',byteSize:svgFixture.length},
    );
-   if(u.pathname.endsWith('/mail/thread-route'))return Promise.resolve(Response.json({account,thread:{id:thread,subject:'Fixture',unread:true,starred:false}}));
+   if(u.pathname.endsWith('/mail/thread-route')) {
+     if (window.holdDraftThreadRoute) {
+       window.draftThreadRouteStarted = true;
+       await new Promise(resolve => { window.releaseDraftThreadRoute = resolve; });
+       window.draftThreadRouteResolved = true;
+     }
+     return Response.json({account,thread:{id:thread,subject:'Fixture',unread:true,starred:false}});
+   }
    if(u.pathname.endsWith('/mail/sync-status')) {
      if (${process.argv.includes('--visible-read-only')}) {
        const tick=window.mailReadTick ?? 0;
@@ -1092,6 +1099,37 @@ regression: try {
     await call('Page.reload');
     await expectCollapsed();
     console.log('Thread history: one-way reveal, normal message disclosure, and reset on re-entry and reload.');
+    break regression;
+  }
+
+  if (process.argv.includes('--draft-return-only')) {
+    const modal = '.mx-mail-compose-dialog[data-open]';
+    const editor = modal + ' .mx-compose-content';
+    await openLetter();
+    await click('[data-mail-action=reply]:not(:disabled)');
+    await check(`Boolean(document.querySelector('${editor}')) && document.querySelector('${modal}')?.textContent.includes('不附加原文')`);
+    await evaluate(`document.querySelector('${editor}').focus()`);
+    await call('Input.insertText', {text:'Return to drafts fixture'});
+    await click(modal + ' button[aria-label="关闭"]');
+    await check(`!document.querySelector('${modal}') && !!document.querySelector('.mx-thread-trigger')`);
+    await evaluate("[...document.querySelectorAll('.mx-folder')].find(el=>el.textContent.trim().startsWith('草稿')).click()");
+    await check("document.querySelector('.mx-heading h1')?.textContent==='草稿' && document.querySelector('.mx-row')?.textContent.includes('Return to drafts fixture')");
+    // Opening a saved reply navigates to its source conversation. Hold the
+    // route lookup to reproduce a draft dialog over the detail skeleton.
+    await evaluate('window.holdDraftThreadRoute=true');
+    await click('.mx-row');
+    await check(`window.draftThreadRouteStarted && document.querySelector('${editor}')?.textContent.includes('Return to drafts fixture')`);
+    await click(modal + ' button[aria-label="关闭"]');
+    await check(`!document.querySelector('${modal}') && location.search==='?tab=drafts' && document.querySelector('.mx-heading h1')?.textContent==='草稿' && document.querySelector('.mx-row')?.textContent.includes('Return to drafts fixture')`);
+    // A late original route response must not leave the list or change its mailbox.
+    await evaluate('window.holdDraftThreadRoute=false; window.releaseDraftThreadRoute()');
+    await check("window.draftThreadRouteResolved && location.search==='?tab=drafts' && document.querySelector('.mx-heading h1')?.textContent==='草稿'");
+    await click('.mx-row');
+    await check(`document.querySelector('${editor}')?.textContent.includes('Return to drafts fixture') && !!document.querySelector('.mx-thread-trigger')`);
+    await click(modal + ' button[aria-label="关闭"]');
+    await check(`!document.querySelector('${modal}') && location.search==='?tab=drafts' && document.querySelector('.mx-heading h1')?.textContent==='草稿' && document.querySelector('.mx-row')?.textContent.includes('Return to drafts fixture')`);
+    assert.equal(await evaluate('window.signatureSends.length'),0);
+    console.log('Saved reply draft returns to its list after close with both delayed and completed thread resolution; an ordinary thread reply stays in its thread.');
     break regression;
   }
 

@@ -2690,6 +2690,9 @@ function LocalInbox({
       ? openRecord
       : null;
   const [composer, setComposer] = useState<LiveMailComposerSpec | null>(null);
+  // Only a reply/forward resumed from the Drafts list owns this temporary
+  // navigation. Closing an ordinary reply from a thread must stay in that thread.
+  const draftReturn = useRef<{ owner: string; mailbox: string; draftId: string; thread: string } | null>(null);
   const [optimisticReplies, setOptimisticReplies] = useState<OptimisticMailReply[]>([]);
   const [localSentAttempts, setLocalSentAttempts] = useState<LocalSentAttempt[]>([]);
   const addSentAttempt = useCallback((payload: MailSendRequest, accountId: string, jobId?: string) => {
@@ -2770,12 +2773,12 @@ function LocalInbox({
     setRouteFailure(null);
     readNylasThreadRoute(routeId, controller.signal).then(
       ({ thread, account }) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || readMailThreadRoute() !== routeId) return;
         setSelectedId(account);
         setOpened({ ...thread, account });
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setRouteFailure({ id: routeId, error });
+        if (!controller.signal.aborted && readMailThreadRoute() === routeId) setRouteFailure({ id: routeId, error });
       },
     );
     return () => controller.abort();
@@ -3153,6 +3156,18 @@ function LocalInbox({
     setOpened(null);
     if (routeId) navigateTo(mailLocation(null), { replace: true });
   };
+  const closeComposer = () => {
+    const target = draftReturn.current;
+    draftReturn.current = null;
+    setComposer(null);
+    if (target && target.owner === accountEmail && accounts.some(({ id }) => id === target.mailbox) &&
+        target.draftId === composer?.localDraftId && readMailThreadRoute() === target.thread) {
+      setOpened(null);
+      setSelectedId(target.mailbox);
+      setFolder('草稿');
+      writeMailFolderToUrl('草稿', { replace: true });
+    }
+  };
   const openThread = (thread: LiveThreadItem) => {
     if (!account) return;
     setOpened({ ...thread, account: account.id });
@@ -3169,11 +3184,11 @@ function LocalInbox({
     const attempt = new AbortController();
     openDraftAttempt.current = attempt;
     const generation = getCacheSessionGeneration();
+    const originRoute = readMailThreadRoute();
+    const originFolder = readMailFolderFromUrl({ onlyLive: true });
     const current = () => !attempt.signal.aborted && generation === getCacheSessionGeneration()
-      && activeDraftMailbox.current === mailboxId && currentDraftOwner.current === accountEmail;
-    const navigateToDraftThread = (thread?: string | null) => {
-      if (thread && isMailThreadId(thread)) enterMailThread(thread);
-    };
+      && activeDraftMailbox.current === mailboxId && currentDraftOwner.current === accountEmail
+      && readMailThreadRoute() === originRoute && readMailFolderFromUrl({ onlyLive: true }) === originFolder;
     let latest: StoredMailDraft | undefined;
     try {
       latest = await localMailDraftStore(accountEmail, mailboxId).get(row.id);
@@ -3203,7 +3218,11 @@ function LocalInbox({
       notify.warning({ title: '原发件邮箱未连接，草稿仍保存在本机。' });
       return;
     }
-    navigateToDraftThread(item.thread);
+    const targetThread = item.thread && isMailThreadId(item.thread) ? item.thread : null;
+    draftReturn.current = inDrafts && targetThread
+      ? { owner: accountEmail, mailbox: mailboxId, draftId: row.id, thread: targetThread }
+      : null;
+    if (targetThread && targetThread !== originRoute) enterMailThread(targetThread);
     setDraftFeedback({ id: row.id, text: '已保存到本机' });
     setComposer(item);
   }
@@ -3554,6 +3573,7 @@ function LocalInbox({
       if ('restoredAt' in accepted) return accepted.restoredAt;
       if (!accepted.jobId) throw new Error('无法读取发送任务。');
       invalidateOutboxHistory();
+      draftReturn.current = null;
       setComposer(null);
       watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId });
       return undefined;
@@ -3569,6 +3589,7 @@ function LocalInbox({
       const immediate = buildOptimisticReply(pendingComposer, payload, accountId);
       if (immediate) upsertOptimisticReply(immediate);
     }
+    draftReturn.current = null;
     setComposer(null);
     notify.loading({
       id: notifyId,
@@ -3713,6 +3734,7 @@ function LocalInbox({
         onAccountChange={(id) => {
           setSelectedId(id);
           setOutboxSelection(null);
+          draftReturn.current = null;
           setComposer(null);
           closeThread();
           setQuery('');
@@ -3927,7 +3949,7 @@ function LocalInbox({
           replyMode={sendPreferences?.defaultReplyMode ?? 'reply'}
           defaultSendArchive={sendPreferences?.autoArchiveOnSend !== false}
           undoSendSeconds={sendPreferences?.undoSendSeconds ?? 5}
-          onClose={() => setComposer(null)}
+          onClose={closeComposer}
           draftMailbox={account.id}
           onPersistDraft={persistDraft}
           onDiscardDraft={removeLocalDraft}

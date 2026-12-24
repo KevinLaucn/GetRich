@@ -1,5 +1,5 @@
 import { lazy, Suspense, useSyncExternalStore, type ComponentType, type Dispatch, type SetStateAction } from 'react';
-import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
 import type { WorkspaceRoute } from '@/config/navigation';
 import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from '@/app/App';
 import { normalizeDataSource } from '@/config/data-source';
@@ -75,11 +75,15 @@ export function WorkspacePage(props: WorkspacePageProps) {
     >
       <Suspense
         fallback={
-          <Skeleton
-            className="m-4 h-8 w-36 motion-reduce:animate-none"
+          <div
+            className="m-4 flex items-center gap-2 text-sm text-muted-foreground"
             aria-label="正在加载页面"
             aria-busy="true"
-          />
+            role="status"
+          >
+            <Spinner className="motion-reduce:animate-none" aria-hidden="true" />
+            正在加载页面…
+          </div>
         }
       >
         {contactMatch ? (

@@ -11,6 +11,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 const desktopAccountOnly = process.argv.includes('--desktop-account-only');
 const webAccountOnly = process.argv.includes('--web-account-only');
+const startupOnly = process.argv.includes('--startup-only');
 const accountOnly = desktopAccountOnly || webAccountOnly;
 const testDesktopDefault = desktopAccountOnly && process.env.GETRICH_DESKTOP_UNFLAGGED !== '1';
 let suppliedUrl = process.env.GETRICH_PREVIEW_URL;
@@ -96,7 +97,12 @@ try {
   };
   async function until(expression) {
     for (let i = 0; i < 100; i++) {
-      if (await evaluate(expression)) return;
+      try {
+        if (await evaluate(expression)) return;
+      } catch (error) {
+        // Page.reload may briefly invalidate the previous execution context.
+        if (!/Inspected target navigated or closed|Execution context was destroyed|Cannot find context with specified id/.test(String(error))) throw error;
+      }
       await wait(35);
     }
     assert.fail('not observed: ' + expression + ' / ' +
@@ -155,6 +161,10 @@ try {
       const url = new URL(request.url);
       if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) return realFetch(input, init);
       requests.push(url.pathname);
+      if (${startupOnly} && url.pathname === '/api/account/session') {
+        const status = await new Promise(resolve => { window.releaseFixtureSession = resolve; });
+        if (status === 401) return Response.json({error:'unauthorized'}, {status:401});
+      }
       if (${webAccountOnly} && url.pathname === '/api/account/mail-preferences') {
         if (settingsUnavailable) return Response.json({error:'database_unavailable'}, {status:503});
         if (request.method === 'PATCH') {
@@ -251,7 +261,25 @@ try {
   const navigate = (path) => call('Page.navigate', { url: origin + path });
   const applicationRequests = () => evaluate('settingsRequests');
   const nativeReads = () => evaluate('settingsNativeReads');
-  if (accountOnly) {
+  if (startupOnly) {
+    assert.ok(webAccountOnly, 'startup check requires the real web account API build');
+    const loader = 'document.querySelector(\'main[aria-label="正在加载工作台"]\')';
+    await navigate('/app/settings/mail');
+    await until(`Boolean(${loader}?.querySelector('[data-slot=spinner]')) && typeof releaseFixtureSession==='function'`);
+    await until("performance.getEntriesByType('resource').some(r=>/\\/App-[^/]+\\.js$/.test(r.name))");
+    assert.deepEqual(await applicationRequests(), ['/api/account/session'], 'private page API must not run before session confirmation');
+    assert.equal(await evaluate(`!!${loader} && !document.querySelector('[aria-label="设置分类"]')`), true);
+    await evaluate('releaseFixtureSession(200)');
+    await until(heading('发送设置'));
+    await call('Page.reload');
+    await until(`Boolean(${loader}?.querySelector('[data-slot=spinner]')) && typeof releaseFixtureSession==='function'`);
+    assert.deepEqual(await applicationRequests(), ['/api/account/session']);
+    await evaluate('releaseFixtureSession(401)');
+    await until("location.pathname==='/sign-in' && !document.querySelector('main[aria-label=正在加载工作台]')");
+    assert.equal(await evaluate("!!document.querySelector('[aria-label=设置分类]')"), false);
+    console.info('Refresh: descriptive startup spinner, shell preloaded during session verification, private APIs gated; unauthorized refresh returns to sign-in.');
+    process.exitCode = 0;
+  } else if (accountOnly) {
     const prefPath = '/api/account/mail-preferences';
     const modeQuery = desktopAccountOnly ? '?desktop=1' : '?fixture=1';
     const option = label => `document.querySelector('button[aria-label^="${label}："]')`;

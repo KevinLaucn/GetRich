@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
 import { SignInPage } from '@/pages/sign-in/SignInPage';
 import { readDemoSession, signIn, signOut } from '@/services/auth/demo-session';
 import {
@@ -39,11 +39,15 @@ import {
   setActiveDesktopServer,
 } from '@/lib/platform';
 
-const App = lazy(() => import('./App').then(({ App }) => ({ default: App })));
+const loadWorkspace = () => import('./App').then(({ App }) => ({ default: App }));
+const App = lazy(loadWorkspace);
 
 const workspaceLoading = (
   <main aria-label="正在加载工作台" aria-busy="true" className="grid min-h-svh place-items-center">
-    <Skeleton className="h-4 w-36 motion-reduce:animate-none" aria-hidden="true" />
+    <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+      <Spinner className="motion-reduce:animate-none" aria-hidden="true" />
+      正在加载工作台…
+    </div>
   </main>
 );
 
@@ -80,6 +84,14 @@ export function AppEntry() {
   );
   const [sessionPending, setSessionPending] = useState<boolean>(useRemoteAccount);
   const path = useSyncExternalStore(subscribeToPath, readPath);
+  useEffect(() => {
+    // On a direct workspace refresh, fetch the static shell concurrently with
+    // session validation. Do not mount private pages or read account data until
+    // the session has been verified.
+    if (useRemoteAccount && isWorkspacePath(path)) void loadWorkspace().catch(() => {
+      // The lazy boundary owns the load error when an authenticated user enters.
+    });
+  }, [path, useRemoteAccount]);
   const resume = useRef<string | null>(null);
   const sessionCheck = useRef<AbortController | null>(null);
   const previousIdentity = useRef<string | null>(null);
