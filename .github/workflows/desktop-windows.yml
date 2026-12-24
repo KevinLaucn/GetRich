@@ -140,7 +140,7 @@ jobs:
           projectPath: app/desktop/windows/src-tauri
           tagName: v${{ needs.verify.outputs.version }}
           releaseName: "GetRich v${{ needs.verify.outputs.version }}"
-          releaseDraft: false
+          releaseDraft: true
           prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
       - name: Verify signed build frontend account settings with a simulated native bridge
         run: node scripts/browser/settings-sections.mjs --desktop-account-only
@@ -151,11 +151,18 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.verify.outputs.version }}
+          draft: true
           body_path: target/release/bundle/nsis/RELEASE_NOTES.md
           files: |
             target/release/bundle/nsis/SHA256SUMS
             target/release/bundle/nsis/RELEASE_NOTES.md
           prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
+      - name: Publish verified Windows release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: v${{ needs.verify.outputs.version }}
+        run: gh release edit "$RELEASE_TAG" --draft=false
 
   publish-windows-r2:
     needs: release-windows

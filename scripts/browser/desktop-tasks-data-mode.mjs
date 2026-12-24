@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { isNavigationContextError, navigateDocument } from './document-ready.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -55,7 +56,11 @@ try {
   }
   async function check(expression) {
     for (let i = 0; i < 130; i++) {
-      if (await evaluate(expression).catch(() => false)) return;
+      try {
+        if (await evaluate(expression)) return;
+      } catch (error) {
+        if (!isNavigationContextError(error)) throw error;
+      }
       await wait(75);
     }
     throw Error(
@@ -116,9 +121,9 @@ try {
     }`,
   });
 
-  const includes = (text) => 'document.body.innerText.includes(' + JSON.stringify(text) + ')';
+  const includes = (text) => 'Boolean(document.body?.innerText.includes(' + JSON.stringify(text) + '))';
   const callLog = () => evaluate('window.taskFixtureCalls');
-  const navigate = (search) => call('Page.navigate', { url: origin + '/app/tasks?' + search });
+  const navigate = (search) => navigateDocument(call, evaluate, origin + '/app/tasks?' + search);
   const button = (label) =>
     `[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === ${JSON.stringify(label)})`;
 

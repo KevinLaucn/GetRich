@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { isNavigationContextError, navigateDocument } from './document-ready.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const suppliedUrl = process.env.GETRICH_PREVIEW_URL;
@@ -32,7 +33,11 @@ try {
   };
   async function until(expression) {
     for (let i = 0; i < 100; i++) {
-      if (await evaluate(expression)) return;
+      try {
+        if (await evaluate(expression)) return;
+      } catch (error) {
+        if (!isNavigationContextError(error)) throw error;
+      }
       await wait(35);
     }
     assert.fail('not observed: ' + expression + ' / ' +
@@ -94,7 +99,7 @@ try {
     };
   }` });
   const query = 'document.querySelector(\'input[aria-label="搜索任务"]\')';
-  const known = (text) => 'document.body.innerText.includes(' + JSON.stringify(text) + ')';
+  const known = (text) => 'Boolean(document.body?.innerText.includes(' + JSON.stringify(text) + '))';
   const type = (value) => evaluate(`(() => {
     const x = ${query};
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(x, ${JSON.stringify(value)});
@@ -105,7 +110,7 @@ try {
   const count = (search) => `fixtureTaskRequests.filter(call => call.search === ${JSON.stringify(search)}).length`;
   const release = (search) => evaluate('releaseTaskQuery(' + JSON.stringify(search) + ')');
 
-  await call('Page.navigate', { url: origin + '/app/tasks' });
+  await navigateDocument(call, evaluate, origin + '/app/tasks');
   await until(known('Fixture initial not_started'));
   await click('看板');
   await until(known('Fixture initial in_progress'));

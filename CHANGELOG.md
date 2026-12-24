@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.50] - 2026-12-24
+
+### 修复
+
+- 修复签名包浏览器验收在导航或刷新时提前读取未生成的页面内容，并防止旧页面误通过新页面断言。
+- Windows 安装包及更新文件在完整验收和校验和验证后才公开发布。
+
 ## [0.1.49] - 2026-12-24
 
 ### 修复

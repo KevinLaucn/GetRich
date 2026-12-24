@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { startIsolatedChromium } from './isolated-chromium.mjs';
+import { isNavigationContextError, navigateDocument } from './document-ready.mjs';
 import { extname, join, resolve, sep } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +31,18 @@ if (accountOnly && !suppliedUrl) {
       res.writeHead(200, { 'content-type': mime[extname(target)] || 'application/octet-stream' }).end(bytes);
     } catch {
       if (path.startsWith('/assets/')) { res.writeHead(404).end(); return; }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(index);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      // Reproduce the signed-run failure: the browser commits a new document
+      // while its body is still unavailable. Only the isolated member fixture
+      // streams the head first; the actual product HTML and assertions stay intact.
+      const body = index.indexOf('<body');
+      if (new URL(req.url, 'http://localhost').searchParams.has('member') && body > 0) {
+        res.write(index.subarray(0, body));
+        await wait(350);
+        res.end(index.subarray(body));
+        return;
+      }
+      res.end(index);
     }
   });
   await new Promise((ok, fail) => embeddedPreview.once('error', fail).listen(0, '127.0.0.1', ok));
@@ -69,7 +81,7 @@ try {
         if (await evaluate(expression)) return;
       } catch (error) {
         // Page.reload may briefly invalidate the previous execution context.
-        if (!/Inspected target navigated or closed|Execution context was destroyed|Cannot find context with specified id/.test(String(error))) throw error;
+        if (!isNavigationContextError(error)) throw error;
       }
       await wait(35);
     }
@@ -223,10 +235,11 @@ try {
     }
   }` });
   const heading = (title) => `[...document.querySelectorAll('h1,h2')].some(e => e.textContent.trim() === ${JSON.stringify(title)})`;
-  const txt = (title) => `document.body.innerText.includes(${JSON.stringify(title)})`;
+  const txt = (title) => `Boolean(document.body?.innerText.includes(${JSON.stringify(title)}))`;
   const nav = '[aria-label="设置分类"]';
   const click = (title) => evaluate(`[...document.querySelectorAll('${nav} button,${nav} a')].find(e => e.textContent.trim() === ${JSON.stringify(title)}).click()`);
-  const navigate = (path) => call('Page.navigate', { url: origin + path });
+  const navigate = (path) => navigateDocument(call, evaluate, origin + path);
+  const reload = () => navigateDocument(call, evaluate);
   const applicationRequests = () => evaluate('settingsRequests');
   const nativeReads = () => evaluate('settingsNativeReads');
   if (startupOnly) {
@@ -239,7 +252,7 @@ try {
     assert.equal(await evaluate(`!!${loader} && !document.querySelector('[aria-label="设置分类"]')`), true);
     await evaluate('releaseFixtureSession(200)');
     await until(heading('发送设置'));
-    await call('Page.reload');
+    await reload();
     await until(`Boolean(${loader}?.querySelector('[data-slot=spinner]')) && typeof releaseFixtureSession==='function'`);
     assert.deepEqual(await applicationRequests(), ['/api/account/session']);
     await evaluate('releaseFixtureSession(401)');
@@ -267,7 +280,7 @@ try {
     await until(`${undo}?.textContent.includes('3 秒') && !${undo}.disabled`);
     assert.deepEqual(await evaluate('settingsPreferenceWrites'), [{mailUndoSendSeconds: 3}]);
     if (desktopAccountOnly) assert.deepEqual(await evaluate('fixtureEventSources'), [], 'desktop must not open browser SSE');
-    await call('Page.reload');
+    await reload();
     await until(`${undo}?.textContent.includes('3 秒') && !${undo}.disabled`);
     assert.deepEqual(await evaluate('settingsPreferenceWrites'), [], 'restart reads the saved server value, without writing defaults');
     await navigate('/app/settings/notifications' + modeQuery);
@@ -276,7 +289,7 @@ try {
     await evaluate(notification + '.click()');
     await until(`${notification}?.getAttribute('aria-checked')==='true' && !${notification}.disabled`);
     assert.deepEqual(await evaluate('settingsPreferenceWrites'), [{mailNotificationsEnabled:true}]);
-    await call('Page.reload');
+    await reload();
     await until(`${notification}?.getAttribute('aria-checked')==='true' && !${notification}.disabled`);
     assert.deepEqual(await evaluate('settingsPreferenceWrites'), []);
     await navigate('/app/settings/webhook' + modeQuery);
