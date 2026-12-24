@@ -471,7 +471,7 @@ export function MailboxSettings({
                       ? isSuperAdmin
                         ? '配置 Gmail 后，即可授权添加邮箱。'
                         : '请联系管理员配置 Gmail。'
-                      : '选择邮箱服务商，完成授权后自动添加。'}
+                      : '完成 Google 授权后自动添加邮箱。'}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -510,7 +510,7 @@ export function MailboxSettings({
             <AccountRow
               account={{
                 label: '添加邮箱账户',
-                description: '连接 Gmail、Outlook 或其他 IMAP 邮箱。',
+                description: '连接 Gmail 或 Google Workspace 邮箱。',
                 media: (
                   <MailPlus
                     className="size-6 text-muted-foreground"

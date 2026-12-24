@@ -2,8 +2,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use getrich_core::contracts::{
-    MailAliasesResponse, MailArchivedResponse, MailHealthState, MailSendRequest,
-    MailSpammedResponse, MailStarResponse, MailTrashResponse, MailUnreadResponse, Mailbox,
+    MailAliasesResponse, MailArchivedResponse, MailSendRequest, MailSpammedResponse,
+    MailStarResponse, MailTrashResponse, MailUnreadResponse, Mailbox,
 };
 use getrich_core::crypto::CredentialCrypto;
 use getrich_core::validation::is_thread_id;
@@ -159,19 +159,30 @@ pub async fn fetch_gmail_aliases(
             RequestPriority::Interactive,
         )
         .await?;
+    let provider_sender_name = res
+        .send_as
+        .iter()
+        .find(|sa| {
+            sa.is_primary == Some(true) || sa.send_as_email.eq_ignore_ascii_case(&account.email)
+        })
+        .and_then(|sa| sa.display_name.clone())
+        .filter(|name| !name.trim().is_empty());
     let aliases = res
         .send_as
         .into_iter()
         .filter(|sa| {
+            sa.is_primary != Some(true) && !sa.send_as_email.eq_ignore_ascii_case(&account.email)
+        })
+        .filter(|sa| {
             sa.verification_status
                 .as_deref()
-                .is_none_or(|s| s.eq_ignore_ascii_case("accepted"))
+                .is_some_and(|s| s.eq_ignore_ascii_case("accepted"))
         })
         .map(|sa| sa.send_as_email)
         .collect();
     Ok(MailAliasesResponse {
         aliases,
-        provider_sender_name: Some(account.sender_name.clone()).filter(|s| !s.is_empty()),
+        provider_sender_name,
     })
 }
 
@@ -1881,16 +1892,6 @@ pub async fn trigger_gmail_sync_now(state: &AppState) -> Result<(), &'static str
             .await;
     }
     Ok(())
-}
-
-pub fn health_state_from_sync(sync_status: &str, auth_status: &str) -> MailHealthState {
-    if auth_status != "active" {
-        return MailHealthState::Reauthorize;
-    }
-    match sync_status {
-        "idle" | "syncing" | "bootstrapping" => MailHealthState::Connected,
-        _ => MailHealthState::Unknown,
-    }
 }
 
 #[cfg(test)]

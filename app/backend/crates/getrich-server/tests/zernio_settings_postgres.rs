@@ -144,6 +144,26 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
 
     let fixture = Router::new()
         .route(
+            "/gmail/v1/users/me/profile",
+            get(|headers: HeaderMap| async move {
+                assert!(bearer(&headers, "fixture-gmail-access-token"));
+                Json(json!({"emailAddress":"gmail-fixture@example.test","historyId":"123","messagesTotal":1,"threadsTotal":1}))
+            }),
+        )
+        .route("/gmail/v1/users/me/messages", get(|headers: HeaderMap, Query(query): Query<HashMap<String,String>>| async move {
+            assert!(bearer(&headers, "fixture-gmail-access-token"));
+            assert_eq!(query.get("maxResults").map(String::as_str), Some("1"));
+            Json(json!({"messages":[],"resultSizeEstimate":0}))
+        }))
+        .route("/gmail/v1/users/me/settings/sendAs",get(|headers: HeaderMap| async move {
+            assert!(bearer(&headers, "fixture-gmail-access-token"));
+            Json(json!({"sendAs":[
+                {"sendAsEmail":"gmail-fixture@example.test","isPrimary":true,"displayName":"Gmail Default"},
+                {"sendAsEmail":"confirmed@example.test","verificationStatus":"accepted"},
+                {"sendAsEmail":"pending@example.test","verificationStatus":"pending"}
+            ]}))
+        }))
+        .route(
             "/v2/accounts",
             get(|headers: HeaderMap| async move {
                 if bearer(&headers, ZERNIO_KEY) {
@@ -273,8 +293,25 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         .await
         .unwrap();
     admin.zernio_origin_override = Some(format!("{mock}/v2"));
+    admin.gmail_origin_override = Some(mock.clone());
+    // Keep the same live settings receiver as the production mail workers.
+    let _gmail_settings_receiver = admin.gmail.subscribe();
+    let gmail_store = getrich_db::gmail::PostgresGmailStore::new(pool.clone(), crypto.clone());
+    let verification_settings = IntegrationSettingsStore::new(pool.clone(), crypto.clone());
+    let webhook_pool = open_url_pool(
+        &std::env::var("GETRICH_PROVIDER_SETTINGS_WEBHOOK_DB_URL")
+            .expect("isolated webhook fixture URL"),
+        1,
+    )
+    .await
+    .unwrap();
+    let webhook_store = getrich_db::gmail::PostgresGmailStore::new(webhook_pool, crypto.clone());
     let (codex, codex_enabled, agent_runtime) =
         getrich_server::state::build_agent_subsystems(&config.app_data_dir, false);
+    let opaque_gmail = getrich_server::gmail_mail_ops::gmail_account_opaque_id(
+        Some(&crypto),
+        "gmail:gmail-fixture@example.test",
+    );
     let app = build_router(Arc::new(AppState {
         config,
         crypto: Some(crypto),
@@ -286,10 +323,15 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         frankfurter_mem: Mutex::default(),
         http_client: reqwest::Client::new(),
         gmail_client: GmailClient::new(),
-        gmail_store: None,
+        gmail_store: Some(gmail_store.clone()),
         gmail_token_manager: GmailTokenManager::new(),
         gmail_oauth_states: Mutex::default(),
-        mail: None,
+        mail: Some(Arc::new(getrich_server::state::MailRuntime {
+            archive: None,
+            handles: Default::default(),
+            handle_secret: [23; 32],
+            picture_cache: Default::default(),
+        })),
         push: None,
         notifications: None,
         tasks: None,
@@ -409,7 +451,180 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(valid_test["state"], "verified");
+    assert_eq!(valid_test["state"], "unavailable");
+    assert!(valid_test["message"].as_str().unwrap().contains("无法实测"));
+    // Exercise the real profile request and prevent a Watch or unrelated
+    // receipt from being mistaken for successful current Push delivery.
+    let (ws, acct) = gmail_store
+        .upsert_account_with_tokens(
+            GMAIL_CLIENT_ID,
+            "gmail:gmail-fixture@example.test",
+            "gmail-fixture@example.test",
+            Some("fixture-gmail-subject"),
+            None,
+            &getrich_db::gmail::GmailOAuthTokens {
+                access_token: "fixture-gmail-access-token".into(),
+                refresh_token: "fixture-gmail-refresh-token".into(),
+                expires_at_ms: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                scopes: vec!["https://www.googleapis.com/auth/gmail.modify".into()],
+                token_type: "Bearer".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let detail_url = format!("/api/mail/connection-details?account={opaque_gmail}");
+    let (status, details) = request(&app, "GET", &detail_url, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{details}");
+    assert_eq!(details["state"], "connected");
+    assert!(details["createdAt"].is_string());
+    assert_eq!(
+        details["scopes"],
+        json!(["https://www.googleapis.com/auth/gmail.modify"])
+    );
+    assert!(!details.to_string().contains("fixture-gmail-access-token"));
+    let test_url = format!("/api/mail/connection-test?account={opaque_gmail}");
+    let (status, result) = request(&app, "GET", &test_url, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["readable"], true);
+    let alias_url = format!("/api/mail/aliases?account={opaque_gmail}");
+    let (status, aliases) = request(&app, "GET", &alias_url, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{aliases}");
+    assert_eq!(aliases["providerSenderName"], "Gmail Default");
+    assert_eq!(aliases["aliases"], json!(["confirmed@example.test"]));
+    let test_body = json!({"revision":completed_gmail["revision"],"clientId":GMAIL_CLIENT_ID,"pubsubEnabled":true});
+    let (_, profile_only) = request(
+        &app,
+        "POST",
+        "/api/integrations/gmail/test",
+        cookie,
+        ORIGIN,
+        test_body.clone(),
+    )
+    .await;
+    assert_eq!(profile_only["state"], "unavailable");
+    assert!(
+        profile_only["message"]
+            .as_str()
+            .unwrap()
+            .contains("Gmail API 实际联通 1/1")
+    );
+    let lease = uuid::Uuid::new_v4();
+    assert!(
+        gmail_store
+            .try_acquire_sync_lease(ws, acct, lease, 60)
+            .await
+            .unwrap()
+    );
+    assert!(
+        gmail_store
+            .update_watch_state_with_client_cas(
+                ws,
+                acct,
+                lease,
+                chrono::Utc::now() + chrono::Duration::days(7),
+                "projects/fixture-project/topics/gmail-push-topic",
+                GMAIL_CLIENT_ID,
+                123
+            )
+            .await
+            .unwrap()
+    );
+    let push_url = format!("/api/mail/webhook-status?account={opaque_gmail}");
+    let (status, push) = request(&app, "GET", &push_url, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{push}");
+    assert_eq!(push["state"], "active");
+    let (_, watch_only) = request(
+        &app,
+        "POST",
+        "/api/integrations/gmail/test",
+        cookie,
+        ORIGIN,
+        test_body.clone(),
+    )
+    .await;
+    assert_eq!(watch_only["state"], "unavailable");
+    assert!(
+        watch_only["message"]
+            .as_str()
+            .unwrap()
+            .contains("Watch 有效 1/1")
+    );
+    let (_, config) = verification_settings
+        .read::<getrich_server::integration_settings::SavedGmailSettings>(
+            getrich_db::integration_settings::Provider::Gmail,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let fingerprint = gmail_store.pubsub_verification_key(&serde_json::to_string(&config).unwrap());
+    assert_eq!(
+        webhook_store
+            .enqueue_pubsub_notification_verified(
+                "gmail-fixture@example.test",
+                124,
+                "old-config-receipt",
+                chrono::Utc::now(),
+                GMAIL_CLIENT_ID,
+                &"0".repeat(64)
+            )
+            .await
+            .unwrap(),
+        "inserted"
+    );
+    let (_, old_receipt) = request(
+        &app,
+        "POST",
+        "/api/integrations/gmail/test",
+        cookie,
+        ORIGIN,
+        test_body.clone(),
+    )
+    .await;
+    assert_eq!(old_receipt["state"], "unavailable");
+    assert_eq!(
+        webhook_store
+            .enqueue_pubsub_notification_verified(
+                "gmail-fixture@example.test",
+                125,
+                "current-config-receipt",
+                chrono::Utc::now(),
+                GMAIL_CLIENT_ID,
+                &fingerprint
+            )
+            .await
+            .unwrap(),
+        "inserted"
+    );
+    assert!(
+        gmail_store
+            .has_verified_pubsub_delivery(
+                ws,
+                acct,
+                &fingerprint,
+                chrono::Utc::now() - chrono::Duration::days(7)
+            )
+            .await
+            .unwrap()
+    );
+    let (status, push) = request(&app, "GET", &push_url, cookie, ORIGIN, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{push}");
+    assert_eq!(push["state"], "verified");
+    let (_, verified) = request(
+        &app,
+        "POST",
+        "/api/integrations/gmail/test",
+        cookie,
+        ORIGIN,
+        test_body,
+    )
+    .await;
+    assert_eq!(verified["state"], "verified", "{verified}");
+    assert!(
+        verified["message"]
+            .as_str()
+            .unwrap()
+            .contains("真实推送已验证 1/1")
+    );
 
     let (status, incomplete_gmail) = request(
         &app,

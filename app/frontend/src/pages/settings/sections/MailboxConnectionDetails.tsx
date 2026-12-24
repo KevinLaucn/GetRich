@@ -141,9 +141,10 @@ const grantStates: StateMap = {
 const webhookStates: StateMap = {
   not_configured: ['未配置', 'secondary'],
   receiver_disabled: ['接收已关闭', 'secondary'],
-  pending_secret: ['待填签名密钥', 'warning-light'],
+  pending_secret: ['待完成推送配置', 'warning-light'],
   receiver_enabled: ['接收已启用', 'success-light'],
-  active: ['Gmail 监听已注册', 'success-light'],
+  active: ['Gmail 监听已注册', 'secondary'],
+  verified: ['推送已验证', 'success-light'],
   failing: ['监听续期异常', 'warning-light'],
   failed: ['监听已过期', 'destructive-light'],
   inactive: ['已暂停', 'secondary'],
@@ -172,6 +173,7 @@ const permissionIcons: Record<string, LucideIcon | undefined> = {
   read: Inbox,
   send: Send,
   contacts: ContactRound,
+  settings: SlidersHorizontal,
 };
 
 const toneStyles: Record<StateBadgeVariant, readonly [LucideIcon, string]> = {
@@ -308,7 +310,7 @@ function AuthorizationScopes({ details }: { details: ConnectionDetailsData | nul
                 ? '正在查询…'
                 : details.state === 'unknown'
                   ? '暂时无法确认授权范围。'
-                  : '服务商未返回授权范围明细。'}
+                  : '暂未读取到 Google OAuth 授权范围。'}
             </p>
           )}
         </div>
@@ -412,7 +414,6 @@ function ConnectionReport({
   const syncLoading = !sample && !syncStatus && !sync?.unavailable;
   const lastSyncedAt = syncStatus ? (lastSyncTimestamp(syncStatus) ?? null) : null;
   const progressLabel = syncStatus && syncStatus.enabled !== false ? syncProgressLabel(syncStatus) : '';
-  const regionLabel = account.region && ['us', 'eu'].includes(account.region) ? account.region.toUpperCase() : null;
   const createdLabel = dateLabel(details?.createdAt);
   const syncedLabel = dateLabel(lastSyncedAt);
   const checkedLabel = dateLabel(lastTest?.checkedAt);
@@ -449,19 +450,18 @@ function ConnectionReport({
                   <span>Gmail</span>
                 </span>
               </InfoRow>
-              {regionLabel && <InfoRow label="服务区域">{regionLabel}</InfoRow>}
               {!sample && (
                 <>
                   <InfoRow label="授权时间" pending={!details}>
                     {createdLabel ?? '—'}
                   </InfoRow>
                   <InfoRow label="最近同步" pending={syncLoading}>
-                    {syncedLabel ?? '—'}
+                    {syncedLabel ?? (isSyncInProgress(syncStatus?.enabled ? syncStatus : {}) ? '首次同步中' : '尚未完成同步')}
                   </InfoRow>
-                  <InfoRow label="已同步邮件" pending={syncLoading}>
+                  <InfoRow label="同步邮件" pending={syncLoading}>
                     {progressLabel || '—'}
                   </InfoRow>
-                  <InfoRow label="增量水位" pending={syncLoading}>
+                  <InfoRow label="同步游标" pending={syncLoading}>
                     {syncLagSummary(syncStatus) ?? '—'}
                   </InfoRow>
                   <InfoRow label="待修复邮件" pending={syncLoading}>
@@ -500,10 +500,12 @@ function ConnectionReport({
               ))}
               <StatusRow
                 icon={Webhook}
-                label="实时同步（Webhook）"
+                label="实时同步（Gmail Pub/Sub）"
                 description={
-                  webhook?.state === 'active'
-                    ? ['已注册监听，实际同步由 History 校验', events].filter(Boolean).join(' · ')
+                  webhook?.state === 'verified'
+                    ? ['已收到 Google 推送，History 增量校验', events].filter(Boolean).join(' · ')
+                    : webhook?.state === 'active'
+                    ? ['Watch 已注册，等待推送验证', events].filter(Boolean).join(' · ')
                     : webhook?.state === 'receiver_enabled'
                       ? ''
                       : events || (!webhook ? '' : undefined)
@@ -770,8 +772,8 @@ function AccountSettingsDialog({
           account={account}
           sample={sample}
           statusBadge={
-            <Badge variant={sample ? 'secondary' : 'success-light'} radius="full">
-              {sample ? '示例' : '已授权'}
+            <Badge variant={sample ? 'secondary' : account.authStatus === 'reauth_required' ? 'warning-light' : 'success-light'} radius="full">
+              {sample ? '示例' : account.authStatus === 'reauth_required' ? '需要重新授权' : '已授权'}
             </Badge>
           }
         />
@@ -788,7 +790,7 @@ function AccountSettingsDialog({
                     发件人名称
                   </label>
                   <small className="block text-xs text-muted-foreground">
-                    留空时默认使用邮箱服务商名称，填写后将覆盖。
+                    仅用于搞钱办发信；留空不设置自定义名称。
                   </small>
                 </div>
                 <WorkspaceInput
@@ -799,8 +801,8 @@ function AccountSettingsDialog({
                   placeholder={
                     canEditName
                       ? providerSenderName
-                        ? `默认：${providerSenderName}`
-                        : '使用邮箱默认名称'
+                        ? `Gmail：${providerSenderName}`
+                        : '不设置自定义名称'
                       : '当前邮箱暂不支持修改发件人名称'
                   }
                   onChange={(event: ChangeEvent<HTMLInputElement>) => setSenderName(event.target.value)}
@@ -813,7 +815,7 @@ function AccountSettingsDialog({
                     回复地址（Reply-To）
                   </label>
                   <small className="block text-xs text-muted-foreground">
-                    留空时默认使用当前邮箱地址接收回复。
+                    仅用于搞钱办发信；留空时使用邮件默认回复地址。
                   </small>
                 </div>
                 <WorkspaceInput
@@ -830,7 +832,7 @@ function AccountSettingsDialog({
               <div className="flex flex-wrap items-center justify-between gap-4 px-(--frame-panel-header-px) py-(--frame-panel-py)">
                 <div className="min-w-0 shrink-0">
                   <span className="font-medium">别名邮箱</span>
-                  <small className="block text-xs text-muted-foreground">当前邮箱的别名邮箱</small>
+                  <small className="block text-xs text-muted-foreground">Gmail 已验证的发件别名</small>
                 </div>
                 {aliasesState === 'loading' ? (
                   <div
@@ -851,7 +853,7 @@ function AccountSettingsDialog({
                     ))}
                   </div>
                 ) : (
-                  <span className="text-xs text-muted-foreground">未识别到别名邮箱</span>
+                  <span className="text-xs text-muted-foreground">没有已验证的发件别名</span>
                 )}
               </div>
             </div>

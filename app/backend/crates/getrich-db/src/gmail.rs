@@ -123,6 +123,8 @@ pub struct GmailMailboxSyncState {
     pub last_error: Option<String>,
     pub cooldown_until: Option<DateTime<Utc>>,
     pub bootstrap_page_token: Option<String>,
+    pub provider_messages_total: Option<i64>,
+    pub provider_total_checked_at: Option<DateTime<Utc>>,
     pub baseline_history_id: Option<u64>,
     pub scan_generation: i64,
     pub scan_started_at: Option<DateTime<Utc>>,
@@ -393,6 +395,8 @@ impl PostgresGmailStore {
                bootstrap_page_token = NULL,
                scan_page_token = NULL,
                baseline_history_id = NULL,
+               provider_messages_total = NULL,
+               provider_total_checked_at = NULL,
                scan_generation = facai.gmail_mailbox_sync.scan_generation + 1,
                scan_started_at = NULL,
                bootstrap_list_complete = FALSE,
@@ -903,7 +907,7 @@ impl PostgresGmailStore {
                     s.watch_renewed_at, s.watch_last_error, s.watch_retry_at, s.watch_retry_key, s.watch_retry_generation,
                     s.last_history_sync_at,
                     s.last_full_sync_at, s.sync_status, s.last_error, s.cooldown_until,
-                    s.bootstrap_page_token, s.baseline_history_id::text AS baseline_text,
+                    s.bootstrap_page_token, s.provider_messages_total, s.provider_total_checked_at, s.baseline_history_id::text AS baseline_text,
                     s.scan_generation, s.scan_started_at, s.bootstrap_list_complete, s.history_page_token,
                     s.history_target_id::text AS history_target_text,
                     s.bootstrap_live_history_id::text AS bootstrap_live_text,
@@ -952,6 +956,8 @@ impl PostgresGmailStore {
             last_error: r.try_get("last_error")?,
             cooldown_until: r.try_get("cooldown_until")?,
             bootstrap_page_token: r.try_get("bootstrap_page_token")?,
+            provider_messages_total: r.try_get("provider_messages_total")?,
+            provider_total_checked_at: r.try_get("provider_total_checked_at")?,
             baseline_history_id: base_str.and_then(|s| s.parse::<u64>().ok()),
             scan_generation: r.try_get("scan_generation").unwrap_or(0),
             scan_started_at: r.try_get("scan_started_at")?,
@@ -1260,10 +1266,13 @@ impl PostgresGmailStore {
         lease_token: Uuid,
         baseline_history_id: Option<u64>,
         bump_generation: bool,
+        messages_total: Option<u64>,
     ) -> Result<bool, DbError> {
         let res = sqlx::query(
             "UPDATE facai.gmail_mailbox_sync
              SET baseline_history_id = $4::numeric(20, 0),
+                 provider_messages_total = $6,
+                 provider_total_checked_at = CASE WHEN $5 THEN clock_timestamp() ELSE NULL END,
                  scan_generation = CASE WHEN $5 THEN scan_generation + 1 ELSE scan_generation END,
                  scan_started_at = CASE WHEN $5 THEN clock_timestamp() ELSE NULL END,
                  bootstrap_page_token = NULL,
@@ -1285,9 +1294,37 @@ impl PostgresGmailStore {
         .bind(lease_token)
         .bind(baseline_history_id.map(|v| v.to_string()))
         .bind(bump_generation)
+        .bind(messages_total.and_then(|n| i64::try_from(n).ok()))
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
+    }
+
+    /// A profile count is informational only; never advances a History cursor.
+    pub async fn record_profile_total_cas(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        scan_generation: i64,
+        messages_total: Option<u64>,
+    ) -> Result<bool, DbError> {
+        Ok(sqlx::query(
+            "UPDATE facai.gmail_mailbox_sync
+             SET provider_messages_total=COALESCE($5,provider_messages_total),
+                 provider_total_checked_at=clock_timestamp()
+             WHERE workspace_id=$1 AND account_id=$2 AND sync_lease_token=$3
+               AND sync_lease_until>clock_timestamp() AND scan_generation=$4",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(lease)
+        .bind(scan_generation)
+        .bind(messages_total.and_then(|n| i64::try_from(n).ok()))
+        .execute(&self.pool)
+        .await?
+        .rows_affected()
+            == 1)
     }
 
     // All worker observations are fenced by the current sync lease.  The
@@ -1347,6 +1384,11 @@ impl PostgresGmailStore {
     pub fn watch_retry_key(&self, configuration: &str) -> String {
         self.crypto
             .stable_id("gmail-watch-retry-v1", &[configuration])
+    }
+
+    pub fn pubsub_verification_key(&self, configuration: &str) -> String {
+        self.crypto
+            .stable_id("gmail-pubsub-verification-v1", &[configuration])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1447,6 +1489,48 @@ impl PostgresGmailStore {
         .bind(client_id)
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// Only authenticated webhook ingress can write verification evidence.
+    /// Queue insertion and evidence are committed in the same SQL transaction.
+    pub async fn enqueue_pubsub_notification_verified(
+        &self,
+        email_address: &str,
+        history_id: u64,
+        message_id: &str,
+        publish_time: DateTime<Utc>,
+        client_id: &str,
+        config_fingerprint: &str,
+    ) -> Result<String, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT facai.gmail_enqueue_pubsub_notification_verified($1, $2::numeric(20,0), $3, $4, $5, $6)",
+        )
+        .bind(email_address)
+        .bind(history_id.to_string())
+        .bind(message_id)
+        .bind(publish_time)
+        .bind(client_id)
+        .bind(config_fingerprint)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn has_verified_pubsub_delivery(
+        &self,
+        workspace_id: Uuid,
+        account_id: Uuid,
+        config_fingerprint: &str,
+        not_before: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT facai.gmail_has_verified_pubsub_delivery($1,$2,$3,$4)")
+                .bind(workspace_id)
+                .bind(account_id)
+                .bind(config_fingerprint)
+                .bind(not_before)
+                .fetch_one(&self.pool)
+                .await?,
+        )
     }
 
     /// Atomically claim one bounded batch for one immutable mailbox partition.

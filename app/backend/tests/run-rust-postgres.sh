@@ -86,6 +86,7 @@ start_fixture mail_translation_fixture
 translation_address="$fixture_address"
 
 GETRICH_PROVIDER_SETTINGS_SYNC_DB_URL="postgres://getrich_mail_sync:$sync_password@$provider_address/provider_settings_fixture" \
+GETRICH_PROVIDER_SETTINGS_WEBHOOK_DB_URL="postgres://getrich_mail_webhook:$webhook_password@$provider_address/provider_settings_fixture" \
 GETRICH_PROVIDER_SETTINGS_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$provider_address/provider_settings_fixture" \
   GETRICH_INTEGRATIONS_E2E_TEST_DB_URL="postgres://getrich_mail_app:$app_password@$e2e_address/integrations_e2e_fixture" \
   GETRICH_INTEGRATIONS_E2E_OWNER_DB_URL="postgres://facai_owner:$owner_password@$e2e_address/integrations_e2e_fixture" \

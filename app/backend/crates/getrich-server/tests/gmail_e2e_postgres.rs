@@ -298,6 +298,59 @@ async fn gmail_migration_sync_reconciliation_and_legacy_send_block() {
         .expect("bootstrap sync");
     let sync_state = store.get_sync_state(ws, acct).await.unwrap().unwrap();
     assert_eq!(sync_state.history_id, Some(105));
+    assert_eq!(sync_state.provider_messages_total, Some(2));
+    assert!(sync_state.provider_total_checked_at.is_some());
+    let observation_lease = uuid::Uuid::new_v4();
+    assert!(
+        store
+            .try_acquire_sync_lease(ws, acct, observation_lease, 60)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .record_profile_total_cas(
+                ws,
+                acct,
+                uuid::Uuid::new_v4(),
+                sync_state.scan_generation,
+                Some(9999)
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .record_profile_total_cas(
+                ws,
+                acct,
+                observation_lease,
+                sync_state.scan_generation + 1,
+                Some(9999)
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .record_profile_total_cas(
+                ws,
+                acct,
+                observation_lease,
+                sync_state.scan_generation,
+                Some(3)
+            )
+            .await
+            .unwrap()
+    );
+    let observed = store.get_sync_state(ws, acct).await.unwrap().unwrap();
+    assert_eq!(observed.provider_messages_total, Some(3));
+    assert_eq!(observed.history_id, sync_state.history_id);
+    assert_eq!(observed.scan_generation, sync_state.scan_generation);
+    store
+        .release_sync_lease(ws, acct, observation_lease)
+        .await
+        .unwrap();
 
     // Trigger incremental sync which hits 404 once and safely rebuilds.
     mock.history_404_once.store(true, Ordering::SeqCst);

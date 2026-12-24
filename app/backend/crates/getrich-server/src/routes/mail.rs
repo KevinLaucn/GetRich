@@ -2449,14 +2449,15 @@ async fn gmail_sync_snapshots(
         Option<i64>,
         Option<String>,
         bool,
+        Option<i64>,
     );
     let unavailable = || json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
     let gs = cfg.gmail_store.as_ref().ok_or_else(unavailable)?;
     let rows = sqlx::query_as::<_, Row>(
         "SELECT account_id, auth_status, sync_status, manual_resync_requested,
          synced_count, data_revision, last_full_sync_at, last_history_sync_at,
-         history_id_text, observed_text, last_observed_at, unresolved_bad, last_error, cache_invalidation_pending
-         FROM facai.gmail_batch_sync_status($1,$2)",
+         history_id_text, observed_text, last_observed_at, unresolved_bad, last_error, cache_invalidation_pending, provider_messages_total
+         FROM facai.gmail_batch_sync_status_v2($1,$2)",
     )
     .bind(&cfg.app_id)
     .bind(accounts)
@@ -2507,6 +2508,7 @@ async fn gmail_sync_snapshots(
                 unresolved,
                 error,
                 _cache_invalidation_pending,
+                provider_messages_total,
             )| {
                 let state = if !enabled {
                     "disabled".to_owned()
@@ -2528,7 +2530,7 @@ async fn gmail_sync_snapshots(
                         enabled,
                         state,
                         synced_count: count.max(0) as u64,
-                        total_count: None,
+                        total_count: provider_messages_total.and_then(|n| u64::try_from(n).ok()),
                         last_completed_at: last_full.map(|d| d.to_rfc3339()),
                         last_manual_completed_at: None,
                         last_synced_at: last_history.map(|d| d.to_rfc3339()),
@@ -2778,43 +2780,27 @@ pub async fn get_connection_check(
     uri: Uri,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    if let Err(r) = guard_mail_request(&state, &headers, "GET", &uri).await {
-        return r;
-    }
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
-    if let Ok(Some((acct, ws, account_uuid))) =
-        crate::gmail_mail_ops::resolve_gmail_account_by_opaque_id(&state, &q.account).await
-    {
-        let state_enum = match state
-            .gmail_store
-            .as_ref()
-            .unwrap()
-            .get_sync_state(ws, account_uuid)
-            .await
-        {
-            Ok(Some(sync_state)) => crate::gmail_mail_ops::health_state_from_sync(
-                sync_state.sync_status.as_str(),
-                &acct.auth_status,
-            ),
-            Ok(None) | Err(_) => {
-                if acct.auth_status != "active" {
-                    MailHealthState::Reauthorize
-                } else {
-                    MailHealthState::Unknown
-                }
-            }
-        };
-        return json_ok(
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (acct, _) = match resolve_scoped_account(&state, &mail, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match gmail_authorization_details(&cfg, &acct).await {
+        Ok(details) => json_ok(
             StatusCode::OK,
             &MailConnectionCheckResponse {
-                state: state_enum,
-                checked_at: Utc::now().to_rfc3339(),
+                state: details.state,
+                checked_at: details.checked_at,
             },
-        );
+        ),
+        Err(r) => r,
     }
-    json_error(StatusCode::CONFLICT, "mail_not_connected")
 }
 
 #[utoipa::path(
@@ -2837,37 +2823,66 @@ pub async fn get_connection_details(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Ok(Some((acct, ws, account_uuid))) =
-        crate::gmail_mail_ops::resolve_gmail_account_by_opaque_id(&state, &q.account).await
-    else {
-        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    let (acct, _) = match resolve_scoped_account(&state, &_mail, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
     };
-    let sync_state = state
-        .gmail_store
-        .as_ref()
-        .unwrap()
-        .get_sync_state(ws, account_uuid)
-        .await
-        .ok()
-        .flatten();
-    let health = crate::gmail_mail_ops::health_state_from_sync(
-        sync_state
-            .as_ref()
-            .map(|s| s.sync_status.as_str())
-            .unwrap_or("idle"),
-        &acct.auth_status,
+    match gmail_authorization_details(&cfg, &acct).await {
+        Ok(details) => json_ok(StatusCode::OK, &details),
+        Err(r) => r,
+    }
+}
+
+async fn gmail_authorization_details(
+    cfg: &LoadedMailConfig,
+    acct: &StoredGmailAccount,
+) -> Result<getrich_core::contracts::MailConnectionDetailsResponse, Response> {
+    let Some(store) = cfg.gmail_store.as_ref() else {
+        return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"));
+    };
+    type AuthInfo = (
+        uuid::Uuid,
+        i32,
+        chrono::DateTime<Utc>,
+        Option<chrono::DateTime<Utc>>,
     );
-    let _ = cfg;
-    json_ok(
-        StatusCode::OK,
-        &getrich_core::contracts::MailConnectionDetailsResponse {
-            state: health,
-            checked_at: Utc::now().to_rfc3339(),
-            scopes: None,
-            created_at: None,
-            updated_at: None,
-        },
+    let info = sqlx::query_as::<_, AuthInfo>(
+        "SELECT workspace_id, auth_generation, bound_at, oauth_changed_at
+           FROM facai.gmail_account_authorization_info($1,$2)",
     )
+    .bind(&cfg.app_id)
+    .bind(acct.account_id)
+    .fetch_optional(store.pool())
+    .await;
+    let (ws, generation, bound_at, oauth_changed_at) = match info {
+        Ok(Some(v)) => v,
+        Ok(None) => return Err(json_error(StatusCode::CONFLICT, "mail_not_connected")),
+        Err(_) => return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")),
+    };
+    let credentials = match store.read_credentials(ws, acct.account_id).await {
+        Ok(v) => v,
+        Err(_) => return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error")),
+    };
+    let matching = credentials.as_ref().filter(|c| {
+        c.auth_generation == generation
+            && c.oauth_client_id.as_deref() == Some(cfg.app_id.as_str())
+            && c.verified_email.eq_ignore_ascii_case(&acct.email)
+    });
+    let health =
+        if acct.auth_status != "active" || matching.is_none_or(|c| c.auth_state != "active") {
+            MailHealthState::Reauthorize
+        } else if cfg.enabled {
+            MailHealthState::Connected
+        } else {
+            MailHealthState::Unknown
+        };
+    Ok(getrich_core::contracts::MailConnectionDetailsResponse {
+        state: health,
+        checked_at: Utc::now().to_rfc3339(),
+        scopes: matching.map(|c| c.tokens.scopes.clone()),
+        created_at: Some(bound_at.to_rfc3339()),
+        updated_at: oauth_changed_at.map(|d| d.to_rfc3339()),
+    })
 }
 
 #[utoipa::path(
@@ -2886,30 +2901,45 @@ pub async fn get_connection_test(
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
-    let (_mail, _cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
+    let (mail, cfg) = match guard_mail_request(&state, &headers, "GET", &uri).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let Ok(Some((acct, ws, account_uuid))) =
-        crate::gmail_mail_ops::resolve_gmail_account_by_opaque_id(&state, &q.account).await
-    else {
-        return json_error(StatusCode::CONFLICT, "mail_not_connected");
+    let (acct, _) = match resolve_scoped_account(&state, &mail, &cfg, &q.account).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(store) = cfg.gmail_store.as_ref() else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
+    };
+    let (ws, account_uuid, _, _) = match store.resolve_account_scope(&acct.grant_id).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
     };
     let Ok((_, gmail_settings)) = crate::gmail_mail_ops::load_gmail_settings(&state) else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
-    let Ok(token) =
-        crate::gmail_mail_ops::access_token_for_account(&state, &gmail_settings, ws, account_uuid)
-            .await
-    else {
-        return json_ok(
-            StatusCode::OK,
-            &MailConnectionTestResponse {
-                state: MailHealthState::Reauthorize,
-                checked_at: Utc::now().to_rfc3339(),
-                readable: false,
-            },
-        );
+    let token = match crate::gmail_mail_ops::access_token_for_account(
+        &state,
+        &gmail_settings,
+        ws,
+        account_uuid,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) if e.kind == getrich_integrations::gmail::types::GmailErrorKind::AuthRevoked => {
+            return json_ok(
+                StatusCode::OK,
+                &MailConnectionTestResponse {
+                    state: MailHealthState::Reauthorize,
+                    checked_at: Utc::now().to_rfc3339(),
+                    readable: false,
+                },
+            );
+        }
+        Err(e) => return json_error(mail_error_status(e.code), e.code),
     };
     match state
         .gmail_client
@@ -2921,14 +2951,33 @@ pub async fn get_connection_test(
         )
         .await
     {
-        Ok(_) => json_ok(
-            StatusCode::OK,
-            &MailConnectionTestResponse {
-                state: MailHealthState::Connected,
-                checked_at: Utc::now().to_rfc3339(),
-                readable: true,
-            },
-        ),
+        Ok(profile) if profile.email_address.eq_ignore_ascii_case(&acct.email) => {
+            match state
+                .gmail_client
+                .list_messages(
+                    &gmail_settings,
+                    &acct.grant_id,
+                    &token,
+                    getrich_integrations::gmail::ListMessagesParams {
+                        max_results: 1,
+                        ..Default::default()
+                    },
+                    getrich_integrations::gmail::RequestPriority::Interactive,
+                )
+                .await
+            {
+                Ok(_) => json_ok(
+                    StatusCode::OK,
+                    &MailConnectionTestResponse {
+                        state: MailHealthState::Connected,
+                        checked_at: Utc::now().to_rfc3339(),
+                        readable: true,
+                    },
+                ),
+                Err(e) => json_error(mail_error_status(e.code), e.code),
+            }
+        }
+        Ok(_) => json_error(StatusCode::CONFLICT, "mail_reauth_required"),
         Err(e) => json_error(mail_error_status(e.code), e.code),
     }
 }
@@ -2990,7 +3039,20 @@ pub async fn get_webhook_status(
                         && sync.watch_topic == gmail_cfg.full_topic_name()
                         && sync.watch_client_id.as_deref() == Some(gmail_cfg.client_id.as_str())
                     {
-                        "active"
+                        // Registration alone is not evidence that a push actually arrived.
+                        let verified = match serde_json::to_string(&gmail_cfg) {
+                            Ok(config) => store
+                                .has_verified_pubsub_delivery(
+                                    ws,
+                                    acct,
+                                    &store.pubsub_verification_key(&config),
+                                    Utc::now() - chrono::Duration::days(7),
+                                )
+                                .await
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if verified { "verified" } else { "active" }
                     } else {
                         "unknown"
                     }
@@ -3010,7 +3072,7 @@ pub async fn get_webhook_status(
             // 'active' is proof of registration, not guaranteed delivery; polling
             // remains authoritative. Never claim active just from config settings.
             state: registration.to_owned(),
-            message_events: if registration == "active" {
+            message_events: if matches!(registration, "active" | "verified") {
                 [
                     "messagesAdded",
                     "messagesDeleted",

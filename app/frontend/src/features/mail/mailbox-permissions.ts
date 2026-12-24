@@ -1,4 +1,4 @@
-type PermissionId = 'receive' | 'send' | 'contacts';
+type PermissionId = 'receive' | 'send' | 'contacts' | 'settings';
 
 const permissions: Array<[PermissionId, string]> = [
   ['receive', '收件'],
@@ -36,7 +36,7 @@ export function mailboxPermissions({
     covered = {
       receive: full || has('gmail.readonly', 'gmail.modify'),
       send: full || has('gmail.send', 'gmail.compose', 'gmail.modify'),
-      contacts: has('contacts.readonly', 'contacts'),
+      settings: full || has('gmail.settings.basic'),
     };
   } else if (known && provider === 'microsoft') {
     const has = (...names: string[]) =>
@@ -53,7 +53,10 @@ export function mailboxPermissions({
       ),
     };
   }
-  return permissions.map(([id, label]) => ({
+  const shown: Array<[PermissionId, string]> = provider === 'google'
+    ? [['receive', '收件'], ['send', '发件'], ['settings', 'Gmail 邮箱设置']]
+    : permissions;
+  return shown.map(([id, label]) => ({
     id,
     label,
     state:

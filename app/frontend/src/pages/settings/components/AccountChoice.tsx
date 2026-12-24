@@ -49,23 +49,19 @@ export function AccountChoice({
             size="sm"
             variant="outline"
             disabled={triggerDisabled}
-            className={singleLine ? 'max-w-full min-w-0' : undefined}
+            className="max-w-full min-w-0"
           />
         }
       >
-        {singleLine ? (
-          <span className="min-w-0 truncate" title={displayLabel}>
-            {displayLabel}
-          </span>
-        ) : (
-          displayLabel
-        )}
+        <span className="min-w-0 truncate" title={displayLabel}>
+          {displayLabel}
+        </span>
         <ChevronDown className="shrink-0" aria-hidden="true" />
       </DropdownMenuTrigger>
       <WorkspaceMenuContent
         align="end"
         aria-label={label}
-        className={cn(singleLine && 'w-max max-w-(--available-width)', contentClassName)}
+        className={cn('w-max max-w-(--available-width)', contentClassName)}
       >
         <DropdownMenuRadioGroup value={selected?.value ?? ''} onValueChange={onChange}>
           {options.map(({ value: id, label: name }) => (
@@ -76,10 +72,10 @@ export function AccountChoice({
               rowId={id}
               value={id}
               label={name}
-              title={singleLine ? name : undefined}
+              title={name}
               className={cn(singleLine && 'text-xs whitespace-nowrap', itemClassName)}
             >
-              {singleLine ? <span className="min-w-0 truncate">{name}</span> : undefined}
+              <span className="min-w-0 truncate">{name}</span>
             </WorkspaceMenuItem>
           ))}
         </DropdownMenuRadioGroup>

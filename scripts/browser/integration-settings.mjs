@@ -212,8 +212,8 @@ integrationAudit: try {
         }
         if(pathname==='/api/integrations/gmail/test')
           return Promise.resolve(Response.json({
-            state:'verified',
-            message:'Gmail OAuth 已就绪',
+            state:'unavailable',
+            message:'配置格式校验通过；请先保存当前配置并授权邮箱，再测试实际连接。',
             callbackUrl:window.gmail.callbackUrl,
             pubsubWebhookUrl:window.gmail.pubsubWebhookUrl,
           }));
@@ -395,7 +395,7 @@ integrationAudit: try {
   const gmailSaveBtn = buttonByText('保存');
   await check(gmailTestBtn + ' && !' + gmailTestBtn + '.disabled');
   await evaluate(gmailTestBtn + '.click()');
-  await check("document.querySelector('[role=dialog]').textContent.includes('Gmail OAuth 已就绪')");
+  await check("document.querySelector('[role=dialog]').textContent.includes('请先保存当前配置并授权邮箱，再测试实际连接')");
   assert.equal(await evaluate('window.gmail.configured'), false);
   assert.equal(await evaluate("document.querySelector('[role=dialog] input[placeholder=\"https://test.example.test/webhooks/gmail/pubsub\"]')?.value"), 'https://test.example.test/webhooks/gmail/pubsub');
   await enter('[role=dialog] input[placeholder="my-gcp-project"]', 'fixture-project');

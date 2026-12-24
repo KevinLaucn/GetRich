@@ -62,6 +62,8 @@ export function MailSyncStatus({
         </>
       ) : activeStatus?.state === 'failed' ? (
         '邮件同步暂停'
+      ) : activeStatus?.state === 'retrying' && activeStatus.error === 'provider_limit' ? (
+        '限流，自动重试'
       ) : lastSyncedAt ? (
         <span className="whitespace-nowrap tabular-nums">
           上次同步：

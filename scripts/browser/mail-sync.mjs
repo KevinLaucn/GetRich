@@ -55,7 +55,7 @@ regression: try {
     source: `{
       const email='mail-sync@example.test';
       const auditSkeleton = ${process.argv.includes('--skeleton-audit') || process.argv.includes('--inbox-skeleton-only')};
-      const auditMailPreferences = ${process.argv.includes('--mail-preferences-only')};
+      const auditMailPreferences = ${process.argv.includes('--mail-preferences-only') || process.argv.includes('--default-sender-menu-only')};
       const auditNotifications = ${process.argv.includes('--notifications-only')};
       const auditPartialInbox = ${process.argv.includes('--partial-classified-only')};
       if (!auditSkeleton) sessionStorage.setItem('fcj-demo-session-v1', JSON.stringify({email}));
@@ -217,7 +217,7 @@ regression: try {
         }
         if(route.endsWith('/mail/aliases')){
           if(account!=='mailbox-a') throw Error('Unscoped aliases');
-          return replySkeleton('aliases',{aliases:['alias@example.test']});
+          return replySkeleton('aliases',{aliases:['alias@example.test'],providerSenderName:'Gmail Default'});
         }
         if(route.endsWith('/mail/sender-name')||route.endsWith('/mail/sender-defaults')){
           if(account!=='mailbox-a'||init?.method!=='POST') throw Error('Unscoped sender preferences');
@@ -336,6 +336,69 @@ regression: try {
   const state = (box, value) => `!!${box}?.querySelector('[data-mail-sync-state=${value}]')`;
   const openSettings = () =>
     call('Page.navigate', { url: new URL('/app/settings/mail', previewOrigin).href });
+  if (process.argv.includes('--default-sender-menu-only')) {
+    for (const width of [1440, 390]) {
+      await call('Emulation.setDeviceMetricsOverride', {width, height:900, deviceScaleFactor:1, mobile:false});
+      await openSettings();
+      const trigger = `document.querySelector('button[aria-label^="默认发件账户："]')`;
+      await check(`!!(${trigger}) && !(${trigger}).disabled`);
+      await evaluate(`(${trigger}).click()`);
+      await check("document.querySelector('[role=menu][aria-label=默认发件账户]')?.textContent.includes('first@example.test')");
+      await wait(300);
+      const measurements = await evaluate(`(() => {
+        const menu = document.querySelector('[role=menu][aria-label=默认发件账户]');
+        const bounds = menu.getBoundingClientRect();
+        const rows = [...menu.querySelectorAll('[role=menuitemradio]')].filter(r=>r.textContent.includes('@'));
+        return {left:bounds.left,right:bounds.right,width:bounds.width,viewport:innerWidth,rows:rows.map(row=>{
+          const walker=document.createTreeWalker(row,NodeFilter.SHOW_TEXT); let node; while((node=walker.nextNode())&&!node.textContent.includes("@")){}; const range=document.createRange(); range.selectNodeContents(node);
+          const text = range.getBoundingClientRect();
+          const box = row.getBoundingClientRect();
+          return {label:row.textContent,right:text.right,limit:box.right-parseFloat(getComputedStyle(row).paddingRight),scroll:row.scrollWidth,client:row.clientWidth}
+        })};
+      })()`);
+      assert.equal(measurements.rows.length,2,JSON.stringify(measurements));
+      assert.ok(measurements.left >= 0 && measurements.right <= measurements.viewport+1,JSON.stringify(measurements));
+      assert.ok(measurements.rows.every(row=>row.right<=row.limit+1 && row.scroll<=row.client+1),JSON.stringify(measurements));
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+      await check("!document.querySelector('[role=menu][aria-label=默认发件账户][data-open]')");
+    }
+    console.log('Verified default sender dropdown: complete email labels and viewport-safe popup at desktop/mobile widths.');
+    break regression;
+  }
+  if (process.argv.includes('--gmail-native-details-only')) {
+    await openSettings();
+    await check(state(first, 'running'));
+    await evaluate("changeSync('mailbox-a',{state:'bootstrapping',syncedCount:2303,totalCount:9000,observedLatestHistoryId:'855060'})");
+    await check(`${first}.querySelector('[role=status]')?.textContent.replace(/\\s/g,'').includes('同步中2,303/9,000封邮件')`);
+    assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]').getAttribute('aria-valuemax')`), '9000');
+    assert.equal(await evaluate("document.body.textContent.includes('Outlook 或其他 IMAP')"), false);
+    await evaluate("changeSync('mailbox-b',{state:'rate_limited',syncedCount:83,totalCount:null,error:'provider_limit'})");
+    await check(`${second}.querySelector('[role=status]')?.textContent.includes('限流，自动重试')`);
+    const choose = async (label) => {
+      await evaluate(`${first}.querySelector('button').click()`);
+      const item = `[...document.querySelectorAll('[role=menuitem]')].find(x=>x.textContent.trim()===${JSON.stringify(label)})`;
+      await check(`!!(${item})`);
+      await evaluate(item + '.click()');
+    };
+    await evaluate("window.webhookFixture={state:'verified',messageEvents:['messagesAdded','labelsAdded']}");
+    await choose('连接详情');
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('推送已验证')");
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail Pub/Sub')");
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail 邮箱设置')");
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('2,303 / 9,000 封邮件')");
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('同步游标')");
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail 最新 855060')");
+    assert.equal(await evaluate("document.querySelector('[role=dialog]').textContent.includes('联系人')"), false);
+    await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(x=>x.textContent==='测试连接').click()");
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('测试通过')");
+    await evaluate("document.querySelector('[role=dialog] button[aria-label=关闭]').click()");
+    await check("!document.querySelector('[role=dialog][data-open]')");
+    await choose('账户设置');
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail 已验证的发件别名')");
+    await check("document.querySelector('[role=dialog]')?.textContent.includes('alias@example.test')");
+    console.log('Verified Gmail total progress, Gmail-native authorization and Pub/Sub status, and account settings.');
+    break regression;
+  }
   if (process.argv.includes('--mail-preferences-only')) {
     await openSettings();
     const blocker = `document.querySelector('[role=switch][aria-label="阻止邮件追踪"]')`;
@@ -737,7 +800,7 @@ regression: try {
     await check(`${first}.querySelector('[role=status]')?.textContent.includes('6 / 10 封')`);
     assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]').getAttribute('aria-valuenow')`), '6');
     assert.equal(await evaluate(`${first}.querySelector('[role=progressbar]').getAttribute('aria-valuemax')`), '10');
-    await check(`${second}.querySelector('[role=status]')?.textContent.includes('已同步 83 封邮件')`);
+    await check(`${second}.querySelector('[role=status]')?.textContent.includes('83 封邮件')`);
     assert.equal(await evaluate(`${second}.querySelector('[role=progressbar]').getAttribute('aria-valuenow')`), null);
     assert.equal(await evaluate(`getComputedStyle(${first}.querySelector('[data-slot=progress-indicator]')).backgroundImage.startsWith('linear-gradient')`), true);
     await evaluate(
@@ -938,7 +1001,7 @@ regression: try {
     "document.querySelector('[role=dialog]')?.textContent.includes('Gmail / Google Workspace')",
   );
   await check(
-    "document.querySelector('[aria-label=服务状态]')?.textContent.replace(/\\s/g,'').includes('收件已授权发件未授权联系人未授权')",
+    "document.querySelector('[aria-label=服务状态]')?.textContent.replace(/\\s/g,'').includes('收件已授权发件未授权Gmail邮箱设置未授权')",
   );
   await check("document.querySelector('[role=dialog]')?.textContent.includes('连接信息')");
   await check(`(() => {
@@ -1133,7 +1196,7 @@ regression: try {
     "[...document.querySelectorAll('[role=menuitem]')].find(node=>node.textContent.trim()==='连接详情')";
   await check('!!' + sampleDetails);
   await evaluate(sampleDetails + '.click()');
-  await check("document.querySelector('[role=dialog]')?.textContent.includes('联系人已授权')");
+  await check("document.querySelector('[role=dialog]')?.textContent.includes('Gmail 邮箱设置已授权')");
   await call('Emulation.setDeviceMetricsOverride', {
     width: 390,
     height: 844,

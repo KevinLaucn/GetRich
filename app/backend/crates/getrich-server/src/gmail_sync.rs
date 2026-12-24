@@ -772,7 +772,14 @@ impl GmailSyncEngine {
             }
             let saved = self
                 .store
-                .save_scan_baseline_cas(ws, acct, lease_token, Some(hid), true)
+                .save_scan_baseline_cas(
+                    ws,
+                    acct,
+                    lease_token,
+                    Some(hid),
+                    true,
+                    profile.messages_total,
+                )
                 .await
                 .map_err(|_| db_err("save_scan_baseline_cas"))?;
             if !saved {
@@ -789,6 +796,35 @@ impl GmailSyncEngine {
             acct,
             lease_token,
         };
+        // An upgraded or long-running scan refreshes its informational total
+        // at most once per ten minutes, without resetting the saved baseline.
+        if let Some(previous) = resume
+            && !list_complete
+            && previous
+                .provider_total_checked_at
+                .is_none_or(|at| at < Utc::now() - chrono::Duration::minutes(10))
+        {
+            let total = self
+                .client
+                .get_profile(
+                    settings,
+                    &account.grant_id,
+                    access_token,
+                    RequestPriority::BackgroundSync,
+                )
+                .await
+                .ok()
+                .filter(|profile| profile.email_address.eq_ignore_ascii_case(&account.email))
+                .and_then(|profile| profile.messages_total);
+            if !self
+                .store
+                .record_profile_total_cas(ws, acct, lease_token, scan_gen, total)
+                .await
+                .map_err(|_| db_err("record_profile_total"))?
+            {
+                return Err(stale_lease_err());
+            }
+        }
         // Resume live History before the next historical page. It has its own
         // durable cursor; the original baseline remains immutable for absence.
         if resume.is_some() && !list_complete {
@@ -841,7 +877,7 @@ impl GmailSyncEngine {
                     // A bad page token invalidates its scan proof; retry from a fresh baseline.
                     if !self
                         .store
-                        .save_scan_baseline_cas(ws, acct, lease_token, None, false)
+                        .save_scan_baseline_cas(ws, acct, lease_token, None, false, None)
                         .await
                         .map_err(|_| db_err("reset_scan_baseline"))?
                     {
@@ -1019,7 +1055,7 @@ impl GmailSyncEngine {
             Err(err) if err.kind == GmailErrorKind::HistoryExpired => {
                 if !self
                     .store
-                    .save_scan_baseline_cas(ws, acct, lease_token, None, false)
+                    .save_scan_baseline_cas(ws, acct, lease_token, None, false, None)
                     .await
                     .map_err(|_| db_err("reset_scan_baseline"))?
                 {

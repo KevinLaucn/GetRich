@@ -7,18 +7,18 @@ const states = (provider, scopes, state = 'connected') =>
     mailboxPermissions({ provider, scopes, state }).map((item) => [item.id, item.state]),
   );
 
-test('Gmail maps exact receive, send and contacts scopes without guessing', () => {
+test('Gmail maps exact receive, send and settings scopes without guessing', () => {
   assert.deepEqual(
     states('google', [
       'https://www.googleapis.com/auth/gmail.readonly',
-      'https://www.googleapis.com/auth/contacts.readonly',
+      'https://www.googleapis.com/auth/gmail.settings.basic',
     ]),
-    { receive: 'granted', send: 'missing', contacts: 'granted' },
+    { receive: 'granted', send: 'missing', settings: 'granted' },
   );
   assert.deepEqual(states('google', ['https://mail.google.com/']), {
     receive: 'granted',
     send: 'granted',
-    contacts: 'missing',
+    settings: 'granted',
   });
   assert.equal(
     states('google', ['https://www.googleapis.com/auth/gmail.metadata']).receive,
@@ -49,11 +49,11 @@ test('Gmail scopes, unknown or expired states are explicit', () => {
   assert.deepEqual(states('google', null, 'reauthorize'), {
     receive: 'expired',
     send: 'expired',
-    contacts: 'expired',
+    settings: 'expired',
   });
   assert.deepEqual(states('google', ['https://mail.google.com/'], 'unknown'), {
     receive: 'unknown',
     send: 'unknown',
-    contacts: 'unknown',
+    settings: 'unknown',
   });
 });

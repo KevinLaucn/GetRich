@@ -159,14 +159,20 @@ async fn handle_pubsub_push(
     // Resolve/bind immutable identity, enqueue and update the observed target in
     // one transaction before ACK. Duplicate or old-binding delivery has no
     // side-effect on the current mailbox.
+    // HMAC the validated configuration; never persist or log credentials.
+    let Ok(config_json) = serde_json::to_string(&saved) else {
+        return plain_reply(StatusCode::SERVICE_UNAVAILABLE, "verification_unavailable");
+    };
+    let config_fingerprint = state.store.pubsub_verification_key(&config_json);
     match state
         .store
-        .enqueue_pubsub_notification_scoped(
+        .enqueue_pubsub_notification_verified(
             &email,
             history_id,
             envelope.message.message_id.trim(),
-            Some(publish_time),
+            publish_time,
             &saved.client_id,
+            &config_fingerprint,
         )
         .await
     {

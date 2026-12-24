@@ -9,6 +9,7 @@ import {
   syncNotification,
   syncProgress,
   syncProgressLabel,
+  syncLagSummary,
 } from '../../app/frontend/src/features/mail/mail-sync-status.ts';
 
 const dates = ['2026-01-01T12:00:00Z', '2026-01-01T12:01:00Z'];
@@ -53,12 +54,12 @@ test('mail sync uses only known comparable counts for determinate progress', () 
   assert.equal(syncCountLabel(status('running')), '已同步 12 封邮件');
   assert.equal(syncProgress(status('running')), null);
   assert.equal(syncProgress(status('running', { totalCount: 11 })), null);
-  assert.equal(syncProgressLabel(status('running')), '已同步 12 封邮件');
-  assert.equal(syncProgressLabel(status('running', { totalCount: 11 })), '已同步 12 封邮件');
-  assert.equal(syncProgressLabel(status('running', { totalCount: 20 })), '12 / 20 封');
+  assert.equal(syncProgressLabel(status('running')), '12 封邮件');
+  assert.equal(syncProgressLabel(status('running', { totalCount: 11 })), '12 封邮件');
+  assert.equal(syncProgressLabel(status('running', { totalCount: 20 })), '12 / 20 封邮件');
   assert.equal(
     syncProgressLabel(status('complete', { syncedCount: 0, totalCount: 0 })),
-    '0 / 0 封',
+    '0 / 0 封邮件',
   );
   assert.deepEqual(syncProgress(status('running', { totalCount: 20 })), { value: 12, max: 20 });
   assert.equal(syncProgress(status('running', { syncedCount: -1, totalCount: 20 })), null);
@@ -232,4 +233,10 @@ test('late batch response cannot repopulate obsolete scope and pending read is c
   assert.equal(activeSignal.aborted,true);
   release();
   await result;
+});
+
+test('Gmail History cursor labels distinguish observed from processed', () => {
+  assert.equal(syncLagSummary({ observedLatestHistoryId: '855106' }), 'Gmail 最新 855106');
+  assert.equal(syncLagSummary({ observedLatestHistoryId: '855106', processedHistoryId: '855060' }), '待同步（Gmail 855106 / 本地 855060）');
+  assert.equal(syncLagSummary({ observedLatestHistoryId: '855106', processedHistoryId: '855106' }), '已同步至 855106');
 });

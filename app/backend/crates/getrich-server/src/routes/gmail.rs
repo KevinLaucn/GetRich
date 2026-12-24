@@ -363,17 +363,22 @@ pub async fn test_gmail_integration(
         );
     }
 
-    let existing = admin
+    let existing = match admin
         .store
         .read::<SavedGmailSettings>(Provider::Gmail)
         .await
-        .ok()
-        .flatten();
-    let has_secret = clean_opt(req.client_secret).is_some()
-        || existing
-            .as_ref()
-            .is_some_and(|(_, c)| !c.client_secret.is_empty());
-    if !has_secret {
+    {
+        Ok(value) => value,
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable"),
+    };
+    let existing_cfg = existing.as_ref().map(|(_, cfg)| cfg);
+    let supplied_secret = clean_opt(req.client_secret);
+    let secret = supplied_secret.or_else(|| {
+        existing_cfg
+            .filter(|c| c.client_id == req.client_id.trim())
+            .map(|c| c.client_secret.clone())
+    });
+    let Some(secret) = secret.filter(|s| valid_client_secret(s)) else {
         return json_ok(
             StatusCode::OK,
             &GmailIntegrationTestResponse {
@@ -383,47 +388,46 @@ pub async fn test_gmail_integration(
                 message: Some("请填写 Google Cloud OAuth Client Secret。".to_string()),
             },
         );
-    }
+    };
 
-    if req.pubsub_enabled.unwrap_or(false) {
-        // Omitted fields reuse saved values; explicitly blank inputs must be
-        // validated as blank, just as the subsequent save clears them.
-        let test_opt = |input: Option<String>, saved: Option<String>| match input {
-            Some(value) => clean_opt(Some(value)),
-            None => saved,
-        };
-        let existing_cfg = existing.as_ref().map(|(_, cfg)| cfg);
-        let probe = SavedGmailSettings {
-            enabled: true,
-            client_id: req.client_id.clone(),
-            client_secret: String::new(),
-            pubsub_project_id: test_opt(
-                req.pubsub_project_id,
-                existing_cfg.and_then(|c| c.pubsub_project_id.clone()),
-            ),
-            pubsub_topic: test_opt(
-                req.pubsub_topic,
-                existing_cfg.and_then(|c| c.pubsub_topic.clone()),
-            ),
-            pubsub_subscription: test_opt(
-                req.pubsub_subscription,
-                existing_cfg.and_then(|c| c.pubsub_subscription.clone()),
-            ),
-            pubsub_audience: test_opt(
-                req.pubsub_audience,
-                existing_cfg.and_then(|c| c.pubsub_audience.clone()),
-            )
-            .or_else(|| Some(pubsub_webhook_url.clone())),
-            pubsub_service_account_email: test_opt(
-                req.pubsub_service_account_email,
-                existing_cfg.and_then(|c| c.pubsub_service_account_email.clone()),
-            ),
-            pubsub_enabled: true,
-            sync_enabled: true,
-            tracking_enabled: true,
-        };
-        if !probe.pubsub_push_config_complete() {
-            return json_ok(
+    // Omitted fields reuse saved values; explicitly blank inputs are cleared.
+    let test_opt = |input: Option<String>, saved: Option<String>| match input {
+        Some(value) => clean_opt(Some(value)),
+        None => saved,
+    };
+    let probe = SavedGmailSettings {
+        enabled: existing_cfg.is_none_or(|c| c.enabled),
+        client_id: req.client_id.trim().to_string(),
+        client_secret: secret,
+        pubsub_project_id: test_opt(
+            req.pubsub_project_id,
+            existing_cfg.and_then(|c| c.pubsub_project_id.clone()),
+        ),
+        pubsub_topic: test_opt(
+            req.pubsub_topic,
+            existing_cfg.and_then(|c| c.pubsub_topic.clone()),
+        ),
+        pubsub_subscription: test_opt(
+            req.pubsub_subscription,
+            existing_cfg.and_then(|c| c.pubsub_subscription.clone()),
+        ),
+        pubsub_audience: test_opt(
+            req.pubsub_audience,
+            existing_cfg.and_then(|c| c.pubsub_audience.clone()),
+        )
+        .or_else(|| Some(pubsub_webhook_url.clone())),
+        pubsub_service_account_email: test_opt(
+            req.pubsub_service_account_email,
+            existing_cfg.and_then(|c| c.pubsub_service_account_email.clone()),
+        ),
+        pubsub_enabled: req
+            .pubsub_enabled
+            .unwrap_or_else(|| existing_cfg.is_some_and(|c| c.pubsub_enabled)),
+        sync_enabled: existing_cfg.is_none_or(|c| c.sync_enabled),
+        tracking_enabled: existing_cfg.is_none_or(|c| c.tracking_enabled),
+    };
+    if probe.pubsub_enabled && !probe.pubsub_push_config_complete() {
+        return json_ok(
                 StatusCode::OK,
                 &GmailIntegrationTestResponse {
                     state: IntegrationGmailTestState::InvalidPubsubConfig,
@@ -431,21 +435,156 @@ pub async fn test_gmail_integration(
                     pubsub_webhook_url,
                     message: Some("启用 Pub/Sub 推送时必须填写同项目的 Topic、Subscription、Audience 及专用推送服务账号邮箱。".to_string()),
                 },
-            );
-        }
+        );
     }
-
+    let (test_state, message) = verify_gmail_connection(&state, &probe, existing.as_ref()).await;
     json_ok(
         StatusCode::OK,
         &GmailIntegrationTestResponse {
-            state: IntegrationGmailTestState::Verified,
+            state: test_state,
             callback_url,
             pubsub_webhook_url,
-            message: Some(
-                "OAuth 客户端配置结构校验通过。请确保在 Google Cloud Console 已登记回调 URL。"
-                    .to_string(),
-            ),
+            message: Some(message),
         },
+    )
+}
+
+/// Validate the saved credentials via a real read-only Gmail API request.
+/// A Watch proves registration only; authenticated, persisted push evidence
+/// is required before the test may report verified real-time delivery.
+async fn verify_gmail_connection(
+    state: &AppState,
+    probe: &SavedGmailSettings,
+    existing: Option<&(Uuid, SavedGmailSettings)>,
+) -> (IntegrationGmailTestState, String) {
+    use IntegrationGmailTestState::{Unavailable, Verified};
+    let unavailable = |message: &str| (Unavailable, message.to_owned());
+    let Some((revision, saved)) = existing.filter(|(_, saved)| saved == probe) else {
+        return unavailable("配置格式校验通过；请先保存当前配置并授权邮箱，再测试实际连接。");
+    };
+    if !saved.enabled {
+        return unavailable("配置已保存，但 Gmail 集成尚未启用。");
+    }
+    let (Some(admin), Some(store)) = (state.integrations.as_ref(), state.gmail_store.as_ref())
+    else {
+        return unavailable("配置格式校验通过，邮箱连接暂不可用，无法实测。");
+    };
+    let Ok(accounts) = store.list_accounts().await else {
+        return unavailable("暂时无法读取邮箱授权状态。");
+    };
+    let active_accounts: Vec<_> = accounts
+        .iter()
+        .filter(|a| a.auth_status == "active")
+        .collect();
+    if active_accounts.is_empty() {
+        return unavailable("配置格式校验通过；尚无已授权的 Gmail 邮箱，无法实测 API 或推送。");
+    }
+    let Ok(config_json) = serde_json::to_string(saved) else {
+        return unavailable("无法确认当前配置版本。");
+    };
+    let fingerprint = store.pubsub_verification_key(&config_json);
+    let settings = saved.settings(admin.gmail_origin_override.clone());
+    let desired_topic = saved.full_topic_name();
+    let now = chrono::Utc::now();
+    let total = active_accounts.len();
+    // Keep the interactive test bounded even when a workspace has many accounts.
+    let result = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        let mut connected = 0usize;
+        let mut watch_active = 0usize;
+        let mut pushed = 0usize;
+        for account in active_accounts.iter().take(4) {
+            let Ok(Some((ws, acct, _, _))) = store.resolve_account_scope(&account.grant_id).await
+            else {
+                continue;
+            };
+            let Ok(access) =
+                crate::gmail_mail_ops::access_token_for_account(state, &settings, ws, acct).await
+            else {
+                continue;
+            };
+            let Ok(profile) = state
+                .gmail_client
+                .get_profile(
+                    &settings,
+                    &account.grant_id,
+                    &access,
+                    RequestPriority::Interactive,
+                )
+                .await
+            else {
+                continue;
+            };
+            if !profile
+                .email_address
+                .trim()
+                .eq_ignore_ascii_case(&account.email)
+            {
+                continue;
+            }
+            connected += 1;
+            if !saved.pubsub_enabled || !saved.sync_enabled {
+                continue;
+            }
+            let Ok(Some(sync)) = store.get_sync_state(ws, acct).await else {
+                continue;
+            };
+            if sync.watch_last_error.is_none()
+                && sync.watch_expiration.is_some_and(|expiry| expiry > now)
+                && sync.watch_renewed_at.is_some()
+                && sync.watch_topic == desired_topic
+                && sync.watch_client_id.as_deref() == Some(saved.client_id.as_str())
+            {
+                watch_active += 1;
+                if store
+                    .has_verified_pubsub_delivery(
+                        ws,
+                        acct,
+                        &fingerprint,
+                        now - chrono::Duration::days(7),
+                    )
+                    .await
+                    .unwrap_or(false)
+                {
+                    pushed += 1;
+                }
+            }
+        }
+        (connected, watch_active, pushed)
+    })
+    .await;
+    let Ok((connected, watch_active, pushed)) = result else {
+        return unavailable("实际 Gmail API 校验超时（可能正在同步或限流），尚未验证通过。");
+    };
+    // A configuration replacement while Google is responding invalidates the
+    // result even if the old client returned a successful profile.
+    if !matches!(admin.store.read::<SavedGmailSettings>(Provider::Gmail).await, Ok(Some((r, cfg))) if r == *revision && cfg == *saved)
+    {
+        return unavailable("配置已在校验时变更，请重新打开配置后再测试。");
+    }
+    if connected != total {
+        return (
+            Unavailable,
+            format!(
+                "Gmail API 实际联通 {connected}/{total} 个已授权邮箱；其余未验证，请检查授权、同步限流或稍后重试。"
+            ),
+        );
+    }
+    if !saved.pubsub_enabled {
+        return (
+            Verified,
+            format!("Gmail API 实际联通 {connected}/{total}；Pub/Sub 尚未启用。"),
+        );
+    }
+    let message = format!(
+        "Gmail API 实际联通 {connected}/{total}；Watch 有效 {watch_active}/{total}；当前配置的真实推送已验证 {pushed}/{total}。"
+    );
+    (
+        if pushed == total {
+            Verified
+        } else {
+            Unavailable
+        },
+        message,
     )
 }
 

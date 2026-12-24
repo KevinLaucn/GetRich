@@ -27,7 +27,18 @@ BEGIN
     'id','batch-a1','thread_id','batch-thread','date',stamp,'subject','one','direction','inbound',
     'body_text','fixture','body_html','<p>fixture</p>','label_ids',jsonb_build_array('INBOX')),clock_timestamp());
 
+  INSERT INTO facai.gmail_mailbox_sync(workspace_id,account_id,provider_messages_total,provider_total_checked_at)
+    VALUES(ws,a,9000,clock_timestamp())
+    ON CONFLICT(workspace_id,account_id) DO UPDATE SET provider_messages_total=9000,provider_total_checked_at=clock_timestamp();
   SET LOCAL ROLE getrich_mail_app;
+  SELECT * INTO STRICT row_a FROM facai.gmail_batch_sync_status_v2(app,ARRAY[a,b]) s WHERE s.account_id=a;
+  SELECT * INTO STRICT row_b FROM facai.gmail_batch_sync_status_v2(app,ARRAY[a,b]) s WHERE s.account_id=b;
+  IF row_a.provider_messages_total IS DISTINCT FROM 9000 OR row_b.provider_messages_total IS NOT NULL
+     OR row_a.synced_count<>1 THEN RAISE EXCEPTION 'provider count is not mailbox-scoped'; END IF;
+  IF EXISTS(SELECT FROM facai.gmail_batch_sync_status_v2('wrong-app',ARRAY[a,b]))
+     OR EXISTS(SELECT FROM facai.gmail_account_authorization_info('wrong-app',a))
+     OR NOT EXISTS(SELECT FROM facai.gmail_account_authorization_info(app,a))
+  THEN RAISE EXCEPTION 'authorization info scope violation'; END IF;
   SELECT count(*) INTO n FROM facai.gmail_batch_sync_status(app,ARRAY[a,b,disconnected,other_app,gen_random_uuid()]);
   IF n<>2 THEN RAISE EXCEPTION 'unexpected scoped row count %',n; END IF;
   SELECT * INTO STRICT row_a FROM facai.gmail_batch_sync_status(app,ARRAY[a,b]) s WHERE s.account_id=a;

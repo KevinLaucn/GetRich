@@ -183,6 +183,8 @@ jobs:
           export GETRICH_BROWSER_BASE_URL="$URL"
           node scripts/browser/mail-reader.mjs
           node scripts/browser/mail-sync.mjs
+          node scripts/browser/mail-sync.mjs --gmail-native-details-only
+          node scripts/browser/mail-sync.mjs --default-sender-menu-only
           node scripts/browser/integration-settings.mjs
           node scripts/browser/focus-audit.mjs
           node scripts/browser/chat-workspace-unified.mjs

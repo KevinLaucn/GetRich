@@ -185,8 +185,8 @@ export function syncProgressLabel({
   totalCount?: number | null;
 } = {}): string {
   if (syncedCount == null) return '';
-  if (totalCount == null || totalCount < syncedCount) return syncCountLabel({ syncedCount });
-  return `${syncedCount.toLocaleString('zh-CN')} / ${totalCount.toLocaleString('zh-CN')} 封`;
+  if (totalCount == null || totalCount < syncedCount) return `${syncedCount.toLocaleString('zh-CN')} 封邮件`;
+  return `${syncedCount.toLocaleString('zh-CN')} / ${totalCount.toLocaleString('zh-CN')} 封邮件`;
 }
 
 export function syncLagSummary(
@@ -197,11 +197,11 @@ export function syncLagSummary(
   const observed = historyIdText(status.observedLatestHistoryId);
   if (observed && processed) {
     return BigInt(observed) > BigInt(processed)
-      ? `待追平（已观测 ${observed} / 已处理 ${processed}）`
-      : `已追平（水位 ${processed}）`;
+      ? `待同步（Gmail ${observed} / 本地 ${processed}）`
+      : `已同步至 ${processed}`;
   }
-  if (processed) return `已处理水位 ${processed}`;
-  if (observed) return `已观测目标 ${observed}`;
+  if (processed) return `本地已同步至 ${processed}`;
+  if (observed) return `Gmail 最新 ${observed}`;
   return null;
 }
 
