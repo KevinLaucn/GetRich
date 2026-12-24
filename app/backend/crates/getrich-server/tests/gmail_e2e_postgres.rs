@@ -1507,10 +1507,21 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     };
     use tower::ServiceExt;
 
-    let db_url = std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL")
-        .or_else(|_| std::env::var("FACAI_TEST_DB_URL"))
+    let db_url = std::env::var("GETRICH_GMAIL_SEND_SUPERVISOR_TEST_DB_URL")
         .expect("isolated postgres test database URL");
     let pool = getrich_db::pool::open_url_pool(&db_url, 5).await.unwrap();
+
+    // The real send supervisor drains every due job in its queue. A dedicated
+    // clean database keeps other E2E cases out of this mock provider's scope.
+    let existing_jobs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM facai.background_jobs WHERE queue='mail_send'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        existing_jobs, 0,
+        "send supervisor fixture must be exclusive"
+    );
 
     // 1. Verify 0099 blocked any legacy Nylas mail.send jobs.
     let legacy_id = Uuid::new_v4();
