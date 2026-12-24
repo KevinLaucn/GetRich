@@ -7,7 +7,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use reqwest::Client;
 use reqwest::redirect::Policy;
@@ -25,9 +25,9 @@ use self::types::{
 pub use self::dsn::{DsnFailureKind, ParsedDsnRecipient, ParsedDsnReport, parse_dsn_message};
 
 pub use self::mime::{
-    OutboundAttachment, OutboundMimeSpec, ParsedAddress, ParsedAttachment, ParsedGmailMessage,
-    build_outbound_mime, decode_base64url, find_inline_part_bytes, normalize_rfc_message_id,
-    parse_gmail_message,
+    AttachmentSource, OutboundAttachment, OutboundMimeSpec, ParsedAddress, ParsedAttachment,
+    ParsedGmailMessage, build_outbound_mime, decode_base64url, find_inline_part_bytes,
+    normalize_rfc_message_id, parse_gmail_message, resolve_attachment_source,
 };
 pub use self::oauth::{
     GooglePubSubJwtClaims, PkceChallenge, build_authorization_url, exchange_code, fetch_userinfo,
@@ -106,16 +106,22 @@ impl Default for GmailClient {
 
 impl GmailClient {
     pub fn new() -> Self {
-        let inner = Client::builder()
+        let inner = crate::http_client_builder()
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(Policy::none())
+            // Retry decisions belong to callers, including the durable send
+            // and mutation schedulers, not this shared HTTP client.
+            .retry(reqwest::retry::never())
             .build()
             .expect("Gmail HTTP client initialization");
-        let send_client = Client::builder()
+        let send_client = crate::http_client_builder()
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(Policy::none())
+            // Reqwest otherwise allows automatic retries of protocol NACKs.
+            // An armed submission fence must not replay its HTTP request.
+            .retry(reqwest::retry::never())
             .build()
             .expect("Gmail send HTTP client initialization");
         Self {
@@ -957,7 +963,8 @@ impl GmailClient {
         message: &mut MessageResource,
         priority: GmailRequestPriority,
     ) -> Result<(), GmailError> {
-        fn install(part: &mut types::MessagePart, mime: &str, id: &str, data: &str) -> bool {
+        fn install(part: &mut types::MessagePart, mime: &str, id: &str, data: &str) -> usize {
+            let mut count = 0;
             if part
                 .mime_type
                 .as_deref()
@@ -967,21 +974,27 @@ impl GmailClient {
             {
                 body.data = Some(data.to_owned());
                 body.attachment_id = None;
-                return true;
+                count += 1;
             }
-            part.parts
-                .iter_mut()
-                .any(|sub| install(sub, mime, id, data))
+            count
+                + part
+                    .parts
+                    .iter_mut()
+                    .map(|sub| install(sub, mime, id, data))
+                    .sum::<usize>()
         }
-        let unresolved = parse_gmail_message(message).external_body_parts;
-        for (mime, id) in unresolved {
-            let invalid = || {
-                GmailError::new(
-                    GmailErrorKind::InvalidResponse,
-                    "invalid_response",
-                    "Gmail external body unavailable",
-                )
-            };
+        let invalid = || {
+            GmailError::new(
+                GmailErrorKind::InvalidResponse,
+                "invalid_response",
+                "Gmail message body unavailable or malformed",
+            )
+        };
+        let parsed = parse_gmail_message(message);
+        if parsed.body_parse_error {
+            return Err(invalid());
+        }
+        for (mime, id) in parsed.external_body_parts {
             let attachment = self
                 .get_attachment(
                     settings,
@@ -1007,13 +1020,17 @@ impl GmailClient {
             {
                 return Err(invalid());
             }
-            if !message
+            if message
                 .payload
                 .as_mut()
-                .is_some_and(|p| install(p, &mime, &id, data))
+                .is_none_or(|p| install(p, &mime, &id, data) != 1)
             {
                 return Err(invalid());
             }
+        }
+        let parsed = parse_gmail_message(message);
+        if parsed.body_parse_error || !parsed.external_body_parts.is_empty() {
+            return Err(invalid());
         }
         Ok(())
     }
@@ -1300,11 +1317,15 @@ fn parse_retry_after(raw: &str) -> Option<Duration> {
     if let Ok(secs) = trimmed.parse::<u64>() {
         return Some(Duration::from_secs(secs.min(3600)));
     }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(trimmed) {
-        let diff = dt.with_timezone(&chrono::Utc) - chrono::Utc::now();
-        return Some(Duration::from_secs(diff.num_seconds().clamp(1, 3600) as u64));
-    }
-    None
+    // HTTP-date accepts IMF-fixdate, obsolete RFC 850, and ANSI C asctime.
+    // Preserve the existing one-second minimum for dates and one-hour cap.
+    let date = httpdate::parse_http_date(trimmed).ok()?;
+    let seconds = date
+        .duration_since(SystemTime::now())
+        .unwrap_or_default()
+        .as_secs()
+        .clamp(1, 3600);
+    Some(Duration::from_secs(seconds))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

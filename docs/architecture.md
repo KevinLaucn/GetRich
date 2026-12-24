@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-前端是 React + Vite 的中文运营工作台，使用官方 ReUI app-shell-31 和 shadcn/Base UI。助手和部分业务仍仅有演示适配；CRM 可保存浏览器资料。Gmail OAuth 邮箱绑定、归档及账号邮件偏好使用 [PostgreSQL](postgresql.md)；邮件接入见 [Gmail](gmail-mail.md)。
+前端是 React + Vite 的中文运营工作台，使用官方 ReUI app-shell-31 和 shadcn/Base UI。真实模式已接入 CRM、待办、Gmail、Zernio 与 Codex 助手的服务端契约；首页销售与询价等尚未完成真实业务接入的部分保持演示或空态，不能把示例当真实业务。CRM 浏览器模式与服务器模式隔离。Gmail OAuth 邮箱绑定、归档及账号邮件偏好使用 [PostgreSQL](postgresql.md)；邮件接入见 [Gmail](gmail-mail.md)。
 
 ## 目录
 
@@ -12,10 +12,11 @@
 │   ├── frontend/                  React + TypeScript + ReUI
 │   │   └── src/                   app、pages、features、components、services 等分层
 │   ├── backend/
-│   │   ├── crates/                getrich-core、getrich-db、getrich-infra、getrich-integrations、getrich-server
+│   │   ├── crates/                getrich-core、getrich-db、getrich-infra、getrich-agent、getrich-integrations、getrich-server
 │   │   ├── migrations/            原编号 SQL，内容与校验和不变
 │   │   ├── tests/                 数据库回归与邮件对账测试入口
 │   │   └── config/                可提交的配套文件，无真实凭据
+│   ├── desktop/                   Tauri Windows、共享 SQLite 核心及更新模块
 │   └── contracts/                 OpenAPI 产物及可执行共享契约
 ├── docs/                          架构、开发、部署、数据库、UI、资源和接口说明
 ├── scripts/                       仓库级生成、检查、测试和运维工具
@@ -47,7 +48,7 @@
 - 颜色和字体值只在 `styles/theme.css` 编辑。功能 CSS 可以定义局部布局变量、引用主题变量，不能另建一套配色。
 - 前端源码不引用后端源码；运行时请求使用 OpenAPI 生成的 SDK，经共享 HTTP 层调用。旧 `app/contracts/http` 仅作兼容检查；后端 `getrich-core` 不导入具体业务模块。
 
-- CRM 的业务表单、表格字段、筛选规则及浏览器存储统一在 `app/frontend/src/features/crm/`。联系人页和设置页组合这些能力；`CrmDirectoryGrid` 从业务插槽接收数据、筛选与操作，不直接读取 CRM 状态。产品组件按实际职责命名；Registry 编号只记录来源，不作为业务组件名或目录名。
+- CRM 的业务表单、表格字段、筛选规则位于 `app/frontend/src/features/crm/`；浏览器存储实现位于 `services/crm-browser-store.ts`，真实模式访问 `services/crm.ts`。联系人页和设置页组合这些能力；`CrmDirectoryGrid` 从业务插槽接收数据、筛选与操作，不直接读取 CRM 状态。产品组件按实际职责命名；Registry 编号只记录来源，不作为业务组件名或目录名。
 - `app/frontend/src/components/editor/` 保持通用。邮件表格排版、引用专用处理和追踪像素规则由 `features/mail/` 提供；通用编辑器和聊天不加载它们。保留已有 Lexical 草稿的节点类型 `mail-image`。
 
 
@@ -66,7 +67,9 @@ flowchart LR
   Features --> Services
   Services --> API[共享 HTTP 层 / 生成 SDK]
   API --> Axum[Rust / Axum]
-  Axum --> Storage[PostgreSQL]
+  Axum --> Storage[PostgreSQL 权威存储]
+  Axum --> Cache[Redis 可降级加速]
+  Axum --> Agent[getrich-agent AI 运行时]
   Axum --> ProvidersAPI[厂商适配器]
   Services --> Mock[演示模式数据]
   Theme[styles/theme.css] --> Shell
@@ -96,7 +99,7 @@ flowchart LR
 
 ## 通知边界
 
-**当前**：邮件和集成异常已复用统一通知模块的 `notify` 与 `NotificationHost`。Chat 的入站消息可通过 Webhook 创建通知事件并在同一事务入队；列表刷新回执、事件入队与实际送达是三件事。统一投递目前只枚举已登记的 Web Push 设备，普通生产环境和未登记设备不应承诺站内 Chat 通知；后台 Web Push 仍受[本机开发投递边界](mail-web-push.md)限制。Windows 已有本地通知调用入口，尚未接通业务事件，也没有退出后的投递。
+**当前**：邮件和集成异常已复用统一通知模块的 `notify` 与 `NotificationHost`。Chat 的入站消息可通过 Webhook 创建通知事件，使通知事件与投递任务同事务入队（Webhook 回执独立持久化）；列表刷新回执、事件入队与实际送达是三件事。统一投递目前只枚举已登记的 Web Push 设备，普通生产环境和未登记设备不应承诺站内 Chat 通知；后台 Web Push 仍受[本机开发投递边界](mail-web-push.md)限制。Windows 邮件已通过 `useMailNotifications` 的前台轮询和原生通知桥接处理运行中或托盘后台的邮件提醒；未承诺进程退出后的投递，也不等同于所有业务事件都接入统一原生投递。
 
 **后续接入规范**：业务提交有稳定 ID、接收人作用域和类型化站内目标的事件；Rust/OpenAPI 定义契约，后端按权限与偏好选择投递和裁剪内容。关闭预览时不发送敏感摘要。可靠执行复用现有 PostgreSQL 队列，只通过引用关联业务数据。前台卡片与同设备系统通知共享事件 ID；前台真正展示后确认，不把推送服务受理当作已经弹窗。保留设备与会话撤销边界。Windows 通过独立展示适配接入，不承诺退出后的投递。界面复用见 [UI 通知规范](ui.md#通知与操作反馈)。
 
@@ -106,19 +109,20 @@ flowchart LR
   - `app/backend/crates/getrich-core`：纯业务规则、稳定 ID（HMAC-SHA256）、AES-256-GCM 加解密、scrypt 校验、路由规范与请求/响应 DTO（不含数据库连接、密钥或桌面 UI）。
   - `app/backend/crates/getrich-db`：PostgreSQL 存储和四个隔离的最小权限角色。迁移沿用已有 SQL 与账本，首次建表和升级都由镜像中的一次性初始化任务处理。
   - `app/backend/crates/getrich-infra`：公共 Redis 基础设施实现（连接管理与熔断降级、`CacheStore` 版本化缓存与防击穿、ZSET 延迟唤醒、分布式锁、限流与 Pub/Sub 事件总线）；通过 `GETRICH_REDIS_MODE=disabled|cache_only|hybrid` 控制运行模式。Redis 不阻塞 App 启动，缓存不可用时回源。缓存值按 App 运行实例隔离，共享作用域 Epoch：App 冷启动不会重新采用上个实例留在 Redis 的旧值，旧实例的值由 TTL 回收。此机制面向当前单 App 部署，不承诺多 App 并发写入时的故障一致性。
-  - `app/backend/crates/getrich-integrations`：Gmail 官方 REST API、Frankfurter、Zernio、Web Push（VAPID）外部适配器。
+  - `app/backend/crates/getrich-agent`：Agent 运行时、模型与 Provider 注册，独立于数据库及 HTTP 服务端。
+  - `app/backend/crates/getrich-integrations`：Gmail、Frankfurter、Zernio、Codex 协议、Google Translate、OpenAI 翻译、Amazon、Etsy、Medusa、物流及 Web Push 等适配器；具体功能以 [集成约定](contracts/integrations.md) 和已注册路由为准。
   - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`），独立的签名 webhook、像素路由和 Tokio 同步任务。各模块继续使用不同数据库角色；部署共用镜像和进程不等于授予共享权限。镜像内一次性数据库入口为 `getrich-bootstrap`，OpenAPI 生成入口为 `getrich-openapi`。
 - **生产部署边界**：长期运行应用、PostgreSQL 与内部 Redis（`app`、`migrate`、`postgres`、`redis`）；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，PostgreSQL 与 Redis 均不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
 - **Web 登录会话**：有 PostgreSQL 的部署只持久化会话摘要，浏览器仍用 HttpOnly/Secure/SameSite Cookie，最长 8 小时且不滑动续期。更换 App 不丢会话，退出、重新登录和凭据变更都使旧会话失效；Redis 不承担鉴权。没有数据库的独立预览仍使用进程内会话，桌面端保留独立的设备授权。
 - 单一契约链路：`utoipa-axum`（`OpenApiRouter` 同一次注册运行路由与 OpenAPI）→ `app/contracts/openapi.json` → `@hey-api/openapi-ts`（生成 `types.gen.ts`、`sdk.gen.ts` 与 `zod.gen.ts`）→ `app/frontend/src/services/http-client.ts`（禁止手改生成目录）。
 - 集成与头像公共约定：新增第三方集成必须接入统一生命周期契约（`GET /api/account/integrations/lifecycle`、`PATCH /api/account/integrations/{provider}/enabled`）并在后端执行停用门禁；全站联系人头像统一复用 `ContactAvatar`（`app/frontend/src/components/common/ChatAvatar.tsx`）与 `resolveContactAvatar`。
 - 后台任务与异步队列：统一复用 `getrich_core::contracts::job_queue::JobQueueStore` 契约与 `getrich_db::jobs::BackgroundJobQueue`（PostgreSQL 持久化权威来源），在 `hybrid` 模式下结合 `getrich-infra`（Redis ZSET 延迟唤醒与 Pub/Sub 提示）加快到期任务唤醒，故障时自动回退至 `LISTEN / NOTIFY` 与补偿扫描，禁止业务模块直接引入 `redis` 客户端或自建独立队列，详见 [后台任务](background-jobs.md)。
-- 桌面端隔离边界：未来 Tauri / SQLite 桌面端只复用纯规则或客户端接口，不直连 PostgreSQL，也不持有服务端主密钥或第三方 API 密钥。
+- 桌面端隔离边界：当前 Tauri / SQLite 桌面端只复用纯规则或客户端接口，不直连 PostgreSQL，也不持有服务端主密钥或第三方 API 密钥。
 
 ## Rust Crate 依赖方向与前端数据层
 
-- **后端 Crate 依赖方向**：`getrich-core` 不依赖数据库、Redis、HTTP 服务或厂商适配器；`getrich-db` 仅依赖 `getrich-core`；`getrich-infra` 仅依赖 `getrich-core` 与 `redis`（不依赖 `sqlx`、`axum` 或业务实现）；`getrich-integrations` 不依赖 `server`、UI 或具体持久化实现；`getrich-server` 负责应用组装、权限校验、路由编排与后台调度。严禁循环依赖与跨层访问内部实现。
-- **前端数据层边界**：服务端权威状态逐步统一至 TanStack Query（Phase 2 接入），按账号/工作区隔离 Query Key、精确失效并支持乐观回滚；弹窗开关、表单草稿等纯 UI 状态保留在 React 原生状态；严禁在业务组件直接访问第三方 API 或绕过 `services/http-client.ts`。
+- **后端 Crate 依赖方向**：`getrich-core` 不依赖数据库、Redis、HTTP 服务或厂商适配器；`getrich-db` 仅依赖 `getrich-core`；`getrich-infra` 仅依赖 `getrich-core` 与 `redis`（不依赖 `sqlx`、`axum` 或业务实现）；`getrich-agent` 不依赖数据库、服务端或具体供应商；`getrich-integrations` 不依赖 `server`、UI 或具体持久化实现；`getrich-server` 负责应用组装、权限校验、路由编排与后台调度。严禁循环依赖与跨层访问内部实现。
+- **前端数据层边界**：服务端权威状态以 TanStack Query 为统一查询缓存基础，按账号/工作区隔离 Query Key、精确失效并支持乐观回滚；弹窗开关、表单草稿等纯 UI 状态保留在 React 原生状态；严禁在业务组件直接访问第三方 API 或绕过 `services/http-client.ts`。
 
 ## 全局业务实体与跨平台身份关联
 
@@ -129,8 +133,8 @@ flowchart LR
 
 | 决策项 | 当前选择 | 依据与重新评估条件 |
 | --- | --- | --- |
-| 运行架构 | 模块化单体（`app` + `postgres` + 一次性 `migrate`） | 低部署成本与强事务一致性；仅当单机资源与业务隔离确有实测瓶颈时再评估拆分 |
-| 异步队列 | PostgreSQL `BackgroundJobQueue` + `LISTEN/NOTIFY` | 复用现有数据库事务与租约；仅当实测吞吐与 DB 负载成为瓶颈时再评估 Redis |
+| 运行架构 | 模块化单体（`app` + `postgres` + `redis` + 一次性 `migrate`） | 低部署成本与强事务一致性；仅当单机资源与业务隔离确有实测瓶颈时再评估拆分 |
+| 异步队列 | PostgreSQL `BackgroundJobQueue` + `LISTEN/NOTIFY`，Redis hybrid 加速唤醒 | 复用数据库事务、租约及补偿扫描；Redis 不可用时降级，不引入第二套权威队列 |
 | 契约体系 | Rust `utoipa` → OpenAPI → Hey API（TS/SDK/Zod） | 单一权威源消除三份手写契约漂移 |
 | 全站搜索 | 优先 PostgreSQL 索引 / FTS / `pg_trgm` | 满足权限过滤与中小规模检索；仅当实测不足时再评估独立搜索引擎 |
 | 依赖管理 | 单一 `package-lock.json` 与 `Cargo.lock` | 严禁提前安装无实际使用者的依赖或引入竞争框架 |
@@ -171,7 +175,7 @@ flowchart LR
 
 - **公共前端通知模块（`components/common/notifications/`）**：站内所有 Toast 反馈、邮件/私信前台卡片、同步进度、授权/健康告警与桌面更新提醒均统一收敛至 `app/frontend/src/components/common/notifications/`（对外暴露 `notify` 与 `NotificationHost`），复用 `Sonner` 作为唯一调度宿主、`theme.css` 语义令牌与公共 `Button` / `ChatAvatar`；架构门禁禁止业务层直接引入 `sonner`。
 - **事件与反馈分离**：保存成功、同步完成、操作失败等界面反馈仅通过 `notify` 在本地展示，不入库、不发系统通知；新邮件、新私信、系统健康告警与任务提醒等业务事件统一写入 `facai.notification_events` 并在同一 PostgreSQL 事务内入队至 `facai.background_jobs`（`queue = 'notifications'`），业务模块禁止自建通知卡片、直接调用系统通知或另建队列。
-- **契约、安全裁剪与去重**：统一通知契约由 `getrich-core` 定义（`WorkspaceNotificationEvent`、`NotificationTarget`、`NotificationDeliveryAdapter`），经 OpenAPI 生成前端 TypeScript/Zod/SDK；客户端按类型化目标映射站内路由，绝不信任外部跳转 URL。后台按接收主体、来源开关、免打扰（跨午夜按设备时区）与预览偏好裁剪载荷后投递；关闭预览时，发往前台 SSE 或 Web Push 的载荷均不得包含发件人、标题或正文摘要。同一浏览器设备通过前台 SSE + 2s ACK + Service Worker IndexedDB 账本实现前后台去重，应用聚焦时仅展示站内卡片不再发系统通知；Windows 已引入 Tauri 通知插件，但尚未接入 `NotificationDeliveryAdapter` 的业务事件投递。
+- **契约、安全裁剪与去重**：统一通知契约由 `getrich-core` 定义（`WorkspaceNotificationEvent`、`NotificationTarget`、`NotificationDeliveryAdapter`），经 OpenAPI 生成前端 TypeScript/Zod/SDK；客户端按类型化目标映射站内路由，绝不信任外部跳转 URL。后台按接收主体、来源开关、免打扰（跨午夜按设备时区）与预览偏好裁剪载荷后投递；关闭预览时，发往前台 SSE 或 Web Push 的载荷均不得包含发件人、标题或正文摘要。同一浏览器设备通过前台 SSE + 2s ACK + Service Worker IndexedDB 账本实现前后台去重，应用聚焦时仅展示站内卡片不再发系统通知；Windows 邮件提醒通过平台适配的原生通知调用实现，尚未将所有统一业务事件接入原生 `NotificationDeliveryAdapter`。
 
 ## 页面状态与持久化缓存规范
 
@@ -183,10 +187,10 @@ flowchart LR
 | 策略 ID | 所有者 | 存储与作用域 | 允许落盘字段 | 新鲜期 / 内存保留 / 磁盘 TTL | 失效与清理条件 |
 | --- | --- | --- | --- | --- | --- |
 | `integrationStatuses` | 集成连接与生命周期 | `localStorage`（`server::email::mode`） | `lifecycle`、`zernio`、`gmail`、`frankfurter` 非敏感状态摘要 | `5m` / `15m` / `30m` | 登出、401、切换账号、集成配置保存/启停 |
-| `socialInboxConfig` | 社媒渠道设置 | `localStorage`（`server::email::mode`） | `configured`、`serviceEnabled`、`revision`、`accounts`、`selectedAccountIds`、`channelSettings` | `1m` / `15m` / `30m` | 登出、401、切换账号、渠道开关/账号保存 |
+| `socialInboxConfig` | 社媒渠道设置 | `localStorage`（`server::email::mode`） | `configured`、`serviceEnabled`、`accountsUnavailable`、`revision`、`accounts`、`selectedAccountIds`、`channelSettings` | `1m` / `15m` / `30m` | 登出、401、切换账号、渠道开关/账号保存 |
 | `mailConnection` | 邮箱连接设置 | `localStorage`（`server::email::mode`） | `callbackUrl`、`configured`、`managed`、`trackingAvailable` | `1m` / `15m` / `30m` | 登出、401、切换账号、Gmail 配置变更 |
 | `mailAccounts` | 邮件工作区 / 邮箱设置 / 通知设置 | `localStorage`（`server::email::mode`） | `id`、`email`、`provider`、`canWrite`、`canTrack`、`aliases`、`senderName`、`signature`、`authStatus`、`reauthReason` | `1m` / `15m` / `30m` | 登出、401、切换账号、授权回调/断连；目录 schema v2 防止旧快照复用 |
-| `mailSentReceipts` | 发件确认日志 | localStorage | 最小发送意图标识及摘要；不存正文/附件 | 0 / 15m / 7d，最多 200 条 | 登出、失权、解绑、正式发送记录到达 |
+| `mailSentReceipts` | 发件确认日志 | localStorage | `requestKey`、`accountId`、`timestamp`、`subject`、`recipient`、`jobId`、`threadId`；包括标题和收件人，不存正文/附件 | 0 / 15m / 7d，最多 200 条 | 登出、失权、解绑、正式发送记录到达 |
 | `mailLists` | 邮件列表 | IndexedDB v2 | 邮件摘要和分页游标 | 3m / 10m / 12h，最多 40 项 | 邮箱与会话切换；发件、归档、已读等相关变更 |
 | `mailThreads` | 线程快照 | IndexedDB v2 | 线程摘要、分页游标；正文裁剪为空并标记缺失 | 1m / 15m / 24h，最多 200 项 | 邮箱与会话切换；邮件相关变更 |
 

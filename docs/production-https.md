@@ -1,6 +1,6 @@
 # 生产 HTTPS 部署
 
-搞钱办采用单管理员模式。生产服务器不需要克隆仓库、手工建数据库目录或复制 SQL。默认长期运行的只有 `app` 和 `postgres`；`migrate` 是用同一应用镜像运行的一次性初始化任务，成功即退出。
+搞钱办采用单管理员模式。生产服务器不需要克隆仓库、手工建数据库目录或复制 SQL。默认长期运行 `app`、`postgres`、`redis` 三个服务；Redis 为可降级的加速层，不存业务权威数据；`migrate` 是用同一应用镜像运行的一次性初始化任务，成功即退出。
 
 ## 1. 准备配置
 
@@ -9,7 +9,7 @@
 ```text
 /opt/GetRich/
 ├── docker-compose.yml    # 复制 docker-compose.example.yml
-├── .env                  # 复制 .env.example，只配镜像和端口
+├── .env                  # 复制 .env.example，配置镜像、端口及可选 Redis 运行模式
 ├── config/
 │   ├── app.env           # 复制 config/app.env.example
 │   ├── postgres.env      # 复制 config/postgres.env.example
@@ -21,7 +21,7 @@
 
 | 文件 | 配置与使用者 |
 | --- | --- |
-| `.env` | Compose 用 `GETRICH_IMAGE` 固定已验证的镜像 digest；应用与初始化任务使用同一镜像。宿主机默认从 `127.0.0.1:4178` 访问（`GETRICH_HOST_BIND` / `GETRICH_HOST_PORT`）；容器监听由 `PORT` 指定。端口不改变正式 HTTPS 地址或 OAuth 回调。 |
+| `.env` | Compose 用 `GETRICH_IMAGE` 固定已验证的镜像 digest；应用与初始化任务使用同一镜像。宿主机默认从 `127.0.0.1:4178` 访问（`GETRICH_HOST_BIND` / `GETRICH_HOST_PORT`）；容器监听由 `PORT` 指定。端口不改变正式 HTTPS 地址或 OAuth 回调。默认 `GETRICH_REDIS_MODE=hybrid`、`GETRICH_REDIS_URL=redis://redis:6379`；有意关闭 Redis 使用 `disabled`，只加速缓存使用 `cache_only`。 |
 | `config/app.env` | 只给应用：`GETRICH_PUBLIC_ORIGIN` 为正式 HTTPS origin，不带路径、查询、片段或用户信息；仅本机或 SSH 预览可留空。配置 `GETRICH_ADMIN_EMAIL`、`GETRICH_ADMIN_VERIFIER`（不要写明文密码）、`GETRICH_MASTER_KEY`（32 个随机字节的无填充 base64url），以及可选的专用像素域名。 |
 | `config/postgres.env` | 只给 PostgreSQL 和初始化任务：`POSTGRES_PASSWORD`，应用不会得到数据库所有者口令。 |
 | `config/database-roles.env` | 只给应用和初始化任务：`GETRICH_{MAIL,WEBHOOK,SYNC,PIXEL}_DB_PASSWORD`；每项用独立随机值（64 个十六进制字符），不复用所有者或其他角色密码。 |
@@ -29,8 +29,12 @@
 **仅首次部署**可使用固定镜像中的 `--generate-deployment-secrets`。先拉取已验证镜像，把生成结果写入仅部署账号可读的临时文件；按变量名分别填入上表的三个私有配置文件，再移除临时文件。不要把结果整体写进 `.env` 或 `app.env`，也不要在升级时重生成现有主密钥或数据库密码。
 
 ```sh
+set -e
+# 仅提取 .env 中已经核实的非秘密镜像摘要，不执行整个环境文件
+IMAGE="$(sed -n 's/^GETRICH_IMAGE=//p' .env)"
+printf '%s\n' "$IMAGE" | grep -qE '^[^[:space:]]+@sha256:[0-9a-f]{64}$'
 docker pull "$IMAGE"
-(umask 077; set -C; docker run --rm --network none "$IMAGE" /usr/local/bin/getrich-app --generate-deployment-secrets > config/generated.env)
+(umask 077; set -C; docker run --rm --pull never --network none "$IMAGE" /usr/local/bin/getrich-app --generate-deployment-secrets > config/generated.env)
 ```
 
 管理员校验串可从同版本源码的可信工作站生成，不需要把源码或 Node 安装到服务器：
@@ -56,7 +60,7 @@ docker compose ps -a
 
 `pull` 只下载镜像。第一次 `up` 才建立 `/opt/GetRich/data/postgres` 持久化目录、等待 PostgreSQL 就绪、按顺序应用镜像内的 SQL、配置最小权限角色并启动应用。所谓「迁移」在空库上就是建表及种子数据，不会从开发机、Macro、其他数据库或旧订单导入任何东西。已有库则校验已应用历史，只补缺失的 SQL，不重置数据库；失败时应用不会跳过初始化继续启动。
 
-`docker compose ps -a` 中 `migrate` 显示成功退出是正常状态；只需 `app` 和 `postgres` 运行。不要发布 PostgreSQL 的 `5432`，不要为升级删除持久化目录，也不要用 `down -v` 处理数据。
+`docker compose ps -a` 中 `migrate` 显示成功退出是正常状态；正常应见 `app`、`postgres`、`redis` 运行；`docker compose exec -T redis redis-cli ping` 可检查内部 Redis。Redis 默认无持久化、限制内存 256 MiB（容器 320 MiB），不可用时应用以 PostgreSQL 为权威降级。不要发布 Redis 的 `6379` 或 PostgreSQL 的 `5432`，不要为升级删除持久化目录，也不要用 `down -v` 处理数据。
 
 ## 3. 宿主机反代
 
@@ -107,7 +111,8 @@ networks:
 | `GETRICH_MASTER_KEY`（旧 `FACAI_MASTER_KEY`，或旧密钥文件原值）、像素域名 | `config/app.env` |
 | `POSTGRES_PASSWORD`（旧 `FACAI_PG_PASSWORD`，或旧密码文件原值） | `config/postgres.env` |
 | 邮件各角色口令 `GETRICH_{MAIL,WEBHOOK,SYNC,PIXEL}_DB_PASSWORD`（旧 `FACAI_` 同后缀，或各自旧密码文件原值） | `config/database-roles.env` |
-| Gmail / Zernio 凭据及邮件开关 | 后台集成设置，或走下方一次性导入；不要放进长期环境文件；升级自旧版 Nylas 时需在后台重新配置 Gmail OAuth 并重新授权邮箱 |
+| Gmail OAuth 与 Pub/Sub | 后台集成设置；旧 Nylas 凭据不能导入为 Gmail 授权，必须重新配置并授权邮箱 |
+| Zernio API Key | 后台集成设置，或仅按一次性导入示例允许的键导入；不放进长期环境文件 |
 | Frankfurter 等旧业务参数 | 如仅旧环境配置过汇率，用一次性导入；数据库已有设置优先，不要把原环境变量整份注入新容器 |
 
 只在旧角色从未配置口令且新版本需要时，生成该角色的独立新口令；不要整组覆盖。旧 PostgreSQL 库中的工作区、邮箱授权和 SQL 历史原样保留。切换时若有旧版独立同步进程，先停旧进程再启用应用内同步。不要让新旧进程同时处理相同邮箱。
@@ -126,7 +131,7 @@ docker compose run --rm --no-deps --env-from-file config/integration-import.env 
   /usr/local/bin/getrich-app --import-integration-settings
 ```
 
-导入只填补尚未保存的提供商设置，不覆盖数据库中已有的配置，不请求第三方服务，也不导入历史业务数据或重新授权邮箱。成功后清理临时文件，再正常启动应用。若已经在后台配置过账号、或没有旧集成凭据，跳过这一步。
+当前导入仅处理 Zernio API Key 和支持的 Frankfurter 默认设置；旧邮件开关不再读取，Gmail OAuth、Watch 与同步由后台管理。导入只填补尚未保存的提供商设置，不覆盖数据库中已有的配置，不请求第三方服务，也不导入历史业务数据或重新授权邮箱。成功后清理临时文件，再正常启动应用。若已经在后台配置过账号、或没有旧集成凭据，跳过这一步。
 
 ### 启动新版与回退
 
@@ -141,17 +146,17 @@ docker compose config --quiet
 # 旧库必须在线且仍挂原目录；先验证容器中的 PostgreSQL 数据目录已初始化。
 docker compose exec -T postgres test -s /var/lib/postgresql/data/PG_VERSION
 test "$(docker inspect "$(docker compose ps -q postgres)" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}')" = "$PWD/data/postgres"
-docker compose pull app
+docker compose pull app redis
 # 邮件队列函数可能在迁移中变更；先让旧 App 优雅退出，避免新库与旧 worker 同时运行。
 docker compose stop app
-docker compose up -d --wait app
+docker compose up -d --wait app redis
 ```
 
 启动新版不要用 `--no-deps` 跳过初始化依赖：Compose 必须等 `migrate` 成功再启动新版应用。采用新模板后，PostgreSQL 容器若因配置变更重建，也必须读原数据目录。
 
 **已完成迁移后的回退不同于升级。** 将 `.env` 指回旧镜像再运行普通 `docker compose up app` 会尝试重跑旧迁移器；旧迁移器会拒绝较新的迁移记录，这是预期保护。不要删迁移记录、降级 PostgreSQL 或放宽校验。
 
-仅当目标旧 **App** 已在隔离环境用当前 schema、固定摘要和当前 Compose 配置验证通过，才可以只回退 App、保留当前数据库与成功的迁移器。验收必须涵盖仍要使用的功能，包括登录、邮箱同步、已入队发送恢复、发送结果对账与不重发；仅首页或登录成功不代表可以回退。特别是 v0.1.38 在 v0.1.39 的数据库上能启动和登录，但其旧发件对账 worker 不支持新版的查询结果记录和限流处理，不能仅凭登录烟测批准这一回退。
+仅当目标旧 **App** 已在隔离环境用当前 schema、固定摘要和当前 Compose 配置验证通过，才可以只回退 App、保留当前数据库与成功的迁移器。Gmail Native 切换后不支持直接退回旧邮件连接器继续处理 Gmail 账户，详见 [迁移与回退边界](gmail-migration-acceptance.md)。验收必须涵盖仍要使用的功能，包括登录、邮箱同步、已入队发送恢复、发送结果对账与不重发；仅首页或登录成功不代表可以回退。特别是 v0.1.38 在 v0.1.39 的数据库上能启动和登录，但其旧发件对账 worker 不支持新版的查询结果记录和限流处理，不能仅凭登录烟测批准这一回退。
 
 ```sh
 # 在 /opt/GetRich，确认 .env 仍记录已迁移的当前发布版本，并验证回退目标后执行。

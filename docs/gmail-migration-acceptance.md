@@ -21,10 +21,10 @@
    - 创建专用推送 Service Account；OIDC 由 Google Pub/Sub 服务签发。无需下载私钥或给应用服务账号广泛权限。按 [Google 已认证 Push 规范](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions) 为创建订阅的操作者配置必要的 actAs 权限，并为 Pub/Sub 服务代理授予签发 OIDC 所需权限。域组织限制如需例外只在明确授权的最小范围处理。
    - 创建 Push Subscription：
      - Endpoint URL 填写配置页显示的 `<ORIGIN>/webhooks/gmail/pubsub`。
-     - **必须开启 Enable authentication（OIDC JWT）**：后端 `/webhooks/gmail/pubsub` 采用 Fail-Closed 策略，强制校验 Google OIDC 签名、Issuer、`email_verified`、专用推送 Service Account 邮箱、Subscription 名称与 Audience；缺失任意配置时拒绝入库（`503` / `401`）。
+     - **必须开启 Enable authentication（OIDC JWT）**：后端 `/webhooks/gmail/pubsub` 采用 Fail-Closed 策略，强制校验 Google OIDC 签名、Issuer、`email_verified`、专用推送 Service Account 邮箱、Subscription 名称与 Audience；未配置或 Host 不合法返回 404；Audience、服务账号或 JWT 不合法返回 401；订阅不匹配返回 403；载荷非法返回 400；验证服务或数据库暂不可用返回 503。禁用、过期配置、重复或解绑等无需继续处理的已验证通知可返回 204 而不新增入库。
      - Audience 填写同一个公开 HTTPS URL，并同步填入 GetRich 后台配置的 `OIDC Push Audience`、`Pub/Sub Subscription` 与专用推送 `Service Account Email`。
-   - **验收 Ingress 无需实发邮件**：成功调用 `users.watch`（状态变更 `POST`）后，Google 会立即发送一条初始通知到 Pub/Sub；可直接观测 `/webhooks/gmail/pubsub` 返回 `204 No Content` 并写入 `facai.gmail_pubsub_notifications`。
-   - 后端独立检查 Watch，按每日续订及剩余不足 24 小时触发续期，且 `watch` / Pub/Sub 只更新 `observed_latest_history_id`，绝不跳过已持久化的 `processed_history_id`。
+   - **验收 Ingress 无需实发邮件**：成功调用 `users.watch`（状态变更 `POST`）后，Google 会立即发送一条初始通知到 Pub/Sub；需同时验证当前授权代次与配置指纹对应的 `facai.gmail_pubsub_notifications` 持久化记录（而非仅 HTTP 204），再分别核对实际增量和正文归档。
+   - 后端独立检查 Watch，按每日续订及剩余不足 24 小时触发续期，且 `watch` / Pub/Sub 只更新 `observed_latest_history_id`，绝不跳过已持久化的 `history_id`（API 显示为 `processedHistoryId`）。
 
 ## 2. 独立对账验证命令（需主人授权后执行）
 
@@ -37,7 +37,8 @@
 # 先检查当前 CLI 版本的实际 schema，不假设辅助命令存在
 gws schema gmail.users.getProfile
 gws gmail users getProfile --params '{"userId":"me","fields":"emailAddress,messagesTotal,historyId"}'
-gws gmail users messages list --params '{"userId":"me","q":"rfc822msgid:<目标Message-ID>","labelIds":["SENT"]}'
+## 将示例 ID 替换为准确 RFC Message-ID（不含首尾尖括号）
+gws gmail users messages list --params '{"userId":"me","q":"rfc822msgid:sample@example.test","labelIds":["SENT"],"includeSpamTrash":true}'
 gws gmail users labels list --params '{"userId":"me"}'
 gws gmail users drafts list --params '{"userId":"me"}'
 ```
@@ -49,16 +50,18 @@ gws gmail users drafts list --params '{"userId":"me"}'
 curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
   "https://gmail.googleapis.com/gmail/v1/users/me/profile"
 
-# 2) 按 RFC Message-ID 独立核对 SENT 副本（与系统对账逻辑一致）
+# 2) 按 RFC Message-ID 独立核对 SENT 候选。先将 TEST_RFC_MESSAGE_ID 设置为准确 ID（不含尖括号）
 curl -sf -G -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
-  --data-urlencode "q=rfc822msgid:<目标Message-ID>" \
+  --data-urlencode "q=rfc822msgid:${TEST_RFC_MESSAGE_ID:?请先填写RFC Message-ID}" \
   --data-urlencode "labelIds=SENT" \
   --data-urlencode "includeSpamTrash=true" \
   "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 
+# 以上 list 返回候选 ID；再用 messages.get(format=metadata) 核实 Message-ID 与 SENT 标签，确保唯一匹配。
+
 # 3) 只读查看指定 History ID 之后的真实上游变更
 curl -sf -G -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
-  --data-urlencode "startHistoryId=<processed_history_id>" \
+  --data-urlencode "startHistoryId=<已处理的history_id>" \
   "https://gmail.googleapis.com/gmail/v1/users/me/history"
 
 # 4) 只读核对已验证发件别名（sendAs）
@@ -73,7 +76,7 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 ## 3. 数据库升级、回退限制与 Windows 客户端兼容性
 
 - **向前兼容迁移**：`0095_gmail_native_migration.sql`、`0096_gmail_archive_writes.sql`、`0097_gmail_sync_hardening.sql`、`0098_gmail_tracking_account_connector.sql`、`0099_gmail_scoped_mail_reads_and_send_guard.sql` 不清空历史草稿、发送历史与 CRM/任务关联；历史已发布迁移 `0001`–`0094` 保持原样（checksum 不变）。
-- **彻底切换与旧路由下线**：可执行 Nylas 客户端、配置、路由、Webhook、Worker 与前端 SDK 已全部物理移除；旧 `/api/integrations/nylas/*` 与 `/webhooks/nylas` 路由返回 `404`。新邮件接口统一迁移至 `/api/mail/*`，服务端环境变量使用 `FACAI_MAIL_PROVIDER=gmail`（旧 `FACAI_MAIL_PROVIDER=nylas` 在部署预检阶段即拒绝）。
+- **彻底切换与旧路由下线**：可执行 Nylas 客户端、集成配置、路由、Webhook、Worker 与前端 SDK 已移除；已发布的旧 SQL、仍兼容历史归档 connector 的数据库函数不等同于可运行旧服务，不得直接改已应用迁移；旧 `/api/integrations/nylas/*` 与 `/webhooks/nylas` 路由返回 `404`。新邮件接口统一迁移至 `/api/mail/*`，托管 Docker 由后台保存并启用 Gmail，无须设置 provider 环境变量；若旧启动配置仍显式指定 provider，使用 `GETRICH_MAIL_PROVIDER=gmail`（兼容 `FACAI_MAIL_PROVIDER=gmail`），旧 `nylas` 值在部署预检阶段即拒绝。
 - **旧 Nylas 绑定与发件保护**：历史 Nylas 账号标记为 `auth_status = 'reauth_required'`；旧 Nylas `mail_send` 待确认/排队任务在迁移 `0099` 及运行时均被严格阻断（`blocked` / `nylas_migrated_blocked`），绝不通过 Gmail 重发。重新通过 Google OAuth 授权后，从 Gmail 权威数据全量/按设置范围重新同步。
 - **回退限制（不可逆边界）**：旧版本回退依赖 Git 历史（`v0.1.51` / `adda3931d6a98f36e89e5778af311320a2006caa`）或旧版 Docker 镜像；**不承诺**仅切换代码即可回退数据库迁移（`0095` 起的已应用迁移）或已授权的 Gmail OAuth token / `watch` 状态。回退到旧镜像前须在评估库确认历史 Nylas 凭据与状态，且新授权的 Gmail 账号在旧镜像中不可用。
 - **旧邮箱本机草稿恢复**：旧版 IndexedDB 记录使用「登录账号 + 原邮箱 opaque ID」分区。旧绑定未保存可信 Google subject，即使 OAuth 重新验证相同邮箱地址，也不能自动将草稿归入新的 Gmail 身份。未连接邮箱的草稿保留原记录，浏览器端由同一服务器 Origin 的同一登录账号在「草稿 → 恢复旧邮箱草稿」逐封导出 ZIP（原正文、编辑器状态、附件字节、旧远端引用及待确认发送标记）。导出不删除、不重新保存、不请求远端草稿接口、不补发。发送结果待确认的旧草稿应先通过原邮箱核对，不能当作未发送草稿直接重发。桌面 WebView 在不同服务器之间共用 Origin；旧键没有服务器归属，因此禁止枚举或导出这类孤立草稿，提示恢复限制并保留原记录。
@@ -87,25 +90,29 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 
 ### A. 静态代码、契约与构建（每次发布重新验收）
 - [ ] `cargo fmt --check`
-- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings`
-- [ ] `cargo test --locked --workspace`
-- [ ] `npm run api:generate` & `npx tsc --noEmit -p app/frontend/tsconfig.json` & `npm run check` & `npm test` & `npm run build`
+- [ ] `node scripts/release/rust-preflight.mjs server`（Windows 原生检查在 Windows/CI 运行 `desktop` 预检）
+- [ ] 按 [数据库测试](database-tests.md) 执行服务端六个 crate 测试，Windows 原生测试分别执行
+- [ ] 依次执行 `npm run api:generate`、`git diff --exit-code app/contracts/openapi.json app/frontend/src/generated/api`（已提交候选版本）、`npx tsc --noEmit -p app/frontend/tsconfig.json`、`npm run check`、`npm test`、`npm run build`
 - [ ] `node scripts/check-architecture.mjs`（含全仓 Nylas 防回流扫描）
 
 ### B. 隔离 PostgreSQL / Redis + Mock Gmail HTTP 全链路（每次发布重新验收）
-- [ ] `bash scripts/check-db-migrations.sh`（按当前迁移目录完整校验迁移账本、升级和角色/权限 SQL 冒烟，含 Gmail 身份再次授权回归）
+- [ ] 按 [数据库测试](database-tests.md) 编译 bootstrap 并将其绝对路径传给 `scripts/check-db-migrations.sh`（完整验证迁移账本、升级和角色权限）
+- [ ] 按 [真实 Redis 回归](database-tests.md#redis-真实回归) 使用隔离 Redis，显式要求真实集成测试；不能用普通跳过 Redis 的单测代替。
 - [ ] `bash app/backend/tests/run-rust-postgres.sh`（含 `gmail_e2e_postgres`、`gmail_sync_guard_postgres`、`zernio_settings_postgres`、`mail_translation_postgres`、`integrations_e2e_postgres`、`crm_postgres`、`tasks_postgres`、`agent_postgres`、`contracts_and_protocol`）
 
 - [ ] `node scripts/browser/mail-local-drafts.mjs --legacy-recovery`（同一隔离 Chromium profile 的 v1 IndexedDB、旧/新邮箱 ID、其他登录账号隔离、富文本与附件原始字节、待确认发件证据、零远端写入、刷新无重复）
 
 ### C. 本地生产 Docker 镜像与反向代理冒烟（按需在本机或 CI 执行）
-- [ ] `node scripts/check-production-compose-image.mjs`（实际生产镜像 + Compose + Redis + `/webhooks/nylas` 404）
-- [ ] `node scripts/check-https-image.mjs`（Caddy HTTPS + 模拟 Gmail OAuth + Pub/Sub OIDC JWT + Zernio/Frankfurter）
-- [ ] `node scripts/check-mail-container-recovery.mjs`（容器暂停/重启恢复 + Gmail 发件对账 + 坏邮件修复）
+
+先按照 [开发验证](development.md#github-自动构建镜像) 构建候选镜像 `getrich:local`。
+- [ ] `node scripts/check-production-compose-image.mjs getrich:local`（实际生产镜像 + Compose + Redis + `/webhooks/nylas` 404）
+- [ ] `node scripts/check-https-image.mjs getrich:local`（Caddy HTTPS + 模拟 Gmail OAuth + Pub/Sub OIDC JWT + Zernio/Frankfurter）
+- [ ] `node scripts/check-mail-container-recovery.mjs getrich:local`（容器暂停/重启恢复 + Gmail 发件对账 + 坏邮件修复）
 
 ### D. 线上验收（须明确授权；每次切换按风险补验）
-- [x] **真实 Google Cloud OAuth 首次授权（历史切换已验证，刷新/撤销实测另行授权）**：使用真实 Test User / Workspace 账号完成 `/api/integrations/gmail/callback` 授权、Token 刷新与撤销提示。
-- [x] **真实 Pub/Sub Push & `users.watch`（历史切换已验证，目标版本仍应检查）**：在独立测试项目配置同项目 Topic + `gmail-api-push@system.gserviceaccount.com` Publisher + OIDC Push Subscription，验证 `watch` 即刻通知入库与增量同步。
+- [x] **真实 Google Cloud OAuth 首次授权（历史切换已验证，刷新/撤销实测另行授权）**：使用真实 Test User / Workspace 账号完成 `/api/integrations/gmail/callback` 授权。Token 刷新与撤销提示仍需隔离真实账号单独验收。
+- [x] **真实 Pub/Sub Push & `users.watch`（历史切换已验证，目标版本仍应检查）**：历史生产切换期间已验证真实 Watch 和 OIDC Push 接收；当时历史回填尚未完成，未证明该封邮件由纯增量触发。
+- [ ] **独立测试项目与稳态增量**：在独立 Google Cloud 项目与测试邮箱验证初始通知、增量同步、归档及端到端延迟；不复用生产订阅。
 - [ ] **最小手工双向发件对账**：测试邮箱 A → B 与 B → A 各发 1 封（含 1 个允许的 `sendAs` 别名与 1 个内联 CID 图片），双方记录精确 `RFC Message-ID` 与 Gmail `SENT`/`INBOX` 只读比对，确认无重复发送、无遗漏归档。
 - [ ] **真实 Windows 桌面客户端实机联调**：验证新版 Windows 安装包升级、版本协商、SQLite 缓存隔离与收发/同步。
 

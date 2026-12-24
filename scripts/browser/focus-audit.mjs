@@ -449,7 +449,7 @@ audit: try {
     await measure('键盘快捷键');
     await openPath(workspacePaths.settings + '/connections?category=ai');
     await clickText('管理', '[role=article][aria-label="OpenAI Codex"] button');
-    await measure('OpenAI Codex');
+    await measure('配置 OpenAI Codex');
     console.log('Shared dialog chrome: dashboard Sheet, CRM creation/editing, Tasks, Routines, shortcuts and Codex (' + theme + ').');
     break audit;
   }

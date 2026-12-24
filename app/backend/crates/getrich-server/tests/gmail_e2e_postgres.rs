@@ -30,6 +30,7 @@ struct MockGmailState {
     send_calls: AtomicUsize,
     fail_send_500_once: AtomicBool,
     reject_send_401_count: AtomicUsize,
+    reject_sent_read_401_count: AtomicUsize,
     history_404_once: AtomicBool,
     sent_messages: Mutex<Vec<Value>>,
     last_query_msgid: Mutex<Option<String>>,
@@ -100,6 +101,11 @@ async fn start_mock_gmail_server(mock: Arc<MockGmailState>) -> String {
                             StatusCode::BAD_REQUEST,
                             Json(json!({ "error": { "message": "corrupt mime" } })),
                         );
+                    }
+                    if id == "msg-sent-1" && s.reject_sent_read_401_count.try_update(
+                        Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1)
+                    ).is_ok() {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"expired"}})));
                     }
                     if id == "msg-sent-1" {
                         let last_msgid = s.last_query_msgid.lock().await.clone();
@@ -1736,7 +1742,7 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: tokio::sync::Mutex::default(),
-        http_client: reqwest::Client::new(),
+        http_client: getrich_integrations::http_client_builder().build().unwrap(),
         gmail_client: GmailClient::new(),
         gmail_store: Some(gmail_store.clone()),
         gmail_token_manager: GmailTokenManager::new(),
@@ -2300,6 +2306,10 @@ async fn gmail_actions_labels_and_dsn_e2e() {
     let pool = getrich_db::pool::open_url_pool(&db_url, 5).await.unwrap();
 
     let batch_calls = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let batch_attempts = Arc::new(AtomicUsize::new(0));
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&batch_attempts);
+    let refresh = Arc::clone(&refresh_calls);
     let trash_calls = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
     let untrash_calls = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
 
@@ -2314,14 +2324,29 @@ async fn gmail_actions_labels_and_dsn_e2e() {
     let mock_router = Router::new()
         .route(
             "/gmail/v1/users/me/messages/batchModify",
-            post(move |Json(body): Json<Value>| {
+            post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
                 let bc = Arc::clone(&bc);
+                let attempts = Arc::clone(&attempts);
                 async move {
+                    let n = attempts.fetch_add(1, Ordering::SeqCst);
+                    let header = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+                    if n == 0 {
+                        assert_eq!(header, Some("Bearer valid-token"));
+                        return StatusCode::UNAUTHORIZED;
+                    }
+                    assert_eq!(header, Some("Bearer refreshed-actions-token"));
                     bc.lock().await.push(body);
                     StatusCode::NO_CONTENT
                 }
             }),
         )
+        .route("/token", post(move || {
+            let refresh = Arc::clone(&refresh);
+            async move {
+                refresh.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"access_token":"refreshed-actions-token","expires_in":3600,"token_type":"Bearer"}))
+            }
+        }))
         .route(
             "/gmail/v1/users/me/messages/{id}/trash",
             post(
@@ -2557,7 +2582,7 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: tokio::sync::Mutex::default(),
-        http_client: reqwest::Client::new(),
+        http_client: getrich_integrations::http_client_builder().build().unwrap(),
         gmail_client: GmailClient::new(),
         gmail_store: Some(gmail_store.clone()),
         gmail_token_manager: GmailTokenManager::new(),
@@ -2609,6 +2634,8 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         .unwrap();
     let arch_res = app.clone().oneshot(arch_req).await.unwrap();
     assert_eq!(arch_res.status(), StatusCode::OK);
+    assert_eq!(batch_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
     {
         let calls = batch_calls.lock().await;
         assert_eq!(calls.len(), 1);
@@ -3430,9 +3457,10 @@ async fn gmail_definite_401_refreshes_once_and_never_blindly_resends() {
         tracking_enabled: false,
     };
     let queue = BackgroundJobQueue::new(pool.clone(), SYSTEM_WORKSPACE_ID, "mail_send").unwrap();
-    for reject_count in [1, 2] {
+    for reject_count in [0, 1, 2] {
         let mock = Arc::new(MockGmailState {
             reject_send_401_count: AtomicUsize::new(reject_count),
+            reject_sent_read_401_count: AtomicUsize::new(usize::from(reject_count == 0)),
             ..Default::default()
         });
         let base_url = start_mock_gmail_server(mock.clone()).await;
@@ -3512,6 +3540,15 @@ async fn gmail_definite_401_refreshes_once_and_never_blindly_resends() {
         .fetch_one(&pool)
         .await
         .unwrap();
+        if reject_count == 0 {
+            assert_eq!(phase, "succeeded");
+            assert!(fence);
+            assert!(next.get("sent_copy_confirmed_at").is_some());
+            assert_eq!(mock.refresh_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(mock.send_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(mock.sent_messages.lock().await.len(), 1);
+            continue;
+        }
         assert_eq!(phase, "pending");
         assert!(!fence);
         assert_eq!(next["authRetryUsed"], true);

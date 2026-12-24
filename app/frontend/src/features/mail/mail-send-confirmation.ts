@@ -1,4 +1,4 @@
-export type MailConfirmationReason = 'pending' | 'unconfirmed' | 'archive_pending' | 'missing' | 'waiting_provider_limit' | 'waiting_database' | 'waiting_auth_retry';
+export type MailConfirmationReason = 'pending' | 'unconfirmed' | 'accepted_reconciling' | 'archive_pending' | 'missing' | 'waiting_provider_limit' | 'waiting_database' | 'waiting_auth_retry';
 interface Status { state: string; errorCode?: string | null }
 export interface ReleasedMailIntent { state: 'not_admitted' }
 
@@ -80,8 +80,11 @@ export function createMailConfirmation<T extends Status>({
             } else if (status.state === 'cancelled' || status.state === 'failed') {
               return status;
             } else if (status.state === 'unconfirmed') {
+              // Terminal evidence is a completed read-only check, not a
+              // send success or a release of the original draft checkpoint.
+              if (status.errorCode === 'send_accepted_unconfirmed' || status.errorCode === 'send_unconfirmed') return status;
               background = true;
-              reason = 'unconfirmed';
+              reason = status.errorCode === 'send_accepted_reconciling' ? 'accepted_reconciling' : 'unconfirmed';
             } else if (status.state === 'pending') {
               const retry = status.errorCode === 'provider_limit' ? 'waiting_provider_limit'
                 : status.errorCode === 'database_unavailable' ? 'waiting_database'

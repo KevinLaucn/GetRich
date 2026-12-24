@@ -136,6 +136,133 @@ pub async fn access_token_for_account(
         .await
 }
 
+/// Execute only a read or an explicitly 401-rejected, replay-safe mutation.
+/// This helper must never wrap messages.send/drafts.send or a create request.
+async fn retry_definite_unauthorized<T, F, Fut, R, Rf>(
+    token: String,
+    mut request: F,
+    refresh: R,
+) -> Result<T, GmailError>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<T, GmailError>> + Send,
+    R: FnOnce() -> Rf,
+    Rf: std::future::Future<Output = Result<String, GmailError>> + Send,
+{
+    match request(token).await {
+        Err(error) if error.status == Some(401) && !error.uncertain_submission => {
+            request(refresh().await?).await
+        }
+        result => result,
+    }
+}
+
+async fn checked_request_generation(
+    state: &AppState,
+    settings: &GmailSettings,
+    ws: Uuid,
+    account_uuid: Uuid,
+    grant: &str,
+    expected: Option<i32>,
+) -> Result<i32, GmailError> {
+    let (_, current) = load_gmail_settings(state).map_err(mutation_error)?;
+    if current.client_id != settings.client_id || current.client_secret != settings.client_secret {
+        return Err(mutation_error("mail_mutation_identity_changed"));
+    }
+    let identity = state
+        .gmail_store
+        .as_ref()
+        .ok_or_else(|| mutation_error("storage_error"))?
+        .resolve_account_identity(grant)
+        .await
+        .map_err(|_| mutation_error("storage_error"))?
+        .ok_or_else(|| mutation_error("mail_not_connected"))?;
+    if identity.0 != ws
+        || identity.1 != account_uuid
+        || expected.is_some_and(|generation| identity.5 != generation)
+    {
+        return Err(mutation_error("mail_mutation_identity_changed"));
+    }
+    if identity.3 != "active" {
+        return Err(GmailError::new(
+            GmailErrorKind::AuthRevoked,
+            "mail_reauth_required",
+            "Gmail mailbox needs reauthorization",
+        ));
+    }
+    Ok(identity.5)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn authorized_request<T, F, Fut>(
+    state: &AppState,
+    settings: &GmailSettings,
+    ws: Uuid,
+    account_uuid: Uuid,
+    grant: &str,
+    expected: Option<i32>,
+    mut request: F,
+) -> Result<T, GmailError>
+where
+    F: FnMut(String) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<T, GmailError>> + Send,
+    T: Send,
+{
+    let generation =
+        checked_request_generation(state, settings, ws, account_uuid, grant, expected).await?;
+    let store = state
+        .gmail_store
+        .as_ref()
+        .ok_or_else(|| mutation_error("storage_error"))?;
+    let manager = &state.gmail_token_manager;
+    let client = &state.gmail_client;
+    let credentials = manager
+        .get_valid_credentials(store, client, settings, ws, account_uuid, false)
+        .await?;
+    if credentials.auth_generation != generation {
+        return Err(mutation_error("mail_mutation_identity_changed"));
+    }
+    checked_request_generation(state, settings, ws, account_uuid, grant, Some(generation)).await?;
+    let result = retry_definite_unauthorized(
+        credentials.tokens.access_token.clone(),
+        &mut request,
+        || async {
+            checked_request_generation(state, settings, ws, account_uuid, grant, Some(generation))
+                .await?;
+            let refreshed = manager
+                .refresh_after_unauthorized(store, client, settings, &credentials)
+                .await?;
+            if refreshed.auth_generation != generation {
+                return Err(mutation_error("mail_mutation_identity_changed"));
+            }
+            checked_request_generation(state, settings, ws, account_uuid, grant, Some(generation))
+                .await?;
+            Ok(refreshed.tokens.access_token)
+        },
+    )
+    .await?;
+    checked_request_generation(state, settings, ws, account_uuid, grant, Some(generation)).await?;
+    Ok(result)
+}
+
+/// Shared authenticated Gmail reads: single-flight refresh on the exact 401
+/// credential snapshot, no result from a superseded mailbox authorization.
+pub async fn authenticated_read<T, F, Fut>(
+    state: &AppState,
+    settings: &GmailSettings,
+    ws: Uuid,
+    account_uuid: Uuid,
+    grant: &str,
+    request: F,
+) -> Result<T, GmailError>
+where
+    F: FnMut(String) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<T, GmailError>> + Send,
+    T: Send,
+{
+    authorized_request(state, settings, ws, account_uuid, grant, None, request).await
+}
+
 pub async fn fetch_gmail_aliases(
     state: &AppState,
     account: &StoredGmailAccount,
@@ -149,16 +276,26 @@ pub async fn fetch_gmail_aliases(
             "Gmail integration not available",
         )
     })?;
-    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
-    let res = state
-        .gmail_client
-        .list_send_as(
-            &settings,
-            &account.grant_id,
-            &token,
-            RequestPriority::Interactive,
-        )
-        .await?;
+    let settings = &settings;
+    let res = authenticated_read(
+        state,
+        settings,
+        ws,
+        account_uuid,
+        &account.grant_id,
+        |token| async move {
+            state
+                .gmail_client
+                .list_send_as(
+                    settings,
+                    &account.grant_id,
+                    &token,
+                    RequestPriority::Interactive,
+                )
+                .await
+        },
+    )
+    .await?;
     let provider_sender_name = res
         .send_as
         .iter()
@@ -200,18 +337,28 @@ pub async fn fetch_raw_eml(
             "Gmail integration not available",
         )
     })?;
-    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
-    let msg = state
-        .gmail_client
-        .get_message(
-            &settings,
-            &account.grant_id,
-            &token,
-            external_message_id,
-            "raw",
-            RequestPriority::Interactive,
-        )
-        .await?;
+    let settings = &settings;
+    let msg = authenticated_read(
+        state,
+        settings,
+        ws,
+        account_uuid,
+        &account.grant_id,
+        |token| async move {
+            state
+                .gmail_client
+                .get_message(
+                    settings,
+                    &account.grant_id,
+                    &token,
+                    external_message_id,
+                    "raw",
+                    RequestPriority::Interactive,
+                )
+                .await
+        },
+    )
+    .await?;
     let raw_b64 = msg.raw.ok_or_else(|| {
         GmailError::new(
             getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
@@ -243,51 +390,73 @@ pub async fn fetch_attachment_bytes(
             "Gmail integration not available",
         )
     })?;
-    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
-    if attachment_id.starts_with("part-") || attachment_id.contains('.') {
-        let msg = state
-            .gmail_client
-            .get_message(
-                &settings,
-                &account.grant_id,
-                &token,
-                external_message_id,
-                "full",
-                RequestPriority::Interactive,
-            )
-            .await?;
-        if let Some(ref payload) = msg.payload
-            && let Some(bytes) =
-                getrich_integrations::gmail::find_inline_part_bytes(payload, attachment_id)
-        {
-            return Ok(bytes);
-        }
-    }
-    let att = state
-        .gmail_client
-        .get_attachment(
-            &settings,
-            &account.grant_id,
-            &token,
-            external_message_id,
-            attachment_id,
-            RequestPriority::Interactive,
-        )
-        .await?;
-    let data = att.data.ok_or_else(|| {
-        GmailError::new(
-            getrich_integrations::gmail::types::GmailErrorKind::NotFound,
-            "provider_not_found",
-            "Attachment data missing",
-        )
-    })?;
-    decode_base64url(&data).ok_or_else(|| {
-        GmailError::new(
-            getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
-            "invalid_response",
-            "Invalid attachment base64url",
-        )
-    })
+    let settings = &settings;
+    authenticated_read(
+        state,
+        settings,
+        ws,
+        account_uuid,
+        &account.grant_id,
+        |token| async move {
+            let msg = state
+                .gmail_client
+                .get_message(
+                    settings,
+                    &account.grant_id,
+                    &token,
+                    external_message_id,
+                    "full",
+                    RequestPriority::Interactive,
+                )
+                .await?;
+            let source = if msg.id == external_message_id {
+                msg.payload.as_ref().and_then(|payload| {
+                    getrich_integrations::gmail::resolve_attachment_source(payload, attachment_id)
+                })
+            } else {
+                None
+            };
+            let provider_id = match source {
+                Some(getrich_integrations::gmail::AttachmentSource::Inline(bytes)) => {
+                    return Ok(bytes);
+                }
+                Some(getrich_integrations::gmail::AttachmentSource::Provider(id)) => id,
+                _ => {
+                    return Err(GmailError::new(
+                        getrich_integrations::gmail::types::GmailErrorKind::NotFound,
+                        "provider_not_found",
+                        "Attachment not present as downloadable data in this message",
+                    ));
+                }
+            };
+            let att = state
+                .gmail_client
+                .get_attachment(
+                    settings,
+                    &account.grant_id,
+                    &token,
+                    external_message_id,
+                    &provider_id,
+                    RequestPriority::Interactive,
+                )
+                .await?;
+            let data = att.data.ok_or_else(|| {
+                GmailError::new(
+                    getrich_integrations::gmail::types::GmailErrorKind::NotFound,
+                    "provider_not_found",
+                    "Attachment data missing",
+                )
+            })?;
+            decode_base64url(&data).ok_or_else(|| {
+                GmailError::new(
+                    getrich_integrations::gmail::types::GmailErrorKind::InvalidResponse,
+                    "invalid_response",
+                    "Invalid attachment base64url",
+                )
+            })
+        },
+    )
+    .await
 }
 
 #[derive(Debug, Clone)]
@@ -329,7 +498,9 @@ async fn resolve_action_messages(
     state: &AppState,
     account: &StoredGmailAccount,
     settings: &GmailSettings,
-    token: &str,
+    ws: Uuid,
+    account_uuid: Uuid,
+    generation: i32,
     thread_ref: &str,
 ) -> Result<Vec<ActionMessageTarget>, GmailError> {
     let Some(ref mail) = state.mail else {
@@ -412,12 +583,29 @@ async fn resolve_action_messages(
                     )
                 })?;
             if rows.is_empty() {
-                return fetch_live_thread_targets(state, account, settings, token, &provider_id)
-                    .await;
+                return fetch_live_thread_targets(
+                    state,
+                    account,
+                    settings,
+                    ws,
+                    account_uuid,
+                    generation,
+                    &provider_id,
+                )
+                .await;
             }
             rows
         } else {
-            return fetch_live_thread_targets(state, account, settings, token, &provider_id).await;
+            return fetch_live_thread_targets(
+                state,
+                account,
+                settings,
+                ws,
+                account_uuid,
+                generation,
+                &provider_id,
+            )
+            .await;
         }
     };
 
@@ -437,7 +625,16 @@ async fn resolve_action_messages(
         }
     }
     for ext_tid in missing_ext_threads {
-        let mut live = fetch_live_thread_targets(state, account, settings, token, &ext_tid).await?;
+        let mut live = fetch_live_thread_targets(
+            state,
+            account,
+            settings,
+            ws,
+            account_uuid,
+            generation,
+            &ext_tid,
+        )
+        .await?;
         for item in live.drain(..) {
             if !out
                 .iter()
@@ -461,20 +658,33 @@ async fn fetch_live_thread_targets(
     state: &AppState,
     account: &StoredGmailAccount,
     settings: &GmailSettings,
-    token: &str,
+    ws: Uuid,
+    account_uuid: Uuid,
+    generation: i32,
     external_thread_id: &str,
 ) -> Result<Vec<ActionMessageTarget>, GmailError> {
-    let thread = state
-        .gmail_client
-        .get_thread(
-            settings,
-            &account.grant_id,
-            token,
-            external_thread_id,
-            "minimal",
-            RequestPriority::Interactive,
-        )
-        .await?;
+    let thread = authorized_request(
+        state,
+        settings,
+        ws,
+        account_uuid,
+        &account.grant_id,
+        Some(generation),
+        |token| async move {
+            state
+                .gmail_client
+                .get_thread(
+                    settings,
+                    &account.grant_id,
+                    &token,
+                    external_thread_id,
+                    "minimal",
+                    RequestPriority::Interactive,
+                )
+                .await
+        },
+    )
+    .await?;
     Ok(thread
         .messages
         .into_iter()
@@ -712,71 +922,26 @@ async fn perform_mutation_step(
     step: &MutationStep,
 ) -> Result<(), GmailError> {
     let settings = check_mutation_identity(state, intent).await?;
-    let token =
-        access_token_for_account(state, &settings, intent.workspace_id, intent.account_id).await?;
-    // Do not use a token from a later identity generation.
+    let settings = &settings;
+    let outcome = authorized_request(
+        state,
+        settings,
+        intent.workspace_id,
+        intent.account_id,
+        &intent.grant_id,
+        Some(intent.auth_generation),
+        |token| async move {
+            perform_provider_mutation_step(state, settings, intent, step, &token).await
+        },
+    )
+    .await?;
     check_mutation_identity(state, intent).await?;
-    let (ids, add, remove) = match step {
-        MutationStep::Labels { ids, add, remove } => {
-            let add_refs: Vec<_> = add.iter().map(String::as_str).collect();
-            let remove_refs: Vec<_> = remove.iter().map(String::as_str).collect();
-            state
-                .gmail_client
-                .batch_modify_messages(
-                    &settings,
-                    &intent.grant_id,
-                    &token,
-                    ids,
-                    &add_refs,
-                    &remove_refs,
-                )
-                .await?;
-            (ids.clone(), add.clone(), remove.clone())
-        }
-        MutationStep::Trash { id, trashed } => {
-            let result = if *trashed {
-                state
-                    .gmail_client
-                    .trash_message(&settings, &intent.grant_id, &token, id)
-                    .await
-            } else {
-                state
-                    .gmail_client
-                    .untrash_message(&settings, &intent.grant_id, &token, id)
-                    .await
-            }?;
-            // Gmail decides whether untrash restores INBOX. Use the actual
-            // reply for these folder labels, not a guessed local patch.
-            let (add, remove): (Vec<_>, Vec<_>) = ["TRASH", "INBOX", "SPAM"]
-                .into_iter()
-                .map(str::to_owned)
-                .partition(|label| result.label_ids.contains(label));
-            (vec![id.clone()], add, remove)
-        }
-        MutationStep::DiscardDraft {
-            id,
-            local_id,
-            revision,
-            owner_scope,
-        } => {
-            crate::routes::mail_drafts::perform_durable_discard(
-                state,
-                &settings,
-                &intent.grant_id,
-                &token,
-                id,
-                *local_id,
-                revision,
-                owner_scope,
-            )
-            .await?;
-            state
-                .invalidate_mail_scope(&settings.client_id, "google", &intent.grant_id)
-                .await;
-            return Ok(());
-        }
+    let Some((ids, add, remove)) = outcome else {
+        state
+            .invalidate_mail_scope(&settings.client_id, "google", &intent.grant_id)
+            .await;
+        return Ok(());
     };
-    check_mutation_identity(state, intent).await?;
     if let Some(archive) = state.mail.as_ref().and_then(|m| m.archive.as_ref()) {
         let add_refs: Vec<_> = add.iter().map(String::as_str).collect();
         let remove_refs: Vec<_> = remove.iter().map(String::as_str).collect();
@@ -796,6 +961,75 @@ async fn perform_mutation_step(
         .invalidate_mail_scope(&settings.client_id, "google", &intent.grant_id)
         .await;
     Ok(())
+}
+
+type MutationLabels = (Vec<String>, Vec<String>, Vec<String>);
+
+async fn perform_provider_mutation_step(
+    state: &AppState,
+    settings: &GmailSettings,
+    intent: &MutationIntent,
+    step: &MutationStep,
+    token: &str,
+) -> Result<Option<MutationLabels>, GmailError> {
+    let (ids, add, remove) = match step {
+        MutationStep::Labels { ids, add, remove } => {
+            let add_refs: Vec<_> = add.iter().map(String::as_str).collect();
+            let remove_refs: Vec<_> = remove.iter().map(String::as_str).collect();
+            state
+                .gmail_client
+                .batch_modify_messages(
+                    settings,
+                    &intent.grant_id,
+                    token,
+                    ids,
+                    &add_refs,
+                    &remove_refs,
+                )
+                .await?;
+            (ids.clone(), add.clone(), remove.clone())
+        }
+        MutationStep::Trash { id, trashed } => {
+            let result = if *trashed {
+                state
+                    .gmail_client
+                    .trash_message(settings, &intent.grant_id, token, id)
+                    .await
+            } else {
+                state
+                    .gmail_client
+                    .untrash_message(settings, &intent.grant_id, token, id)
+                    .await
+            }?;
+            // Gmail decides whether untrash restores INBOX. Use the actual
+            // reply for these folder labels, not a guessed local patch.
+            let (add, remove): (Vec<_>, Vec<_>) = ["TRASH", "INBOX", "SPAM"]
+                .into_iter()
+                .map(str::to_owned)
+                .partition(|label| result.label_ids.contains(label));
+            (vec![id.clone()], add, remove)
+        }
+        MutationStep::DiscardDraft {
+            id,
+            local_id,
+            revision,
+            owner_scope,
+        } => {
+            crate::routes::mail_drafts::perform_durable_discard(
+                state,
+                settings,
+                &intent.grant_id,
+                token,
+                id,
+                *local_id,
+                revision,
+                owner_scope,
+            )
+            .await?;
+            return Ok(None);
+        }
+    };
+    Ok(Some((ids, add, remove)))
 }
 
 async fn execute_mutation_job(
@@ -998,8 +1232,16 @@ pub async fn apply_thread_unread(
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
     guard_pending_mutation_targets(state, account_uuid).await?;
     let generation = mutation_generation(state, account).await?;
-    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
-    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+    let messages = resolve_action_messages(
+        state,
+        account,
+        &settings,
+        ws,
+        account_uuid,
+        generation,
+        thread_ref,
+    )
+    .await?;
 
     let non_drafts: Vec<&ActionMessageTarget> = messages
         .iter()
@@ -1072,8 +1314,16 @@ pub async fn apply_thread_star(
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
     guard_pending_mutation_targets(state, account_uuid).await?;
     let generation = mutation_generation(state, account).await?;
-    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
-    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+    let messages = resolve_action_messages(
+        state,
+        account,
+        &settings,
+        ws,
+        account_uuid,
+        generation,
+        thread_ref,
+    )
+    .await?;
 
     let non_drafts: Vec<&ActionMessageTarget> = messages.iter().filter(|m| !m.is_draft()).collect();
     if non_drafts.is_empty() {
@@ -1140,8 +1390,16 @@ pub async fn apply_thread_archive(
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
     guard_pending_mutation_targets(state, account_uuid).await?;
     let generation = mutation_generation(state, account).await?;
-    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
-    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+    let messages = resolve_action_messages(
+        state,
+        account,
+        &settings,
+        ws,
+        account_uuid,
+        generation,
+        thread_ref,
+    )
+    .await?;
 
     let target_ids: Vec<String> = if archived {
         // Archive only removes INBOX from messages actually in INBOX; never touches SENT-only or DRAFTs.
@@ -1203,8 +1461,16 @@ pub async fn apply_thread_spam(
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
     guard_pending_mutation_targets(state, account_uuid).await?;
     let generation = mutation_generation(state, account).await?;
-    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
-    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+    let messages = resolve_action_messages(
+        state,
+        account,
+        &settings,
+        ws,
+        account_uuid,
+        generation,
+        thread_ref,
+    )
+    .await?;
 
     let non_drafts: Vec<&ActionMessageTarget> = messages.iter().filter(|m| !m.is_draft()).collect();
     let steps = if spammed {
@@ -1273,8 +1539,16 @@ pub async fn apply_thread_trash(
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
     guard_pending_mutation_targets(state, account_uuid).await?;
     let generation = mutation_generation(state, account).await?;
-    let token = access_token_for_account(state, &settings, ws, account_uuid).await?;
-    let messages = resolve_action_messages(state, account, &settings, &token, thread_ref).await?;
+    let messages = resolve_action_messages(
+        state,
+        account,
+        &settings,
+        ws,
+        account_uuid,
+        generation,
+        thread_ref,
+    )
+    .await?;
 
     let non_drafts: Vec<&ActionMessageTarget> = messages.iter().filter(|m| !m.is_draft()).collect();
     let steps = non_drafts
@@ -1931,5 +2205,52 @@ mod recipient_normalization_tests {
             ),
             Err("mail_recipient_visibility_conflict")
         );
+    }
+}
+
+#[cfg(test)]
+mod request_401_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn only_definite_http_401_gets_one_application_retry() {
+        for (status, uncertain, successes, expected_calls, expected_refreshes) in [
+            (401, false, true, 2, 1),
+            (401, false, false, 2, 1),
+            (401, true, false, 1, 0),
+            (403, false, false, 1, 0),
+            (429, false, false, 1, 0),
+            (503, false, false, 1, 0),
+        ] {
+            let calls = AtomicUsize::new(0);
+            let refreshes = AtomicUsize::new(0);
+            let result = retry_definite_unauthorized(
+                "old".into(),
+                |token| {
+                    let n = calls.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if n == 1 && successes {
+                            assert_eq!(token, "fresh");
+                            Ok(())
+                        } else {
+                            let mut e =
+                                GmailError::new(GmailErrorKind::Unavailable, "fixture", "fixture");
+                            e.status = Some(status);
+                            e.uncertain_submission = uncertain;
+                            Err(e)
+                        }
+                    }
+                },
+                || {
+                    refreshes.fetch_add(1, Ordering::SeqCst);
+                    async { Ok("fresh".into()) }
+                },
+            )
+            .await;
+            assert_eq!(result.is_ok(), successes);
+            assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
+            assert_eq!(refreshes.load(Ordering::SeqCst), expected_refreshes);
+        }
     }
 }

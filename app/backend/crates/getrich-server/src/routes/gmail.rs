@@ -497,20 +497,28 @@ async fn verify_gmail_connection(
             else {
                 continue;
             };
-            let Ok(access) =
-                crate::gmail_mail_ops::access_token_for_account(state, &settings, ws, acct).await
-            else {
-                continue;
-            };
-            let Ok(profile) = state
-                .gmail_client
-                .get_profile(
-                    &settings,
-                    &account.grant_id,
-                    &access,
-                    RequestPriority::Interactive,
-                )
-                .await
+            let Ok(profile) = crate::gmail_mail_ops::authenticated_read(
+                state,
+                &settings,
+                ws,
+                acct,
+                &account.grant_id,
+                |token| {
+                    let settings = &settings;
+                    async move {
+                        state
+                            .gmail_client
+                            .get_profile(
+                                settings,
+                                &account.grant_id,
+                                &token,
+                                RequestPriority::Interactive,
+                            )
+                            .await
+                    }
+                },
+            )
+            .await
             else {
                 continue;
             };

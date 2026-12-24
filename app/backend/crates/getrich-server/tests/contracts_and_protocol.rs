@@ -52,7 +52,7 @@ fn test_state(dist_dir: PathBuf) -> Arc<AppState> {
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::new(HashMap::new()),
-        http_client: reqwest::Client::new(),
+        http_client: getrich_integrations::http_client_builder().build().unwrap(),
         gmail_client: getrich_integrations::gmail::GmailClient::new(),
         gmail_store: None,
         gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
@@ -568,7 +568,7 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
-        http_client: reqwest::Client::new(),
+        http_client: getrich_integrations::http_client_builder().build().unwrap(),
         gmail_client: getrich_integrations::gmail::GmailClient::new(),
         gmail_store: None,
         gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),
@@ -895,7 +895,10 @@ async fn crm_search_returns_json_for_invalid_query_over_http() {
     state.sessions = Some(sessions);
     let cookie = format!("getrich_session_{}={token}", address.port());
     let server = tokio::spawn(axum::serve(listener, build_router(shared)).into_future());
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = getrich_integrations::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     for (query, origin_header, expected, error) in [
         (
             "",

@@ -1,4 +1,4 @@
-# 掌柜助手：模板吸收与模拟流式交互
+# 掌柜助手：真实 Codex 接入与演示交互
 
 ## 来源与保留范围
 
@@ -10,17 +10,19 @@
 
 ## 分层
 
-- `app/frontend/src/services/assistant-demo.js`：无 UI 的演示数据适配，输出 `step → start → delta → result`。未来真实 AI/SSE/WebSocket 只替换这一层。
-- `app/frontend/src/features/assistant/useWorkbenchAssistant.js`：每页的对话、输入草稿、附件、建议视图和独立 AbortController。切页不会把结果写到另一页，清空或卸载会取消对应请求。
+- `app/frontend/src/services/assistant-demo.ts`：仅用于隔离演示，输出 `step → start → delta → result`；真实 Web 模式使用 `services/agent/index.ts` 的 Agent API、SSE 与持久化会话，见 [Agent 基础设施](agent.md)。
+- `app/frontend/src/features/assistant/useWorkbenchAssistant.ts`：每页的对话、输入草稿、附件、建议视图和独立 AbortController。切页不会把结果写到另一页，清空或卸载会取消对应请求。
 - `app/frontend/src/features/assistant/components/`：组合模板视觉和现有 MessageScroller、Message、Bubble、Trace 与 ReUI Badge。
 
-## 当前行为
+## 当前界面与数据边界
 
 招财 AI 作为全局工具注册在工作台最右侧固定工具条（`RightContextToolbar`），位于顶部折叠面板按钮下方、所有业务模块入口之前（工具列表首位），使用 Lucide `Sparkles` 图标并在悬浮或键盘聚焦时通过 `ActionTooltip` 显示「招财 AI」。点击后在工具条左侧展开非模态的全局 `ContextPanel`（高度跟随工作区，内部独立滚动，不使用全屏遮罩、页面滚动锁或焦点陷阱）。
 
-邮箱、Chat、客户等业务模块继续通过 `useRegisterContextTools` 独立注册「联系人信息」「历史沟通记录」「联系人备注」等模块级工具，与全局招财 AI 槽位隔离，互不覆盖。点击 AI 或联系人图标在同一个 `ContextPanel` 内切换，已输入的问题草稿、页面会话、附件及上次选中的工具偏好均保持持久化，不因切换或打开面板而自动移动或抢占焦点。
+邮箱、Chat、客户等业务模块继续通过 `useRegisterContextTools` 独立注册「联系人信息」「历史沟通记录」「联系人备注」等模块级工具，与全局招财 AI 槽位隔离，互不覆盖。点击 AI 或联系人图标在同一个 `ContextPanel` 内切换，已输入的问题草稿、页面会话及附件元数据在面板挂载期间保留，工具选择按现有偏好处理；真实服务端会话历史可重新查询，不承诺本地输入草稿刷新恢复，不因切换或打开面板而自动移动或抢占焦点。
 
 站内 Sonner 通知恢复在右下角正常堆叠，仅通过主题变量避让最右侧固定工具条宽度，不再为旧底部横条或独立右下角弹窗预留空间；系统通知行为保持不变。未接入真实数据时，面板内仅显示现有空态（「招财 AI 尚未接入真实数据」）。
+
+以下编号描述**演示模式**，不代表真实 Codex 的处理内容、附件能力或响应时间。真实 Web 下按实际 Provider、模型、会话和 SSE 运行状态显示，支持服务端会话历史、取消与重试；桌面 HTTP 桥接尚不等于 Agent SSE 能力。当前真实 Web 也只记录附件名称、大小等元数据，未实现将附件内容上传给 Agent。
 
 1. 发送问题后，展示三个本地数据处理步骤，随后每次追加一小段文字。
 2. 输出中可以继续编辑下一条问题；发送按钮变为“停止生成”，不会重复提交。停止保留已有文字，可重试。
@@ -31,7 +33,7 @@
 7. Enter 发送、Shift+Enter 换行；中文输入法组词时的 Enter 不发送。
 8. “稍后处理”只隐藏当前会话中的建议，不修改业务数据或创建外部待办；“查看记录”打开现有页面。
 
-## 验证
+## 验证（演示回归）
 
 `npm test` 覆盖分段序列、取消与计时器清理、故障重试、页面语义优先级和附件模式。输入“模拟失败”可以触发一次本地错误，再点击“重试回答”恢复；此过程没有网络请求。
 

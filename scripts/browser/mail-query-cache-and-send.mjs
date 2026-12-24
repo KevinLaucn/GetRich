@@ -424,7 +424,10 @@ regression: try {
       }
       assert.equal(request.method, 'GET', 'Admission recovery must use status reads only');
       admissionStatusReads.push(decodeURIComponent(path.split('/').at(-1)));
-      return reply(200, { jobId: '00000000-0000-4000-8000-000000000099', state: 'unconfirmed', errorCode: 'send_unconfirmed' });
+      // The first observation models an active, uncertain submission. Once
+      // the user wakes that existing attempt, model an exhausted reconciliation.
+      return reply(200, { jobId: '00000000-0000-4000-8000-000000000099', state: 'unconfirmed',
+        ...(admissionStatusReads.length > 1 ? { errorCode: 'send_unconfirmed' } : {}) });
     }
     if (replyOptionsAudit && /\/mail\/send\/90000000-0000-4000-8000-[0-9]{12}$/.test(path)) {
       const jobId = path.split('/').at(-1);
@@ -458,7 +461,7 @@ regression: try {
       return reply(200, {
         jobId: '00000000-0000-0000-0000-000000000099',
         state: 'unconfirmed',
-        errorCode: 'send_unconfirmed',
+        // Active unknown outcomes have not exhausted the backend watcher.
       });
     }
     return reply(200, {});
@@ -1106,8 +1109,10 @@ regression: try {
       const reads = admissionStatusReads.length;
       await waitFor(`!!${btn('立即查看状态')}`);
       await evaluate(`${btn('立即查看状态')}.click()`);
-      await wait(1000);
+      await waitFor("document.body.innerText.includes('发送结果需人工核对') && document.body.innerText.includes('自动核对已结束') && document.body.innerText.includes('不要再次发送')");
       assert.ok(admissionStatusReads.length > reads, 'Manual status wake must issue a read of the existing attempt');
+      assert.ok(!await evaluate(`!!${btn('立即查看状态')}`), 'Terminal state must not offer another automatic status wake');
+      assert.ok(await evaluate(`!!${btn('查看发送记录')}`), 'Terminal state must offer read-only send history');
       assert.ok(!await evaluate(`!!${btn('打开草稿')}`), 'Unproven rejection must not restore an editable draft');
       await evaluate(`${nav('草稿')}.click()`);
       await waitFor(`!!${row}`);

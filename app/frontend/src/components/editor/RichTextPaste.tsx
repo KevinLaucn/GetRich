@@ -117,8 +117,15 @@ export function RichTextPaste({ onPendingChange, onFiles }: RichTextPasteProps) 
     let busy = false;
     const unregister = editor.registerCommand(
       PASTE_COMMAND,
-      (event: ClipboardEvent) => {
-        const data = event.clipboardData;
+      (event) => {
+        // Lexical's paste command may be delivered as ClipboardEvent, beforeinput
+        // InputEvent, or a keyboard event. Any supplied transfer goes through the
+        // same sanitizer/file checks; a data-free event is left to Lexical.
+        const data = 'clipboardData' in event
+          ? event.clipboardData
+          : 'dataTransfer' in event
+            ? event.dataTransfer
+            : null;
         const selection = $getSelection();
         if (!data || !$isRangeSelection(selection)) return false;
         const html = data.getData('text/html');

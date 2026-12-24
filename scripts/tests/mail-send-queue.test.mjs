@@ -170,15 +170,16 @@ test('explicit unconfirmed and accepted/archive-pending continue read-only until
     read: async()=> {
       n++;
       if(n===1) return {state:'unconfirmed'};
-      if(n===2) return {state:'sent',errorCode:'mail_sent_archive_pending'};
+      if(n===2) return {state:'unconfirmed',errorCode:'send_accepted_reconciling'};
+      if(n===3) return {state:'sent',errorCode:'mail_sent_archive_pending'};
       return {state:'sent',errorCode:'mail_sent_archive_failed'};
     },
     now:()=>time, current:()=>true, online:()=>true, signal:controller.signal,
     wait:async ms=>{time+=ms;waits.push(ms);},
   });
   assert.equal((await poll.run(r=>reasons.push(r))).errorCode,'mail_sent_archive_failed');
-  assert.deepEqual(reasons,['unconfirmed','archive_pending']);
-  assert.deepEqual(waits,[30_000,30_000]);
+  assert.deepEqual(reasons,['unconfirmed','accepted_reconciling','archive_pending']);
+  assert.deepEqual(waits,[30_000,30_000,30_000]);
 });
 
 test('background confirmation is not an unload blocker; route reentry adopts terminal handlers and does not duplicate GET', async () => {
@@ -315,4 +316,21 @@ test('definite queued retry displays recovery reason but never releases or dispa
   assert.equal((await poll.run(reason => reasons.push(reason))).state, 'sent');
   assert.deepEqual(reasons, ['waiting_provider_limit','waiting_database']);
   assert.equal(releases,0);
+});
+
+test('terminal accepted and unknown evidence stop read-only polling without releasing the intent', async () => {
+  const { createMailConfirmation } = await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  for (const errorCode of ['send_accepted_unconfirmed', 'send_unconfirmed']) {
+    let reads = 0, releases = 0;
+    const expected = { state: 'unconfirmed', errorCode };
+    const poll = createMailConfirmation({
+      read: async () => { reads++; return expected; },
+      current: () => true, online: () => true, signal: new AbortController().signal,
+      wait: async () => { throw new Error('terminal must not keep polling'); },
+      releaseMissing: async () => { releases++; return true; },
+    });
+    assert.equal(await poll.run(() => {}), expected);
+    assert.equal(reads, 1);
+    assert.equal(releases, 0);
+  }
 });

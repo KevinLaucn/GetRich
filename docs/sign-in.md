@@ -1,10 +1,10 @@
-# 登录入口（本地演示）
+# 登录入口与会话
 
-- `app/frontend/src/pages/sign-in/SignInPage.jsx`：中文登录页，复用 ReUI 渐变背景、标识和组件。界面只调用注入的验证函数。
-- `app/frontend/src/app/AppEntry.jsx`：在工作台挂载之前检查演示会话，处理 `/sign-in`、原业务页返回和退出。
-- `app/frontend/src/services/auth/demo-session.js`：演示验证与会话存取。固定账号的带盐校验值放在已忽略的 `app/frontend/.env.demo.local`；明文不进入构建。账号验证在浏览器内进行，不发网络请求。
-- 桌面左下角账户菜单和手机导航抽屉内的账户菜单都有「退出登录」。退出只清除当前标签页演示会话，不清空草稿和其他本地数据。
+- `app/frontend/src/pages/sign-in/SignInPage.tsx`：共用中文登录页，调用实际验证入口。
+- `app/frontend/src/app/AppEntry.tsx`：工作台挂载前恢复会话，处理登录页、原业务路径与退出。
+- `app/frontend/src/services/auth/account-session.ts`：生产与本机真实 Web 走服务端会话 API；Windows 使用原生 HTTP 桥接及独立设备授权。服务端权限不由前端构建标记决定。
+- `app/frontend/src/services/auth/demo-session.ts`：只用于独立演示，浏览器校验不能取得真实数据权限；不得在真实模式回退至示例会话。
 
-浏览器端校验与会话存储不是访问控制，预览仅能使用模拟数据。以后接真实账户时，保留页面，在服务层接入后端会话，并由服务端保护业务 API 和数据；不能只靠前端路由检查。接入真实数据前改用 HTTPS。
+生产使用 HTTPS、服务端管理员验证及 PostgreSQL 持久化 Web 会话摘要；最长 8 小时，不以 Redis 缓存承担鉴权。桌面授权与注销恢复见 [桌面客户端](desktop.md)。Gmail Google OAuth 用于绑定邮箱，不取代 GetRich 自身的登录身份。
 
-Google 和 Apple 目前是明确禁用的界面占位，不发起 OAuth、不跳过邮箱验证。后续接入真正的身份服务及回调后，再分别启用。
+退出须由服务端撤销实际会话并清理对应查询缓存，不能把删除所有本地草稿或 CRM 正式记录作为退出操作。详情见 [管理员权限](admin-auth.md) 和 [缓存隔离](architecture.md#页面状态与持久化缓存规范)。

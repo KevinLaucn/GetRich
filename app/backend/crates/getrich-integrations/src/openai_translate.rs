@@ -6,7 +6,7 @@ const ENDPOINT: &str = "https://api.openai.com/v1/responses";
 pub const DEFAULT_MODEL: &str = "gpt-5-mini";
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+    crate::http_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(40))
         .build()
@@ -247,7 +247,7 @@ mod tests {
                 socket.write_all(reply.as_bytes()).await.unwrap();
             });
             // The loopback fixture must never use a host system proxy. Keep the production client unchanged.
-            let client = reqwest::Client::builder()
+            let client = crate::http_client_builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_secs(5))
                 .build()

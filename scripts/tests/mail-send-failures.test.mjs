@@ -124,3 +124,24 @@ test('only a proven failure with a saved draft offers a reauthorization link', (
   assert.equal(mailSendPresentation('unconfirmed', 'provider_auth', 'saved').settingsHref, undefined);
   assert.equal(mailSendPresentation('failed', 'provider_auth', 'unknown').settingsHref, undefined);
 });
+
+test('provider accepted without verified SENT is not unknown or confirmed success', () => {
+  const result = mailSendPresentation('unconfirmed', 'send_accepted_reconciling');
+  assert.equal(result.category, 'accepted');
+  assert.match(result.title, /已发送箱待核对/);
+  assert.match(result.detail, /请勿再次发送/);
+  assert.equal(mailSendPresentation('unconfirmed').category, 'unknown');
+});
+
+test('terminal send evidence requires manual verification, never a resend', () => {
+  const accepted = mailSendPresentation('unconfirmed', 'send_accepted_unconfirmed');
+  const unknown = mailSendPresentation('unconfirmed', 'send_unconfirmed');
+  assert.equal(accepted.category, 'accepted');
+  assert.equal(unknown.category, 'unknown');
+  for (const result of [accepted, unknown]) {
+    assert.match(result.title, /人工核对/);
+    assert.match(result.detail, /自动核对已结束/);
+    assert.match(result.detail, /不要再次发送/);
+    assert.equal(result.actionLabel, '查看发送记录');
+  }
+});

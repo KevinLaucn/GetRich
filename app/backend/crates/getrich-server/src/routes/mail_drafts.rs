@@ -161,6 +161,9 @@ pub(crate) fn gmail_draft_revision(draft: &DraftResource) -> Option<String> {
 fn gmail_draft_to_value(draft: &DraftResource) -> Option<Value> {
     let msg = draft.message.as_ref()?;
     let parsed = parse_gmail_message(msg);
+    if parsed.body_parse_error || !parsed.external_body_parts.is_empty() {
+        return None;
+    }
     let mut metadata = serde_json::Map::new();
     if let Some(key) = gmail_draft_header(draft, "X-GetRich-Draft-Id") {
         metadata.insert("key1".to_string(), json!(format!("getrich-draft:{key}")));
@@ -544,7 +547,7 @@ pub async fn list_drafts(
     {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     }
-    let credentials = match state
+    match state
         .gmail_token_manager
         .get_valid_credentials(
             gs,
@@ -556,11 +559,10 @@ pub async fn list_drafts(
         )
         .await
     {
-        Ok(c) if c.auth_generation == auth_generation => c,
+        Ok(c) if c.auth_generation == auth_generation => (),
         Ok(_) => return json_error(StatusCode::CONFLICT, "mail_not_connected"),
         Err(e) => return json_error(mail_error_status(e.code), e.code),
     };
-    let token = credentials.tokens.access_token;
     let owner_scope = match mail_send_owner_scope(&state, m.session.as_ref()) {
         Ok(scope) => scope,
         Err(response) => return response,
@@ -581,17 +583,27 @@ pub async fn list_drafts(
     let (draft_entries, next_cursor) = if let Some(id) = q.retry_draft_id {
         (vec![(id, None)], None)
     } else {
-        let listed = match state
-            .gmail_client
-            .list_drafts(
-                &gmail_settings,
-                &m.account.grant_id,
-                &token,
-                q.cursor.as_deref(),
-                None,
-                Some(25),
-            )
-            .await
+        let listed = match crate::gmail_mail_ops::authorized_request(
+            &state,
+            &gmail_settings,
+            ws,
+            account_uuid,
+            &m.account.grant_id,
+            Some(auth_generation),
+            |token| {
+                let state = &state;
+                let settings = &gmail_settings;
+                let grant = &m.account.grant_id;
+                let cursor = q.cursor.as_deref();
+                async move {
+                    state
+                        .gmail_client
+                        .list_drafts(settings, grant, &token, cursor, None, Some(25))
+                        .await
+                }
+            },
+        )
+        .await
         {
             Ok(v) => v,
             Err(e) => return json_error(mail_error_status(e.code), e.code),
@@ -615,15 +627,26 @@ pub async fn list_drafts(
         let state = &state;
         let gmail_settings = &gmail_settings;
         let grant_id = &m.account.grant_id;
-        let token = &token;
         let cache_scope = &cache_scope;
         async move {
             let load = || async {
-                let draft = state
-                    .gmail_client
-                    .get_draft_metadata(gmail_settings, grant_id, token, &draft_id)
-                    .await
-                    .map_err(DraftSummaryLoadError::Provider)?;
+                let id = &draft_id;
+                let draft = crate::gmail_mail_ops::authorized_request(
+                    state,
+                    gmail_settings,
+                    ws,
+                    account_uuid,
+                    grant_id,
+                    Some(auth_generation),
+                    |token| async move {
+                        state
+                            .gmail_client
+                            .get_draft_metadata(gmail_settings, grant_id, &token, id)
+                            .await
+                    },
+                )
+                .await
+                .map_err(DraftSummaryLoadError::Provider)?;
                 validate_draft_metadata(&draft, &draft_id, message_id.as_deref())
             };
             let result = if let Some(ref mid) = message_id {
@@ -1098,22 +1121,27 @@ pub async fn discard_draft(
         Ok(value) => value,
         Err(error) => return json_error(mail_error_status(error.code), error.code),
     };
-    let token = match crate::gmail_mail_ops::access_token_for_account(
-        &state,
-        &gmail_settings,
-        ws,
-        account_uuid,
-    )
-    .await
-    {
-        Ok(t) => t,
-        Err(e) => return json_error(mail_error_status(e.code), e.code),
+    let read_current = || {
+        let state = &state;
+        let settings = &gmail_settings;
+        let grant = &m.account.grant_id;
+        let id = &input.id;
+        crate::gmail_mail_ops::authorized_request(
+            state,
+            settings,
+            ws,
+            account_uuid,
+            grant,
+            Some(generation),
+            move |token| async move {
+                state
+                    .gmail_client
+                    .get_draft(settings, grant, &token, id)
+                    .await
+            },
+        )
     };
-    let current = match state
-        .gmail_client
-        .get_draft(&gmail_settings, &m.account.grant_id, &token, &input.id)
-        .await
-    {
+    let current = match read_current().await {
         Ok(v) => v,
         Err(e) if e.code == "provider_not_found" => {
             return json_ok(StatusCode::OK, &MailDraftDiscarded { discarded: true });
@@ -1132,11 +1160,7 @@ pub async fn discard_draft(
     };
     // Initial provider read is only used to identify the lock. Re-read
     // after admission because autosave could have committed a newer revision.
-    let current = match state
-        .gmail_client
-        .get_draft(&gmail_settings, &m.account.grant_id, &token, &input.id)
-        .await
-    {
+    let current = match read_current().await {
         Ok(v) => v,
         Err(e) if e.code == "provider_not_found" => {
             return json_ok(StatusCode::OK, &MailDraftDiscarded { discarded: true });
@@ -1349,15 +1373,26 @@ async fn read_authoritative_draft(
         .await
         .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"))?
         .ok_or_else(|| json_error(StatusCode::CONFLICT, "mail_not_connected"))?;
-    let token =
-        crate::gmail_mail_ops::access_token_for_account(state, &gmail_settings, ws, account_uuid)
-            .await
-            .map_err(|e| json_error(mail_error_status(e.code), e.code))?;
-    let draft = state
-        .gmail_client
-        .get_draft(&gmail_settings, &m.account.grant_id, &token, &q.id)
-        .await
-        .map_err(|e| json_error(mail_error_status(e.code), e.code))?;
+    let draft = crate::gmail_mail_ops::authenticated_read(
+        state,
+        &gmail_settings,
+        ws,
+        account_uuid,
+        &m.account.grant_id,
+        |token| {
+            let settings = &gmail_settings;
+            let grant = &m.account.grant_id;
+            let id = &q.id;
+            async move {
+                state
+                    .gmail_client
+                    .get_draft(settings, grant, &token, id)
+                    .await
+            }
+        },
+    )
+    .await
+    .map_err(|e| json_error(mail_error_status(e.code), e.code))?;
     let value = gmail_draft_to_value(&draft)
         .filter(|value| field(value, "id") == Some(q.id.as_str()))
         .ok_or_else(|| json_error(StatusCode::BAD_GATEWAY, "invalid_response"))?;

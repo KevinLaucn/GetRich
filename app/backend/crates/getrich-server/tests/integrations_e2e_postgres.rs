@@ -447,7 +447,7 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
-        http_client: reqwest::Client::new(),
+        http_client: getrich_integrations::http_client_builder().build().unwrap(),
         gmail_client: getrich_integrations::gmail::GmailClient::new(),
         gmail_store: None,
         gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),

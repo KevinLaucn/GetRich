@@ -23,6 +23,187 @@ fn sample_settings(base: Option<String>) -> GmailSettings {
 }
 
 #[test]
+fn retry_after_accepts_all_http_date_formats_and_bounds_delays() {
+    assert_eq!(super::parse_retry_after(" 0 "), Some(Duration::ZERO));
+    assert_eq!(
+        super::parse_retry_after("7200"),
+        Some(Duration::from_secs(3600))
+    );
+    // Past HTTP dates are clamped to one second, rather than treated as a
+    // malformed header and replaced by the provider-limit default.
+    for past in [
+        "Sun, 06 Nov 1994 08:49:37 GMT",
+        "Sunday, 06-Nov-94 08:49:37 GMT",
+        "Sun Nov  6 08:49:37 1994",
+    ] {
+        assert_eq!(
+            super::parse_retry_after(past),
+            Some(Duration::from_secs(1)),
+            "{past}"
+        );
+    }
+    assert_eq!(super::parse_retry_after("not a date"), None);
+    let later = httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(7200));
+    assert_eq!(
+        super::parse_retry_after(&later),
+        Some(Duration::from_secs(3600))
+    );
+}
+
+#[tokio::test]
+async fn send_admitted_does_not_retry_or_redirect_and_preserves_uncertain_submission() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn read_request(peer: &mut tokio::net::TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let (header_end, content_length) = loop {
+            if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                let header_end = index + 4;
+                let headers = String::from_utf8_lossy(&bytes[..header_end]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap();
+                break (header_end, length);
+            }
+            let mut chunk = [0; 1024];
+            let n = peer.read(&mut chunk).await.unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&chunk[..n]);
+        };
+        while bytes.len() < header_end + content_length {
+            let mut chunk = [0; 1024];
+            let n = peer.read(&mut chunk).await.unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    let ok_body = r#"{"id":"sent-fixture","threadId":"thread-fixture"}"#;
+    let success = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
+        ok_body.len()
+    );
+    for draft_id in [None, Some("draft-fixture")] {
+        for status in [Some(200), Some(307), Some(503), None] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let expected_path = if draft_id.is_some() {
+                "/drafts/send"
+            } else {
+                "/messages/send"
+            };
+            let response = match status {
+                Some(200) => Some(success.clone()),
+                Some(307) => Some(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {origin}/unexpected-resubmit\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")),
+                Some(503) => Some("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()),
+                None => None,
+                _ => unreachable!(),
+            };
+            let second_response = success.clone();
+            let server = tokio::spawn(async move {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut peer).await;
+                assert!(request.lines().next().unwrap().starts_with("POST "));
+                assert!(request.lines().next().unwrap().contains(expected_path));
+                assert!(request.contains(r#""raw":"fixture-mime""#));
+                if let Some(response) = response {
+                    peer.write_all(response.as_bytes()).await.unwrap();
+                }
+                // EOF with no response represents an unknown submission outcome.
+                drop(peer);
+                tokio::select! {
+                    biased;
+                    second = listener.accept() => {
+                        let (mut peer, _) = second.unwrap();
+                        let _ = read_request(&mut peer).await;
+                        peer.write_all(second_response.as_bytes()).await.unwrap();
+                        2
+                    }
+                    _ = done_rx => 1,
+                }
+            });
+            let client = super::GmailClient::new();
+            let generation = client.admit_send("fixture").await.unwrap();
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                client.send_admitted(
+                    &sample_settings(Some(origin)),
+                    "fixture",
+                    "fixture-token",
+                    draft_id,
+                    "fixture-mime",
+                    None,
+                    generation,
+                ),
+            )
+            .await;
+            let _ = done_tx.send(());
+            assert_eq!(
+                server.await.unwrap(),
+                1,
+                "draft={draft_id:?} status={status:?}"
+            );
+            let result = result.expect("bounded local test send");
+            if status == Some(200) {
+                assert_eq!(result.unwrap().id, "sent-fixture");
+            } else {
+                let err = result.unwrap_err();
+                assert_eq!(err.status, status);
+                assert!(err.uncertain_submission);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn gmail_http_429_accepts_obsolete_retry_after_date_and_sets_cooldown() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let date =
+        (chrono::Utc::now() + chrono::Duration::seconds(300)).format("%A, %d-%b-%y %H:%M:%S GMT");
+    let response = format!(
+        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {date}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+            let mut chunk = [0; 1024];
+            let n = peer.read(&mut chunk).await.unwrap();
+            assert!(n > 0);
+            received.extend_from_slice(&chunk[..n]);
+        }
+        assert!(String::from_utf8_lossy(&received).contains("/users/me/profile"));
+        peer.write_all(response.as_bytes()).await.unwrap();
+    });
+    let client = super::GmailClient::new();
+    let err = client
+        .get_profile(
+            &sample_settings(Some(origin)),
+            "mailbox",
+            "fixture-token",
+            GmailRequestPriority::Interactive,
+        )
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.status, Some(429));
+    let delay = err.retry_after.expect("HTTP date parsed");
+    assert!(delay >= Duration::from_secs(270) && delay <= Duration::from_secs(300));
+    let cooldown = client.quota().cooldown_remaining("mailbox").await.unwrap();
+    assert!(cooldown >= Duration::from_secs(260));
+    assert!(client.admit_send("other-mailbox").await.is_ok());
+}
+
+#[test]
 fn oauth_url_includes_pkce_offline_consent_and_required_scopes() {
     let settings = sample_settings(None);
     let pkce = generate_pkce_challenge();
@@ -420,7 +601,7 @@ fn mime_decodes_multibyte_and_legacy_charsets_and_malformed_declarations() {
 #[tokio::test]
 async fn external_text_body_restores_bytes_and_charset_or_reports_failure() {
     use std::io::{Read, Write};
-    for valid in [true, false] {
+    for (valid, related) in [(true, false), (false, false), (true, true), (false, true)] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let task = std::thread::spawn(move || {
@@ -466,6 +647,24 @@ async fn external_text_body_restores_bytes_and_charset_or_reports_failure() {
                 parts: vec![],
             }),
         };
+        if related {
+            let mut root = msg.payload.take().unwrap();
+            root.headers.push(MessageHeader {
+                name: "Content-ID".into(),
+                value: "<main-body>".into(),
+            });
+            msg.payload = Some(MessagePart {
+                part_id: None,
+                mime_type: Some("multipart/related".into()),
+                filename: None,
+                headers: vec![MessageHeader {
+                    name: "Content-Type".into(),
+                    value: "multipart/related; start=\"<main-body>\"".into(),
+                }],
+                body: None,
+                parts: vec![root],
+            });
+        }
         assert_eq!(parse_gmail_message(&msg).external_body_parts.len(), 1);
         let client = super::GmailClient::new();
         let res = client
@@ -648,4 +847,209 @@ fn draft_method_quota_matches_current_official_units_not_billing_request_counts(
     assert_eq!(GmailQuotaMethod::DraftsUpdate.units(), 15);
     assert_eq!(GmailQuotaMethod::DraftsDelete.units(), 10);
     assert_eq!(GmailQuotaMethod::DraftsSend.units(), 100);
+}
+
+#[test]
+fn attachment_resolution_matches_numeric_and_legacy_ordinals_without_nested_content() {
+    use super::{AttachmentSource, resolve_attachment_source};
+    let msg: super::types::MessageResource = serde_json::from_value(serde_json::json!({
+        "id":"outer","payload":{"mimeType":"multipart/mixed","parts":[
+            {"partId":"0","mimeType":"text/plain","body":{"data":"T1VURVI"}},
+            {"partId":"1","mimeType":"application/pdf","filename":"large.pdf","body":{"attachmentId":"opaque-id","size":200}},
+            {"partId":"2","mimeType":"image/png","filename":"numeric.png","body":{"data":"TlVNRVJJQw","size":7}},
+            {"mimeType":"message/rfc822","parts":[
+                {"mimeType":"text/html","body":{"data":"TkVTVEVE"}},
+                {"mimeType":"image/png","filename":"inner.png","body":{"data":"SU5ORVI"}}
+            ]},
+            {"mimeType":"image/png","filename":"outer.png","body":{"data":"T1VURVJGTEU"}}
+        ]}
+    })).unwrap();
+    let parsed = parse_gmail_message(&msg);
+    assert_eq!(parsed.body_text.as_deref(), Some("OUTER"));
+    assert!(parsed.body_html.is_none());
+    assert!(!parsed.attachments.iter().any(|a| a.filename == "inner.png"));
+    let tree = msg.payload.as_ref().unwrap();
+    assert_eq!(
+        resolve_attachment_source(tree, "2"),
+        Some(AttachmentSource::Inline(b"NUMERIC".to_vec()))
+    );
+    assert_eq!(
+        resolve_attachment_source(tree, "opaque-id"),
+        Some(AttachmentSource::Provider("opaque-id".into()))
+    );
+    assert_eq!(
+        resolve_attachment_source(tree, "part-3"),
+        Some(AttachmentSource::Inline(b"OUTERFLE".to_vec()))
+    );
+    assert_eq!(resolve_attachment_source(tree, "part-2"), None);
+    let embedded = parsed
+        .attachments
+        .iter()
+        .find(|a| a.mime_type == "message/rfc822")
+        .unwrap();
+    assert_eq!(
+        resolve_attachment_source(tree, &embedded.attachment_id),
+        Some(AttachmentSource::Missing)
+    );
+}
+
+#[test]
+fn attached_message_raw_bytes_resolve_once_as_outer_attachment() {
+    use super::{AttachmentSource, resolve_attachment_source};
+    let msg: super::types::MessageResource = serde_json::from_value(serde_json::json!({
+        "id":"outer","payload":{"mimeType":"multipart/related","parts":[
+            {"partId":"0","mimeType":"text/html","body":{"data":"PGI-Xw"}},
+            {"partId":"1","mimeType":"message/rfc822","filename":"forward.eml","body":{"data":"UkFX"},"parts":[
+                {"mimeType":"text/plain","body":{"data":"SU5ORVI"}}
+            ]},
+            {"partId":"2","mimeType":"image/png","headers":[{"name":"Content-ID","value":"<related>"}],"body":{"data":"UE5H"}}
+        ]}
+    })).unwrap();
+    let parsed = parse_gmail_message(&msg);
+    assert!(parsed.body_text.is_none());
+    assert_eq!(parsed.attachments.len(), 2);
+    let tree = msg.payload.as_ref().unwrap();
+    assert_eq!(
+        resolve_attachment_source(tree, "1"),
+        Some(AttachmentSource::Inline(b"RAW".to_vec()))
+    );
+    assert_eq!(
+        resolve_attachment_source(tree, "2"),
+        Some(AttachmentSource::Inline(b"PNG".to_vec()))
+    );
+    assert_eq!(resolve_attachment_source(tree, "related"), None);
+}
+
+#[test]
+fn related_root_cid_selects_body_and_preserves_outer_ordinals() {
+    use super::{AttachmentSource, resolve_attachment_source};
+    let msg: super::types::MessageResource = serde_json::from_value(serde_json::json!({
+        "id":"m","payload":{"mimeType":"multipart/related",
+        "headers":[{"name":"Content-Type","value":"multipart/related; start=\"<root>\""}],
+        "parts":[
+          {"mimeType":"text/html","filename":"resource.html","body":{"data":"UkVTT1VSQ0U"}},
+          {"mimeType":"text/html","headers":[{"name":"Content-ID","value":"<root>"}],"body":{"data":"Uk9PVA"}},
+          {"mimeType":"image/png","headers":[{"name":"Content-ID","value":"<image>"}],"body":{"data":"UE5H"}}
+        ]}
+    })).unwrap();
+    let parsed = parse_gmail_message(&msg);
+    assert_eq!(parsed.body_html.as_deref(), Some("ROOT"));
+    assert!(!parsed.body_parse_error);
+    assert_eq!(parsed.attachments.len(), 2);
+    let tree = msg.payload.as_ref().unwrap();
+    assert_eq!(resolve_attachment_source(tree, "part-1"), None);
+    assert_eq!(
+        resolve_attachment_source(tree, "part-2"),
+        Some(AttachmentSource::Inline(b"PNG".to_vec()))
+    );
+}
+
+#[test]
+fn related_root_defaults_first_child_and_nested_alternative_can_supply_body() {
+    let msg: super::types::MessageResource = serde_json::from_value(serde_json::json!({
+      "id":"m","payload":{"mimeType":"multipart/related","parts":[
+        {"mimeType":"multipart/alternative","headers":[{"name":"Content-ID","value":"<root>"}],"parts":[
+          {"mimeType":"text/plain","body":{"data":"VEVYVA"}},
+          {"mimeType":"text/html","headers":[{"name":"Content-ID","value":"<html>"}],"body":{"data":"SFRNTA"}}
+        ]},
+        {"mimeType":"text/html","body":{"data":"UkVTT1VSQ0U"}}
+      ]}
+    })).unwrap();
+    let parsed = parse_gmail_message(&msg);
+    assert_eq!(parsed.body_text.as_deref(), Some("TEXT"));
+    assert_eq!(parsed.body_html.as_deref(), Some("HTML"));
+    assert!(!parsed.body_parse_error);
+    assert_eq!(parsed.attachments.len(), 1);
+}
+
+#[tokio::test]
+async fn malformed_primary_base64_is_not_an_empty_success() {
+    let mut msg: super::types::MessageResource = serde_json::from_value(serde_json::json!({
+        "id":"m","payload":{"mimeType":"text/html","body":{"data":"%%%","size":3}}
+    }))
+    .unwrap();
+    let parsed = parse_gmail_message(&msg);
+    assert!(parsed.body_parse_error);
+    assert!(parsed.body_html.is_none());
+    let error = super::GmailClient::new()
+        .hydrate_external_body(
+            &sample_settings(Some("http://127.0.0.1:1".into())),
+            "fixture",
+            "fixture",
+            &mut msg,
+            GmailRequestPriority::Interactive,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "invalid_response");
+}
+
+/// Public test-only RS256 vectors independently signed by OpenSSL. No
+/// production Google keys or credentials; the fixture private key is not kept.
+#[tokio::test]
+async fn pubsub_rs256_accepts_legacy_wire_format_and_rejects_wrong_claims() {
+    use crate::gmail::oauth::GoogleJwksCache;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const AUDIENCE: &str = "https://example.test/webhooks/gmail/pubsub";
+    const ACCOUNT: &str = "push@example.test";
+    const MODULUS: &str = "wATxZ5WcP1ohiYBX2VWi9PSM1pfqiMoE9PrTdZ7me1d5m9jJ5UBkDCxa7IwbuM8OjzD8TmJtAHY_igRG_puPm05uYMluPgx9GfuwX5CVsUOaRsRa-4ioORQ9lP-cBNnE01XELT5IzrBSiD6gqSZ9FDDi796ykDgSBvJV1qUvS42xtkLUA413UDAkoTyMq-MxxZXf1zFOm_5vk5yNXO4kBmXSBepuK3-vfkw4ohcTIjH_FN13zAP-sIssVIB_QZgUIKIsKW0ZEbhRV6oQWPn27wrZwVJj0K-1Bme4qDAi_eC_o-cxtQ2FgZm4TJj8cFw9QV-XPNPG4FzXIV6PYiEtcw";
+    const EXPONENT: &str = "AQAB";
+    const VALID: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZpeHR1cmUta2V5In0.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJodHRwczovL2V4YW1wbGUudGVzdC93ZWJob29rcy9nbWFpbC9wdWJzdWIiLCJlbWFpbCI6InB1c2hAZXhhbXBsZS50ZXN0IiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6NDEwMjQ0NDgwMH0.rVUOpcUYUzOSxobDIqpaiuO3tax57FrZl8oKlrVmPNEZz32Z7XCGANVv_zO8yVDBMR2ZAa2eWu1HUirUnN0TIpQ76WAAOeC3cH29GQawSyhtleX01jWrW6_COe_V7Pktc4NAeecmSiLiJM7rlbT3CLYphz-daUS5Xje7hUH-G3JKa5CtNZcd3VzEefcKe8yeWOBp5thYXq6NUeEVTkS5zSYibAwV2aj8HcHDGaCEOcXVy_1zdoCHT4iHEKP_yYWnxgQbCVJDtmRxAz36kjYbVqevdUVZ_t34Puggur8Ljn-Mgg-sjfBzx96ZLJTFyY3Sm5nzNK3Gf23fTfXIWLw3sw";
+    const EXPIRED: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZpeHR1cmUta2V5In0.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJodHRwczovL2V4YW1wbGUudGVzdC93ZWJob29rcy9nbWFpbC9wdWJzdWIiLCJlbWFpbCI6InB1c2hAZXhhbXBsZS50ZXN0IiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6MX0.ndyClzSNMKykBvwRQ6P9IAW2bAMG3KA4QFFOT34jv641Hg3bYgp-Hq-6j6ERV28xFEtrb6bDAM0xbyvOQ_w2yENcn2fOXkn6wDPP6yolfKSydGRmWxKT3KEZ95-Dx2zj4cRafaWnEKEudUsnN3xmArKjYbXYbA1UdBOa1r2ah4wFwNqvGOtKu3b2b3zMCitkqXXGek84siyY0DO7jb-TOVgVon2ustohiC7hv2BcXAXn9sdvHxZPamZH-LLzvEjMB6GYFLUhKWb9ftET_WYnYhNug3DQRXQ4O_h-yLGbqkEpVdHRwXYmk4L6QYeDcGhY8Vrs25qFBY-SxAzUwZpqiQ";
+    const UNVERIFIED: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZpeHR1cmUta2V5In0.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJodHRwczovL2V4YW1wbGUudGVzdC93ZWJob29rcy9nbWFpbC9wdWJzdWIiLCJlbWFpbCI6InB1c2hAZXhhbXBsZS50ZXN0IiwiZW1haWxfdmVyaWZpZWQiOmZhbHNlLCJleHAiOjQxMDI0NDQ4MDB9.i4b9mnwVmWBBCNYoNoqSVeCbYgEBYC5djZR_M13cxwVR4uwbWdRhZhy_2Sncfb6pAPyMKZbTrupyvNo2rELPiwuUBcJjsisVRawX2KqUQgjNX7BJkqOiqMh5FUmHeMmPDWt_OkGRf7Eyb-27bfZp1OOIIw_T-wzUU8EHVTJp-cVKw82tU7oec0VEKlhmyWMNe1L7jA98-7TRXcAjYyFJq8BwLKyZh8cbUMn0jeIadYiRF_96jJWmXn-Fa-nuQti8tsYBmVX65YxCZ8iKxzTWv-LeFHl_nFwIqMQLElp1VKwKgL44zAvyYs2BPs14G3ScKXsRvb4NfM_21bj4f0hfTQ";
+    const WRONG_ISSUER: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZpeHR1cmUta2V5In0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUubmV0IiwiYXVkIjoiaHR0cHM6Ly9leGFtcGxlLnRlc3Qvd2ViaG9va3MvZ21haWwvcHVic3ViIiwiZW1haWwiOiJwdXNoQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJleHAiOjQxMDI0NDQ4MDB9.oMqtdgkWLl-VWi7fcagLDC4G_suISNqOf-yU6Buu7Zu0tMb3BCrN62qOJtS4FGp7DQ8yJeovjDHauTBW8RHzosEWtCCHAOUdqHles6leQ6pEpZXPoOdz75v246nnRWt2jLzpZHZhA4InQUzsGQzEofwCaG9P9ibotvW3St6_dAk8zXQ6k-wXqoaYg-NxHZd-s5JUm6lCMKMZWyscnQwpUInWSJMMxWnzK2b-EEDqMYaW-S1TZJTH064Qn4iwCblV0PyqLeUNYFURj1qV5wNHPg3wBLghrwlfnjS4_4f8JrWdW0xurIyKEgmGqnxJf_eLMoR2dc3TiwICBvdyt8V7yA";
+
+    let body = serde_json::json!({
+        "keys": [{"kid":"fixture-key","kty":"RSA","n":MODULUS,"e":EXPONENT}]
+    })
+    .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/jwks", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 4096];
+        let count = stream.read(&mut request).await.unwrap();
+        assert!(String::from_utf8_lossy(&request[..count]).starts_with("GET /jwks "));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: max-age=300\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+    let client = crate::http_client_builder().no_proxy().build().unwrap();
+    let verifier = GoogleJwksCache::new();
+    let valid = verifier
+        .verify_pubsub_jwt(&client, &endpoint, VALID, AUDIENCE, ACCOUNT)
+        .await
+        .unwrap();
+    assert_eq!(valid.email.as_deref(), Some(ACCOUNT));
+    server.await.unwrap();
+
+    // Cached JWKS must not permit an invalid signature, expiry, issuer,
+    // audience, unverified email, or a different service account.
+    let mut tampered = VALID.to_owned();
+    let dot = tampered.rfind('.').unwrap() + 1;
+    let replacement = if tampered.as_bytes()[dot] == b'A' {
+        "B"
+    } else {
+        "A"
+    };
+    tampered.replace_range(dot..dot + 1, replacement);
+    for (token, audience, account) in [
+        (EXPIRED, AUDIENCE, ACCOUNT),
+        (UNVERIFIED, AUDIENCE, ACCOUNT),
+        (WRONG_ISSUER, AUDIENCE, ACCOUNT),
+        (VALID, "https://other.example.test", ACCOUNT),
+        (VALID, AUDIENCE, "other@example.test"),
+        (&tampered, AUDIENCE, ACCOUNT),
+    ] {
+        assert!(
+            verifier
+                .verify_pubsub_jwt(&client, &endpoint, token, audience, account)
+                .await
+                .is_err()
+        );
+    }
 }

@@ -27,7 +27,7 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 - 会话 Cookie 等敏感凭据仅存放在系统安全凭据库（Windows Credential Manager），不以明文写入 SQLite 或 JSON。
 - 远程服务器地址强制 HTTPS，仅 `localhost` / `127.0.0.1` 允许本地开发 HTTP。
 - 桌面端不得直连服务端 PostgreSQL，权威数据仍归属服务端，兼容性通过 `GET /api/system/capabilities` 协商。
-- 桌面邮件同步以邮箱范围内的归档 `cacheMessageId` 写入 SQLite；桌面快照的 `messageId` 和附件标识跨服务重启稳定，但每次操作仍须通过登录、邮箱及原始线程归属校验。SQLite v5 首次打开时重建旧邮件缓存、索引和邮件同步进度，保留草稿、待发操作以及非邮件缓存。发布时先升级服务端，再更新桌面端；离线邮件在重新联网同步后恢复。
+- 桌面邮件同步以邮箱范围内的归档 `cacheMessageId` 写入 SQLite；桌面快照的 `messageId` 和附件标识跨服务重启稳定，但每次操作仍须通过登录、邮箱及原始线程归属校验。SQLite v5 首次打开时重建旧邮件缓存、索引和邮件同步进度，保留草稿、待发操作以及非邮件缓存。发布时先升级服务端，再更新桌面端；离线邮件在重新联网同步后恢复。Gmail Native 与旧 Nylas API 不兼容，服务端切换时使用匹配的 Gmail 原生客户端，旧缓存不能授权新的邮箱身份。
 - 历史范围只约束首次下载和增量新增本机缓存的邮件，不约束已缓存邮件的变更通知。已保留的旧邮件继续接收已读、标签及永久删除；更换历史范围时，从原有已提交水位补齐旧缓存变更，未缓存的范围外邮件不因增量而新增。范围滚动或更换不自动删除已有离线正文。服务端先按日期或变更游标选择有界消息键，再读取正文、附件和线程信息；删除墓碑不传输正文。
 - 在线读邮件以服务端为准；离线时用权限范围内的已保存页或更新的 SQLite 投影。不同来源的分页游标不可混用。服务器明确删除的内容不会因离线而恢复；没有完成当前邮箱和历史范围同步时，空列表不能视为空邮箱。非按需模式在托盘后台继续同步，重新联网、收到新邮件或服务端同步出现更新时可提前刷新；下次周期检查兜底。重要、其他与归档视图暂只能离线读取之前缓存的服务端页面。
 - SQLite v8 保留邮件、同步游标和待处理操作，仅一次性构建邮件元数据与逐封搜索索引。离线会话每页最多读取 15 封元数据，单页桥接响应不超过 384 KiB，正文由当前打开的邮件按需加载。索引按邮件更新，搜索结果按邮箱和当前会话合并；归并、拆分或标签更新不需要重建整条会话的正文索引。
@@ -49,7 +49,7 @@ Windows 桌面端采用程序目录与数据目录分离的双目录存储模型
 ## 5. 版本管理与自动发布
 
 - 根目录 `VERSION` 为全局唯一产品版本来源，使用 `node scripts/release/sync-version.mjs <version>` 同步各端配置，使用 `node scripts/release/check-version-consistency.mjs` 校验一致性。
-- 推送 `main` 时，`.github/workflows/desktop-windows.yml` 自动执行校验、编译、签名并按 `VERSION` 自动打 `vX.Y.Z` 标签发布到 GitHub Releases。
+- 推送 `main` 前按 AGENTS.md 同步版本、CHANGELOG 及对应标签；`.github/workflows/desktop-windows.yml` 自动校验、编译和签名，通过后发布匹配 `vX.Y.Z` 的 Release。提交消息 `[docker-only]` 跳过 Windows 构建和稳定更新源；审查分支的无签名验收产物不用于正式发布。
 
 - Windows 稳定更新清单使用 [Cloudflare R2 HTTPS 地址](https://pub-93a1cc28ec9e4a4c8cef05f81e410395.r2.dev/windows/stable/latest.json)。独立的 `getrich` 桶只放可公开的签名安装包和清单，GitHub 源码仍为私有。预发行版本不更新稳定清单。
 - 自动发布需要 GitHub Actions 变量 `GETRICH_R2_ACCOUNT_ID` 及两个 Secrets `GETRICH_R2_ACCESS_KEY_ID`、`GETRICH_R2_SECRET_ACCESS_KEY`（仅限 `getrich` 桶对象读写）。CI 先核对匿名下载的签名安装包与 SHA-256，再写入 `latest.json`。补齐凭据后可在 Desktop / Windows Client 工作流手动勾选 `publish_r2`，补发当前版本，不重编译。

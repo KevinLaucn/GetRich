@@ -2185,15 +2185,27 @@ impl PostgresGmailStore {
         )
     }
 
-    pub async fn has_active_archived_message(
+    /// Return the database-clock instant immediately before a provider label
+    /// read for an already active archive record. The guarded label write
+    /// compares this instant with PostgreSQL's provider_observed_at and
+    /// clock_timestamp(), so an independent app/DB clock cannot spuriously
+    /// reject an otherwise current minimal snapshot.
+    pub async fn active_archived_message_observation_start(
         &self,
         ws: Uuid,
         acct: Uuid,
         external_id: &str,
-    ) -> Result<bool, DbError> {
-        Ok(sqlx::query_scalar::<_,bool>(
-            "SELECT message_exists AND deleted_at IS NULL FROM facai.gmail_message_sync_snapshot($1,$2,$3)"
-        ).bind(ws).bind(acct).bind(external_id).fetch_optional(&self.pool).await?.unwrap_or(false))
+    ) -> Result<Option<DateTime<Utc>>, DbError> {
+        Ok(sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+            "SELECT CASE WHEN message_exists AND deleted_at IS NULL THEN clock_timestamp() END
+             FROM facai.gmail_message_sync_snapshot($1,$2,$3)",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(external_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten())
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -182,6 +182,8 @@ jobs:
           export GETRICH_TEST_PREVIEW_ORIGIN="$URL"
           export GETRICH_BROWSER_BASE_URL="$URL"
           node scripts/browser/mail-reader.mjs
+          node scripts/browser/mail-reader.mjs --editor-compat-only
+          node scripts/browser/mail-reader.mjs --reply-reconcile-only --beforeinput-paste
           node scripts/browser/mail-sync.mjs
           node scripts/browser/mail-sync.mjs --gmail-native-details-only
           node scripts/browser/mail-sync.mjs --default-sender-menu-only

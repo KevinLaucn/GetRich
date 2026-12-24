@@ -238,7 +238,7 @@ impl<'a> ZernioClient<'a> {
     }
 
     pub fn new(api_key: &'a str, override_base: Option<&'a str>) -> Result<Self, ZernioReadError> {
-        let client = reqwest::Client::builder()
+        let client = crate::http_client_builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(8))
             .build()

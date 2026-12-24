@@ -87,6 +87,7 @@ pub struct MailSendHistoryRow {
     pub updated_at: DateTime<Utc>,
     pub error_code: Option<String>,
     pub sent_copy_confirmed_at: Option<String>,
+    pub provider_accepted: bool,
     pub bounce_smtp_code: Option<i16>,
     pub bounce_reported_at: Option<DateTime<Utc>>,
     pub bounce_conversation_id: Option<Uuid>,
@@ -1143,6 +1144,8 @@ impl BackgroundJobQueue {
                       j.mail_submission_started,
                       j.created_at, j.updated_at, j.payload->>'sent_copy_confirmed_at' AS sent_copy_confirmed_at,
                       j.payload->>'provider_thread_id' AS provider_thread_id,
+                      COALESCE(j.payload->>'provider'='gmail' AND j.payload->>'submissionPhase'='accepted'
+                          AND nullif(j.payload->>'gmailMessageId','') IS NOT NULL, false) AS provider_accepted,
                       GREATEST(j.updated_at,b.reported_at) AS activity_at,
                       CASE WHEN j.status IN ('pending', 'running') THEN 0
                            WHEN j.status IN ('blocked', 'failed') OR b.job_id IS NOT NULL THEN 1
@@ -1203,6 +1206,7 @@ impl BackgroundJobQueue {
                 updated_at: row.get("updated_at"),
                 error_code: row.get("error_code"),
                 sent_copy_confirmed_at: row.get("sent_copy_confirmed_at"),
+                provider_accepted: row.get("provider_accepted"),
                 bounce_smtp_code: row.get("smtp_code"),
                 bounce_reported_at: row.get("reported_at"),
                 bounce_conversation_id: row.get("bounce_conversation_id"),

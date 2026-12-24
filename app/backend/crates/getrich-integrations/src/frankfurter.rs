@@ -21,7 +21,7 @@ struct FrankfurterRateRow {
 }
 
 pub fn build_no_redirect_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::http_client_builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(8))
         .build()

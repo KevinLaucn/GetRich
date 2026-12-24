@@ -9,7 +9,7 @@ use uuid::Uuid;
 use getrich_db::gmail::{ClaimedPubSubNotification, PostgresGmailStore, StoredGmailAccount};
 use getrich_db::notifications::NewNotificationEvent;
 use getrich_integrations::gmail::types::{
-    GmailError, GmailErrorKind, GmailSettings, MessageResource,
+    GmailError, GmailErrorKind, GmailSettings, HistoryRecord, MessageResource,
 };
 use getrich_integrations::gmail::{
     DsnFailureKind, GmailClient, ListHistoryParams, ListMessagesParams, RequestPriority,
@@ -41,6 +41,85 @@ enum HistoryOp {
     FullFetch { added: bool },
     LabelSnapshot,
     Delete,
+}
+
+/// The generic History messages array can duplicate the specific change
+/// lists, but omitting an ID which occurs only there silently loses coverage.
+/// Pick the strongest evidence for each ID at a particular history version,
+/// then fold in chronological order. Only messagesAdded proves a new arrival;
+/// a generic change must re-read the full resource without inventing a notice.
+fn plan_history_page(
+    mut records: Vec<HistoryRecord>,
+) -> Result<HashMap<String, (u64, HistoryOp)>, GmailError> {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Evidence {
+        Generic,
+        Label,
+        Added,
+        Deleted,
+    }
+
+    // Sorting keeps an older actual addition's notice intent when a later
+    // generic/label change appears, even if the provider records are unordered.
+    records.sort_unstable_by_key(|record| record.id);
+    let mut records = records.into_iter().peekable();
+    let mut page_ops = HashMap::new();
+    while let Some(first) = records.next() {
+        let event_id = first.id.filter(|id| *id > 0).ok_or_else(|| {
+            GmailError::new(
+                GmailErrorKind::InvalidResponse,
+                "gmail_missing_history_record_id",
+                "Gmail history record did not include a positive history ID",
+            )
+        })?;
+        let mut evidence = HashMap::<String, Evidence>::new();
+        let mut record = Some(first);
+        // Gmail normally returns one record for an ID. Coalesce duplicate
+        // records at the same version as well: an explicit deletion wins over
+        // generic and other specific fields regardless of serialization order.
+        while let Some(rec) = record.take() {
+            let mut observe = |id: String, kind: Evidence| {
+                evidence
+                    .entry(id)
+                    .and_modify(|current| *current = (*current).max(kind))
+                    .or_insert(kind);
+            };
+            for message in rec.messages {
+                observe(message.id, Evidence::Generic);
+            }
+            for change in rec.labels_added.into_iter().chain(rec.labels_removed) {
+                observe(change.message.id, Evidence::Label);
+            }
+            for added in rec.messages_added {
+                observe(added.message.id, Evidence::Added);
+            }
+            for deleted in rec.messages_deleted {
+                observe(deleted.message.id, Evidence::Deleted);
+            }
+            if records.peek().is_some_and(|next| next.id == Some(event_id)) {
+                record = records.next();
+            }
+        }
+        for (id, kind) in evidence {
+            let previous = page_ops.get(&id).map(|(_, op)| op);
+            let op = match kind {
+                Evidence::Deleted => HistoryOp::Delete,
+                Evidence::Added => HistoryOp::FullFetch { added: true },
+                Evidence::Generic => HistoryOp::FullFetch {
+                    added: matches!(previous, Some(HistoryOp::FullFetch { added: true })),
+                },
+                Evidence::Label => match previous {
+                    // Preserve an actual addition or an earlier general
+                    // change that still requires authoritative MIME retrieval.
+                    Some(HistoryOp::FullFetch { added }) => HistoryOp::FullFetch { added: *added },
+                    Some(HistoryOp::Delete) => HistoryOp::FullFetch { added: false },
+                    _ => HistoryOp::LabelSnapshot,
+                },
+            };
+            page_ops.insert(id, (event_id, op));
+        }
+    }
+    Ok(page_ops)
 }
 
 #[derive(Clone, Copy)]
@@ -1436,53 +1515,7 @@ impl GmailSyncEngine {
                 }
             }
 
-            let mut page_ops: HashMap<String, (u64, HistoryOp)> = HashMap::new();
-            for rec in page.history {
-                let event_id = rec.id.ok_or_else(|| {
-                    GmailError::new(
-                        GmailErrorKind::InvalidResponse,
-                        "gmail_missing_history_record_id",
-                        "Gmail history record did not include its history ID",
-                    )
-                })?;
-                for added in rec.messages_added {
-                    let id = added.message.id;
-                    if page_ops.get(&id).is_none_or(|(prev, _)| event_id >= *prev) {
-                        page_ops.insert(id, (event_id, HistoryOp::FullFetch { added: true }));
-                    }
-                }
-                // A page can combine events older and newer than an already
-                // archived snapshot. Replaying a merged label delta would
-                // overwrite unrelated newer labels (including local actions).
-                // Coalesce by ID, but fetch the authoritative current resource.
-                for id in rec
-                    .labels_added
-                    .into_iter()
-                    .map(|change| change.message.id)
-                    .chain(
-                        rec.labels_removed
-                            .into_iter()
-                            .map(|change| change.message.id),
-                    )
-                {
-                    if page_ops.get(&id).is_none_or(|(prev, _)| event_id >= *prev) {
-                        let op = match page_ops.get(&id) {
-                            Some((_, HistoryOp::FullFetch { added })) => {
-                                HistoryOp::FullFetch { added: *added }
-                            }
-                            Some((_, HistoryOp::Delete)) => HistoryOp::FullFetch { added: false },
-                            _ => HistoryOp::LabelSnapshot,
-                        };
-                        page_ops.insert(id, (event_id, op));
-                    }
-                }
-                for del in rec.messages_deleted {
-                    let id = del.message.id;
-                    if page_ops.get(&id).is_none_or(|(prev, _)| event_id >= *prev) {
-                        page_ops.insert(id, (event_id, HistoryOp::Delete));
-                    }
-                }
-            }
+            let page_ops = plan_history_page(page.history)?;
 
             // Provider pages can change when fetched again. Skip a durable
             // partial prefix only if the exact ordered per-message operation
@@ -1736,13 +1769,12 @@ impl GmailSyncEngine {
             acct,
             lease_token,
         } = lease;
-        if self
+        if let Some(started) = self
             .store
-            .has_active_archived_message(ws, acct, message_id)
+            .active_archived_message_observation_start(ws, acct, message_id)
             .await
-            .map_err(|_| db_err("has_active_archived_message"))?
+            .map_err(|_| db_err("active_archived_message_observation_start"))?
         {
-            let started = Utc::now();
             match self
                 .client
                 .get_message_label_snapshot(
@@ -2727,6 +2759,11 @@ fn normalize_archive_message(
     msg: &MessageResource,
 ) -> Result<getrich_integrations::gmail::ParsedGmailMessage, GmailError> {
     let mut m = parse_gmail_message(msg);
+    if m.body_parse_error || !m.external_body_parts.is_empty() {
+        return Err(invalid_archive_content(
+            "Gmail MIME body is malformed or incomplete",
+        ));
+    }
     if !valid_archive_id(&m.id)
         || !valid_archive_id(&m.thread_id)
         || m.label_ids.iter().any(|id| !valid_archive_id(id))
@@ -2801,4 +2838,74 @@ fn archive_write_error(err: getrich_db::pool::DbError, op: &str) -> GmailError {
         return invalid_archive_content("Gmail text could not be represented by the archive");
     }
     db_err(op)
+}
+
+#[cfg(test)]
+mod history_page_tests {
+    use super::*;
+
+    #[test]
+    fn generic_history_record_fetches_unclassified_changes_without_new_mail_intent() {
+        let records:Vec<HistoryRecord>=serde_json::from_value(serde_json::json!([
+            {"id":"101","messages":[{"id":"generic-only"},{"id":"generic-only"},{"id":"added"},{"id":"deleted"},{"id":"label"}],
+             "messagesAdded":[{"message":{"id":"added"}}],
+             "messagesDeleted":[{"message":{"id":"deleted"}}],
+             "labelsAdded":[{"message":{"id":"label"},"labelIds":["UNREAD"]}]}
+        ])).unwrap();
+        let ops = plan_history_page(records).unwrap();
+        assert_eq!(
+            ops.len(),
+            4,
+            "generic-only ID must not silently disappear from the page"
+        );
+        assert!(matches!(
+            ops.get("generic-only"),
+            Some((101, HistoryOp::FullFetch { added: false }))
+        ));
+        assert!(matches!(
+            ops.get("added"),
+            Some((101, HistoryOp::FullFetch { added: true }))
+        ));
+        assert!(matches!(ops.get("deleted"), Some((101, HistoryOp::Delete))));
+        assert!(matches!(
+            ops.get("label"),
+            Some((101, HistoryOp::LabelSnapshot))
+        ));
+    }
+    #[test]
+    fn duplicate_and_unordered_history_records_keep_specific_evidence_and_version() {
+        let records:Vec<HistoryRecord>=serde_json::from_value(serde_json::json!([
+            {"id":"103","messages":[{"id":"new"},{"id":"later-general"},{"id":"later-after-delete"},{"id":"same-delete"},{"id":"same-label"}]},
+            {"id":"101","messagesAdded":[{"message":{"id":"new"}}],
+             "labelsAdded":[{"message":{"id":"later-general"},"labelIds":["INBOX"]}],
+             "messagesDeleted":[{"message":{"id":"later-after-delete"}}]},
+            {"id":"103","labelsAdded":[{"message":{"id":"same-label"},"labelIds":["INBOX"]}],
+             "messagesAdded":[{"message":{"id":"same-delete"}}]},
+            {"id":"103","messagesDeleted":[{"message":{"id":"same-delete"}}]}
+        ])).unwrap();
+        let ops = plan_history_page(records).unwrap();
+        assert_eq!(ops.len(), 5);
+        assert!(matches!(
+            ops.get("new"),
+            Some((103, HistoryOp::FullFetch { added: true }))
+        ));
+        assert!(matches!(
+            ops.get("later-general"),
+            Some((103, HistoryOp::FullFetch { added: false }))
+        ));
+        // A later unclassified change after deletion is an unknown state,
+        // not permission to fabricate a newer deletion history ID.
+        assert!(matches!(
+            ops.get("later-after-delete"),
+            Some((103, HistoryOp::FullFetch { added: false }))
+        ));
+        assert!(matches!(
+            ops.get("same-delete"),
+            Some((103, HistoryOp::Delete))
+        ));
+        assert!(matches!(
+            ops.get("same-label"),
+            Some((103, HistoryOp::LabelSnapshot))
+        ));
+    }
 }

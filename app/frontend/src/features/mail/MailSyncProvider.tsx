@@ -291,7 +291,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
             'health:send-unconfirmed',
             `mail-health:send:unconfirmed:${summary.sendUnconfirmed}`,
             '邮件发件存在待确认任务',
-            `当前有 ${summary.sendUnconfirmed} 封已发邮件待确认状态`,
+            `当前有 ${summary.sendUnconfirmed} 封邮件尚未完成发送核对，请勿重复发送`,
           );
         } else {
           dismissAlerts('health:send-unconfirmed');

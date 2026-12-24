@@ -44,7 +44,7 @@ Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证
 
 ## 使用边界
 
-- CRM 仍用已有存储。启用本机邮件归档后，可将已授权邮箱的正文和附件描述写入 PostgreSQL；不下载附件本体。详见[邮件归档契约](contracts/mail-archive.md)。
+- 真实 CRM、待办与邮件使用 PostgreSQL，演示或无真实账户 API 的本机浏览器模式另有隔离存储。启用邮件归档后，可将已授权邮箱的正文和附件描述写入 PostgreSQL；不下载附件本体。详见[邮件归档契约](contracts/mail-archive.md)。
 
 ### 邮箱授权的存储边界
 
@@ -61,26 +61,35 @@ Rust 应用将邮箱身份写入 `facai.mail_accounts`，OAuth 密文写入 `fac
 
 ## 备份与恢复
 
-从生产部署目录执行，命令只需要 Docker Compose 和服务器已有镜像。备份中包含业务数据，权限设为 `0600`，并另行安全保存原私有部署配置（尤其应用主密钥）及当前镜像 digest。不要把凭据和业务备份放进镜像或提交 Git。
+从生产部署目录执行，命令只需要 Docker Compose 和服务器已有镜像。备份中包含业务数据，权限设为 `0600`，并另行安全保存原私有部署配置（尤其应用主密钥）及当前镜像 digest。不要把凭据和业务备份放进镜像或提交 Git。数据库 dump 不包括 Codex 的独立 `codex_data` 卷或其他进程外文件；需要保存此授权和工作目录时单独保护该卷，或者恢复后重新授权。
 
 ```sh
 cd /opt/GetRich
+set -e
 umask 077
 mkdir -p "$HOME/getrich-backups"
-docker compose exec -T postgres pg_dump -Fc --no-owner -U facai_owner -d facai > "$HOME/getrich-backups/facai-$(date +%F-%H%M%S).dump"
+backup="$HOME/getrich-backups/facai-$(date +%F-%H%M%S).dump"
+(set -C; docker compose exec -T postgres pg_dump -Fc --no-owner -U facai_owner -d facai > "$backup")
+test -s "$backup"
+docker compose exec -T postgres pg_restore --list < "$backup" > /dev/null
 ```
 
 ### 隔离恢复演练
 
-先用同一个生产镜像及 PostgreSQL 大版本，在**另一个 Compose 项目、全新的数据库目录、不同回环端口**启动数据库和一次性初始化任务，让原有角色先在新实例创建。不要接入真实邮件服务。以下在该隔离目录执行；`facai_restore` 是单独的新建数据库，不是应用当前连的 `facai`：
+先用同一个生产镜像及 PostgreSQL 大版本，在**另一个 Compose 项目、全新的数据库目录、不同回环端口**启动数据库和一次性初始化任务，让原有角色先在新实例创建。不要接入真实邮件服务。模板包含固定项目名 `getrich`，只换目录不等于换项目。必须使用独立私有配置和全新数据目录，并在每条命令显式传入同一个新项目名。以下在该隔离目录执行；`facai_restore` 是单独的新建数据库，不是应用当前连的 `facai`：
 
 ```sh
 set -e
-docker compose up -d --wait postgres
-docker compose run --rm --no-deps migrate
-docker compose exec -T postgres createdb -U facai_owner facai_restore
-docker compose exec -T postgres pg_restore --exit-on-error --single-transaction --no-owner -U facai_owner -d facai_restore < "$HOME/getrich-backups/facai-YYYY-MM-DD-HHMMSS.dump"
-docker compose exec -T postgres psql -U facai_owner -d facai_restore -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM facai.schema_migrations;'
+# 当前目录必须是专门创建的隔离恢复目录，绝非 /opt/GetRich
+project="getrich-restore-$(date +%Y%m%d%H%M%S)"
+test ! -e ./data/postgres/PG_VERSION
+docker compose -p "$project" up -d --wait postgres
+docker compose -p "$project" run --rm --no-deps migrate
+docker compose -p "$project" exec -T postgres createdb -U facai_owner facai_restore
+# 将 BACKUP_FILE 设置为待恢复的已验证备份绝对路径
+test -s "${BACKUP_FILE:?请先设置备份绝对路径}"
+docker compose -p "$project" exec -T postgres pg_restore --exit-on-error --single-transaction --no-owner -U facai_owner -d facai_restore < "$BACKUP_FILE"
+docker compose -p "$project" exec -T postgres psql -U facai_owner -d facai_restore -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM facai.schema_migrations;'
 ```
 
 恢复后比对源库的业务计数、迁移账本和必要的账号权限；要验证应用能读历史加密记录，隔离环境必须使用备份时的主密钥。正式恢复需要独立变更计划和停机窗口，不能在生产库直接试跑 `pg_restore`。重启应用不能代替备份；不要用 `docker compose down -v` 来重启数据库。

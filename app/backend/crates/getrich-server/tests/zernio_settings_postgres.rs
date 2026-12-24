@@ -321,7 +321,7 @@ async fn zernio_and_provider_credentials_are_verified_encrypted_and_admin_only()
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
-        http_client: reqwest::Client::new(),
+        http_client: getrich_integrations::http_client_builder().build().unwrap(),
         gmail_client: GmailClient::new(),
         gmail_store: Some(gmail_store.clone()),
         gmail_token_manager: GmailTokenManager::new(),

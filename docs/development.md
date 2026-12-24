@@ -4,23 +4,27 @@
 
 在项目根目录操作，使用 Node.js 24、npm 11；仓库统一使用 npm workspaces 和一份 `package-lock.json`。
 
+OpenAPI 生成工具由根 workspace 统一管理，前端仍通过 `npm run api:generate` 的 workspace 脚本生成 SDK。当前根目录对生成工具的 `cross-spawn`、`semver`、`js-yaml` 使用定向安全版本覆盖；后续更新生成工具时应重新核对覆盖是否仍必要，并以生成结果及 CI 契约检查为准。Node 类型声明与 Node 24 运行时对齐。
+
+Rust 网络层统一使用 Reqwest 0.13。共享 HTTP 客户端和桌面核心显式初始化既有 ring TLS provider，继续验证证书与主机名；Gmail 发件专用客户端禁止 HTTP 自动重试及重定向。对需要 DNS/IP 固定校验的用户配置 HTTPS 入口，不使用代理绕过目标地址校验。升级网络或 TLS 依赖后需分别验收 Linux 容器 HTTPS、Windows 系统代理及登录会话，不能以 Mac 编译代替。
+
 ```sh
 npm ci
-npm run dev
 npm run check
 npm test
 npm run format:check
 npm run build
-npm run serve
 ```
+
+开发热更新使用 `npm run dev`，构建后的独立预览使用 `npm run serve`；两者是常驻进程，分别在独立终端启动。
 
 ### Mac mini 本机运行入口
 
-本机测试使用不纳入 Git 的 `dev/`。基础 Compose 与私有环境文件管理 Rust 应用和 PostgreSQL；数据库不发布端口。镜像模式不挂载前端源码。若本机另有开发 override，4178 可以由 Vite 热更新提供，站内 API 则转发给 Rust；切换前先核对实际 Compose 服务和端口，不把 override 当生产配置。
+本机测试使用不纳入 Git 的 `dev/`。基础 Compose 与私有环境文件管理 Rust 应用、PostgreSQL 与可选 Redis 加速层；数据库及 Redis 不发布端口。镜像模式不挂载前端源码。若本机另有开发 override，4178 可以由 Vite 热更新提供，站内 API 则转发给 Rust；切换前先核对实际 Compose 服务和端口，不把 override 当生产配置。
 
 若 4178 已占用，请用不同临时端口做隔离预览，不重启正在使用的容器。前端可直接从 `app/frontend/` 运行 `../../node_modules/.bin/vite --host 127.0.0.1 --port 4380 --strictPort`；根目录 `preview.mjs` 仍保留已有启动兼容。
 
-本机 Compose 使用只读应用数据目录时，先以运行应用的用户创建 `${FACAI_RUST_APPDATA}/ai/codex`（权限 `0700`），再将该子目录单独以读写方式挂载到 `/data/app/ai/codex`。Codex 在该目录保存各账号的授权状态和工作目录，重建容器后继续使用原授权。
+现行 Compose 模板使用 `FACAI_APP_DATA_DIR=/var/lib/getrich/codex` 与专属 `codex_data` 命名卷。若仍使用旧本机私有 override，且只读应用数据目录时，先以运行应用的用户创建 `${FACAI_RUST_APPDATA}/ai/codex`（权限 `0700`），再将该子目录单独以读写方式挂载到 `/data/app/ai/codex`。Codex 在该目录保存各账号的授权状态和工作目录，重建容器后继续使用原授权。
 
 `npm run format` 统一前端、脚本和文档格式；编辑器遵循根目录 `.editorconfig` 与 `.prettierrc.json`。
 
@@ -32,7 +36,7 @@ CRM 设置与搜索详情运行 `node scripts/browser/crm-settings.mjs`，聊天
 
 Zernio 的集成配置、Chat 收发与部署边界见 [Zernio 接入](zernio.md)。集成设置用 `node scripts/browser/integration-settings.mjs` 验收；脚本隔离浏览器、拦截业务请求，不触发真实外部连接。
 
-工作流在 `.github/workflows/docker-image.yml`。PR、推送 `main` 和手动运行都会执行 `npm run check`、`npm test`，并校验生产双容器编排、空 PostgreSQL 初始化与迁移兼容、生产镜像页面与资源、邮件模块是否打包，以及开发 API 是否保持关闭。Node 构建工具统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1；Docker 基础镜像固定多架构 digest。
+工作流在 `.github/workflows/docker-image.yml`。PR、推送 `main` 和手动运行都会执行 `npm run check`、`npm test`，并校验生产三服务编排（App、PostgreSQL、Redis）及一次性迁移、空 PostgreSQL 初始化与迁移兼容、生产镜像页面与资源、邮件模块是否打包，以及开发 API 是否保持关闭。Node 构建工具统一为 24（本机可用 `nvm use`），CI 使用 npm 11.12.1；Docker 基础镜像固定 digest；核心邮件浏览器门禁每次运行，完整浏览器套件在 push / 手动运行时执行；Rust 集成回归要求真实隔离 Redis 与 PostgreSQL。
 
 校验通过后，推送 `main` 按根目录 `VERSION` 发布版本标签（如 `:1.2.3`）；正式版同时更新 `ghcr.io/kevinlaucn/getrich:main`，预发布版本不更新 `:main`。每次发布另带 `sha-<完整提交号>` 标签，运行摘要记录镜像 digest。PR 不发布；手动运行默认只校验，在 `main` 显式勾选 `publish_image` 才发布。生产镜像只发布 `linux/amd64`，与生产服务器架构一致。ARM64 开发机可以从源码构建本机镜像。
 
@@ -48,11 +52,15 @@ Web 镜像在构建阶段为带指纹的 JS/CSS 生成 Brotli/gzip 副本，按�
 
 ```sh
 docker build --target production -t getrich:local .
+node scripts/check-production-compose-image.mjs getrich:local
 node scripts/check-release-image.mjs getrich:local
 node scripts/check-admin-image.mjs getrich:local
 node scripts/check-https-image.mjs getrich:local
 node scripts/check-release-compose.mjs
-bash scripts/check-db-migrations.sh
+cargo build --locked --bin getrich-bootstrap
+# 与 CI 一致，传入已编译的 bootstrap 绝对路径（支持外置构建缓存）
+TARGET_DIR="$(cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).target_directory')"
+bash scripts/check-db-migrations.sh "$TARGET_DIR/debug/getrich-bootstrap"
 bash app/backend/tests/run-rust-postgres.sh
 ```
 
@@ -67,18 +75,19 @@ node scripts/check-mail-container-recovery.mjs getrich:local
 
 脚本使用随机 Compose 项目、回环端口、临时 PostgreSQL、Redis、测试管理员和模拟 Gmail API，只允许发送到 `recipient@example.test`。发件覆盖 3 秒和 5 秒撤销窗口内暂停并恢复 App、重复请求、到期前撤销，以及停 Redis 后强杀和重建 App，同时核对数据库状态、尝试次数和模拟发送次数。收件覆盖补拉正文部分失败时保留上次成功时间、恢复后再更新时间。该检查不覆盖真实邮箱、服务商已经受理后强杀、在途历史同步或跨版本升级。
 
-生产部署使用 [HTTPS 与数据库初始化](production-https.md) 的编排与按服务拆分的环境文件。提交不包含私有 `.env` 或实际的 `config/*.env`。服务器用不可变 `GETRICH_IMAGE` 拉取、启动应用和一次性迁移任务，不在服务器构建、克隆源码或人工执行 SQL。宿主机反代独立管理 HTTPS，应用和长期数据库以外不运行其他生产容器；可选邮件任务由 Rust 应用执行，不新增 Compose profile。
+生产部署使用 [HTTPS 与数据库初始化](production-https.md) 的编排与按服务拆分的环境文件。提交不包含私有 `.env` 或实际的 `config/*.env`。服务器用不可变 `GETRICH_IMAGE` 拉取、启动应用和一次性迁移任务，不在服务器构建、克隆源码或人工执行 SQL。宿主机反代独立管理 HTTPS，应用、PostgreSQL 与 Redis 以外不默认新增常驻生产容器；可选邮件任务由 Rust 应用执行，不新增 Compose profile。
 
 工作台统一以 `/app` 为入口（例如 `/app/mail`、`/app/settings/account`）。登录页保留 `/sign-in`，API 保留 `/api/`。打开 `/` 或 `/app` 时，登录后按个人落地页进入，默认是 `/app/home`。旧的无前缀页面链接会跳到新路径并保留查询参数；旧 Hash 路由不再解析。预览服务不对未知资源或 API 返回入口 HTML。
 
 ## 安装 ReUI 组件
 
 ```sh
-cd frontend
-npx shadcn@latest add @reui/<组件名>
+cd app/frontend
+# 将下面的组件 ID 替换为官方 registry 中实际需要的组件
+npx shadcn@latest add @reui/accordion
 ```
 
-`app/frontend/components.json` 保留已验证的 `registry.collectui.pro` 授权地址；`app/frontend/.env.local` 保存 `REUI_LICENSE_KEY`，不提交或共享。它只给 CLI 使用，不加 `VITE_` 前缀，以免进入浏览器构建。新环境可以从 `.env.example` 复制变量名后自行填入授权。
+`app/frontend/components.json` 保留已验证的 `registry.collectui.pro` 授权地址；`app/frontend/.env.local` 保存 `REUI_LICENSE_KEY`，不提交或共享。它只给 CLI 使用，不加 `VITE_` 前缀，以免进入浏览器构建。新环境可以从 `app/frontend/.env.example` 复制变量名后自行填入授权。
 
 官方组件继续落在 `app/frontend/src/components/ui` 或 `components/blocks`，与 registry 默认结构一致，便于后续对比更新。不要直接覆盖带有中文事件和插槽的块，先用 CLI `--diff` 检查。
 
@@ -95,15 +104,11 @@ npx shadcn@latest add @reui/<组件名>
 
 首页展示运营总览；日期、币种、模块和空状态口径见 [首页说明](dashboard.md)。首页数据统一经 `services/dashboard.ts` 读取。
 
-订单与邮箱列表复用 `hooks/useListGlide.ts`、`components/common/ListGlide.tsx` 和 `styles/records.css`：首次进入淡入，同一列表换行滑动 280ms，相邻分隔线随高亮隐藏。滚动、筛选和切换视图会清除旧位置；触屏不触发悬停，系统减少动态效果时关闭位移动画。邮件分组标题不参与高亮。
-
-网站消息会话、全局搜索结果也复用同一动画；会话选中态继续保留。订单、询价、库存、客户列表本身共用 RecordList。图表、消息正文、设置行及含多个操作的助手建议卡不套用整行高亮。
-
-邮箱文件夹导航、网站消息筛选导航也复用同一高亮。导航启用 `trackWidth`，同时跟踪横纵位置和宽度，支持横排及手机换行；保留独立选中背景，移出指针只隐藏悬停层。导航不显示列表分隔线。
+页签保留公共滑动轨道；邮件、聊天、询价、客户等列表与导航使用统一即时 CSS 悬停/选中状态，不逐行测量或复用页签滑动层。具体规范见 [UI 交互](ui.md)。
 
 ## 邮件与聊天
 
-- 真实邮箱使用已授权的 Gmail，地址稳定标识线程，列表与正文按归档覆盖情况优先读取本地；外链图片、跟踪、附件和原文按[邮箱接入说明](gmail-mail.md)与[邮件归档契约](contracts/mail-archive.md)处理。演示模式不请求外部邮箱，不把示例资料当作真实数据。
+- 真实邮箱使用已授权的 Gmail，本地邮箱 UUID 与 Gmail 原始 Thread ID 标识线程，列表与正文按归档覆盖情况优先读取本地；外链图片、跟踪、附件和原文按[邮箱接入说明](gmail-mail.md)与[邮件归档契约](contracts/mail-archive.md)处理。演示模式不请求外部邮箱，不把示例资料当作真实数据。
 - 写信、回复和转发复用共用编辑器和现有弹窗。真实邮件的草稿异步保存在本机；支持的真实发信走服务端授权和任务状态，受理不等于已发出。不把演示模式的定时发送界面当成生产能力。
 - 列表分页与滚动恢复参见[共享列表规范](architecture.md)。行菜单、键盘快捷键和详情操作共用已有配置，具体能力由真实账号权限和当前视图决定。
 - Chat 真实模式接入已绑定的 Zernio 渠道，支持分页读会话与现有会话纯文本回复；独立站访客聊天仍未接入。Webhook 回执用于刷新列表，不表示 Chat 已有系统通知。详见[会话契约](contracts/chat-conversations.md)与[通知边界](architecture.md#通知边界)。
@@ -128,9 +133,9 @@ npx shadcn@latest add @reui/<组件名>
 - **缓存与运行预算**：所有进程内缓存必须有界（TTL + LRU + 并发去重 + 授权/启停失效），严禁无界 `HashMap`/数组、持锁等待网络与无界 `tokio::spawn`；后端保持连接池、HTTP Client 复用、优雅停止与重启恢复。
 - **性能与可观测性验收目标（非当前实测值）**：乐观更新交互可见反馈 P95 ≤ 100ms、热缓存切换 P95 ≤ 100ms、INP P75 ≤ 200ms、LCP P75 ≤ 2.5s、CLS P75 ≤ 0.1、轻量本地 API P95 ≤ 100ms、异步任务受理 P95 ≤ 200ms；优先使用现有 `tracing` 与浏览器性能工具，不默认引入 Prometheus/Grafana 等常驻监控容器。
 
-邮件、网站消息和询价记录统一调用 `useMessageListGlide`（位于 `hooks/useListGlide.ts`），公共默认按实际行测量悬浮层的横纵坐标、宽高及滚动偏移。不要在业务 CSS 再补一份悬浮宽度或动画。悬浮背景、圆角、动画及分隔线淡出继续由 `ListGlide` 和 `styles/records.css` 管理；选中的会话、邮件和记录保留各自业务状态，同时隐藏相邻分隔线。
+邮件、网站消息和询价记录复用公共列表行 CSS 状态，选中与未读由业务层提供；不要新增悬浮位置测量或复制动画。
 
-客户和询价目录的来源/渠道行使用邮箱资料库的普通行距，类型分类保留紧凑行，分组标题共用 `workspace-nav-section`。客户表格不显示操作列：点击整行查看详情，客户名称菜单保留查看和编辑入口。表头通过官方 Data Grid 的样式插槽复用 TAB 轨道的背景、圆角与公共 ListGlide，表头排序仍使用官方控件；未修改官方表格渲染器。
+客户和询价目录的来源/渠道行使用邮箱资料库的普通行距，类型分类保留紧凑行，分组标题共用 `workspace-nav-section`。客户表格不显示操作列：点击整行查看详情，客户名称菜单保留查看和编辑入口。表头通过官方 Data Grid 的样式插槽复用主题背景和圆角，表头排序仍使用官方控件；未修改官方表格渲染器。
 
 工作区 CRM 的“客户等级”与来源复用同一设置组件及官方 Sortable，支持添加、改名、拖拽排序和删除未使用项。等级通过稳定 `levelId` 关联联系人与公司；表格和详情读取当前名称，改名不丢关联，表单按设置顺序显示，可选择“未设置”。已有 `fcj-crm-v1` 数据没有等级配置时补空列表，不覆盖客户或来源数据，也不自动分配等级。
 
@@ -138,11 +143,11 @@ npx shadcn@latest add @reui/<组件名>
 
 “客户”右侧使用官方 ReUI Data Grid（TanStack v9）和 DataGridColumnHeader，保留排序、中文分页与查看详情。联系人表包含联系人（附联系方式）、公司、来源、订单、销售额、客户等级、上次沟通、状态和备注；公司表将公司关系列改为联系人数。未接入的交易、等级和沟通数据显示“—”，不生成假统计。表格按官方固定列宽在栏内横向滚动，避免多字段挤压姓名。
 
-客户侧栏分“客户类型”和“来源”，新建菜单分别创建联系人和公司，联系人可关联已有公司。表格行的编辑复用新建表单，可调整名称、联系方式、公司、来源和备注，保留记录 ID 与原状态。搜索覆盖名称、公司、联系方式、编号、来源、状态与备注。工作区新增 `/app/settings/crm`，使用官方 Sortable 管理来源的新增、改名、删除与顺序；客户侧栏读取同一来源列表，“所有来源”是固定聚合入口。来源通过稳定 ID 关联，改名/重排不丢关联；有客户引用的来源不可删除。初始“邮件”来源保留历史样例。CRM 数据由 `features/crm/crm-browser-store.ts` 提供，当前保存在浏览器 `fcj-crm-v1`，不连接真实后端。写入失败不更新界面快照。全局搜索共用该数据入口，新增记录可直接打开。招财 AI 从工作台右下角打开。
+客户侧栏分“客户类型”和“来源”，新建菜单分别创建联系人和公司，联系人可关联已有公司。表格行的编辑复用新建表单，可调整名称、联系方式、公司、来源和备注，保留记录 ID 与原状态。搜索覆盖名称、公司、联系方式、编号、来源、状态与备注。工作区新增 `/app/settings/crm`，使用官方 Sortable 管理来源的新增、改名、删除与顺序；客户侧栏读取同一来源列表，“所有来源”是固定聚合入口。来源通过稳定 ID 关联，改名/重排不丢关联；有客户引用的来源不可删除。初始“邮件”来源保留历史样例。CRM 数据由 `services/crm-browser-store.ts` 提供（features 中同名文件仅转导），在独立演示／浏览器模式保留浏览器存储；真实 Web 与桌面由 `services/crm.ts` 调用服务端 CRM API，PostgreSQL 为权威，旧浏览器数据按明确的导入流程处理，不作为服务端失败时的替代写入。写入失败不更新界面快照。全局搜索在真实模式使用服务端权限范围内的 CRM 搜索 API；招财 AI 从右侧全局工具栏打开。
 
 询价页左侧保留全部询价、待报价、跟进中，并增加等设计稿和已报价的直接入口；渠道和搜索可组合。右侧复用 RecordList 和原详情，客户、需求、编号、渠道、时间、状态及备注仍可查看，不发送真实报价。空结果提供清除入口。
 
-DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景，复用 ListGlide。useListGlide 的可选 rowSelector 识别官方表格的 data-row-id，不修改官方渲染器，也不复制一套表格动画。所有原有默认选择器及列表行为保留。
+DataGrid 使用公开样式插槽和统一 CSS 悬浮规则，不修改官方渲染器，不为表格复制或重新启用滑动动画。
 
 双栏用 `app/frontend/src/components/common/WorkspaceSplit.tsx`，在 AppShell 的主工作区内部负责左栏宽度、分隔线、独立滚动与窄屏行为。左栏用 `WorkspaceSplitSidebar`，右栏用 `WorkspaceSplitMain`，独立滚动区使用 `workspace-split-scroll`。设置使用 `narrow="switch"` 和 `activePane`；其他页面按实际 List/Detail 关系选择堆叠或切换。页面自行处理选择、筛选及保存，不自动恢复焦点，不在布局内写邮箱或会话逻辑。
 
@@ -168,19 +173,19 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 
 生产在私有 `config/app.env` 配置 `GETRICH_ADMIN_EMAIL` 和 `GETRICH_ADMIN_VERIFIER`（已有本机环境可继续使用旧变量）。
 用 `node scripts/admin-password-verifier.mjs 管理员邮箱` 从标准输入读取密码并输出哈希（不要把密码放进命令参数、Git 或镜像）。更换邮箱或密码时重新生成哈希并重启应用；重启后旧会话失效。
-生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。公网单管理员部署按 [HTTPS 部署说明](production-https.md) 配置；回环/SSH 私用仍将公开 origin 留空。账户登录本身不需要数据库；将邮件 provider 和数据库部署参数配置完成后，通过应用内集成管理保存 Google OAuth Client ID/Secret并授权邮箱。此模式要求有效管理员会话；授权回调只接受一次性状态，且发起会话必须仍有效。Google Cloud 需登记同一 Origin 加 `/api/integrations/gmail/callback`；本机模式可继续使用 `http://localhost:4178`。发信和邮件状态写入依实际会话及邮箱授权执行，不按开发或生产人为禁用；Webhook、后台归档及浏览器后台推送仍分别受各自能力和配置约束。
+生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。公网单管理员部署按 [HTTPS 部署说明](production-https.md) 配置；回环/SSH 私用仍将公开 origin 留空。独立无数据库预览可使用进程内会话；托管 Docker 正式登录采用 PostgreSQL 持久会话，正常更换 App 不失效，凭据改变或过期会失效。配置数据库后，通过应用内集成管理保存 Google OAuth Client ID/Secret并授权邮箱。此模式要求有效管理员会话；授权回调只接受一次性状态，且发起会话必须仍有效。Google Cloud 需登记同一 Origin 加 `/api/integrations/gmail/callback`；本机模式可继续使用 `http://localhost:4178`。发信和邮件状态写入依实际会话及邮箱授权执行，不按开发或生产人为禁用；Webhook、后台归档及浏览器后台推送仍分别受各自能力和配置约束。
 
 ## Rust + TypeScript 常用开发与验证命令
 
 - 重新生成 OpenAPI 规格与 `@hey-api/openapi-ts` 客户端：`npm run api:generate`
 - 前端严格类型检查：`./node_modules/.bin/tsc -p app/frontend/tsconfig.json --noEmit`
 - 架构、Token 与 OpenAPI 契约检查：`npm run check`
-- 前端生产构建：`FACAI_ACCOUNT_API_BUILD=1 npm run build --workspace @getrich/frontend`
+- 前端生产构建：`GETRICH_PRODUCTION_BUILD=1 FACAI_ACCOUNT_API_BUILD=1 npm run build --workspace @getrich/frontend`
 - 公共工作区页签的 Chromium 回归：将 `GETRICH_PREVIEW_URL` 指向隔离的本地 Vite 预览，执行 `node scripts/browser/focus-audit.mjs --workspace-tabs`。脚本屏蔽业务网络，在七个入口和五档宽度验证点击区、SVG 轨道、页签高度与切换后尺寸。使用同一脚本的 `--workspace-dialogs` 检查代表性真实页面弹窗；`GETRICH_FOCUS_THEME=dark` 可验证深色。
 - 长图文邮件展开：将 `GETRICH_PREVIEW_URL` 指向隔离 Vite 后，执行 `node scripts/browser/mail-reader.mjs --thread-motion-only`，检查冷加载卡片高度、第一目标与最终高度、正文缓存复用、有源尺寸变化时就地更新、窄屏键盘和减少动画偏好。`--thread-header-only` 检查标题不参与高度动画、悬浮不改变箭头槽位、键盘和触屏可操作，以及展开详情时直接显示完整时间。`--reader-image-policy` 独立验证图片授权、失败与追踪拦截。对生产构建的隔离预览运行 `node scripts/browser/mail-reader.mjs --reader-csp`，以真实 HTTP CSP 响应头回归隐藏预览文案、邮件原有边框与背景、媒体查询及外链图片拦截。
   同一隔离 Chromium 长图文样例：旧实现先展开到加载态 250px 再跳至 1,632px（1,382px 跳变）；新实现加载时卡片保持 50px，首次动画目标和结束高度均为 1,632px（240ms，二次跳变 0px）。样例重复打开的正文请求由 2 次降为 1 次。不把隔离样例结果等同于真实邮件、弱网或 Windows WebView 的性能。
 - 前端与仓库工具测试：`npm test`。旧测试若直接启动 Node 后端，不再计入现行覆盖；以 Rust 实际接口和隔离数据库回归为准。
-- Rust 格式、Lint 与测试：`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+- Rust 格式、Lint 与测试：`cargo fmt --all --check`、`node scripts/release/rust-preflight.mjs server`、服务端 crate 测试命令见 [数据库测试](database-tests.md)；Windows 原生 Lint/构建使用 Windows 实机或 CI。数据库与 Redis 独立回归见 [测试说明](database-tests.md)。
 
 ## 发布前 Rust 检查
 

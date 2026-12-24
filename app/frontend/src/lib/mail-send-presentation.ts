@@ -61,6 +61,18 @@ export function mailSendPresentation(
     };
     return { category: 'accepted', title: '邮箱服务已受理', detail: null };
   }
+  if (state === 'unconfirmed' && code === 'send_accepted_unconfirmed') return {
+    category: 'accepted', title: '邮箱服务已受理，需人工核对已发送箱',
+    detail: '自动核对已结束，请在邮箱的「已发送」中人工核实。不要再次发送。', actionLabel: '查看发送记录',
+  };
+  if (state === 'unconfirmed' && code === 'send_unconfirmed') return {
+    category: 'unknown', title: '发送结果需人工核对',
+    detail: '自动核对已结束，发送结果未知。请在邮箱的「已发送」中人工核实，不要再次发送。', actionLabel: '查看发送记录',
+  };
+  if (state === 'unconfirmed' && code === 'send_accepted_reconciling') return {
+    category: 'accepted', title: '邮箱服务已受理，已发送箱待核对',
+    detail: '邮箱服务已接受邮件，但尚未核实已发送箱记录。请勿再次发送。', actionLabel: '查看发送记录',
+  };
   if (state === 'unconfirmed') return {
     category: 'unknown', title: '发送结果待核对',
     detail: '请与邮箱的「已发送」核对。这条记录不会自动重发。', actionLabel: '查看发送记录',

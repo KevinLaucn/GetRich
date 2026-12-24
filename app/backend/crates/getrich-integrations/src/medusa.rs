@@ -94,7 +94,7 @@ pub async fn verify_medusa_admin(
                     MedusaApiError::Unavailable(err.message().to_owned())
                 }
             })?;
-        let client = reqwest::Client::builder()
+        let client = crate::http_client_builder()
             .timeout(REQUEST_TIMEOUT)
             .redirect(Policy::none())
             .build()

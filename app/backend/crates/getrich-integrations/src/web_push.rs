@@ -8,7 +8,7 @@ use hmac::{Hmac, Mac};
 use p256::ecdh::EphemeralSecret;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::{Generate, sec1::ToSec1Point};
 use p256::{PublicKey, SecretKey};
 use rand::RngCore;
 use reqwest::redirect::Policy;
@@ -72,7 +72,7 @@ pub async fn load_web_push_vapid(path: &str) -> Result<VapidConfig, String> {
         .map_err(|_| "Invalid Web Push keys.".to_string())?;
     let secret =
         SecretKey::from_slice(&priv_bytes).map_err(|_| "Invalid Web Push keys.".to_string())?;
-    let derived_pub = secret.public_key().to_encoded_point(false);
+    let derived_pub = secret.public_key().to_sec1_point(false);
     if URL_SAFE_NO_PAD.encode(derived_pub.as_bytes()) != public_key {
         return Err("Invalid Web Push keys.".to_string());
     }
@@ -154,49 +154,43 @@ fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Vec<u8> {
     out
 }
 
-pub fn build_web_push_client() -> reqwest::Client {
-    reqwest::Client::builder()
+pub fn build_web_push_client() -> Result<reqwest::Client, reqwest::Error> {
+    crate::http_client_builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
-/// Encrypt payload using RFC 8291 (aes128gcm) and send with VAPID JWT authorization.
-pub async fn send_web_push(
+struct PreparedWebPush {
+    endpoint: String,
+    authorization: String,
+    body: Vec<u8>,
+}
+
+// Construct and validate the complete wire request before transport. This is
+// kept separate so historical VAPID keys and RFC8291 payloads can be verified
+// without contacting a real push endpoint.
+fn prepare_web_push(
     vapid: &VapidConfig,
     subscription: &PushSubscription,
     payload: &serde_json::Value,
-    topic: Option<&str>,
-) -> &'static str {
-    let client = build_web_push_client();
-    send_web_push_with_client(&client, vapid, subscription, payload, topic).await
-}
-
-/// Encrypt payload using RFC 8291 (aes128gcm) and send using a shared `reqwest::Client`.
-pub async fn send_web_push_with_client(
-    client: &reqwest::Client,
-    vapid: &VapidConfig,
-    subscription: &PushSubscription,
-    payload: &serde_json::Value,
-    topic: Option<&str>,
-) -> &'static str {
+) -> Result<PreparedWebPush, &'static str> {
     let Some(approved) = validate_push_subscription(subscription) else {
-        return "gone";
+        return Err("gone");
     };
     let Ok(endpoint_url) = Url::parse(&approved.endpoint) else {
-        return "gone";
+        return Err("gone");
     };
     let Some(host) = endpoint_url.host_str() else {
-        return "gone";
+        return Err("gone");
     };
     let aud = format!("https://{host}");
 
     let Ok(priv_bytes) = URL_SAFE_NO_PAD.decode(&vapid.private_key) else {
-        return "failed";
+        return Err("failed");
     };
     let Ok(signing_key) = SigningKey::from_slice(&priv_bytes) else {
-        return "failed";
+        return Err("failed");
     };
 
     // Build VAPID JWT
@@ -215,17 +209,19 @@ pub async fn send_web_push_with_client(
 
     // Encrypt RFC 8291 aes128gcm
     let Ok(ua_pub_bytes) = URL_SAFE_NO_PAD.decode(&approved.keys.p256dh) else {
-        return "gone";
+        return Err("gone");
     };
     let Ok(ua_pub) = PublicKey::from_sec1_bytes(&ua_pub_bytes) else {
-        return "gone";
+        return Err("gone");
     };
     let Ok(auth_secret) = URL_SAFE_NO_PAD.decode(&approved.keys.auth) else {
-        return "gone";
+        return Err("gone");
     };
 
-    let eph_secret = EphemeralSecret::random(&mut p256::elliptic_curve::rand_core::OsRng);
-    let as_pub = eph_secret.public_key().to_encoded_point(false);
+    let Ok(eph_secret) = EphemeralSecret::try_generate() else {
+        return Err("failed");
+    };
+    let as_pub = eph_secret.public_key().to_sec1_point(false);
     let shared = eph_secret.diffie_hellman(&ua_pub);
 
     let mut salt = [0u8; 16];
@@ -246,11 +242,11 @@ pub async fn send_web_push_with_client(
     plaintext.push(0x02); // final record delimiter
 
     let Ok(cipher) = Aes128Gcm::new_from_slice(&cek) else {
-        return "failed";
+        return Err("failed");
     };
     let Ok(ciphertext) = cipher.encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_slice())
     else {
-        return "failed";
+        return Err("failed");
     };
 
     let mut body = Vec::with_capacity(16 + 4 + 1 + as_pub.as_bytes().len() + ciphertext.len());
@@ -260,17 +256,50 @@ pub async fn send_web_push_with_client(
     body.extend_from_slice(as_pub.as_bytes());
     body.extend_from_slice(&ciphertext);
 
+    Ok(PreparedWebPush {
+        endpoint: approved.endpoint,
+        authorization: format!("vapid t={jwt}, k={}", vapid.public_key),
+        body,
+    })
+}
+
+/// Encrypt payload using RFC 8291 (aes128gcm) and send with VAPID JWT authorization.
+pub async fn send_web_push(
+    vapid: &VapidConfig,
+    subscription: &PushSubscription,
+    payload: &serde_json::Value,
+    topic: Option<&str>,
+) -> &'static str {
+    let client = match build_web_push_client() {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!(error = %error.without_url(), "Web Push HTTP client initialization failed");
+            return "failed";
+        }
+    };
+    send_web_push_with_client(&client, vapid, subscription, payload, topic).await
+}
+
+/// Encrypt payload using RFC 8291 (aes128gcm) and send using a shared `reqwest::Client`.
+pub async fn send_web_push_with_client(
+    client: &reqwest::Client,
+    vapid: &VapidConfig,
+    subscription: &PushSubscription,
+    payload: &serde_json::Value,
+    topic: Option<&str>,
+) -> &'static str {
+    let prepared = match prepare_web_push(vapid, subscription, payload) {
+        Ok(prepared) => prepared,
+        Err(status) => return status,
+    };
     let mut req = client
-        .post(&approved.endpoint)
+        .post(&prepared.endpoint)
         .timeout(Duration::from_secs(5))
         .header("TTL", "300")
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")
-        .header(
-            "Authorization",
-            format!("vapid t={jwt}, k={}", vapid.public_key),
-        )
-        .body(body);
+        .header("Authorization", prepared.authorization)
+        .body(prepared.body);
     if let Some(t) = topic {
         req = req.header("Topic", t);
     }
@@ -289,5 +318,103 @@ pub async fn send_web_push_with_client(
             }
         }
         Err(_) => "retry",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use getrich_core::contracts::PushSubscriptionKeys;
+    use p256::ecdsa::{VerifyingKey, signature::Verifier};
+
+    #[tokio::test]
+    async fn existing_vapid_keys_and_browser_payload_wire_format_roundtrip() {
+        // Deterministic synthetic key, scalar 1, with its standard P-256
+        // generator point. These bytes match the older VAPID file format.
+        let mut private = [0u8; 32];
+        private[31] = 1;
+        let public = hex::decode(concat!(
+            "04",
+            "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+            "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+        ))
+        .unwrap();
+        let mut nonce = [0u8; 16];
+        rand::rng().fill_bytes(&mut nonce);
+        let path =
+            std::env::temp_dir().join(format!("getrich-vapid-fixture-{}.json", hex::encode(nonce)));
+        let fixture = serde_json::json!({
+            "subject": "mailto:fixture@example.test",
+            "privateKey": URL_SAFE_NO_PAD.encode(private),
+            "publicKey": URL_SAFE_NO_PAD.encode(&public)
+        });
+        tokio::fs::write(&path, fixture.to_string()).await.unwrap();
+        let loaded = load_web_push_vapid(path.to_str().unwrap()).await;
+        tokio::fs::remove_file(&path).await.unwrap();
+        let vapid = loaded.unwrap();
+        assert_eq!(vapid.public_key, URL_SAFE_NO_PAD.encode(&public));
+
+        // Simulate a browser with an independently stored private key.
+        let mut ua_private = [0u8; 32];
+        ua_private[31] = 2;
+        let ua_secret = SecretKey::from_slice(&ua_private).unwrap();
+        let ua_public = ua_secret.public_key().to_sec1_point(false);
+        let auth_secret = [7u8; 16];
+        let subscription = PushSubscription {
+            endpoint: "https://fcm.googleapis.com/fcm/send/fixture".into(),
+            expiration_time: None,
+            keys: PushSubscriptionKeys {
+                p256dh: URL_SAFE_NO_PAD.encode(ua_public.as_bytes()),
+                auth: URL_SAFE_NO_PAD.encode(auth_secret),
+            },
+        };
+        let payload = serde_json::json!({"title":"Fixture 中文","body":"mail notice"});
+        let prepared = prepare_web_push(&vapid, &subscription, &payload).unwrap();
+        assert_eq!(prepared.endpoint, subscription.endpoint);
+
+        // Verify VAPID ES256 signature and claims from the actual outgoing
+        // authorization header; only the old public key is needed.
+        let (jwt, key) = prepared
+            .authorization
+            .strip_prefix("vapid t=")
+            .unwrap()
+            .split_once(", k=")
+            .unwrap();
+        assert_eq!(key, vapid.public_key);
+        let (message, encoded_signature) = jwt.rsplit_once('.').unwrap();
+        let signature =
+            Signature::from_slice(&URL_SAFE_NO_PAD.decode(encoded_signature).unwrap()).unwrap();
+        let verifier = VerifyingKey::from_sec1_bytes(&public).unwrap();
+        verifier.verify(message.as_bytes(), &signature).unwrap();
+        let (_, claims) = message.split_once('.').unwrap();
+        let claims: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
+        assert_eq!(claims["aud"], "https://fcm.googleapis.com");
+        assert_eq!(claims["sub"], "mailto:fixture@example.test");
+
+        // Browser independently reconstructs the shared secret from the
+        // actual RFC 8291 wire header, then decrypts the precise payload.
+        let body = &prepared.body;
+        let salt = &body[..16];
+        assert_eq!(u32::from_be_bytes(body[16..20].try_into().unwrap()), 4096);
+        assert_eq!(body[20], 65);
+        let ephemeral = &body[21..86];
+        let peer = PublicKey::from_sec1_bytes(ephemeral).unwrap();
+        let shared = p256::ecdh::diffie_hellman(ua_secret.to_nonzero_scalar(), peer.as_affine());
+        let mut key_info = b"WebPush: info\0".to_vec();
+        key_info.extend_from_slice(ua_public.as_bytes());
+        key_info.extend_from_slice(ephemeral);
+        let ikm = hkdf_sha256(&auth_secret, shared.raw_secret_bytes(), &key_info, 32);
+        let cek = hkdf_sha256(salt, &ikm, b"Content-Encoding: aes128gcm\0", 16);
+        let nonce = hkdf_sha256(salt, &ikm, b"Content-Encoding: nonce\0", 12);
+        let cipher = Aes128Gcm::new_from_slice(&cek).unwrap();
+        let mut plaintext = cipher
+            .decrypt(Nonce::from_slice(&nonce), &body[86..])
+            .unwrap();
+        assert_eq!(plaintext.pop(), Some(2));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&plaintext).unwrap(),
+            payload
+        );
     }
 }

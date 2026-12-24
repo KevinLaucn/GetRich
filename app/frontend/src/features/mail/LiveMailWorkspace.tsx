@@ -3603,16 +3603,18 @@ function LocalInbox({
     function showCheckAgain(reason: MailConfirmationReason) {
       if (!sameSession()) return;
       const accepted = reason === 'archive_pending';
+      const acceptedReconciling = reason === 'accepted_reconciling';
       const waiting = reason.startsWith('waiting_');
       const optimisticState = accepted ? 'sent_syncing' : waiting ? 'sending' : 'unconfirmed';
       updateOptimisticReplyStatus(payload.requestKey, optimisticState, { jobId });
       updateSentAttempt(payload.requestKey, { status: optimisticState, jobId });
       notify.warning({
         id,
-        event: accepted || waiting ? 'mailSending' : 'mailSendFailed',
+        event: accepted || acceptedReconciling || waiting ? 'mailSending' : 'mailSendFailed',
         source: 'mail',
         duration: Infinity,
         title: accepted ? '邮箱服务已受理，归档尚未确认' :
+          acceptedReconciling ? '邮箱服务已受理，已发送箱待核对' :
           reason === 'waiting_provider_limit' ? '邮箱服务暂时限流' : reason === 'waiting_database' ? '服务暂不可用，等待恢复' : reason === 'waiting_auth_retry' ? '凭据已刷新，等待重试' :
           reason === 'missing' ? '发送记录暂无法核实' : reason === 'pending' ? '发送状态待确认' : '暂未确认邮件已发送',
         description: waiting ? '系统会安全恢复原任务，无需再次发送。' : reason === 'missing' ? '请手动查看发送状态；未经确认不会重新提交邮件。' : '系统将继续在后台检查状态，不会重新提交邮件。',
@@ -3657,6 +3659,21 @@ function LocalInbox({
         invalidateOutboxHistory();
         if (status.state === 'sent') {
           reportConfirmedSend(status.errorCode, status.messageId, status.threadId);
+        } else if (status.state === 'unconfirmed') {
+          // The server exhausted automatic reconciliation. Keep the exact
+          // pending intent / checkpoint and never present a resend action.
+          updateOptimisticReplyStatus(payload.requestKey, 'unconfirmed', { jobId });
+          updateSentAttempt(payload.requestKey, { status: 'unconfirmed', jobId });
+          const copy = mailSendPresentation('unconfirmed', status.errorCode);
+          notify.warning({
+            id, event: 'mailSendFailed', source: 'mail', duration: Infinity,
+            title: copy.title, description: copy.detail ?? undefined,
+            action: { label: '查看发送记录', onClick: () => {
+              if (!sameSession()) return;
+              setOutboxSelection({ mailbox: accountId, owner: accountEmail, jobId: jobId ?? null });
+              invalidateOutboxHistory();
+            } },
+          });
         } else if (status?.state === 'cancelled' || status?.state === 'failed') {
           clearOptimisticReply(payload.requestKey);
           if (status.state === 'cancelled') settleSentAttempts([payload.requestKey]);

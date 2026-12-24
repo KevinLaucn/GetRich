@@ -215,7 +215,7 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
         crm_store: None,
         frankfurter_store: None,
         frankfurter_mem: Mutex::default(),
-        http_client: reqwest::Client::new(),
+        http_client: getrich_integrations::http_client_builder().build().unwrap(),
         gmail_client: getrich_integrations::gmail::GmailClient::new(),
         gmail_store: Some(gmail_store),
         gmail_token_manager: getrich_server::gmail_auth::GmailTokenManager::new(),

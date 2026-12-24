@@ -181,19 +181,70 @@ pub async fn resolve_pinned_https_client(
         }
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(Policy::none())
-        .resolve(&host, addrs[0])
-        .build()
-        .map_err(|_| OutboundUrlError::DnsResolutionFailed)?;
+    let client = build_pinned_client(crate::http_client_builder(), &host, addrs[0], timeout)?;
 
     Ok((normalized_origin, client))
+}
+
+fn build_pinned_client(
+    builder: reqwest::ClientBuilder,
+    host: &str,
+    address: SocketAddr,
+    timeout: Duration,
+) -> Result<reqwest::Client, OutboundUrlError> {
+    builder
+        // A CONNECT proxy would resolve the destination itself, bypassing the
+        // DNS/IP check above. Proxy use is disallowed only for this protected
+        // user-configurable origin, not for fixed provider clients.
+        .no_proxy()
+        .timeout(timeout)
+        .redirect(Policy::none())
+        .resolve(host, address)
+        .build()
+        .map_err(|_| OutboundUrlError::DnsResolutionFailed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pinned_client_cannot_be_redirected_to_a_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // The public resolver rejects loopback in production. Here, isolate
+        // the transport builder after the validation step using loopback
+        // fixtures, so the test needs neither DNS nor a real external proxy.
+        let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let expected = direct.local_addr().unwrap();
+        let builder = crate::http_client_builder()
+            .proxy(reqwest::Proxy::all(format!("http://{}", proxy.local_addr().unwrap())).unwrap());
+        let host = "pinned-fixture.invalid";
+        let client = build_pinned_client(builder, host, expected, Duration::from_secs(2)).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = direct.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let count = stream.read(&mut bytes).await.unwrap();
+            assert!(String::from_utf8_lossy(&bytes[..count]).starts_with("GET /check "));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+        let response = client
+            .get(format!("http://{host}:{}/check", expected.port()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "ok");
+        server.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), proxy.accept())
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn rejects_non_https_and_private_targets() {

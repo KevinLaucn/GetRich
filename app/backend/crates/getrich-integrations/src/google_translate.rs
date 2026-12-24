@@ -99,7 +99,7 @@ struct V2ErrorDetail {
 }
 
 pub fn build_google_translate_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::http_client_builder()
         .timeout(REQUEST_TIMEOUT)
         .redirect(Policy::none())
         .build()

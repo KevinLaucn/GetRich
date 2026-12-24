@@ -37,6 +37,7 @@ pub struct ParsedGmailMessage {
     pub reply_to: Vec<ParsedAddress>,
     pub body_html: Option<String>,
     pub body_text: Option<String>,
+    pub body_parse_error: bool,
     pub external_body_parts: Vec<(String, String)>,
     pub attachments: Vec<ParsedAttachment>,
     pub internal_date_ms: i64,
@@ -144,6 +145,7 @@ pub fn parse_gmail_message(msg: &MessageResource) -> ParsedGmailMessage {
 
     let mut body_html = None;
     let mut body_text = None;
+    let mut body_parse_error = false;
     let mut external_body_parts = Vec::new();
     let mut attachments = Vec::new();
 
@@ -176,6 +178,7 @@ pub fn parse_gmail_message(msg: &MessageResource) -> ParsedGmailMessage {
             payload,
             &mut body_html,
             &mut body_text,
+            &mut body_parse_error,
             &mut external_body_parts,
             &mut attachments,
         );
@@ -200,6 +203,7 @@ pub fn parse_gmail_message(msg: &MessageResource) -> ParsedGmailMessage {
         reply_to,
         body_html,
         body_text,
+        body_parse_error,
         external_body_parts,
         attachments,
         internal_date_ms,
@@ -209,156 +213,286 @@ pub fn parse_gmail_message(msg: &MessageResource) -> ParsedGmailMessage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentSource {
+    Inline(Vec<u8>),
+    Provider(String),
+    Missing,
+}
+
 fn collect_parts(
     part: &MessagePart,
     body_html: &mut Option<String>,
     body_text: &mut Option<String>,
+    body_parse_error: &mut bool,
     external_body_parts: &mut Vec<(String, String)>,
     attachments: &mut Vec<ParsedAttachment>,
 ) {
+    walk_parts(
+        part,
+        "root",
+        &mut 0,
+        body_html,
+        body_text,
+        body_parse_error,
+        external_body_parts,
+        attachments,
+        &mut Vec::new(),
+        None,
+        true,
+        false,
+    );
+}
+
+fn part_flags(part: &MessagePart) -> (String, Option<String>, Option<String>, bool, bool) {
     let mime = part
         .mime_type
         .as_deref()
         .unwrap_or("application/octet-stream")
         .to_ascii_lowercase();
     let disposition = header_value(part, "Content-Disposition").map(str::to_string);
-    let content_id = header_value(part, "Content-ID")
+    let cid = header_value(part, "Content-ID")
         .or_else(|| header_value(part, "Content-Id"))
         .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_string())
         .filter(|s| !s.is_empty());
-
-    let is_attachment_disp = disposition
+    let attached = disposition
         .as_deref()
         .and_then(|d| d.split(';').next())
         .is_some_and(|d| d.trim().eq_ignore_ascii_case("attachment"));
+    let named = part
+        .filename
+        .as_deref()
+        .is_some_and(|f| !f.trim().is_empty());
+    (mime, disposition, cid, attached, named)
+}
+
+// Preserve the historical synthetic attachment ordinal even when an attached
+// message's descendants are excluded now. A cached legacy ID must not become
+// the ID of a different outer attachment after the traversal boundary changes.
+fn legacy_attachment_count(part: &MessagePart) -> usize {
+    let (mime, _, cid, attached, named) = part_flags(part);
+    let primary =
+        (mime == "text/html" || mime == "text/plain") && !attached && !named && cid.is_none();
+    if let Some(body) = &part.body {
+        if body.attachment_id.is_some() {
+            return usize::from(!primary);
+        }
+        if (attached || named || cid.is_some()) && body.data.is_some() {
+            return 1;
+        }
+    }
+    part.parts.iter().map(legacy_attachment_count).sum()
+}
+
+/// RFC 2387: the start parameter identifies the root resource; without it,
+/// the first enclosed body part is the root. A malformed or ambiguous start
+/// never promotes another resource into the message body.
+fn related_root_index(part: &MessagePart) -> Option<usize> {
+    let start = header_value(part, "Content-Type").and_then(|header| {
+        header.split(';').skip(1).find_map(|param| {
+            let (key, value) = param.split_once('=')?;
+            key.trim().eq_ignore_ascii_case("start").then(|| {
+                value
+                    .trim()
+                    .trim_matches('"')
+                    .trim()
+                    .trim_matches(|c| c == '<' || c == '>')
+                    .to_owned()
+            })
+        })
+    });
+    match start {
+        None => (!part.parts.is_empty()).then_some(0),
+        Some(cid) if !cid.is_empty() => {
+            let mut matches = part
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, child)| part_flags(child).2.as_deref() == Some(cid.as_str()));
+            let (index, _) = matches.next()?;
+            matches.next().is_none().then_some(index)
+        }
+        Some(_) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_parts(
+    part: &MessagePart,
+    path: &str,
+    legacy_index: &mut usize,
+    body_html: &mut Option<String>,
+    body_text: &mut Option<String>,
+    body_parse_error: &mut bool,
+    external_body_parts: &mut Vec<(String, String)>,
+    attachments: &mut Vec<ParsedAttachment>,
+    sources: &mut Vec<(String, AttachmentSource)>,
+    target_id: Option<&str>,
+    body_allowed: bool,
+    related_root: bool,
+) {
+    let (mime, disposition, content_id, is_attachment_disp, has_filename) = part_flags(part);
     let is_inline_disp = disposition
         .as_deref()
         .and_then(|d| d.split(';').next())
         .is_some_and(|d| d.trim().eq_ignore_ascii_case("inline"));
-
-    let has_filename = part
-        .filename
-        .as_deref()
-        .is_some_and(|f| !f.trim().is_empty());
-
-    let is_primary_text_body = (mime == "text/html" || mime == "text/plain")
+    let embedded = matches!(mime.as_str(), "message/rfc822" | "message/global");
+    let text = mime == "text/html" || mime == "text/plain";
+    let old_primary = text && !is_attachment_disp && !has_filename && content_id.is_none();
+    let primary = body_allowed
+        && text
         && !is_attachment_disp
         && !has_filename
-        && content_id.is_none();
-
-    if let Some(ref body) = part.body {
-        if let Some(ref att_id) = body.attachment_id {
-            if is_primary_text_body {
-                external_body_parts.push((mime, att_id.clone()));
-            } else {
-                attachments.push(ParsedAttachment {
-                    attachment_id: att_id.clone(),
-                    filename: part
-                        .filename
-                        .clone()
-                        .filter(|f| !f.trim().is_empty())
-                        .unwrap_or_else(|| "attachment".to_string()),
-                    mime_type: mime.clone(),
-                    size: body.size.unwrap_or(0).max(0),
-                    is_inline: !is_attachment_disp && (is_inline_disp || content_id.is_some()),
-                    content_id,
-                    content_disposition: disposition,
-                });
-            }
-            return;
+        && (content_id.is_none() || related_root);
+    let body = part.body.as_ref();
+    let provider_id = body.and_then(|b| b.attachment_id.as_ref());
+    let old_attached = provider_id.is_some_and(|_| !old_primary)
+        || ((is_attachment_disp || has_filename || content_id.is_some())
+            && body.is_some_and(|b| b.data.is_some()));
+    if primary {
+        // Previously a CID root was counted as an attachment. Preserve that
+        // ordinal without making it accessible as an unrelated attachment.
+        if old_attached {
+            *legacy_index += 1;
         }
-        if (is_attachment_disp || has_filename || content_id.is_some()) && body.data.is_some() {
-            // Small inline/attached part with inline data; use part_id or synthetic id.
-            let att_id = part
-                .part_id
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("part-{}", attachments.len()));
-            attachments.push(ParsedAttachment {
-                attachment_id: att_id,
-                filename: part
-                    .filename
-                    .clone()
-                    .filter(|f| !f.trim().is_empty())
-                    .or_else(|| content_id.clone())
-                    .unwrap_or_else(|| "attachment".to_string()),
-                mime_type: mime.clone(),
-                size: body.size.unwrap_or(0).max(0),
-                is_inline: !is_attachment_disp && (is_inline_disp || content_id.is_some()),
-                content_id,
-                content_disposition: disposition,
-            });
+        if let Some(id) = provider_id {
+            external_body_parts.push((mime, id.clone()));
             return;
-        }
-        if let Some(ref encoded) = body.data {
-            let content_type = header_value(part, "Content-Type");
-            if mime == "text/html" && body_html.is_none() {
-                if let Some(bytes) = decode_base64url(encoded) {
-                    *body_html = Some(decode_mime_text(&bytes, content_type));
-                }
-            } else if mime == "text/plain"
-                && body_text.is_none()
-                && let Some(bytes) = decode_base64url(encoded)
-            {
-                *body_text = Some(decode_mime_text(&bytes, content_type));
-            }
         }
     }
-
-    for child in &part.parts {
-        collect_parts(
+    let related_resource =
+        !body_allowed && (provider_id.is_some() || body.is_some_and(|b| b.data.is_some()));
+    if !primary && (old_attached || embedded || related_resource) {
+        let id = provider_id
+            .cloned()
+            .or_else(|| part.part_id.clone().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| {
+                if old_attached {
+                    format!("part-{}", *legacy_index)
+                } else {
+                    format!("embedded-{path}")
+                }
+            });
+        *legacy_index += legacy_attachment_count(part);
+        if target_id == Some(id.as_str()) {
+            let source = if let Some(provider) = provider_id {
+                AttachmentSource::Provider(provider.clone())
+            } else if let Some(data) = body.and_then(|b| b.data.as_deref()) {
+                decode_base64url(data)
+                    .map(AttachmentSource::Inline)
+                    .unwrap_or(AttachmentSource::Missing)
+            } else {
+                AttachmentSource::Missing
+            };
+            sources.push((id.clone(), source));
+        }
+        attachments.push(ParsedAttachment {
+            attachment_id: id,
+            filename: part
+                .filename
+                .clone()
+                .filter(|f| !f.trim().is_empty())
+                .or_else(|| provider_id.is_none().then(|| content_id.clone()).flatten())
+                .unwrap_or_else(|| {
+                    if embedded {
+                        "attached-message.eml".into()
+                    } else {
+                        "attachment".into()
+                    }
+                }),
+            mime_type: mime,
+            size: body.and_then(|b| b.size).unwrap_or(0).max(0),
+            is_inline: !embedded && !is_attachment_disp && (is_inline_disp || content_id.is_some()),
+            content_id: if embedded { None } else { content_id },
+            content_disposition: disposition,
+        });
+        return;
+    }
+    if primary && target_id.is_none() {
+        match body.and_then(|b| b.data.as_ref()) {
+            Some(encoded) => match decode_base64url(encoded) {
+                Some(bytes) => {
+                    let content_type = header_value(part, "Content-Type");
+                    if mime == "text/html" && body_html.is_none() {
+                        *body_html = Some(decode_mime_text(&bytes, content_type));
+                    } else if mime == "text/plain" && body_text.is_none() {
+                        *body_text = Some(decode_mime_text(&bytes, content_type));
+                    }
+                }
+                None => *body_parse_error = true,
+            },
+            None if body.is_some_and(|b| b.size.is_some_and(|size| size > 0)) => {
+                *body_parse_error = true;
+            }
+            None => {}
+        }
+    }
+    let child_body_allowed = body_allowed && !is_attachment_disp && !has_filename;
+    let related = mime == "multipart/related";
+    let root_index = if related {
+        related_root_index(part)
+    } else {
+        None
+    };
+    if related && child_body_allowed && root_index.is_none() && target_id.is_none() {
+        *body_parse_error = true;
+    }
+    for (index, child) in part.parts.iter().enumerate() {
+        let selected = if related {
+            root_index == Some(index)
+        } else {
+            true
+        };
+        walk_parts(
             child,
+            &format!("{path}-{index}"),
+            legacy_index,
             body_html,
             body_text,
+            body_parse_error,
             external_body_parts,
             attachments,
+            sources,
+            target_id,
+            child_body_allowed && selected,
+            child_body_allowed
+                && selected
+                && (related || (related_root && mime == "multipart/alternative")),
         );
     }
 }
 
-pub fn find_inline_part_bytes(root: &MessagePart, target_id: &str) -> Option<Vec<u8>> {
-    fn walk(part: &MessagePart, target_id: &str, att_counter: &mut usize) -> Option<Vec<u8>> {
-        let disposition = header_value(part, "Content-Disposition").map(str::to_string);
-        let content_id = header_value(part, "Content-ID")
-            .or_else(|| header_value(part, "Content-Id"))
-            .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_string())
-            .filter(|s| !s.is_empty());
-        let is_attachment_disp = disposition
-            .as_deref()
-            .and_then(|d| d.split(';').next())
-            .is_some_and(|d| d.trim().eq_ignore_ascii_case("attachment"));
-        let has_filename = part
-            .filename
-            .as_deref()
-            .is_some_and(|f| !f.trim().is_empty());
-
-        if let Some(ref body) = part.body
-            && body.attachment_id.is_none()
-            && (is_attachment_disp || has_filename || content_id.is_some())
-            && let Some(ref data) = body.data
-        {
-            let synthetic = part
-                .part_id
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("part-{}", *att_counter));
-            *att_counter += 1;
-            if synthetic == target_id
-                || part.part_id.as_deref() == Some(target_id)
-                || content_id.as_deref() == Some(target_id)
-            {
-                return decode_base64url(data);
-            }
-        }
-        for child in &part.parts {
-            if let Some(bytes) = walk(child, target_id, att_counter) {
-                return Some(bytes);
-            }
-        }
-        None
+/// Resolve only exact attachment identifiers in the authoritative message tree.
+/// A CID is not an attachment identifier; duplicate identifiers fail closed.
+pub fn resolve_attachment_source(root: &MessagePart, target_id: &str) -> Option<AttachmentSource> {
+    let mut sources = Vec::new();
+    walk_parts(
+        root,
+        "root",
+        &mut 0,
+        &mut None,
+        &mut None,
+        &mut false,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut sources,
+        Some(target_id),
+        true,
+        false,
+    );
+    let mut matches = sources.into_iter().filter(|(id, _)| id == target_id);
+    let (_, source) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
     }
-    let mut counter = 0;
-    walk(root, target_id, &mut counter)
+    Some(source)
+}
+
+pub fn find_inline_part_bytes(root: &MessagePart, target_id: &str) -> Option<Vec<u8>> {
+    match resolve_attachment_source(root, target_id)? {
+        AttachmentSource::Inline(bytes) => Some(bytes),
+        _ => None,
+    }
 }
 
 // ============================================================================

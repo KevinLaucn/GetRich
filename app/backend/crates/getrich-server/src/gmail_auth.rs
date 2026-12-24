@@ -34,7 +34,10 @@ impl GmailTokenManager {
         }
     }
 
-    fn ensure_current_configuration(&self, settings: &GmailSettings) -> Result<(), GmailError> {
+    pub(crate) fn ensure_current_configuration(
+        &self,
+        settings: &GmailSettings,
+    ) -> Result<(), GmailError> {
         if self.configuration.as_ref().is_some_and(|configuration| {
             !configuration.borrow().as_ref().is_some_and(|current| {
                 current.enabled

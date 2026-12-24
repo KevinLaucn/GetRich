@@ -1567,36 +1567,49 @@ pub(super) async fn load_scoped_message(
         .await
         .map_err(|_| MailError::new("storage_error", None))?
         .ok_or_else(|| MailError::new("mail_not_connected", None))?;
-    let token =
-        crate::gmail_mail_ops::access_token_for_account(state, &gmail_settings, ws, account_uuid)
-            .await
-            .map_err(|e| MailError::new(e.code, e.retry_after.map(|d| d.as_secs())))?;
-    let mut msg = state
-        .gmail_client
-        .get_message(
-            &gmail_settings,
-            &acc.grant_id,
-            &token,
-            provider_id,
-            "full",
-            getrich_integrations::gmail::quota::GmailRequestPriority::Interactive,
-        )
-        .await
-        .map_err(|e| MailError::new(e.code, e.retry_after.map(|d| d.as_secs())))?;
-    if msg.id != provider_id || msg.thread_id.as_deref() != Some(provider_thread) {
-        return Err(MailError::new("provider_not_found", None));
-    }
-    state
-        .gmail_client
-        .hydrate_external_body(
-            &gmail_settings,
-            &acc.grant_id,
-            &token,
-            &mut msg,
-            getrich_integrations::gmail::RequestPriority::Interactive,
-        )
-        .await
-        .map_err(|e| MailError::new(e.code, e.retry_after.map(|d| d.as_secs())))?;
+    let msg = crate::gmail_mail_ops::authenticated_read(
+        state,
+        &gmail_settings,
+        ws,
+        account_uuid,
+        &acc.grant_id,
+        |token| {
+            let settings = &gmail_settings;
+            async move {
+                let mut msg = state
+                    .gmail_client
+                    .get_message(
+                        settings,
+                        &acc.grant_id,
+                        &token,
+                        provider_id,
+                        "full",
+                        getrich_integrations::gmail::RequestPriority::Interactive,
+                    )
+                    .await?;
+                if msg.id != provider_id || msg.thread_id.as_deref() != Some(provider_thread) {
+                    return Err(getrich_integrations::gmail::types::GmailError::new(
+                        getrich_integrations::gmail::types::GmailErrorKind::NotFound,
+                        "provider_not_found",
+                        "Gmail message identity mismatch",
+                    ));
+                }
+                state
+                    .gmail_client
+                    .hydrate_external_body(
+                        settings,
+                        &acc.grant_id,
+                        &token,
+                        &mut msg,
+                        getrich_integrations::gmail::RequestPriority::Interactive,
+                    )
+                    .await?;
+                Ok(msg)
+            }
+        },
+    )
+    .await
+    .map_err(|e| MailError::new(e.code, e.retry_after.map(|d| d.as_secs())))?;
     let parsed = getrich_integrations::gmail::mime::parse_gmail_message(&msg);
     if !parsed.external_body_parts.is_empty() {
         return Err(MailError::new("provider_body_incomplete", None));
@@ -2920,64 +2933,67 @@ pub async fn get_connection_test(
     let Ok((_, gmail_settings)) = crate::gmail_mail_ops::load_gmail_settings(&state) else {
         return json_error(StatusCode::CONFLICT, "mail_not_connected");
     };
-    let token = match crate::gmail_mail_ops::access_token_for_account(
+    let result = crate::gmail_mail_ops::authenticated_read(
         &state,
         &gmail_settings,
         ws,
         account_uuid,
+        &acct.grant_id,
+        |token| {
+            let settings = &gmail_settings;
+            let state = &state;
+            let acct = &acct;
+            async move {
+                let profile = state
+                    .gmail_client
+                    .get_profile(
+                        settings,
+                        &acct.grant_id,
+                        &token,
+                        getrich_integrations::gmail::RequestPriority::Interactive,
+                    )
+                    .await?;
+                if !profile.email_address.eq_ignore_ascii_case(&acct.email) {
+                    return Ok(false);
+                }
+                state
+                    .gmail_client
+                    .list_messages(
+                        settings,
+                        &acct.grant_id,
+                        &token,
+                        getrich_integrations::gmail::ListMessagesParams {
+                            max_results: 1,
+                            ..Default::default()
+                        },
+                        getrich_integrations::gmail::RequestPriority::Interactive,
+                    )
+                    .await?;
+                Ok(true)
+            }
+        },
     )
-    .await
-    {
-        Ok(v) => v,
+    .await;
+    match result {
+        Ok(true) => json_ok(
+            StatusCode::OK,
+            &MailConnectionTestResponse {
+                state: MailHealthState::Connected,
+                checked_at: Utc::now().to_rfc3339(),
+                readable: true,
+            },
+        ),
+        Ok(false) => json_error(StatusCode::CONFLICT, "mail_reauth_required"),
         Err(e) if e.kind == getrich_integrations::gmail::types::GmailErrorKind::AuthRevoked => {
-            return json_ok(
+            json_ok(
                 StatusCode::OK,
                 &MailConnectionTestResponse {
                     state: MailHealthState::Reauthorize,
                     checked_at: Utc::now().to_rfc3339(),
                     readable: false,
                 },
-            );
+            )
         }
-        Err(e) => return json_error(mail_error_status(e.code), e.code),
-    };
-    match state
-        .gmail_client
-        .get_profile(
-            &gmail_settings,
-            &acct.grant_id,
-            &token,
-            getrich_integrations::gmail::quota::GmailRequestPriority::Interactive,
-        )
-        .await
-    {
-        Ok(profile) if profile.email_address.eq_ignore_ascii_case(&acct.email) => {
-            match state
-                .gmail_client
-                .list_messages(
-                    &gmail_settings,
-                    &acct.grant_id,
-                    &token,
-                    getrich_integrations::gmail::ListMessagesParams {
-                        max_results: 1,
-                        ..Default::default()
-                    },
-                    getrich_integrations::gmail::RequestPriority::Interactive,
-                )
-                .await
-            {
-                Ok(_) => json_ok(
-                    StatusCode::OK,
-                    &MailConnectionTestResponse {
-                        state: MailHealthState::Connected,
-                        checked_at: Utc::now().to_rfc3339(),
-                        readable: true,
-                    },
-                ),
-                Err(e) => json_error(mail_error_status(e.code), e.code),
-            }
-        }
-        Ok(_) => json_error(StatusCode::CONFLICT, "mail_reauth_required"),
         Err(e) => json_error(mail_error_status(e.code), e.code),
     }
 }
@@ -3940,7 +3956,16 @@ async fn build_mail_send_accepted(
     headers: &HeaderMap,
 ) -> Response {
     let state = effective_send_state(&job.status, job.lease_until, job.mail_submission_started);
-    let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed")
+    let state = if accepted_awaiting_sent(job) {
+        getrich_core::contracts::MailSendState::Unconfirmed
+    } else {
+        state
+    };
+    let error_code = if let Some(code) =
+        send_confirmation_code(&job.status, accepted_awaiting_sent(job))
+    {
+        Some(code.into())
+    } else if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed")
         || (job.status == "pending" && job.attempts > 0)
     {
         match queue.latest_error_code(job.id).await {
@@ -3962,6 +3987,51 @@ async fn build_mail_send_accepted(
             rejected_request_key: None,
         },
     )
+}
+
+fn accepted_awaiting_sent(job: &getrich_db::jobs::BackgroundJob) -> bool {
+    matches!(job.status.as_str(), "pending" | "running" | "blocked")
+        && job.payload.as_ref().is_some_and(|p| {
+            p["provider"].as_str() == Some("gmail")
+                && p["submissionPhase"].as_str() == Some("accepted")
+                && p["gmailMessageId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+        })
+}
+
+/// The evidence and scheduling state are independent. A terminal blocked
+/// record is never represented as a continuing automatic reconciliation.
+fn send_confirmation_code(status: &str, accepted: bool) -> Option<&'static str> {
+    match (status, accepted) {
+        ("blocked", true) => Some("send_accepted_unconfirmed"),
+        ("blocked", false) => Some("send_unconfirmed"),
+        ("pending" | "running", true) => Some("send_accepted_reconciling"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn confirmation_copy_distinguishes_terminal_from_active_evidence() {
+    assert_eq!(
+        send_confirmation_code("pending", true),
+        Some("send_accepted_reconciling")
+    );
+    assert_eq!(
+        send_confirmation_code("running", true),
+        Some("send_accepted_reconciling")
+    );
+    assert_eq!(
+        send_confirmation_code("blocked", true),
+        Some("send_accepted_unconfirmed")
+    );
+    assert_eq!(
+        send_confirmation_code("blocked", false),
+        Some("send_unconfirmed")
+    );
+    assert_eq!(send_confirmation_code("pending", false), None);
+    assert_eq!(send_confirmation_code("succeeded", true), None);
 }
 
 fn map_mail_send_state(status: &str) -> getrich_core::contracts::MailSendState {
@@ -4056,27 +4126,39 @@ pub async fn get_send_history(
         .into_iter()
         .map(|row| MailSendHistoryEntry {
             job_id: row.id.to_string(),
-            state: effective_send_state(&row.status, row.lease_until, row.mail_submission_started),
+            state: if row.provider_accepted
+                && matches!(row.status.as_str(), "pending" | "running" | "blocked")
+            {
+                getrich_core::contracts::MailSendState::Unconfirmed
+            } else {
+                effective_send_state(&row.status, row.lease_until, row.mail_submission_started)
+            },
             submitted_at: row.created_at.to_rfc3339(),
             updated_at: row.updated_at.to_rfc3339(),
-            error_code: row.error_code.filter(|code| {
-                matches!(
-                    code.as_str(),
-                    "provider_limit"
-                        | "provider_auth"
-                        | "provider_not_found"
-                        | "mail_not_connected"
-                        | "mail_draft_conflict"
-                        | "mail_draft_not_found"
-                        | "identity_changed_reauth_required"
-                        | "database_unavailable"
-                        | "invalid_response"
-                        | "integration_disabled"
-                        | "send_unconfirmed"
-                        | "mail_sent_archive_failed"
-                        | "mail_sent_archive_pending"
-                )
-            }),
+            error_code: if let Some(code) =
+                send_confirmation_code(&row.status, row.provider_accepted)
+            {
+                Some(code.into())
+            } else {
+                row.error_code.filter(|code| {
+                    matches!(
+                        code.as_str(),
+                        "provider_limit"
+                            | "provider_auth"
+                            | "provider_not_found"
+                            | "mail_not_connected"
+                            | "mail_draft_conflict"
+                            | "mail_draft_not_found"
+                            | "identity_changed_reauth_required"
+                            | "database_unavailable"
+                            | "invalid_response"
+                            | "integration_disabled"
+                            | "send_unconfirmed"
+                            | "mail_sent_archive_failed"
+                            | "mail_sent_archive_pending"
+                    )
+                })
+            },
             undo_until: (row.status == "pending" && row.attempts == 0 && row.run_at > Utc::now())
                 .then(|| row.run_at.to_rfc3339()),
             sent_copy_confirmed_at: row
@@ -4153,7 +4235,16 @@ pub async fn get_send_status(
     };
     let state_enum =
         effective_send_state(&job.status, job.lease_until, job.mail_submission_started);
-    let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed")
+    let state_enum = if accepted_awaiting_sent(&job) {
+        getrich_core::contracts::MailSendState::Unconfirmed
+    } else {
+        state_enum
+    };
+    let error_code = if let Some(code) =
+        send_confirmation_code(&job.status, accepted_awaiting_sent(&job))
+    {
+        Some(code.into())
+    } else if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed")
         || (job.status == "pending" && job.attempts > 0)
     {
         match queue.latest_error_code(job.id).await {

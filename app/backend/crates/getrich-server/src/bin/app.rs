@@ -248,12 +248,21 @@ async fn main() {
         && let Some(ref p) = pool
     {
         match load_web_push_vapid(&config.web_push_vapid_file).await {
-            Ok(vapid) => Some(Arc::new(PushRuntime {
-                store: MailPushStore::new(p.clone()),
-                vapid,
-                foreground: Arc::clone(&foreground_hub),
-                http_client: build_web_push_client(),
-            })),
+            Ok(vapid) => match build_web_push_client() {
+                Ok(http_client) => Some(Arc::new(PushRuntime {
+                    store: MailPushStore::new(p.clone()),
+                    vapid,
+                    foreground: Arc::clone(&foreground_hub),
+                    http_client,
+                })),
+                Err(error) => {
+                    eprintln!(
+                        "Web Push is disabled: failed to initialize HTTPS client: {}",
+                        error.without_url()
+                    );
+                    None
+                }
+            },
             Err(_) => {
                 eprintln!("Web Push is disabled: check private VAPID configuration.");
                 None
@@ -400,7 +409,8 @@ async fn main() {
                         gmail_client.clone(),
                         gmail_token_manager.clone(),
                     )
-                    .with_infra(state.infra.clone()),
+                    .with_infra(state.infra.clone())
+                    .with_archive_lifecycle(admin.gmail_write.clone()),
                 );
                 Some(tokio::spawn(
                     getrich_server::gmail_send::supervise_gmail_send(

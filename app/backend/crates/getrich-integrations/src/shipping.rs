@@ -171,7 +171,7 @@ impl ShippingTokenCache {
 }
 
 pub fn build_shipping_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::http_client_builder()
         .timeout(REQUEST_TIMEOUT)
         .redirect(Policy::none())
         .build()

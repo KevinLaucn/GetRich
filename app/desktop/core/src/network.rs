@@ -142,6 +142,15 @@ impl OriginSessions {
 
 impl DesktopHttpClient {
     pub fn new() -> Result<Self, NetworkError> {
+        // This core is also used standalone (without the Tauri updater), so
+        // explicitly install the same ring provider before initializing TLS.
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            #[expect(
+                deprecated,
+                reason = "Keep the existing ring provider shared by SQLx and Tauri; post-quantum TLS is a separate migration"
+            )]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))

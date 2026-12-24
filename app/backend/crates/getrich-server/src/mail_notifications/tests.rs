@@ -213,7 +213,7 @@ async fn scans_archived_mail_once_with_foreground_quiet_hours_and_legacy_push() 
             private_key: String::new(),
         },
         foreground: Arc::new(MailForegroundHub::new()),
-        http_client: reqwest::Client::new(),
+        http_client: getrich_integrations::http_client_builder().build().unwrap(),
     };
     let device = FOREGROUND_DEVICE.to_string();
     let (_stream, mut rx) = push

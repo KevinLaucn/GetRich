@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 chrono = { workspace = true }
-getrich-core = { path = "../getrich-core" }
 rand = { workspace = true }
 redis = { workspace = true }
 serde = { workspace = true }

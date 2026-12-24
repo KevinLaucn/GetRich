@@ -610,8 +610,8 @@ fn mail_health_alerts(
         alerts.push(MailHealthAlert {
             key: format!("mail_health:send_issue:{bucket}"),
             account_id: "system".to_owned(),
-            title: "发件结果待确认".to_owned(),
-            preview: format!("有 {send_unconfirmed} 封邮件的发送结果待确认。核实前请勿重复发送。"),
+            title: "发件核对尚未完成".to_owned(),
+            preview: format!("有 {send_unconfirmed} 封邮件尚未完成发送核对，可能是服务商已受理但尚未核实已发送箱，也可能是提交结果未知。核实前请勿重复发送。"),
         });
     }
 
@@ -1003,10 +1003,10 @@ mod tests {
         assert_eq!(paused.len(), 1);
         assert_eq!(paused[0].account_id, "system");
         assert_eq!(paused[0].key, "mail_health:send_issue:17");
-        assert_eq!(paused[0].title, "发件结果待确认");
+        assert_eq!(paused[0].title, "发件核对尚未完成");
         assert_eq!(
             paused[0].preview,
-            "有 2 封邮件的发送结果待确认。核实前请勿重复发送。"
+            "有 2 封邮件尚未完成发送核对，可能是服务商已受理但尚未核实已发送箱，也可能是提交结果未知。核实前请勿重复发送。"
         );
 
         let enabled = mail_health_alerts(&summary, true, 17);

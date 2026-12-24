@@ -1207,6 +1207,28 @@ regression: try {
     await evaluate(`document.querySelector(${JSON.stringify(editor)}).focus()`);
     await call('Input.insertText', { text: 'Reply with a screenshot' });
     await evaluate(`(() => {
+      const transfer = new DataTransfer();
+      transfer.setData('text/html', '<p><strong>Paste 你好 🎉</strong> <a href="https://example.test/proof">Proof</a><a href="javascript:alert(1)">Unsafe link label</a><script>unsafeScript()</script><img src="https://example.test/tracker.png"></p>');
+      transfer.setData('text/plain', 'Paste 你好 🎉 Proof Unsafe link label');
+      document.querySelector(${JSON.stringify(editor)}).dispatchEvent(new ClipboardEvent('paste', {
+        clipboardData: transfer, bubbles: true, cancelable: true,
+      }));
+    })()`);
+    await check(`document.querySelector('${editor}')?.textContent.includes('Paste 你好 🎉')`);
+    assert.equal(await evaluate(`!!document.querySelector('${editor} script, ${editor} a[href^=javascript], ${editor} img')`), false);
+    if (process.argv.includes('--beforeinput-paste')) {
+      await evaluate(`(() => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.setData('text/html', '<p><em>Beforeinput paste</em><script>untrustedBeforeinput()</script></p>');
+        dataTransfer.setData('text/plain', 'Beforeinput paste');
+        document.querySelector(${JSON.stringify(editor)}).dispatchEvent(new InputEvent('beforeinput', {
+          inputType: 'insertFromPaste', dataTransfer, bubbles: true, cancelable: true,
+        }));
+      })()`);
+      await check(`document.querySelector('${editor}')?.textContent.includes('Beforeinput paste')`);
+      assert.equal(await evaluate(`!!document.querySelector('${editor} script')`), false);
+    }
+    await evaluate(`(() => {
       const clipboardData=new DataTransfer();
       const canvas=document.createElement('canvas');
       canvas.width=1762; canvas.height=521;
@@ -1235,6 +1257,14 @@ regression: try {
     assert.notEqual(outgoing.archiveAfterSend, true);
     assert.equal(outgoing.subject, 'Independent changed Subject');
     assert.equal(outgoing.body.includes('Independent changed Subject'), false, 'The Subject input never becomes body text');
+    assert.match(outgoing.body, /<strong>Paste 你好 🎉<\/strong>/);
+    assert.match(outgoing.body, /href="https:\/\/example\.test\/proof"/);
+    assert.match(outgoing.body, /Unsafe link label/);
+    assert.doesNotMatch(outgoing.body, /javascript:|unsafeScript|tracker\.png/);
+    if (process.argv.includes('--beforeinput-paste')) {
+      assert.match(outgoing.body, /<em>Beforeinput paste<\/em>/);
+      assert.doesNotMatch(outgoing.body, /untrustedBeforeinput/);
+    }
     assert.equal(outgoing.files.length, 1);
     const cid = outgoing.files[0].content_id;
     assert.ok(cid && outgoing.body.includes('cid:' + cid));
@@ -1611,7 +1641,8 @@ regression: try {
     assert.equal(url.pathname, '/api/mail/attachment');
     assert.equal(url.searchParams.get('attachment'), attachmentId);
     assert.equal(url.searchParams.get('preview'), 'pdf');
-    // The fixture server, not the fetch stub, owns the native PDF navigation.
+    // Native tab navigation must not be mistaken for a fetch in the reader.
+    const readerTarget = (await call('Target.getTargetInfo')).targetInfo.targetId;
     await call('Network.setBlockedURLs', { urls: ['https://*/*'] });
     const point = await evaluate(`(() => {
       const a=document.querySelector(${JSON.stringify(pdf)});
@@ -1625,7 +1656,7 @@ regression: try {
     let pdfTab, tabs;
     for (let n = 0; n < 50 && !pdfTab; n++) {
       tabs = await fetch(devtools + '/json/list').then((response) => response.json());
-      pdfTab = tabs.find((tab) => tab.type === 'page' && tab.id !== page.id && tab.url === link.href);
+      pdfTab = tabs.find((tab) => tab.type === 'page' && tab.id !== readerTarget && tab.url === link.href);
       if (!pdfTab) await wait(50);
     }
     assert.ok(pdfTab, `opens the PDF URL in a separate browser tab: ${tabs?.map((tab) => tab.url).join(', ')}`);
@@ -1670,6 +1701,20 @@ regression: try {
         { type: 'mail-image', version: 1, src: image },
       ] };
       const body = localRichBody({ root: { type: 'root', version: 1, children: [paragraph] } });
+      // Lexical 0.45.0 persisted EditorState shape, with a separate legacy image node above.
+      // Assert semantic output rather than incidental DOM wrappers from a particular editor release.
+      const textNode = (text, format = 0) => ({ detail: 0, format, mode: 'normal', style: '', text, type: 'text', version: 1 });
+      const elementNode = (type, children, fields = {}) => ({ children, direction: null, format: '', indent: 0, type, version: 1, ...fields });
+      const legacyState = JSON.stringify({root: elementNode('root', [
+        elementNode('heading', [textNode('旧版报价')], {tag: 'h2'}),
+        elementNode('paragraph', [textNode('你好 🎉 '), textNode('Bold', 1), textNode(' & '), textNode('Italic', 2),
+          {type: 'linebreak', version: 1}, elementNode('link', [textNode('Proof link')], {rel: null, target: null, title: null, url: 'https://example.test/proof'})], {textFormat: 0, textStyle: ''}),
+        elementNode('list', [elementNode('listitem', [textNode('第一项')], {value: 1}), elementNode('listitem', [textNode('Second')], {value: 2})], {listType: 'number', start: 1, tag: 'ol'}),
+        elementNode('list', [elementNode('listitem', [textNode('List item')], {value: 1})], {listType: 'bullet', start: 1, tag: 'ul'}),
+        elementNode('quote', [textNode('Previous message')]),
+        elementNode('paragraph', [textNode('Thanks, Kevin')], {textFormat: 0, textStyle: ''}),
+      ])});
+      const legacyBody = localRichBody(legacyState);
       const dirty = '<center><table><tr><td colspan="2">Proof</td></tr></table></center>' +
         '<img src="https://example.test/beacon/" width="1" height="1">' +
         '<img src="/mail-open/' + 'a'.repeat(43) + '.png"><script>untrusted()</script>';
@@ -1677,6 +1722,18 @@ regression: try {
       const mail = cleanMailHtml(dirty, { imageSource: (src) => src });
       return {
         oldDraftImage: body.querySelector('img')?.getAttribute('src') === image,
+        oldRichDraft: {
+          heading: legacyBody.querySelector('h2')?.textContent,
+          multilingual: legacyBody.textContent.includes('你好 🎉 Bold & Italic'),
+          bold: legacyBody.querySelector('b, strong')?.textContent,
+          italic: legacyBody.querySelector('i, em')?.textContent,
+          linebreak: Boolean(legacyBody.querySelector('br')),
+          link: legacyBody.querySelector('a')?.getAttribute('href'),
+          ordered: Array.from(legacyBody.querySelectorAll('ol li'), node => node.textContent),
+          unordered: legacyBody.querySelector('ul li')?.textContent,
+          quote: legacyBody.querySelector('blockquote')?.textContent,
+          signature: legacyBody.textContent.endsWith('Thanks, Kevin'),
+        },
         basic: basic.clean.body.textContent,
         basicKeptLayout: Boolean(basic.clean.body.querySelector('table, script, img')),
         mailKeptLayout: mail.clean.body.querySelector('td')?.getAttribute('colspan'),
@@ -1685,10 +1742,15 @@ regression: try {
       };
     })()`);
     assert.deepEqual(evidence, {
-      oldDraftImage: true, basic: 'Proof', basicKeptLayout: false, mailKeptLayout: '2',
-      mailKeptImage: false, blockedTrackers: 1,
+      oldDraftImage: true,
+      oldRichDraft: {
+        heading: '旧版报价', multilingual: true, bold: 'Bold', italic: 'Italic', linebreak: true,
+        link: 'https://example.test/proof', ordered: ['第一项', 'Second'], unordered: 'List item',
+        quote: 'Previous message', signature: true,
+      },
+      basic: 'Proof', basicKeptLayout: false, mailKeptLayout: '2', mailKeptImage: false, blockedTrackers: 1,
     });
-    console.log('Verified legacy draft images and independent shared/editor vs mail HTML rules.');
+    console.log('Verified Lexical 0.45 legacy rich drafts, images, and independent shared/editor vs mail HTML rules.');
     break regression;
   }
 
