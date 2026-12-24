@@ -14371,6 +14371,13 @@
           "sent"
         ],
         "properties": {
+          "admissionRejected": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Present and true only when a durable tombstone prevents this intent\nfrom ever entering the send queue. Requires send protocol 4."
+          },
           "errorCode": {
             "type": [
               "string",
@@ -14378,6 +14385,12 @@
             ]
           },
           "jobId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rejectedRequestKey": {
             "type": [
               "string",
               "null"

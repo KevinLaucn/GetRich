@@ -408,8 +408,10 @@ export const zMailSenderNameResponse = z.object({
 });
 
 export const zMailSentResponse = z.object({
+    admissionRejected: z.boolean().nullish(),
     errorCode: z.string().nullish(),
     jobId: z.string().nullish(),
+    rejectedRequestKey: z.string().nullish(),
     sent: z.boolean(),
     state: zMailSendState.nullish(),
     undoUntil: z.string().nullish()

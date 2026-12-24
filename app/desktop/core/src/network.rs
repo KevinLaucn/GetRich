@@ -337,7 +337,7 @@ impl DesktopHttpClient {
             } else if k.eq_ignore_ascii_case("x-getrich-mail-sent") && v == "1" {
                 builder = builder.header("x-getrich-mail-sent", "1");
             } else if k.eq_ignore_ascii_case("x-getrich-mail-send-protocol")
-                && (v == "2" || v == "3")
+                && matches!(v.as_str(), "2" | "3" | "4")
             {
                 builder = builder.header("x-getrich-mail-send-protocol", v);
             } else if k.eq_ignore_ascii_case("x-getrich-mail-health") && v == "2" {
@@ -641,6 +641,53 @@ mod tests {
         let latest = evaluate_compatibility("https://a.test", "0.3.0", caps);
         assert!(latest.compatible);
         assert!(!latest.update_recommended);
+    }
+
+    #[tokio::test]
+    async fn mail_send_protocol_four_reaches_server_without_replaying_write() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(stream);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /api/mail/send "));
+            let mut protocol = None;
+            loop {
+                line.clear();
+                socket.read_line(&mut line).await.unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("x-getrich-mail-send-protocol")
+                {
+                    protocol = Some(value.trim().to_owned());
+                }
+            }
+            assert_eq!(protocol.as_deref(), Some("4"));
+            let body = r#"{"sent":false,"state":"cancelled","admissionRejected":true,"rejectedRequestKey":"fixture"}"#;
+            socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        });
+        let client = DesktopHttpClient::new().unwrap();
+        let response = client
+            .execute_api(
+                &format!("http://{addr}"),
+                DesktopHttpRequest {
+                    method: "POST".into(),
+                    path: "/api/mail/send".into(),
+                    headers: HashMap::from([("x-getrich-mail-send-protocol".into(), "4".into())]),
+                    body: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert!(response.body.contains("admissionRejected"));
+        server.await.unwrap();
     }
 
     #[tokio::test]

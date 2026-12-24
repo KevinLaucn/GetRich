@@ -3560,9 +3560,6 @@ pub async fn post_send(
         Ok(scope) => scope,
         Err(response) => return response,
     };
-    if let Err(err) = require_mail_enabled(&cfg) {
-        return err;
-    }
     if !q.is_valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_input");
     }
@@ -3577,14 +3574,74 @@ pub async fn post_send(
         MAX_MAIL_SEND_BYTES,
         "invalid_mail_input",
     ) {
-        Ok(r) if r.is_valid() && REQUEST_KEY_RE.is_match(&r.request_key) => r,
+        Ok(r) if REQUEST_KEY_RE.is_match(&r.request_key) => r,
         Ok(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
         Err(r) => return r,
     };
-    if let Some(ref draft) = req.draft
-        && draft.mailbox != q.account
-    {
-        return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input");
+    let Some(ref archive) = mail.archive else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed");
+    };
+    let queue = match mail_send_queue(archive) {
+        Ok(q) => q,
+        Err(r) => return r,
+    };
+    let rejection = SendRejectionContext {
+        queue: &queue,
+        cfg: &cfg,
+        account: acct,
+        owner_scope: &owner_scope,
+        request_key: &req.request_key,
+        protocol_supported: headers
+            .get("x-getrich-mail-send-protocol")
+            .is_some_and(|v| v == "4"),
+    };
+    let intent_digest = match serde_json::to_vec(&req) {
+        Ok(value) => format!("{:x}", Sha256::digest(value)),
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+    };
+    // Recover the same immutable intent before provider work: the draft may
+    // already have been consumed, or its authorization may have changed.
+    // The hash is persisted alongside the first admission, never raw content.
+    match queue.find_mail_send(None, Some(&req.request_key)).await {
+        Ok(Some(job)) => {
+            if !rejection.matches_scope(&job) {
+                return json_error(StatusCode::CONFLICT, "mail_send_conflict");
+            }
+            if let Some(receipt) = rejection.receipt(&job) {
+                return receipt;
+            }
+            if let Some(digest) = job
+                .payload
+                .as_ref()
+                .and_then(|p| p["intentDigest"].as_str())
+            {
+                if digest != intent_digest {
+                    return json_error(StatusCode::CONFLICT, "mail_send_conflict");
+                }
+                return build_mail_send_accepted(&queue, &job, &headers).await;
+            }
+            // Historical jobs without the new hash use the existing digest
+            // comparison at enqueue. A failed replay preflight is not proof
+            // of rejection and the status API still resolves its pointer.
+        }
+        Ok(None) => {}
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
+    }
+    if !cfg.enabled {
+        return rejection
+            .respond(
+                "integration_disabled",
+                json_error(StatusCode::CONFLICT, "integration_disabled"),
+            )
+            .await;
+    }
+    if !req.is_valid() || req.draft.as_ref().is_some_and(|d| d.mailbox != q.account) {
+        return rejection
+            .respond(
+                "invalid_mail_input",
+                json_error(StatusCode::BAD_REQUEST, "invalid_mail_input"),
+            )
+            .await;
     }
     let scope = mail.opaque_handle(&["scope", &cfg.app_id, &acct.grant_id]);
     let (external_thread_id, reply_external_message_id) =
@@ -3600,7 +3657,7 @@ pub async fn post_send(
                             };
                         (thread_for_send, Some(ext_mid))
                     }
-                    Err(err) => return mail_error_response(err),
+                    Err(err) => return rejection.respond(err.code, mail_error_response(err)).await,
                 }
             }
             (Some(tid), None) => {
@@ -3609,19 +3666,15 @@ pub async fn post_send(
                 } else {
                     match resolve_thread_ref(&mail, &cfg, &scope, &acct.grant_id, tid).await {
                         Ok(ext) => (Some(ext), None),
-                        Err(err) => return mail_error_response(err),
+                        Err(err) => {
+                            return rejection.respond(err.code, mail_error_response(err)).await;
+                        }
                     }
                 }
             }
             _ => (None, None),
         };
-    let Some(ref archive) = mail.archive else {
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed");
-    };
-    let queue = match mail_send_queue(archive) {
-        Ok(q) => q,
-        Err(r) => return r,
-    };
+
     let undo_seconds = req.delay_seconds.map(i32::from).unwrap_or(5);
     match crate::gmail_mail_ops::enqueue_gmail_send(
         &state,
@@ -3631,6 +3684,7 @@ pub async fn post_send(
             owner_scope: &owner_scope,
             app_id: &cfg.app_id,
             region: cfg.region,
+            intent_digest: &intent_digest,
             external_thread_id,
             reply_external_message_id,
             undo_seconds,
@@ -3639,8 +3693,119 @@ pub async fn post_send(
     .await
     {
         Ok((job, _created)) => build_mail_send_accepted(&queue, &job, &headers).await,
-        Err("mail_send_conflict") => json_error(StatusCode::CONFLICT, "mail_send_conflict"),
-        Err(code) => json_error(crate::routes::mail::mail_error_status(code), code),
+        Err(code) => {
+            rejection
+                .respond(code, json_error(mail_error_status(code), code))
+                .await
+        }
+    }
+}
+
+/// Only a durable, scoped rejection receipt proves the original intent was
+/// never admitted, even if an earlier identical POST is still in flight.
+struct SendRejectionContext<'a> {
+    queue: &'a getrich_db::jobs::BackgroundJobQueue,
+    cfg: &'a LoadedMailConfig,
+    account: &'a StoredGmailAccount,
+    owner_scope: &'a str,
+    request_key: &'a str,
+    protocol_supported: bool,
+}
+
+impl SendRejectionContext<'_> {
+    async fn respond(&self, code: &'static str, fallback: Response) -> Response {
+        // An error code only permits attempting the release fence. It never
+        // proves rejection by itself. Storage/ambiguous/conflict failures
+        // remain ordinary errors and can be recovered by status/release.
+        if !self.protocol_supported
+            || !matches!(
+                code,
+                "invalid_mail_input"
+                    | "invalid_input"
+                    | "mail_size_limit"
+                    | "mail_recipient_visibility_conflict"
+                    | "mail_reply_unavailable"
+                    | "mail_send_alias_unverified"
+                    | "mail_not_connected"
+                    | "integration_disabled"
+                    | "mail_tracking_unavailable"
+                    | "provider_auth"
+                    | "provider_forbidden"
+                    | "provider_configuration_invalid"
+                    | "provider_not_found"
+                    | "invalid_response"
+                    | "mail_draft_not_found"
+                    | "mail_draft_conflict"
+                    | "identity_changed_reauth_required"
+            )
+        {
+            return fallback;
+        }
+        let scope = serde_json::json!({
+            "owner_scope": self.owner_scope,
+            "account_id": self.account.grant_id,
+            "app_id": self.cfg.app_id,
+            "region": self.cfg.region,
+            "request_key": self.request_key,
+            "admission_rejection_code": code,
+        });
+        let job = match self
+            .queue
+            .release_unadmitted_mail_send(
+                &mail_send_subject(&self.account.account_id.to_string(), self.request_key),
+                self.request_key,
+                &scope,
+            )
+            .await
+        {
+            Ok(job) => job,
+            Err(_) => return fallback,
+        };
+        self.receipt(&job).unwrap_or(fallback)
+    }
+
+    fn matches_scope(&self, job: &getrich_db::jobs::BackgroundJob) -> bool {
+        job.payload.as_ref().is_some_and(|p| {
+            p["owner_scope"].as_str() == Some(self.owner_scope)
+                && p["account_id"].as_str() == Some(self.account.grant_id.as_str())
+                && p["app_id"].as_str() == Some(self.cfg.app_id.as_str())
+                && p["region"].as_str() == Some(self.cfg.region)
+                && if p["not_admitted"].as_bool() == Some(true) {
+                    p["request_key"].as_str() == Some(self.request_key)
+                } else {
+                    p["requestKey"].as_str() == Some(self.request_key)
+                }
+        })
+    }
+
+    fn receipt(&self, job: &getrich_db::jobs::BackgroundJob) -> Option<Response> {
+        // The existing admitted job (including another process's admission)
+        // wins the same unique key. Never identify it as rejected.
+        let p = job.payload.as_ref()?;
+        if !self.protocol_supported
+            || !self.matches_scope(job)
+            || job.status != "cancelled"
+            || p["not_admitted"].as_bool() != Some(true)
+        {
+            return None;
+        }
+        Some(json_ok(
+            StatusCode::OK,
+            &MailSentResponse {
+                sent: false,
+                error_code: Some(
+                    p["admission_rejection_code"]
+                        .as_str()
+                        .unwrap_or("mail_send_intent_released")
+                        .to_owned(),
+                ),
+                job_id: Some(job.id.to_string()),
+                state: Some(getrich_core::contracts::MailSendState::Cancelled),
+                undo_until: None,
+                admission_rejected: Some(true),
+                rejected_request_key: Some(self.request_key.to_owned()),
+            },
+        ))
     }
 }
 
@@ -3702,7 +3867,7 @@ fn initial_undo_until(
     // Previous desktop bundles reject unknown response fields.
     let supported = headers
         .get("x-getrich-mail-send-protocol")
-        .is_some_and(|value| value == "2" || value == "3");
+        .is_some_and(|value| value == "2" || value == "3" || value == "4");
     (supported && job.status == "pending" && job.attempts == 0 && job.run_at > Utc::now())
         .then(|| job.run_at.to_rfc3339())
 }
@@ -3713,7 +3878,9 @@ async fn build_mail_send_accepted(
     headers: &HeaderMap,
 ) -> Response {
     let state = effective_send_state(&job.status, job.lease_until, job.mail_submission_started);
-    let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed") {
+    let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed")
+        || (job.status == "pending" && job.attempts > 0)
+    {
         match queue.latest_error_code(job.id).await {
             Ok(code) => code,
             Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
@@ -3729,6 +3896,8 @@ async fn build_mail_send_accepted(
             job_id: Some(job.id.to_string()),
             state: Some(state),
             undo_until: initial_undo_until(job, headers),
+            admission_rejected: None,
+            rejected_request_key: None,
         },
     )
 }
@@ -3749,6 +3918,9 @@ fn effective_send_state(
     lease_until: Option<chrono::DateTime<Utc>>,
     submission_started: Option<bool>,
 ) -> getrich_core::contracts::MailSendState {
+    if status == "pending" && submission_started == Some(true) {
+        return getrich_core::contracts::MailSendState::Unconfirmed;
+    }
     if status == "running" && lease_until.is_none_or(|deadline| deadline <= Utc::now()) {
         return if submission_started == Some(false) {
             getrich_core::contracts::MailSendState::Pending
@@ -3919,7 +4091,9 @@ pub async fn get_send_status(
     };
     let state_enum =
         effective_send_state(&job.status, job.lease_until, job.mail_submission_started);
-    let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed") {
+    let error_code = if matches!(job.status.as_str(), "succeeded" | "blocked" | "failed")
+        || (job.status == "pending" && job.attempts > 0)
+    {
         match queue.latest_error_code(job.id).await {
             Ok(code) => code,
             Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "mail_send_queue_failed"),
@@ -4591,4 +4765,25 @@ pub async fn get_desktop_sync(
             items,
         },
     )
+}
+
+#[cfg(test)]
+mod send_state_projection_tests {
+    use super::*;
+    use getrich_core::contracts::MailSendState;
+    #[test]
+    fn pending_after_submission_is_unconfirmed_not_queued_for_new_send() {
+        assert_eq!(
+            effective_send_state("pending", None, Some(true)),
+            MailSendState::Unconfirmed
+        );
+        assert_eq!(
+            effective_send_state("pending", None, Some(false)),
+            MailSendState::Pending
+        );
+        assert_eq!(
+            effective_send_state("pending", None, None),
+            MailSendState::Pending
+        );
+    }
 }

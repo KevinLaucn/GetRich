@@ -33,6 +33,9 @@ pub struct GmailSendJobPayload {
     pub request_key: String,
     #[serde(default)]
     pub content_digest: String,
+    /// Hash of the immutable client intent, before any remote preflight.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub intent_digest: String,
     pub rfc_message_id: String,
     #[serde(default)]
     pub recipient_emails: Vec<String>,

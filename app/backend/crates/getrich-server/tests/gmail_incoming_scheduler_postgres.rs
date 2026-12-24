@@ -909,3 +909,187 @@ async fn gmail_repair_retains_required_version_and_normalizes_nul_before_archive
     assert_eq!(notices, 3);
     provider.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_recovery_notices_dedupe_and_aggregate_only_proven_new_mail() {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+    const EMAIL: &str = "offline-recovery-fixture@example.test";
+    const INITIAL: &str = "initial-history-notices-fixture@example.test";
+    const OWNER: &str = "local-preview:offline-recovery-fixture@example.test";
+    const INITIAL_OWNER: &str = "local-preview:initial-history-notices-fixture@example.test";
+    let pool = PgPool::connect(
+        &std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture"),
+    )
+    .await
+    .unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let (ws, acct) = bind(
+        &store,
+        EMAIL,
+        "offline-recovery-sub",
+        "offline-recovery-token",
+    )
+    .await;
+    let (ws_i, acct_i) = store
+        .upsert_account_with_tokens(
+            CLIENT,
+            &format!("gmail:{INITIAL}"),
+            INITIAL,
+            Some("initial-history-sub"),
+            None,
+            &tokens("initial-token"),
+        )
+        .await
+        .unwrap();
+    let accounts = store.list_accounts().await.unwrap();
+    let account = accounts.iter().find(|a| a.account_id == acct).unwrap();
+    let initial = accounts.iter().find(|a| a.account_id == acct_i).unwrap();
+    sqlx::query("UPDATE facai.gmail_mailbox_sync SET last_history_sync_at=clock_timestamp()-interval '2 hours' WHERE workspace_id=$1 AND account_id=$2")
+      .bind(ws).bind(acct).execute(&pool).await.unwrap();
+    let phase = Arc::new(AtomicUsize::new(0));
+    let repair_fetches = Arc::new(AtomicUsize::new(0));
+    let repair_probe = repair_fetches.clone();
+    let app=Router::new()
+      .route("/gmail/v1/users/me/profile",get(||async{Json(json!({"emailAddress":INITIAL,"historyId":"100"}))}))
+      .route("/gmail/v1/users/me/messages",get(||async{Json(json!({"messages":[{"id":"initial-backfill","threadId":"th-initial"}]}))}))
+      .route("/gmail/v1/users/me/history",get(|State(phase):State<Arc<AtomicUsize>>,headers:HeaderMap,Query(_q):Query<HashMap<String,String>>|async move{
+          let token=headers.get("authorization").and_then(|v|v.to_str().ok()).unwrap_or("");
+          if token=="Bearer initial-token" {
+             return Json(json!({"historyId":"105","history":[{"id":"105","messagesAdded":[{"message":{"id":"initial-old-import","threadId":"th-import"}}]}]}));
+          }
+          let ids: Vec<String>=if phase.load(Ordering::SeqCst)==1 {
+              vec!["offline-small-1".into(),"offline-small-2".into()]
+          } else {
+              (1..=20).map(|n|format!("offline-{n:02}")).chain(["offline-too-old".into(),"offline-fresh".into()]).collect()
+          };
+          let adds=ids.into_iter().map(|id|json!({"message":{"id":id,"threadId":format!("th-{id}")}})).collect::<Vec<_>>();
+          Json(json!({"historyId":"105","history":[{"id":"105","messagesAdded":adds}]}))
+      }))
+      .route("/gmail/v1/users/me/messages/{id}",get(move |Path(id):Path<String>| {
+          let probe=repair_probe.clone();
+          async move {
+          if id=="offline-20" && probe.fetch_add(1,Ordering::SeqCst)==0 {
+              return (StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":{"message":"temporary recovery error"}})));
+          }
+          let age=if id=="offline-too-old" {180} else if id=="offline-fresh" {1} else {90};
+          let date=chrono::Utc::now().timestamp_millis()-age*60_000;
+          (StatusCode::OK, Json(json!({"id":id,"threadId":format!("th-{id}"),"historyId":"105","labelIds":["INBOX","UNREAD"],"internalDate":date.to_string(),
+            "snippet":"private fixture","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"sender@example.test"},{"name":"To","value":EMAIL},{"name":"Subject","value":id}],"body":{"data":"dGVzdA"}}})))
+      }})).with_state(phase.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let saved = SavedGmailSettings {
+        enabled: true,
+        client_id: CLIENT.into(),
+        client_secret: "fixture".into(),
+        pubsub_project_id: None,
+        pubsub_topic: None,
+        pubsub_subscription: None,
+        pubsub_audience: None,
+        pubsub_service_account_email: None,
+        pubsub_enabled: false,
+        sync_enabled: true,
+        tracking_enabled: false,
+    };
+    let fresh = |owner| {
+        GmailSyncEngine::new(store.clone(), GmailClient::new(), GmailTokenManager::new())
+            .with_notification_context("local-preview", owner)
+    };
+    fresh(OWNER)
+        .sync_account(&saved, Some(&origin), account)
+        .await
+        .unwrap();
+    let events:Vec<serde_json::Value>=sqlx::query_scalar("SELECT target_payload FROM facai.notification_events WHERE recipient_subject=$1 AND kind='mail_new'").bind(OWNER).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        events.len(),
+        2,
+        "one immediate fresh notice and one recovery summary"
+    );
+    assert!(events.iter().any(|v| v["recoveredCount"] == 20));
+    assert!(events.iter().any(|v| v["threadId"].is_string()));
+    assert_eq!(
+        repair_fetches.load(Ordering::SeqCst),
+        2,
+        "late mail must successfully repair before summary"
+    );
+    let private_copies:i64=sqlx::query_scalar("SELECT count(*) FROM facai.gmail_notice_receipts WHERE recipient_subject=$1 AND (sender_label IS NOT NULL OR title_label IS NOT NULL OR preview_snippet IS NOT NULL OR source_account_id IS NOT NULL)").bind(OWNER).fetch_one(&pool).await.unwrap();
+    assert_eq!(private_copies, 0);
+
+    // Simulate retained old cursor after event retention. A new process sees
+    // the same History; the per-message receipts survive deleted event rows.
+    sqlx::query("DELETE FROM facai.notification_events WHERE recipient_subject=$1")
+        .bind(OWNER)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE facai.gmail_mailbox_sync SET history_id=100,last_history_sync_at=clock_timestamp()-interval '2 hours' WHERE workspace_id=$1 AND account_id=$2").bind(ws).bind(acct).execute(&pool).await.unwrap();
+    fresh(OWNER)
+        .sync_account(&saved, Some(&origin), account)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.notification_events WHERE recipient_subject=$1",
+    )
+    .bind(OWNER)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        count, 0,
+        "replay must not deliver already-queued normal or summary member twice"
+    );
+    // A small genuine recovery uses normal individual thread targets.
+    phase.store(1, Ordering::SeqCst);
+    sqlx::query("UPDATE facai.gmail_mailbox_sync SET history_id=100,last_history_sync_at=clock_timestamp()-interval '2 hours' WHERE workspace_id=$1 AND account_id=$2").bind(ws).bind(acct).execute(&pool).await.unwrap();
+    fresh(OWNER)
+        .sync_account(&saved, Some(&origin), account)
+        .await
+        .unwrap();
+    let events: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT target_payload FROM facai.notification_events WHERE recipient_subject=$1",
+    )
+    .bind(OWNER)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .all(|v| v["threadId"].is_string() && v.get("recoveredCount").is_none())
+    );
+
+    fresh(INITIAL_OWNER)
+        .sync_account(&saved, Some(&origin), initial)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM facai.notification_events WHERE recipient_subject=$1",
+    )
+    .bind(INITIAL_OWNER)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        count, 0,
+        "first full sync and old imported History must not notify"
+    );
+    assert_eq!(
+        store
+            .get_sync_state(ws_i, acct_i)
+            .await
+            .unwrap()
+            .unwrap()
+            .history_id,
+        Some(105)
+    );
+    provider.abort();
+}

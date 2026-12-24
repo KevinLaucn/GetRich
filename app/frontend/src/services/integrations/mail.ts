@@ -40,6 +40,7 @@ import { usesWebAccountApi } from '../auth/account-session.ts';
 import { binaryApiHref } from '../http-client.ts';
 import type { MailSenderDefaults, MailSenderDefaultsPatch } from '../http-client.ts';
 
+import { mailSendRejectionReason } from '../../lib/mail-send-presentation.ts';
 import { removeMailSentReceipts } from '../../lib/mail-receipt-journal.ts';
 import { retryAfterSeconds, retryMailRead } from './mail-retry.ts';
 import {
@@ -144,7 +145,7 @@ async function requestOnce<T>(
         ? error.code
         : undefined;
     if (code && code !== 'invalid_response')
-      throw Object.assign(new Error(errorText[code] ?? '请求格式不正确。'), {
+      throw Object.assign(new Error((id === 'mailSend' ? mailSendRejectionReason(code) : undefined) ?? errorText[code] ?? '请求格式不正确。'), {
         code,
         status: (error as { status?: number }).status,
       });
@@ -156,6 +157,7 @@ async function requestOnce<T>(
   if (!response.ok || !data) {
     const errCode = data?.error;
     const error = new Error(
+      (id === 'mailSend' ? mailSendRejectionReason(errCode) : undefined) ??
       (errCode ? errorText[errCode] : undefined) ??
         (errCode ? `连接暂未完成（${errCode}），请稍后重试。` : '连接暂未完成，请稍后重试。'),
     ) as MailRequestError;

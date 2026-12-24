@@ -616,6 +616,30 @@ impl GmailSyncEngine {
             }
         }
 
+        if let Some((workspace_scope, recipient)) = &self.notice_context {
+            match self
+                .store
+                .flush_recovered_mail_notices(
+                    ws,
+                    acct,
+                    lease_token,
+                    workspace_scope,
+                    recipient,
+                    matches!(result, Ok(true)),
+                )
+                .await
+            {
+                Ok(count) if count > 0 => self.store.notify_mail_event_batch().await,
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(error=%err,"Gmail recovery notice flush deferred");
+                    if result.is_ok() {
+                        result = Err(db_err("flush_recovered_mail_notices"));
+                    }
+                }
+            }
+        }
+
         if let Err(ref err) = result {
             if matches!(
                 err.kind,
@@ -867,6 +891,7 @@ impl GmailSyncEngine {
                         id,
                         false,
                         None,
+                        None,
                     ));
                 }
                 let mut failure = None;
@@ -1046,8 +1071,9 @@ impl GmailSyncEngine {
                 .pending_message_repair(ws, acct, id)
                 .await
                 .map_err(|_| db_err("pending_message_repair"))?;
-            let notify = pending.as_ref().is_some_and(|(notify, _)| *notify);
-            let required = pending.and_then(|(_, history)| history);
+            let notify = pending.as_ref().is_some_and(|(notify, _, _)| *notify);
+            let cutoff = pending.as_ref().and_then(|(_, _, cutoff)| *cutoff);
+            let required = pending.and_then(|(_, history, _)| history);
             let request_started = Utc::now();
             let result = self
                 .client
@@ -1096,6 +1122,7 @@ impl GmailSyncEngine {
                                 &msg,
                                 Some(request_started),
                                 notify.then_some(account),
+                                cutoff,
                             )
                             .await
                         {
@@ -1216,6 +1243,7 @@ impl GmailSyncEngine {
                 started,
                 false,
                 None,
+                None,
             )
             .await
             .map_err(|_| db_err("record_scan_item_failure"))?
@@ -1260,6 +1288,13 @@ impl GmailSyncEngine {
             .get_sync_state(ws, acct)
             .await
             .map_err(|_| db_err("get_sync_state"))?;
+        let history_notice_cutoff = existing_sync.as_ref().and_then(|state| {
+            if bootstrap_gen.is_some() {
+                state.scan_started_at
+            } else {
+                state.last_history_sync_at
+            }
+        });
         let mut page_token: Option<String> = existing_sync.as_ref().and_then(|s| {
             if bootstrap_gen.is_some() {
                 s.bootstrap_live_page_token.clone()
@@ -1487,6 +1522,7 @@ impl GmailSyncEngine {
                                     &msg_id,
                                     notify,
                                     Some(event_id),
+                                    if added { history_notice_cutoff } else { None },
                                 )
                                 .await?;
                         }
@@ -1735,6 +1771,7 @@ impl GmailSyncEngine {
             message_id,
             false,
             Some(event_id),
+            None,
         )
         .await
     }
@@ -1751,6 +1788,7 @@ impl GmailSyncEngine {
         message_id: &str,
         notify_on_persist: bool,
         required_history_id: Option<u64>,
+        notice_not_before: Option<DateTime<Utc>>,
     ) -> Result<bool, GmailError> {
         if !valid_archive_id(message_id) {
             return Err(invalid_archive_content(
@@ -1763,9 +1801,15 @@ impl GmailSyncEngine {
             .await
             .map_err(|_| db_err("pending_message_repair"))?;
         let notify_from_prior =
-            !notify_on_persist && pending.as_ref().is_some_and(|(notify, _)| *notify);
+            !notify_on_persist && pending.as_ref().is_some_and(|(notify, _, _)| *notify);
         let notify_on_persist = notify_on_persist || notify_from_prior;
-        let required_history_id = required_history_id.max(pending.and_then(|(_, version)| version));
+        let prior_cutoff = pending.as_ref().and_then(|(_, _, cutoff)| *cutoff);
+        let notice_not_before = match (notice_not_before, prior_cutoff) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let required_history_id =
+            required_history_id.max(pending.and_then(|(_, version, _)| version));
         let request_started = Utc::now();
         let fetched: Result<MessageResource, GmailError> = async {
             let mut msg = self
@@ -1834,6 +1878,7 @@ impl GmailSyncEngine {
                         request_started,
                         notify_on_persist,
                         required_history_id,
+                        notice_not_before,
                     )
                     .await
                     .map_err(|_| db_err("record_bad_message"))?
@@ -1859,6 +1904,7 @@ impl GmailSyncEngine {
                 &msg,
                 Some(request_started),
                 notify_on_persist.then_some(account),
+                notice_not_before,
             )
             .await;
         match persisted {
@@ -1875,6 +1921,7 @@ impl GmailSyncEngine {
                         request_started,
                         notify_on_persist,
                         required_history_id,
+                        notice_not_before,
                     )
                     .await
                     .map_err(|_| db_err("record_archive_content_failure"))?
@@ -2003,14 +2050,14 @@ impl GmailSyncEngine {
         } = lease;
         let bad_ids = self
             .store
-            .list_unresolved_bad_messages(ws, acct, limit)
+            .list_unresolved_bad_messages_with_notice(ws, acct, limit)
             .await
             .map_err(|_| db_err("list_unresolved_bad_messages"))?;
         let started = std::time::Instant::now();
         let mut may_notify = false;
         let mut repaired_any = false;
         let mut failure = None;
-        for (mid, notify_on_persist, required_history) in bad_ids {
+        for (mid, notify_on_persist, required_history, cutoff) in bad_ids {
             may_notify |= notify_on_persist;
             if !self
                 .store
@@ -2031,6 +2078,7 @@ impl GmailSyncEngine {
                     &mid,
                     notify_on_persist,
                     required_history,
+                    cutoff,
                 )
                 .await
             {
@@ -2065,8 +2113,17 @@ impl GmailSyncEngine {
         account_email: &str,
         msg: &MessageResource,
     ) -> Result<bool, GmailError> {
-        self.persist_message_resource_with_lease(ws, acct, None, account_email, msg, None, None)
-            .await
+        self.persist_message_resource_with_lease(
+            ws,
+            acct,
+            None,
+            account_email,
+            msg,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2079,6 +2136,7 @@ impl GmailSyncEngine {
         msg: &MessageResource,
         repair_observed_before: Option<DateTime<Utc>>,
         notify_account: Option<&StoredGmailAccount>,
+        notice_not_before: Option<DateTime<Utc>>,
     ) -> Result<bool, GmailError> {
         let parsed = normalize_archive_message(msg)?;
         let direction = if parsed
@@ -2098,6 +2156,9 @@ impl GmailSyncEngine {
             // Preserve the existing 30-minute delivery horizon: no historical
             // bootstrap/backfill or own sent copies, spam, trash, drafts or DSNs.
             let now_ms = Utc::now().timestamp_millis();
+            let recovered = parsed.internal_date_ms < now_ms - 30 * 60 * 1000;
+            let justified_recovery = notice_not_before
+                .is_some_and(|cutoff| parsed.internal_date_ms >= cutoff.timestamp_millis());
             if direction != "inbound"
                 || !parsed.label_ids.iter().any(|l| l == "INBOX")
                 || parsed
@@ -2110,39 +2171,42 @@ impl GmailSyncEngine {
                         .iter()
                         .any(|alias| sender.email.eq_ignore_ascii_case(alias))
                 })
-                || parsed.internal_date_ms < now_ms - 30 * 60 * 1000
+                || (recovered && !justified_recovery)
                 || parsed.internal_date_ms > now_ms
                 || parse_dsn_message(msg).is_some()
             {
                 return None;
             }
-            Some(NewNotificationEvent {
-                event_key: self.store.mail_notification_key(
-                    ws,
-                    acct,
-                    &parsed.id,
-                    recipient_subject,
-                ),
-                kind: "mail_new".into(),
-                workspace_scope: workspace_scope.clone(),
-                recipient_subject: recipient_subject.clone(),
-                source_account_id: self.store.mail_notification_account_id(&account.grant_id),
-                channel: None,
-                target_type: "mail_thread".into(),
-                target_payload: serde_json::json!({}),
-                sender_label: parsed.from.first().map(|sender| {
-                    (if sender.name.trim().is_empty() {
-                        &sender.email
-                    } else {
-                        &sender.name
-                    })
-                    .chars()
-                    .take(120)
-                    .collect()
-                }),
-                title_label: Some(parsed.subject.chars().take(180).collect()),
-                preview_snippet: Some(parsed.snippet.chars().take(240).collect()),
-            })
+            Some((
+                NewNotificationEvent {
+                    event_key: self.store.mail_notification_key(
+                        ws,
+                        acct,
+                        &parsed.id,
+                        recipient_subject,
+                    ),
+                    kind: "mail_new".into(),
+                    workspace_scope: workspace_scope.clone(),
+                    recipient_subject: recipient_subject.clone(),
+                    source_account_id: self.store.mail_notification_account_id(&account.grant_id),
+                    channel: None,
+                    target_type: "mail_thread".into(),
+                    target_payload: serde_json::json!({}),
+                    sender_label: parsed.from.first().map(|sender| {
+                        (if sender.name.trim().is_empty() {
+                            &sender.email
+                        } else {
+                            &sender.name
+                        })
+                        .chars()
+                        .take(120)
+                        .collect()
+                    }),
+                    title_label: Some(parsed.subject.chars().take(180).collect()),
+                    preview_snippet: Some(parsed.snippet.chars().take(240).collect()),
+                },
+                recovered,
+            ))
         });
         let json_msg = serde_json::json!({
             "id": parsed.id,
@@ -2179,15 +2243,16 @@ impl GmailSyncEngine {
             })).collect::<Vec<_>>(),
         });
 
-        if let Some(event) = notice {
+        if let Some((event, recovered)) = notice {
             let (_, changed) = self
                 .store
-                .upsert_archived_message_and_notify_with_change(
+                .upsert_archived_message_and_stage_notice_with_change(
                     ws,
                     acct,
                     &json_msg,
                     repair_observed_before.unwrap_or_else(Utc::now),
                     event,
+                    recovered,
                 )
                 .await
                 .map_err(|err| archive_write_error(err, "upsert_archived_message_and_notify"))?;

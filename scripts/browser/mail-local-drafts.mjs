@@ -696,11 +696,14 @@ test: try {
     // Recovery is asynchronous after reload. Wait until the app-owned
     // status-only watcher has adopted the persisted request before testing
     // an explicit check/release from the composer.
-    await check(`fixtureSendReads.includes('/api/mail/send/' + ${JSON.stringify(request)}) &&
+    await check(`fixtureSendReads.filter(path=>path==='/api/mail/send/' + ${JSON.stringify(request)}).length >= 2 &&
       document.body.innerText.includes('发送状态待确认')`);
     await click("document.querySelector('[data-mail-row-key][aria-label$=本地草稿回归]')");
     await click(byText('查看发送状态'));
-    await check(`document.body.innerText.includes('原发送未进入发送队列') && !${input}.disabled`);
+    await check(`fixtureSendReads.filter(path=>path==='/api/mail/send/' + ${JSON.stringify(request)}).length >= 4 && document.body.innerText.includes('未能确认发送结果')`);
+    assert.equal((await evaluate('window.mailFixtureWrites')).filter(path=>path.endsWith('/release')).length,0, 'A single manual 404 must not release a pending draft');
+    await click(byText('查看发送状态'));
+    await check(`document.body.innerText.includes('原邮件未进入发送队列') && !${input}.disabled`);
     const writePaths = await evaluate('window.mailFixtureWrites');
     assert.equal(writePaths.filter((path) => path.endsWith('/release')).length, 1);
     assert.ok(!writePaths.some((path) => path.endsWith('/mail/send')), 'Recovery must not submit a new send');

@@ -157,7 +157,11 @@ jobs:
           export GETRICH_TEST_PREVIEW_ORIGIN="$URL"
           export GETRICH_BROWSER_BASE_URL="$URL"
           node scripts/browser/mail-query-cache-and-send.mjs
+          node scripts/browser/mail-query-cache-and-send.mjs --admission-proof
+          node scripts/browser/mail-query-cache-and-send.mjs --admission-http-error
+          node scripts/browser/mail-query-cache-and-send.mjs --no-undo
           node scripts/browser/mail-local-drafts.mjs
+          node scripts/browser/mail-local-drafts.mjs --checkpoint
           node scripts/browser/mail-thread-preload.mjs
           node scripts/browser/settings-sections.mjs --web-account-only
       - name: Run full mail browser suite (pre-release)

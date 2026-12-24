@@ -251,3 +251,68 @@ test('authoritative release retires an unresolved watcher without dispatch, reop
   finish({state:'sent'});
   await running;
 });
+
+test('durable negative admission is exact, never inferred from error names or malformed successful proof', async () => {
+  const { isRejectedMailAdmission } = await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  const proof = { sent:false, state:'cancelled', jobId:'server-job', admissionRejected:true, rejectedRequestKey:'key-A', errorCode:'mail_draft_not_found' };
+  assert.equal(isRejectedMailAdmission(proof,'key-A'),true);
+  for (const invalid of [
+    { ...proof, rejectedRequestKey:'key-B' },{ ...proof, state:'pending' },{ ...proof, sent:true },
+    { ...proof, admissionRejected:false },{ ...proof, jobId:undefined },{ ...proof, errorCode:null },
+    { code:'mail_draft_not_found', status:404 },{ code:'invalid_response', status:500 },new Error('network'),
+  ]) assert.equal(isRejectedMailAdmission(invalid,'key-A'),false);
+});
+
+test('exact 404 is bounded and release requires durable server proof (fake clock)', async () => {
+  const { createMailConfirmation } = await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  for (const outcome of [false,true,'throws']) {
+    const controller=new AbortController(); const reads=[],reasons=[],releases=[]; let now=0;
+    const poll=createMailConfirmation({
+      signal:controller.signal, current:()=>true, online:()=>true, now:()=>now,
+      read:async()=>{reads.push(now);throw Object.assign(new Error('not found'),{status:404,code:'not_found'});},
+      wait:async ms=>{now+=ms;},
+      releaseMissing:async()=>{releases.push(now);assert.equal(reads.length,3);if(outcome==='throws')throw new Error('network');return outcome;},
+    });
+    const result=await poll.run(r=>reasons.push(r),true);
+    assert.deepEqual(reads,[0,30000,60000]); assert.deepEqual(releases,[60000]);
+    if(outcome===true)assert.deepEqual(result,{state:'not_admitted'});
+    else {assert.equal(result,null);assert.deepEqual(reasons,['pending','missing']);}
+  }
+});
+
+test('network/500/invalid response interrupts missing streak, later admitted status wins', async () => {
+  const { createMailConfirmation } = await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  const missing={status:404,code:'not_found'}, problems=[missing,missing,{status:503,code:'not_found'},missing,{status:404,code:'invalid_response'},missing,new Error('network'),missing];
+  let time=0, reads=0;
+  const poll=createMailConfirmation({signal:new AbortController().signal,current:()=>true,online:()=>true,now:()=>time,
+    read:async()=>{const issue=problems[reads++];if(issue)throw issue;return {state:'sent'};},
+    wait:async ms=>{time+=ms;},releaseMissing:async()=>assert.fail('not safe'),
+  });
+  assert.equal((await poll.run(()=>{},true)).state,'sent');assert.equal(reads,9);
+});
+
+test('scope cancellation during release suppresses proof from retired login', async () => {
+  const { createMailConfirmation }=await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  const controller=new AbortController(); let time=0;
+  const poll=createMailConfirmation({signal:controller.signal,current:()=>!controller.signal.aborted,online:()=>true,now:()=>time,
+    read:async()=>{throw {status:404,code:'not_found'};},wait:async ms=>{time+=ms;},
+    releaseMissing:async()=>{controller.abort();return true;},
+  });
+  assert.equal(await poll.run(()=>{},true),null);
+});
+
+test('definite queued retry displays recovery reason but never releases or dispatches', async () => {
+  const { createMailConfirmation } = await import('../../app/frontend/src/features/mail/mail-send-confirmation.ts');
+  let n = 0, releases = 0;
+  const reasons = [];
+  const controller = new AbortController();
+  const poll = createMailConfirmation({
+    read: async () => ++n === 1 ? { state: 'pending', errorCode: 'provider_limit' } :
+      n === 2 ? { state: 'pending', errorCode: 'database_unavailable' } : { state: 'sent' },
+    signal: controller.signal, current: () => true, online: () => true, wait: async () => {},
+    releaseMissing: async () => { releases++; return false; },
+  });
+  assert.equal((await poll.run(reason => reasons.push(reason))).state, 'sent');
+  assert.deepEqual(reasons, ['waiting_provider_limit','waiting_database']);
+  assert.equal(releases,0);
+});

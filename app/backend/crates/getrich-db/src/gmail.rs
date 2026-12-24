@@ -1592,12 +1592,27 @@ impl PostgresGmailStore {
 
     pub async fn list_unresolved_bad_messages(
         &self,
+        ws: Uuid,
+        acct: Uuid,
+        limit: i64,
+    ) -> Result<Vec<(String, bool, Option<u64>)>, DbError> {
+        Ok(self
+            .list_unresolved_bad_messages_with_notice(ws, acct, limit)
+            .await?
+            .into_iter()
+            .map(|(id, notify, required, _)| (id, notify, required))
+            .collect())
+    }
+
+    pub async fn list_unresolved_bad_messages_with_notice(
+        &self,
         workspace_id: Uuid,
         account_id: Uuid,
         limit: i64,
-    ) -> Result<Vec<(String, bool, Option<u64>)>, DbError> {
-        let rows: Vec<(String, bool, Option<String>)> = sqlx::query_as(
-            "SELECT external_message_id,notify_on_repair,required_history_id::text
+    ) -> Result<Vec<(String, bool, Option<u64>, Option<DateTime<Utc>>)>, DbError> {
+        type NoticeRepairRow = (String, bool, Option<String>, Option<DateTime<Utc>>);
+        let rows: Vec<NoticeRepairRow> = sqlx::query_as(
+            "SELECT external_message_id,notify_on_repair,required_history_id::text,coalesce(notification_not_before,CASE WHEN notify_on_repair THEN first_failed_at-interval '30 minutes' END)
              FROM facai.gmail_bad_messages
              WHERE workspace_id = $1 AND account_id = $2 AND resolved_at IS NULL
                AND (
@@ -1615,7 +1630,7 @@ impl PostgresGmailStore {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
-            .map(|(id, notify, required)| {
+            .map(|(id, notify, required, cutoff)| {
                 let required = required
                     .map(|value| {
                         value
@@ -1623,7 +1638,7 @@ impl PostgresGmailStore {
                             .map_err(|_| DbError::InvalidInput("Invalid repair history ID".into()))
                     })
                     .transpose()?;
-                Ok((id, notify, required))
+                Ok((id, notify, required, cutoff))
             })
             .collect()
     }
@@ -1633,19 +1648,19 @@ impl PostgresGmailStore {
         ws: Uuid,
         acct: Uuid,
         ext_id: &str,
-    ) -> Result<Option<(bool, Option<u64>)>, DbError> {
-        let row:Option<(bool,Option<String>)>=sqlx::query_as(
-            "SELECT notify_on_repair,required_history_id::text FROM facai.gmail_bad_messages
+    ) -> Result<Option<(bool, Option<u64>, Option<DateTime<Utc>>)>, DbError> {
+        let row:Option<(bool,Option<String>,Option<DateTime<Utc>>)>=sqlx::query_as(
+            "SELECT notify_on_repair,required_history_id::text,coalesce(notification_not_before,CASE WHEN notify_on_repair THEN first_failed_at-interval '30 minutes' END) FROM facai.gmail_bad_messages
              WHERE workspace_id=$1 AND account_id=$2 AND external_message_id=$3 AND resolved_at IS NULL"
         ).bind(ws).bind(acct).bind(ext_id).fetch_optional(&self.pool).await?;
-        row.map(|(notify, required)| {
+        row.map(|(notify, required, cutoff)| {
             let required = required
                 .map(|v| {
                     v.parse::<u64>()
                         .map_err(|_| DbError::InvalidInput("Invalid repair history ID".into()))
                 })
                 .transpose()?;
-            Ok((notify, required))
+            Ok((notify, required, cutoff))
         })
         .transpose()
     }
@@ -1687,6 +1702,7 @@ impl PostgresGmailStore {
         request_started: DateTime<Utc>,
         notify_on_repair: bool,
         required_history_id: Option<u64>,
+        notice_not_before: Option<DateTime<Utc>>,
     ) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
         let applied: bool = sqlx::query_scalar(
@@ -1717,6 +1733,12 @@ impl PostgresGmailStore {
             .await?;
             if !marked {
                 return Ok(false);
+            }
+            if let Some(cutoff) = notice_not_before {
+                // Failure handler already locked the active mailbox lease.
+                sqlx::query("UPDATE facai.gmail_bad_messages SET notification_not_before=least(notification_not_before,$4)
+                    WHERE workspace_id=$1 AND account_id=$2 AND external_message_id=$3 AND resolved_at IS NULL")
+                    .bind(ws).bind(acct).bind(ext_id).bind(cutoff).execute(&mut *tx).await?;
             }
         }
         tx.commit().await?;
@@ -1763,7 +1785,27 @@ impl PostgresGmailStore {
         acct: Uuid,
         message_json: &serde_json::Value,
         observed: DateTime<Utc>,
+        event: NewNotificationEvent,
+    ) -> Result<(bool, bool), DbError> {
+        self.upsert_archived_message_and_stage_notice_with_change(
+            ws,
+            acct,
+            message_json,
+            observed,
+            event,
+            false,
+        )
+        .await
+    }
+
+    pub async fn upsert_archived_message_and_stage_notice_with_change(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        message_json: &serde_json::Value,
+        observed: DateTime<Utc>,
         mut event: NewNotificationEvent,
+        recovery: bool,
     ) -> Result<(bool, bool), DbError> {
         let mut tx = self.pool.begin().await?;
         let before: Option<i64> = sqlx::query_scalar("SELECT facai.gmail_lock_semantic_revision($1,$2,nullif($3::jsonb->>'expected_lease_token','')::uuid)")
@@ -1780,10 +1822,32 @@ impl PostgresGmailStore {
         .await?;
         let mut created = false;
         if let Some((_, thread_id, _)) = row {
-            event.target_payload = serde_json::json!({"threadId":thread_id});
-            created = UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event)
-                .await?
-                .is_some();
+            let external_id = message_json
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| DbError::InvalidInput("Missing archived message identity".into()))?;
+            let inserted=sqlx::query_scalar::<_,bool>(
+                "INSERT INTO facai.gmail_notice_receipts(workspace_id,account_id,external_message_id,recipient_subject,
+                   event_key,workspace_scope,source_account_id,local_thread_id,sender_label,title_label,preview_snippet,queued_at)
+                 SELECT $1,$2,$3,$4,$5,
+                   CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $6 END,
+                   CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $7 END,
+                   CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $8 END,
+                   CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $9 END,
+                   CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $10 END,
+                   CASE WHEN $12 AND NOT EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN $11 END,
+                   CASE WHEN NOT $12 OR EXISTS(SELECT 1 FROM facai.notification_events WHERE event_key=$5) THEN clock_timestamp() END
+                 ON CONFLICT DO NOTHING RETURNING true"
+            ).bind(ws).bind(acct).bind(external_id).bind(&event.recipient_subject)
+                .bind(&event.event_key).bind(&event.workspace_scope).bind(&event.source_account_id).bind(thread_id)
+                .bind(&event.sender_label).bind(&event.title_label).bind(&event.preview_snippet).bind(recovery)
+                .fetch_optional(&mut *tx).await?.unwrap_or(false);
+            if inserted && !recovery {
+                event.target_payload = serde_json::json!({"threadId":thread_id});
+                created = UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event)
+                    .await?
+                    .is_some();
+            }
         }
         let after: i64 = sqlx::query_scalar("SELECT facai.gmail_data_revision($1,$2)")
             .bind(ws)
@@ -1792,6 +1856,115 @@ impl PostgresGmailStore {
             .await?;
         tx.commit().await?;
         Ok((created, before.is_some_and(|b| after > b)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn flush_recovered_mail_notices(
+        &self,
+        ws: Uuid,
+        acct: Uuid,
+        lease: Uuid,
+        workspace_scope: &str,
+        recipient: &str,
+        force: bool,
+    ) -> Result<usize, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let owns = sqlx::query_scalar::<_, bool>(
+            "SELECT true FROM facai.gmail_mailbox_sync WHERE workspace_id=$1 AND account_id=$2
+             AND sync_lease_token=$3 AND sync_lease_until>clock_timestamp() FOR UPDATE",
+        )
+        .bind(ws)
+        .bind(acct)
+        .bind(lease)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(false);
+        if !owns {
+            return Err(DbError::InvalidInput("stale_sync_lease".into()));
+        }
+        let ready=force || sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT 1 FROM facai.gmail_notice_receipts WHERE workspace_id=$1 AND account_id=$2
+               AND workspace_scope=$3 AND recipient_subject=$4 AND queued_at IS NULL
+               AND created_at<=clock_timestamp()-interval '5 minutes')"
+        ).bind(ws).bind(acct).bind(workspace_scope).bind(recipient).fetch_one(&mut *tx).await?;
+        if !ready {
+            return Ok(0);
+        }
+        type Pending = (
+            String,
+            String,
+            String,
+            Uuid,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let pending:Vec<Pending>=sqlx::query_as(
+            "SELECT external_message_id,event_key,source_account_id,local_thread_id,sender_label,title_label,preview_snippet
+             FROM facai.gmail_notice_receipts WHERE workspace_id=$1 AND account_id=$2
+               AND workspace_scope=$3 AND recipient_subject=$4 AND queued_at IS NULL
+             ORDER BY created_at,external_message_id LIMIT 1000 FOR UPDATE"
+        ).bind(ws).bind(acct).bind(workspace_scope).bind(recipient).fetch_all(&mut *tx).await?;
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<String> = pending.iter().map(|row| row.0.clone()).collect();
+        let eligible: Vec<String> =
+            sqlx::query_scalar("SELECT facai.gmail_recovered_notice_eligible_ids($1,$2,$3,$4)")
+                .bind(ws)
+                .bind(acct)
+                .bind(lease)
+                .bind(&ids)
+                .fetch_one(&mut *tx)
+                .await?;
+        let eligible: std::collections::HashSet<_> = eligible.into_iter().collect();
+        let pending = pending
+            .into_iter()
+            .filter(|row| eligible.contains(&row.0))
+            .collect::<Vec<_>>();
+        if pending.len() <= 3 {
+            for (_, key, source, thread, sender, title, preview) in &pending {
+                let event = NewNotificationEvent {
+                    event_key: key.clone(),
+                    kind: "mail_new".into(),
+                    workspace_scope: workspace_scope.into(),
+                    recipient_subject: recipient.into(),
+                    source_account_id: source.clone(),
+                    channel: None,
+                    target_type: "mail_thread".into(),
+                    target_payload: serde_json::json!({"threadId":thread}),
+                    sender_label: sender.clone(),
+                    title_label: title.clone(),
+                    preview_snippet: preview.clone(),
+                };
+                UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event).await?;
+            }
+        } else {
+            let key = self.crypto.stable_id(
+                "gmail-recovered-mail-batch-v1",
+                &[&ws.to_string(), &acct.to_string(), recipient, &pending[0].1],
+            )[..32]
+                .to_owned();
+            let event = NewNotificationEvent {
+                event_key: key,
+                kind: "mail_new".into(),
+                workspace_scope: workspace_scope.into(),
+                recipient_subject: recipient.into(),
+                source_account_id: pending[0].2.clone(),
+                channel: None,
+                target_type: "mail_thread".into(),
+                target_payload: serde_json::json!({"recoveredCount":pending.len()}),
+                sender_label: None,
+                title_label: None,
+                preview_snippet: None,
+            };
+            UnifiedNotificationStore::enqueue_event_within_tx(&mut tx, &event).await?;
+        }
+        sqlx::query("UPDATE facai.gmail_notice_receipts SET queued_at=clock_timestamp(),sender_label=NULL,title_label=NULL,preview_snippet=NULL,workspace_scope=NULL,source_account_id=NULL,local_thread_id=NULL
+            WHERE workspace_id=$1 AND account_id=$2 AND workspace_scope=$3 AND recipient_subject=$4 AND external_message_id=ANY($5)")
+            .bind(ws).bind(acct).bind(workspace_scope).bind(recipient).bind(&ids).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(ids.len())
     }
 
     pub async fn notify_mail_event_batch(&self) {

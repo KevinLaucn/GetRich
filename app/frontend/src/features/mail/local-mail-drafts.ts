@@ -50,7 +50,7 @@ function indexDraft(row: StoredMailDraft, scope: readonly string[]): MailDraftIn
   return {
     id: row.id, updatedAt: row.updatedAt,
     accountId: composer.accountId, thread: composer.thread, kind: composer.kind,
-    temporary: row.temporary, subject: draft?.name ?? '', to: draft?.to ?? '',
+    temporary: row.temporary && !composer.retryPayload ? true : undefined, subject: draft?.name ?? '', to: draft?.to ?? '',
     recipientNames: draft?.recipientNames,
     bodyPreview: body.slice(0, previewLimit), bodyHasMore: body.length > previewLimit,
     attachmentCount: (draft?.files?.length ?? 0) + (draft?.localAttachments?.length ?? 0),
@@ -72,7 +72,9 @@ export function resolveDraftKind(composer: Pick<LiveMailComposerSpec, 'kind' | '
 }
 
 export function isFormalMailDraft(row: MailDraftIndexRow): boolean {
-  return !row.temporary;
+  // Existing IndexedDB v2 indexes can contain a temporary row from an
+  // earlier interrupted new-send. A durable intent is always recoverable.
+  return !row.temporary || Boolean(row.sendIntent);
 }
 
 export function filterFormalMailDrafts(rows: readonly MailDraftIndexRow[]): MailDraftIndexRow[] {

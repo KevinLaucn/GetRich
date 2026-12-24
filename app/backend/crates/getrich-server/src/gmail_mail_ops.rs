@@ -1351,6 +1351,7 @@ pub struct GmailSendEnqueueContext<'a> {
     pub owner_scope: &'a str,
     pub app_id: &'a str,
     pub region: &'a str,
+    pub intent_digest: &'a str,
     pub external_thread_id: Option<String>,
     pub reply_external_message_id: Option<String>,
     pub undo_seconds: i32,
@@ -1414,6 +1415,7 @@ pub async fn enqueue_gmail_send(
         owner_scope,
         app_id,
         region,
+        intent_digest,
         external_thread_id,
         reply_external_message_id,
         undo_seconds,
@@ -1720,6 +1722,7 @@ pub async fn enqueue_gmail_send(
         auth_generation: Some(auth_gen),
         request_key: req.request_key.clone(),
         content_digest: content_digest.clone(),
+        intent_digest: intent_digest.to_owned(),
         rfc_message_id,
         recipient_emails: spec
             .to
@@ -1798,8 +1801,14 @@ pub async fn enqueue_gmail_send(
         let same_job = outcome.job.payload.as_ref().is_some_and(|p| {
             p.get("owner_scope").and_then(|v| v.as_str()) == Some(owner_scope)
                 && p.get("account_id").and_then(|v| v.as_str()) == Some(account.grant_id.as_str())
+                && p.get("app_id").and_then(|v| v.as_str()) == Some(app_id)
+                && p.get("region").and_then(|v| v.as_str()) == Some(region)
                 && p.get("not_admitted").and_then(|v| v.as_bool()) != Some(true)
-                && p.get("contentDigest").and_then(|v| v.as_str()) == Some(content_digest.as_str())
+                && if let Some(digest) = p.get("intentDigest").and_then(|v| v.as_str()) {
+                    digest == intent_digest
+                } else {
+                    p.get("contentDigest").and_then(|v| v.as_str()) == Some(content_digest.as_str())
+                }
         });
         if !same_job {
             return Err("mail_send_conflict");

@@ -118,3 +118,5 @@ export function optimisticMailInlineImages(
       : [],
   ));
 }
+
+export { mailSendPresentation, mailSendRejectionReason } from '../../lib/mail-send-presentation.ts';

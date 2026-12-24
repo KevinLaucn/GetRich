@@ -2005,6 +2005,159 @@ async fn gmail_real_router_auth_pubsub_role_and_supervisor_e2e() {
     let conflict_res = app.clone().oneshot(conflict_req).await.unwrap();
     assert_eq!(conflict_res.status(), StatusCode::CONFLICT);
 
+    // A prior committed intent must win over every later rejection attempt,
+    // even when the integration is temporarily disabled. A fresh rejection
+    // must instead acquire its own durable tombstone before returning proof.
+    let protocol_send = |account: &str, payload: &Value, protocol: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/mail/send?account={account}"))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-getrich-mail-send-protocol", protocol)
+            .body(Body::from(payload.to_string()))
+            .unwrap()
+    };
+    let mut disabled = saved.clone();
+    disabled.enabled = false;
+    state
+        .integrations
+        .as_ref()
+        .unwrap()
+        .gmail
+        .send_replace(Some(disabled));
+    let replay = app
+        .clone()
+        .oneshot(protocol_send(&acct_opaque, &send_body, "4"))
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    let replay: Value =
+        serde_json::from_slice(&to_bytes(replay.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(replay["jobId"], job_id);
+    assert!(replay.get("admissionRejected").is_none());
+    let replay_conflict = app
+        .clone()
+        .oneshot(protocol_send(&acct_opaque, &conflict_body, "4"))
+        .await
+        .unwrap();
+    assert_eq!(replay_conflict.status(), StatusCode::CONFLICT);
+    let replay_conflict: Value = serde_json::from_slice(
+        &to_bytes(replay_conflict.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(replay_conflict.get("admissionRejected").is_none());
+
+    let mut rejected = send_body.clone();
+    rejected["requestKey"] = json!("router-definite-rejection-1");
+    let receipt = app
+        .clone()
+        .oneshot(protocol_send(&acct_opaque, &rejected, "4"))
+        .await
+        .unwrap();
+    assert_eq!(receipt.status(), StatusCode::OK);
+    let receipt: Value =
+        serde_json::from_slice(&to_bytes(receipt.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(receipt["admissionRejected"], true);
+    assert_eq!(receipt["rejectedRequestKey"], rejected["requestKey"]);
+    assert_eq!(receipt["state"], "cancelled");
+    assert_eq!(receipt["sent"], false);
+    assert_eq!(receipt["errorCode"], "integration_disabled");
+    let rejected_job_id = receipt["jobId"].as_str().unwrap();
+    let rejected_job = sqlx::query_as::<_, (String, Value)>(
+        "SELECT status,payload FROM facai.background_jobs WHERE id=$1::uuid",
+    )
+    .bind(rejected_job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rejected_job.0, "cancelled");
+    assert_eq!(rejected_job.1["not_admitted"], true);
+    assert!(rejected_job.1.get("rawMimeB64").is_none());
+
+    let mut legacy_reject = send_body.clone();
+    legacy_reject["requestKey"] = json!("router-legacy-rejection");
+    let legacy_response = app
+        .clone()
+        .oneshot(protocol_send(&acct_opaque, &legacy_reject, "2"))
+        .await
+        .unwrap();
+    assert_eq!(legacy_response.status(), StatusCode::CONFLICT);
+    let legacy_json: Value = serde_json::from_slice(
+        &to_bytes(legacy_response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(legacy_json.get("admissionRejected").is_none());
+
+    state
+        .integrations
+        .as_ref()
+        .unwrap()
+        .gmail
+        .send_replace(Some(saved.clone()));
+    let late = app
+        .clone()
+        .oneshot(protocol_send(&acct_opaque, &rejected, "4"))
+        .await
+        .unwrap();
+    assert_eq!(late.status(), StatusCode::OK);
+    let late: Value =
+        serde_json::from_slice(&to_bytes(late.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(late["jobId"], rejected_job_id);
+    assert_eq!(late["admissionRejected"], true);
+    assert_eq!(late["errorCode"], "integration_disabled");
+
+    // A scoped, read-only Gmail account really rejects the send in
+    // enqueue_gmail_send, not in client-side validation.
+    let readonly_grant = "gmail:readonly-router@example.com";
+    gmail_store
+        .upsert_account_with_tokens(
+            &saved.client_id,
+            readonly_grant,
+            "readonly-router@example.com",
+            Some("sub-readonly-router"),
+            None,
+            &GmailOAuthTokens {
+                access_token: "readonly-token".into(),
+                refresh_token: "readonly-refresh".into(),
+                expires_at_ms: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                scopes: vec!["https://www.googleapis.com/auth/gmail.readonly".into()],
+                token_type: "Bearer".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let readonly_account =
+        getrich_server::gmail_mail_ops::gmail_account_opaque_id(Some(&crypto), readonly_grant);
+    let mut auth_reject = send_body.clone();
+    auth_reject["requestKey"] = json!("router-auth-rejection");
+    let auth_receipt = app
+        .clone()
+        .oneshot(protocol_send(&readonly_account, &auth_reject, "4"))
+        .await
+        .unwrap();
+    assert_eq!(auth_receipt.status(), StatusCode::OK);
+    let auth_receipt: Value =
+        serde_json::from_slice(&to_bytes(auth_receipt.into_body(), 64 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(auth_receipt["admissionRejected"], true);
+    assert_eq!(auth_receipt["errorCode"], "provider_auth");
+    // A different mailbox cannot adopt that receipt even with the key.
+    let wrong_account = app
+        .clone()
+        .oneshot(protocol_send(&acct_opaque, &auth_reject, "4"))
+        .await
+        .unwrap();
+    assert_eq!(wrong_account.status(), StatusCode::CONFLICT);
+    assert_eq!(mock.send_calls.load(Ordering::SeqCst), 0);
+
     // Start real supervise_gmail_send worker (claims "mail.send", NO manual SQL status updates).
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let sup_processor = Arc::new(GmailSendProcessor::new(

@@ -56,6 +56,8 @@ if (!viteReady) {
 
 
 const noUndo = process.argv.includes('--no-undo');
+const admissionAudit = process.argv.includes('--admission-proof') ? 'proof' :
+  process.argv.includes('--admission-http-error') ? 'http-error' : null;
 const chatOnly = process.argv.includes('--chat-only');
 const receipts = [];
 let previewRequests = 0;
@@ -97,6 +99,8 @@ regression: try {
   const sendRequests = [];
   let composeOriginalReads = 0;
   const cancelRequests = [];
+  const admissionStatusReads = [];
+  const admissionReleaseRequests = [];
   const replyOptionsAudit = process.argv.includes('--reply-send-options');
   const folderMembershipAudit = process.argv.includes('--folder-membership-receipts');
   let archivedFixture = false;
@@ -391,6 +395,14 @@ regression: try {
     if (path === '/api/mail/send') {
       const body = request.postData ? JSON.parse(request.postData) : {};
       sendRequests.push(body);
+      if (admissionAudit) {
+        assert.equal(request.method, 'POST');
+        assert.equal(Object.entries(request.headers).find(([name]) => name.toLowerCase() === 'x-getrich-mail-send-protocol')?.[1], '4');
+        return admissionAudit === 'proof'
+          ? reply(200, { sent: false, jobId: '00000000-0000-4000-8000-000000000099', state: 'cancelled',
+            errorCode: 'provider_auth', admissionRejected: true, rejectedRequestKey: body.requestKey })
+          : reply(401, { error: 'provider_auth' });
+      }
       if (replyOptionsAudit) {
         const jobId = '90000000-0000-4000-8000-' + String(sendRequests.length).padStart(12, '0');
         return reply(202, { sent: false, jobId, state: 'pending' });
@@ -404,6 +416,15 @@ regression: try {
         ? new Date(Date.now() + body.delaySeconds * 1000).toISOString()
         : undefined;
       return reply(200, { sent: false, jobId: '00000000-0000-0000-0000-000000000099', state: 'pending', ...(undoUntil ? { undoUntil } : {}) });
+    }
+    if (admissionAudit && path.startsWith('/api/mail/send/')) {
+      if (path.endsWith('/release')) {
+        admissionReleaseRequests.push(path);
+        return reply(409, { error: 'fixture_unexpected_release' });
+      }
+      assert.equal(request.method, 'GET', 'Admission recovery must use status reads only');
+      admissionStatusReads.push(decodeURIComponent(path.split('/').at(-1)));
+      return reply(200, { jobId: '00000000-0000-4000-8000-000000000099', state: 'unconfirmed', errorCode: 'send_unconfirmed' });
     }
     if (replyOptionsAudit && /\/mail\/send\/90000000-0000-4000-8000-[0-9]{12}$/.test(path)) {
       const jobId = path.split('/').at(-1);
@@ -1029,6 +1050,76 @@ regression: try {
     if (!sendBtn) throw new Error('Send button missing');
     sendBtn.click();
   })()`);
+  if (admissionAudit) {
+    const waitFor = condition => evaluate(`new Promise((resolve,reject) => {
+      const deadline = Date.now() + 8000;
+      const tick = () => {
+        if (${condition}) return resolve(true);
+        if (Date.now() > deadline) return reject(new Error('Admission evidence not observed: ' + document.body.innerText.slice(0,1200)));
+        setTimeout(tick, 50);
+      };
+      tick();
+    })`);
+    const btn = label => `[...document.querySelectorAll('button,a')].find(b => b.textContent?.trim() === ${JSON.stringify(label)})`;
+    const subject = `document.querySelector('input[placeholder*="主题"]')`;
+    const nav = cell => `[...document.querySelectorAll('a,button')].find(b => b.querySelector('.workspace-nav-label')?.textContent === ${JSON.stringify(cell)})`;
+    const row = `document.querySelector('[data-mail-row-key][aria-label$="Durable Send Test"]')`;
+    const durableDraft = () => evaluate(`new Promise((resolve,reject)=>{
+      const open=indexedDB.open('getrich-mail-drafts');
+      open.onerror=()=>reject(open.error);
+      open.onsuccess=()=>{
+        const db=open.result;
+        const request=db.transaction('drafts','readonly').objectStore('drafts').getAll();
+        request.onerror=()=>{db.close();reject(request.error);};
+        request.onsuccess=()=>{
+          db.close();
+          const matching=request.result.filter(row=>row.composer.draft.name==='Durable Send Test');
+          resolve(matching.map(row=>({temporary:!!row.temporary,requestKey:row.composer.retryPayload?.requestKey ?? null,body:row.composer.draft.body})));
+        };
+      };
+    })`);
+    if (admissionAudit === 'proof') {
+      await waitFor("document.body.innerText.includes('邮箱授权已失效') && document.body.innerText.includes('邮箱授权失效或权限不足') && document.body.innerText.includes('草稿已保留')");
+      const saved = await durableDraft();
+      assert.equal(saved.length, 1);
+      assert.equal(saved[0].temporary, false, 'Rejected send must leave a visible, formal draft');
+      assert.equal(saved[0].requestKey, null, 'Only proven rejection may release the checkpoint');
+      assert.ok(saved[0].body.includes('Hello from browser test'));
+      const reconnect = `document.querySelector('a[href="/app/settings/mail"][aria-label="重新授权"]')`;
+      await waitFor(`!!${reconnect}`);
+      await evaluate(`${reconnect}.click()`);
+      await waitFor("location.pathname === '/app/settings/mail'");
+      await navigateDocument(call, evaluate, BASE_URL + '/app/mail?tab=drafts');
+      await waitFor(`!!${row}`);
+      await evaluate(`${row}.click()`);
+      await waitFor(`${subject}?.value === 'Durable Send Test' && !${subject}.matches(':disabled') && !${subject}.closest('fieldset').inert && !!${btn('发送')}`);
+      assert.ok((await evaluate('document.body.innerText')).includes('Hello from browser test'));
+      assert.equal(admissionStatusReads.length, 0, 'Definite admission rejection must not start uncertain-send recovery');
+    } else {
+      await waitFor("document.body.innerText.includes('暂未确认邮件已发送')");
+      assert.equal(admissionStatusReads[0], sendRequests[0].requestKey, 'Unknown POST outcome must query its original request key');
+      const saved = await durableDraft();
+      assert.equal(saved.length, 1);
+      assert.equal(saved[0].temporary, false, 'Submitted but uncertain send must leave a visible draft');
+      assert.equal(saved[0].requestKey, sendRequests[0].requestKey, 'An ordinary provider error cannot release the checkpoint');
+      assert.ok(saved[0].body.includes('Hello from browser test'));
+      const reads = admissionStatusReads.length;
+      await waitFor(`!!${btn('立即查看状态')}`);
+      await evaluate(`${btn('立即查看状态')}.click()`);
+      await wait(1000);
+      assert.ok(admissionStatusReads.length > reads, 'Manual status wake must issue a read of the existing attempt');
+      assert.ok(!await evaluate(`!!${btn('打开草稿')}`), 'Unproven rejection must not restore an editable draft');
+      await evaluate(`${nav('草稿')}.click()`);
+      await waitFor(`!!${row}`);
+      await evaluate(`${row}.click()`);
+      await waitFor(`${subject}?.value === 'Durable Send Test' && ${subject}.matches(':disabled') && ${subject}.closest('fieldset').inert && !!${btn('查看发送状态')} && !${btn('发送')}`);
+    }
+    assert.equal(sendRequests.length, 1, 'Admission evidence must never issue a second send');
+    assert.deepEqual(admissionReleaseRequests, []);
+    assert.deepEqual(cancelRequests, []);
+    console.log('Verified protocol-4 provider_auth admission evidence:', admissionAudit);
+    break regression;
+  }
   if (noUndo) {
     // A zero-delay send still returns a job when the backend queue is enabled.
     await evaluate(`new Promise((resolve, reject) => {

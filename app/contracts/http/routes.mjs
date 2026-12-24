@@ -207,6 +207,8 @@ const mailSendResult = z.strictObject({
   jobId: s.optional(),
   state: mailSendState.optional(),
   undoUntil: s.optional(),
+  admissionRejected: b.optional(),
+  rejectedRequestKey: s.optional(),
 });
 const mailSendStatusResult = z.strictObject({
   jobId: s,

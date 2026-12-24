@@ -226,6 +226,35 @@ pub fn build_event_for_target(
         "chat_message" => NotificationKind::ChatMessage,
         _ => NotificationKind::TaskReminder,
     };
+    // Recovery summaries deliberately reveal only the count, regardless of
+    // preview preference. Navigate to inbox, never to one arbitrary thread.
+    if stored.kind == "mail_new"
+        && stored.target_type == "mail_thread"
+        && let Some(count) = stored
+            .target_payload
+            .get("recoveredCount")
+            .and_then(|v| v.as_u64())
+            .filter(|n| (4..=1000).contains(n))
+    {
+        return WorkspaceNotificationEvent {
+            id: stored.event_key.clone(),
+            receipt: Uuid::new_v4().to_string(),
+            kind,
+            workspace_scope: stored.workspace_scope.clone(),
+            recipient: stored.recipient_subject.clone(),
+            source_account_id: stored.source_account_id.clone(),
+            channel: None,
+            created_at: stored.created_at.clone(),
+            title: "邮件同步恢复".into(),
+            subtitle: None,
+            description: format!("已同步 {count} 封离线期间的新邮件。"),
+            preview_redacted: !allow_preview,
+            target: NotificationTarget::MailThread {
+                thread_id: String::new(),
+            },
+            path: "/app/mail".into(),
+        };
+    }
     let failed_send = stored
         .event_key
         .strip_prefix(MAIL_SEND_FAILED_KEY)

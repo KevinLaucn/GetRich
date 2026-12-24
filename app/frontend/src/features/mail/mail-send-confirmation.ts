@@ -1,11 +1,28 @@
-export type MailConfirmationReason = 'pending' | 'unconfirmed' | 'archive_pending';
+export type MailConfirmationReason = 'pending' | 'unconfirmed' | 'archive_pending' | 'missing' | 'waiting_provider_limit' | 'waiting_database' | 'waiting_auth_retry';
 interface Status { state: string; errorCode?: string | null }
+export interface ReleasedMailIntent { state: 'not_admitted' }
+
+/** Only the protocol-4 durable tombstone proof for this exact intent can
+ * release a checkpoint from a successful enqueue response. */
+export function isRejectedMailAdmission(response: unknown, requestKey: string): boolean {
+  if (!response || typeof response !== 'object') return false;
+  const value = response as Record<string, unknown>;
+  return value.admissionRejected === true && value.rejectedRequestKey === requestKey &&
+    value.sent === false && value.state === 'cancelled' && typeof value.jobId === 'string' &&
+    value.jobId.length > 0 && typeof value.errorCode === 'string' && value.errorCode.length > 0;
+}
+
+export function isMissingMailIntent(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const value = error as Record<string, unknown>;
+  return value.status === 404 && value.code === 'not_found';
+}
 
 /** A confirmation observes an existing send job only; it never dispatches
  * email, even after an unknown outcome, reload or network failure. */
 export function createMailConfirmation<T extends Status>({
   read, signal, current, online = () => navigator.onLine, now = Date.now,
-  wait: injectedWait,
+  wait: injectedWait, releaseMissing,
 }: {
   read: () => Promise<T>;
   signal: AbortSignal;
@@ -13,6 +30,8 @@ export function createMailConfirmation<T extends Status>({
   online?: () => boolean;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
+  /** Atomically tombstone the original intent, never dispatch an email. */
+  releaseMissing?: () => Promise<boolean>;
 }) {
   let releaseWait: (() => void) | undefined;
   const wake = () => releaseWait?.();
@@ -28,11 +47,12 @@ export function createMailConfirmation<T extends Status>({
     releaseWait = finish;
     signal.addEventListener('abort', finish, { once: true });
   }));
-  async function run(onBackground: (reason: MailConfirmationReason) => void, startBackground = false): Promise<T | null> {
+  async function run(onBackground: (reason: MailConfirmationReason) => void, startBackground = false): Promise<T | ReleasedMailIntent | null> {
     const deadline = now() + 90_000;
     let background = startBackground;
     let delay = 700;
     let archivePendingAt: number | null = null;
+    let missingCount = 0;
     let reason: MailConfirmationReason = 'pending';
     let reported: MailConfirmationReason | undefined;
     const announce = () => {
@@ -51,6 +71,7 @@ export function createMailConfirmation<T extends Status>({
             const status = await read();
             if (signal.aborted || !current()) return null;
             delay = 700;
+            missingCount = 0;
             if (status.state === 'sent') {
               if (status.errorCode !== 'mail_sent_archive_pending') return status;
               archivePendingAt ??= now();
@@ -61,9 +82,29 @@ export function createMailConfirmation<T extends Status>({
             } else if (status.state === 'unconfirmed') {
               background = true;
               reason = 'unconfirmed';
+            } else if (status.state === 'pending') {
+              const retry = status.errorCode === 'provider_limit' ? 'waiting_provider_limit'
+                : status.errorCode === 'database_unavailable' ? 'waiting_database'
+                : status.errorCode === 'provider_auth_retry' ? 'waiting_auth_retry' : undefined;
+              reason = retry ?? 'pending';
+              if (retry) background = true;
             }
-          } catch {
+          } catch (error) {
             if (signal.aborted || !current()) return null;
+            missingCount = isMissingMailIntent(error) ? missingCount + 1 : 0;
+            if (missingCount >= 3) {
+              // 404 alone proves nothing. The server must fence this key
+              // atomically against a racing or delayed enqueue. Bounded retries
+              // prevent an expired/unknown key from polling forever.
+              let released = false;
+              try { released = await releaseMissing?.() === true; } catch { /* still unknown */ }
+              if (signal.aborted || !current()) return null;
+              if (released) return { state: 'not_admitted' };
+              background = true;
+              reason = 'missing';
+              announce();
+              return null;
+            }
             delay = Math.min(delay * 2, 5_000);
           }
           if (now() >= deadline) background = true;

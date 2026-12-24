@@ -81,3 +81,46 @@ test('reconcileOptimisticReplies keeps optimistic A when another device sends B,
   assert.deepEqual(step2.matchedRequestKeys, ['req-a']);
   assert.deepEqual(step2.visibleOptimistic.map((x) => x.requestKey), ['req-c']);
 });
+
+import { mailSendPresentation, mailSendRejectionReason } from '../../app/frontend/src/features/mail/mail-send-failures.ts';
+
+test('known failure distinguishes proven saved draft from unverified persistence', () => {
+  const unknown = mailSendPresentation('failed', 'identity_changed_reauth_required');
+  assert.equal(unknown.category, 'not_sent');
+  assert.ok(!unknown.detail.includes('草稿已保留'));
+  assert.equal(unknown.actionLabel, '查看发送记录');
+  const saved = mailSendPresentation('failed', 'mail_draft_conflict', 'saved');
+  assert.match(saved.detail, /草稿已保留/);
+  assert.equal(saved.actionLabel, '打开草稿');
+  const unsaved = mailSendPresentation('failed', 'database_unavailable', 'unsaved');
+  assert.match(unsaved.detail, /草稿尚未保存/);
+  assert.ok(!unsaved.detail.includes('草稿已保留'));
+});
+
+test('unknown and retry never grant permission to send again; accepted archive failure stays accepted', () => {
+  const unknown = mailSendPresentation('unconfirmed', 'database_unavailable', 'saved');
+  assert.equal(unknown.category, 'unknown');
+  assert.match(unknown.detail, /不会自动重发/);
+  const pending = mailSendPresentation('pending', 'provider_auth_retry');
+  assert.equal(pending.category, 'waiting');
+  assert.match(pending.detail, /安全重试/);
+  assert.equal(mailSendPresentation('sent', 'mail_sent_archive_pending').category, 'accepted');
+  const failedArchive = mailSendPresentation('sent', 'mail_sent_archive_failed');
+  assert.equal(failedArchive.category, 'accepted');
+  assert.match(failedArchive.detail, /无须重新发送/);
+  assert.equal(mailSendRejectionReason('not_a_known_code'), undefined);
+});
+
+test('a previous pending send is described as an existing record, not rejected mail', () => {
+  assert.match(mailSendRejectionReason('mail_draft_send_active'), /已有发送记录/);
+  assert.equal(mailSendPresentation('running').category, 'waiting');
+});
+
+test('only a proven failure with a saved draft offers a reauthorization link', () => {
+  const revoked = mailSendPresentation('failed', 'provider_auth', 'saved');
+  assert.equal(revoked.title, '邮箱授权已失效');
+  assert.equal(revoked.settingsHref, '/app/settings/mail');
+  assert.equal(revoked.actionLabel, '重新授权');
+  assert.equal(mailSendPresentation('unconfirmed', 'provider_auth', 'saved').settingsHref, undefined);
+  assert.equal(mailSendPresentation('failed', 'provider_auth', 'unknown').settingsHref, undefined);
+});

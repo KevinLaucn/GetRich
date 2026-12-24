@@ -36,7 +36,15 @@ assert.match(
   'Use a local Docker engine for this isolated fault test',
 );
 docker('image', 'inspect', image);
-docker('image', 'inspect', 'node:22-bookworm');
+// Use the same immutable Node fixture image as the HTTPS smoke gate.
+// CI loads the candidate locally but may not have a mutable node:22 tag.
+const mockImage = readFileSync('Dockerfile', 'utf8').match(/^FROM .* (node:[^\s]+@sha256:[a-f0-9]{64}) AS frontend-build$/m)?.[1];
+assert.ok(mockImage, 'Expected pinned Node fixture image in Dockerfile');
+try {
+  docker('image', 'inspect', mockImage);
+} catch {
+  docker('pull', mockImage);
+}
 const dir = mkdtempSync(join(tmpdir(), project + '.'));
 const compose = (...args) => docker('compose', '-p', project, '--project-directory', dir, ...args);
 const put = (name, txt) => writeFileSync(dir + '/' + name, txt, { mode: 0o600 });
@@ -160,7 +168,7 @@ try {
   const base = readFileSync('docker-compose.example.yml', 'utf8')
     .replace(
       '  redis:\n',
-      "  mock:\n    image: node:22-bookworm\n    command: [node, /fixture.mjs]\n    volumes:\n      - './mock.mjs:/fixture.mjs:ro'\n    networks: [database]\n  redis:\n",
+      `  mock:\n    image: ${mockImage}\n    command: [node, /fixture.mjs]\n    volumes:\n      - './mock.mjs:/fixture.mjs:ro'\n    networks: [database]\n  redis:\n`,
     )
     .replace(
       '      GETRICH_RUNTIME: docker',
@@ -168,7 +176,7 @@ try {
     );
   assert.ok(
     base.includes('GETRICH_TEST_GMAIL_API_ORIGIN: http://mock:9033') &&
-      base.includes('    image: node:22-bookworm'),
+      base.includes(`    image: ${mockImage}`),
     'Production Compose structure changed; update the test-only mock injection',
   );
   put('docker-compose.yml', base);

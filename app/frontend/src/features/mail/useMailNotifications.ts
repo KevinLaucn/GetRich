@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore, type MutableRefObject } from 'react';
 import { NOTIFICATION_INTERACTION_POLICY, notify } from '@/components/common/notifications';
 import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath, taskDetailPath } from '@/config/page-paths';
-import { mailNotificationContent } from '../../../../contracts/mail/notification-content.mjs';
+import { mailNotificationContent, recoveredMailSummaryContent } from '../../../../contracts/mail/notification-content.mjs';
 import { appQueryClient, broadcastQueryInvalidation, queryKeys, getActiveCacheScopeKey, getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
 import { invalidatePagedListHeads } from '@/lib/list/head-refresh';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
@@ -343,7 +343,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (!current() || !isMailForeground()) return;
       const isSendFailure = event.kind === 'mail_new' && event.path === mailSendFailedPath;
       if (event.kind === 'mail_new' && !isSendFailure && event.path !== '/app/settings/mail') {
-        invalidateAccountMail(event.sourceAccountId, event.target.type === 'mail_thread' ? [event.target.threadId] : []);
+        invalidateAccountMail(event.sourceAccountId, event.target.type === 'mail_thread' && isMailThreadId(event.target.threadId) ? [event.target.threadId] : []);
       } else if (event.kind === 'chat_message') {
         void appQueryClient.invalidateQueries({ queryKey: queryKeys.social.all });
         broadcastQueryInvalidation(queryKeys.social.all);
@@ -376,22 +376,23 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (claimed) {
         const previewAllowed = latest.current.mailNotificationPreview !== false && !event.previewRedacted;
         const path = resolveNotificationPath(event);
+        const recoveredSummary = recoveredMailSummaryContent(event);
         // Terminal alerts contain no mail preview at all, only status.
-        const title = previewAllowed || isSendFailure
+        const title = recoveredSummary?.title ?? (previewAllowed || isSendFailure
           ? event.title
           : event.kind === 'chat_message'
             ? '收到新私信'
             : event.kind === 'task_reminder'
               ? '任务提醒'
-              : '收到新邮件';
-        const subtitle = previewAllowed ? event.subtitle ?? undefined : undefined;
-        const description = previewAllowed || isSendFailure
+              : '收到新邮件');
+        const subtitle = previewAllowed && !recoveredSummary ? event.subtitle ?? undefined : undefined;
+        const description = recoveredSummary?.description ?? (previewAllowed || isSendFailure
           ? event.description
           : event.kind === 'chat_message'
             ? '您有一条新私信。'
             : event.kind === 'task_reminder'
               ? '您有一条新的任务提醒。'
-              : '您有一封新邮件。';
+              : '您有一封新邮件。');
         const jobId = isSendFailure
           ? event.id.replace(/^([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})$/, '$1-$2-$3-$4-$5')
           : null;
@@ -430,7 +431,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
                 ? '打开会话'
                 : event.kind === 'task_reminder'
                   ? '打开任务详情'
-                  : '打开邮件线程',
+                  : recoveredSummary ? '打开收件箱' : '打开邮件线程',
         });
         if (latest.current.mailNotificationSound === true) playNotificationSound();
         await reserveForegroundMail(event.id, 'commit');

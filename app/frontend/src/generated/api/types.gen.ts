@@ -1545,8 +1545,14 @@ export type MailSenderNameResponse = {
 };
 
 export type MailSentResponse = {
+    /**
+     * Present and true only when a durable tombstone prevents this intent
+     * from ever entering the send queue. Requires send protocol 4.
+     */
+    admissionRejected?: boolean | null;
     errorCode?: string | null;
     jobId?: string | null;
+    rejectedRequestKey?: string | null;
     sent: boolean;
     state?: null | MailSendState;
     undoUntil?: string | null;

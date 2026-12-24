@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { mailSendPresentation } from './mail-send-failures';
 import { useQuery } from '@tanstack/react-query';
 import { notify } from '@/components/common/notifications';
 import { Modal } from '@/components/common/Modal';
@@ -14,38 +15,12 @@ import {
 
 const KEY = 'volatile-mail-send-history';
 type Entry = MailSendHistory['items'][number];
-const labels: Record<Entry['state'], string> = {
-  pending: '等待发送',
-  running: '正在发送',
-  sent: '邮箱服务已受理',
-  cancelled: '已撤销',
-  failed: '未发送',
-  unconfirmed: '发送结果待核对',
-};
 
 const reviewedBySession = new Map<string, Set<string>>();
 let reviewedGeneration = -1;
 
 function detail(row: Entry): string | null {
-  if (row.state === 'unconfirmed') return '请与邮箱的「已发送」核对。这条记录不会自动重发。';
-  if (row.state === 'pending' && row.errorCode === 'provider_auth_retry') return '邮箱凭据已刷新，等待安全重试一次。';
-  if (row.state === 'failed' && row.errorCode === 'provider_configuration_invalid') return 'Google Cloud 应用凭据配置有误，邮件未发送。';
-  if (row.state === 'failed' && row.errorCode === 'provider_limit') return '邮箱服务限流，未发送。';
-  if (row.state === 'failed' && row.errorCode === 'mail_draft_conflict') return '邮箱草稿版本已更改，邮件未发送。';
-  if (row.state === 'failed' && row.errorCode === 'mail_draft_not_found') return '邮箱草稿已不存在，邮件未发送。';
-  if (row.state === 'failed' && row.errorCode === 'identity_changed_reauth_required') return '发件邮箱授权已变更，邮件未发送。请核实草稿后重新提交。';
-  if (row.state === 'pending' && row.errorCode === 'database_unavailable') return '服务暂时无法读取数据库，等待安全恢复。';
-  if (row.state === 'failed' && row.errorCode === 'database_unavailable') return '数据库暂不可用，邮件未发送。';
-  if (row.state === 'failed' && row.errorCode === 'invalid_response') return '邮箱服务返回的草稿数据不完整，邮件未发送。';
-  if (row.state === 'failed' && row.errorCode === 'mail_draft_check_unavailable') return '邮箱服务暂时无法核对草稿，邮件未发送。';
-  if (row.state === 'failed' && row.errorCode === 'send_preflight_interrupted') return '发送准备多次中断，邮件尚未提交给邮箱服务。';
-  if (row.state === 'failed' && ['provider_auth', 'mail_not_connected', 'provider_not_found', 'integration_disabled'].includes(row.errorCode ?? '')) {
-    return '请检查发件邮箱连接。这条记录不会自动重发。';
-  }
-  if (row.errorCode === 'mail_sent_archive_failed' || row.errorCode === 'mail_sent_archive_pending') {
-    return '发送已受理，归档尚未确认。';
-  }
-  return null;
+  return mailSendPresentation(row.state, row.errorCode).detail;
 }
 
 export function invalidateOutboxHistory() {
@@ -184,7 +159,7 @@ export function MailOutboxHistory({ owner, mailbox, address, history, open, focu
                 {rows.map((row) => (
                   <li key={row.jobId} className="flex flex-wrap items-start justify-between gap-2 py-3">
                     <div className="space-y-1">
-                      <p className="text-sm font-medium">{labels[row.state]}</p>
+                      <p className="text-sm font-medium">{mailSendPresentation(row.state, row.errorCode).title}</p>
                       <p className="text-xs text-muted-foreground">
                         提交：<DateTimeText value={row.submittedAt} tooltip={false} fallback="时间未知" /> · 编号 {row.jobId.slice(-8).toUpperCase()}
                       </p>

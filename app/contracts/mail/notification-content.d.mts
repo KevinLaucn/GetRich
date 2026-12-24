@@ -29,3 +29,6 @@ export interface MailPreviewBatchItem {
 export declare function newestMailNotification(
   results: Array<PromiseSettledResult<MailPreviewBatchItem>>,
 ): ({ timestamp?: number; accountId: string } & Record<string, unknown>) | null;
+
+export declare function recoveredMailSummaryContent(event: unknown):
+  { title: string; description: string } | null;

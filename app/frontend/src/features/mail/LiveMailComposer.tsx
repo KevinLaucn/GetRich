@@ -35,30 +35,6 @@ const titles: Record<'new' | 'reply' | 'forward', string> = {
 
 export type { LiveMailOriginalMessage } from './mail-original-quote';
 
-const REJECTED_BEFORE_ENQUEUE_CODES = new Set([
-  'invalid_mail_input',
-  'mail_recipient_visibility_conflict',
-  'mail_size_limit',
-  'mail_reply_unavailable',
-  'mail_send_alias_unverified',
-  'mail_send_alias_lookup_failed',
-  'mail_not_connected',
-  'mail_tracking_unavailable',
-  'integration_disabled',
-  'login_required',
-  'request_not_allowed',
-  'mail_draft_send_active',
-  'mail_draft_conflict',
-  'mail_draft_not_found',
-  'identity_changed_reauth_required',
-  'mail_draft_check_unavailable',
-  'mail_send_intent_released',
-]);
-
-export function isMailSendRejectedBeforeEnqueue(code?: string): boolean {
-  return Boolean(code && REJECTED_BEFORE_ENQUEUE_CODES.has(code));
-}
-
 export interface LiveMailComposerSpec {
   kind: 'new' | 'reply' | 'forward';
   replyMode?: 'reply' | 'replyAll';
@@ -553,6 +529,7 @@ export function LiveMailComposer({
           queuedDraft.current = null;
           await writeDraft({
             ...spec,
+            temporary: undefined,
             draft: { ...draft, signature },
             retryPayload: previous.current,
             sendError: '发送结果待确认。可查看状态，不会再次提交。',
@@ -563,13 +540,14 @@ export function LiveMailComposer({
           throw new Error('无法保存本地发送状态，邮件尚未发送。');
         }
         checkpointed = true;
+        isFormalDraftRef.current = true;
       }
       // Even a zero-delay submission can return a pending server job.
       const releasedAt = await onScheduleSend({
         accountId,
         payload: previous.current,
         draft,
-        composer: spec,
+        composer: { ...spec, temporary: undefined },
         seconds: uncertain ? 0 : undoSendSeconds,
         checkOnly: uncertain,
       });
@@ -580,28 +558,10 @@ export function LiveMailComposer({
         setError('原发送未进入发送队列。草稿已恢复，确认内容后可以重新发送。');
       }
     } catch (cause: unknown) {
-      const code =
-        typeof cause === 'object' && cause !== null && 'code' in cause
-          ? String((cause as { code?: unknown }).code)
-          : '';
       const msg = cause instanceof Error ? cause.message : '';
-      const rejectedBeforeEnqueue = isMailSendRejectedBeforeEnqueue(code);
-      if (checkpointed && !uncertain && rejectedBeforeEnqueue) {
-        try {
-          const intent = previous.current?.requestKey;
-          if (!intent) throw new Error('missing send checkpoint');
-          const releasedAt = await onPersistDraft({
-            ...draftSpec(draft, accountId), retryPayload: undefined, sendError: undefined,
-          }, intent);
-          if (releasedAt === undefined) throw new Error('send checkpoint changed');
-          localDraftUpdatedAt.current = releasedAt;
-          previous.current = null;
-          setError(msg || '邮件未进入发送队列。');
-        } catch {
-          setUncertain(true);
-          setError('邮件未进入发送队列，但未能更新本地草稿。');
-        }
-      } else if (checkpointed) {
+      if (checkpointed) {
+        // No transport error, including an application error code, proves
+        // that this request key was never admitted. Preserve the checkpoint.
         setUncertain(true);
         setError('未能确认发送结果。可再次查看状态，不会重新发信。');
       } else {

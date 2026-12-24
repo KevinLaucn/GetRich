@@ -2293,7 +2293,7 @@ pub enum MailSendKind {
     Forward,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailSendDraftSource {
     pub mailbox: String,
@@ -2323,7 +2323,7 @@ impl MailSendDraftSource {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSendRequest {
     pub kind: MailSendKind,
@@ -2428,6 +2428,20 @@ pub struct MailSentResponse {
     pub state: Option<MailSendState>,
     #[serde(rename = "undoUntil", skip_serializing_if = "Option::is_none")]
     pub undo_until: Option<String>,
+    /// Present and true only when a durable tombstone prevents this intent
+    /// from ever entering the send queue. Requires send protocol 4.
+    #[serde(
+        rename = "admissionRejected",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub admission_rejected: Option<bool>,
+    #[serde(
+        rename = "rejectedRequestKey",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rejected_request_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

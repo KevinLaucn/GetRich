@@ -64,7 +64,8 @@ import {
   useMailSyncStatus,
   useWatchMailSyncAccounts,
 } from './MailSyncProvider';
-import { createMailConfirmation, type MailConfirmationReason } from './mail-send-confirmation';
+import { createMailConfirmation, isRejectedMailAdmission, type MailConfirmationReason } from './mail-send-confirmation';
+import { mailSendPresentation } from './mail-send-failures';
 import { isSyncInProgress, lastSyncTimestamp, syncFreshnessAdvanced, type NormalizedMailSyncStatus } from './mail-sync-status';
 import { refreshCommittedMailReader } from './mail-committed-reader';
 import { MailSyncStatus } from './MailSyncStatus';
@@ -158,7 +159,6 @@ import { MailReaderDocument } from './MailReaderDocument';
 import { queueMailInlineImage } from './mail-preview-queue';
 import { MailFiles } from './MailMessageMeta';
 import {
-  isMailSendRejectedBeforeEnqueue,
   LiveMailComposer,
   type LiveMailComposerSpec,
   type MailDraftSendSource,
@@ -3215,15 +3215,19 @@ function LocalInbox({
           return undefined;
         }
         const savedVersion = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
+        // A checkpoint is a durable formal draft, even when the unsent new
+        // compose was temporary; authoritative release keeps it visible.
+        const temporary = spec.temporary && !spec.retryPayload && !expectedIntent ? true : undefined;
         return {
           ...previous,
           id,
           updatedAt: savedVersion,
-          temporary: spec.temporary || undefined,
+          temporary,
           draftKind: spec.draftKind,
           remote: undefined,
           composer: {
             ...spec,
+            temporary,
             localDraftUpdatedAt: savedVersion,
             remoteDraftConflict: false,
             remoteDraftVersion: undefined,
@@ -3238,7 +3242,7 @@ function LocalInbox({
       if (generation !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return;
       // A temporary edit is not a row in the Drafts or Inbox views.
       if (!saved.temporary || expectedIntent) updateDraftIndex(mailbox, id, saved);
-      if (!spec.temporary) setDraftFeedback({ id, text: '已保存到本机' });
+      if (!saved.temporary) setDraftFeedback({ id, text: '已保存到本机' });
       return saved.updatedAt;
     } finally {
       clearPreview?.();
@@ -3319,7 +3323,7 @@ function LocalInbox({
       updateDraftIndex(mailbox, id);
       setComposer((active) => active?.retryPayload?.requestKey === intent ? null : active);
     } catch {
-      notify.error({ title: '确认发送后未能移除本机草稿，请刷新后查看。' });
+      if (generation === getCacheSessionGeneration() && accountEmail === currentDraftOwner.current) notify.error({ title: '确认发送后未能移除本机草稿，请刷新后查看。' });
     }
   }, [accountEmail, draftTombstone, updateDraftIndex]);
 
@@ -3409,6 +3413,7 @@ function LocalInbox({
     }
     const item: LiveMailComposerSpec = {
       ...latest.composer,
+      ...(sendIntent ? { temporary: undefined } : {}),
       localDraftMailbox: mailboxId,
       localDraftUpdatedAt: latest.updatedAt,
       remoteDraftConflict: false,
@@ -3512,7 +3517,7 @@ function LocalInbox({
     accountId: string,
     initial: { jobId?: string; undoUntil?: string | null; messageId?: string | null; recovered?: boolean },
   ) => {
-    const editableDraft = { ...pendingComposer, accountId, retryPayload: undefined, sendError: undefined };
+    const editableDraft = { ...pendingComposer, temporary: undefined, accountId, retryPayload: undefined, sendError: undefined };
     let jobId = initial.jobId;
     addSentAttempt(payload, accountId, jobId);
     const generation = getCacheSessionGeneration();
@@ -3526,8 +3531,14 @@ function LocalInbox({
     const showDraftRecoveryError = () => { if (sameSession()) notify.error({ title: '未能更新本地草稿，请刷新后再查看发送状态。' }); };
     const restoreReleasedDraft = async () => {
       const restoredAt = await persistDraft(editableDraft, payload.requestKey);
-      if (restoredAt !== undefined) editableDraft.localDraftUpdatedAt = restoredAt;
-      return restoredAt !== undefined;
+      if (restoredAt !== undefined && sameSession()) {
+        editableDraft.localDraftUpdatedAt = restoredAt;
+        // An already open check-only composer must become an editable draft
+        // using this exact persisted version, not a stale retry payload.
+        setComposer(active => active?.retryPayload?.requestKey === payload.requestKey ? editableDraft : active);
+        return true;
+      }
+      return false;
     };
 
     const reportConfirmedSend = (errorCode?: string | null, messageId?: string | null, threadId?: string | null) => {
@@ -3579,21 +3590,32 @@ function LocalInbox({
       },
       signal: controller.signal,
       current: sameSession,
+      releaseMissing: async () => {
+        // An observed job was admitted; a later missing record is unknown.
+        // Never attempt to release it. For an unacknowledged key, require the
+        // exact scoped atomic server tombstone before allowing another send.
+        if (jobId || !sameSession()) return false;
+        const released = await releaseMailSend(accountId, payload.requestKey);
+        return sameSession() && released.released === true;
+      },
     });
 
     function showCheckAgain(reason: MailConfirmationReason) {
       if (!sameSession()) return;
       const accepted = reason === 'archive_pending';
-      updateOptimisticReplyStatus(payload.requestKey, accepted ? 'sent_syncing' : 'unconfirmed', { jobId });
-      updateSentAttempt(payload.requestKey, { status: accepted ? 'sent_syncing' : 'unconfirmed', jobId });
+      const waiting = reason.startsWith('waiting_');
+      const optimisticState = accepted ? 'sent_syncing' : waiting ? 'sending' : 'unconfirmed';
+      updateOptimisticReplyStatus(payload.requestKey, optimisticState, { jobId });
+      updateSentAttempt(payload.requestKey, { status: optimisticState, jobId });
       notify.warning({
         id,
-        event: accepted ? 'mailSending' : 'mailSendFailed',
+        event: accepted || waiting ? 'mailSending' : 'mailSendFailed',
         source: 'mail',
         duration: Infinity,
         title: accepted ? '邮箱服务已受理，归档尚未确认' :
-          reason === 'pending' ? '发送状态待确认' : '暂未确认邮件已发送',
-        description: '系统将继续在后台检查状态，不会重新提交邮件。',
+          reason === 'waiting_provider_limit' ? '邮箱服务暂时限流' : reason === 'waiting_database' ? '服务暂不可用，等待恢复' : reason === 'waiting_auth_retry' ? '凭据已刷新，等待重试' :
+          reason === 'missing' ? '发送记录暂无法核实' : reason === 'pending' ? '发送状态待确认' : '暂未确认邮件已发送',
+        description: waiting ? '系统会安全恢复原任务，无需再次发送。' : reason === 'missing' ? '请手动查看发送状态；未经确认不会重新提交邮件。' : '系统将继续在后台检查状态，不会重新提交邮件。',
         action: {
           label: '立即查看状态',
           onClick: () => {
@@ -3617,6 +3639,20 @@ function LocalInbox({
       },
       onSuccess: (status) => {
         if (!sameSession() || !status) return;
+        if (status.state === 'not_admitted') {
+          invalidateOutboxHistory();
+          clearOptimisticReply(payload.requestKey);
+          settleSentAttempts([payload.requestKey]);
+          void restoreReleasedDraft().then(restored => {
+            if (!sameSession()) return;
+            const copy = mailSendPresentation('failed', 'mail_send_intent_released', restored ? 'saved' : 'unknown');
+            notify.error({ id, event: 'mailSendFailed', source: 'mail', duration: Infinity,
+              title: '原邮件未进入发送队列', description: copy.detail ?? undefined,
+              action: restored ? { label: '打开草稿', onClick: () => { if (sameSession()) setComposer(current => current ?? editableDraft); } } : undefined,
+            });
+          }, showDraftRecoveryError);
+          return;
+        }
         jobId = status.jobId || jobId;
         invalidateOutboxHistory();
         if (status.state === 'sent') {
@@ -3628,13 +3664,15 @@ function LocalInbox({
           void restoreReleasedDraft().then((restored) => {
             if (!sameSession()) return;
             if (status.state === 'failed') {
+              const copy = mailSendPresentation('failed', status.errorCode, restored ? 'saved' : 'unknown');
               notify.error({
                 id,
                 event: 'mailSendFailed',
                 source: 'mail',
                 duration: Infinity,
-                title: status.errorCode === 'provider_limit' ? '邮箱服务限流，邮件未发送' : '邮件未发送',
-                description: '草稿已保留，可检查后重新发送。',
+                title: copy.title,
+                description: copy.detail ?? undefined,
+                ...(copy.settingsHref ? { href: copy.settingsHref, linkLabel: copy.actionLabel } : {}),
                 action: restored
                   ? { label: '打开草稿', onClick: () => { if (sameSession()) setComposer((current) => current ?? editableDraft); } }
                   : undefined,
@@ -3793,20 +3831,17 @@ function LocalInbox({
     const sameSession = () => generation === getCacheSessionGeneration() &&
       accountEmail === currentDraftOwner.current;
     if (!sameSession()) throw new Error('登录已切换，请重新打开草稿。');
-    const spec = { ...pendingComposer, accountId, draft: pendingComposer.draft ?? draft, retryPayload: payload };
+    const spec = { ...pendingComposer, temporary: undefined, accountId, draft: pendingComposer.draft ?? draft, retryPayload: payload };
     if (checkOnly) {
-      const accepted = await readMailSendStatus(payload.requestKey).catch(async (error: unknown) => {
-        if (getErrorInfo(error).code !== 'not_found' || !sameSession()) throw error;
-        const result = await releaseMailSend(accountId, payload.requestKey);
-        if (!sameSession()) throw new Error('登录已切换，请重新打开草稿。');
-        if (!result.released) return readMailSendStatus(payload.requestKey);
-        sendQueue.retire(payload.requestKey);
-        const restoredAt = await persistDraft({ ...spec, retryPayload: undefined, sendError: undefined }, payload.requestKey);
-        if (restoredAt === undefined) throw new Error('本机草稿已更新，请重新打开。');
-        return { restoredAt };
+      const accepted = await readMailSendStatus(payload.requestKey).catch((error: unknown) => {
+        if (sameSession()) {
+          // Manual check only wakes the same bounded status-only recovery.
+          // In particular, one 404 cannot free a pending intent.
+          if (!sendQueue.wake(payload.requestKey)) watchSend(spec, payload, accountId, { recovered: true });
+        }
+        throw error;
       });
       if (!sameSession()) return undefined;
-      if ('restoredAt' in accepted) return accepted.restoredAt;
       if (!accepted.jobId) throw new Error('无法读取发送任务。');
       invalidateOutboxHistory();
       draftReturn.current = null;
@@ -3837,50 +3872,39 @@ function LocalInbox({
     });
 
     void sendMailMessage(accountId, { ...payload, delaySeconds: seconds })
-      .then((accepted) => {
+      .then(async (accepted) => {
         if (!sameSession()) return;
-        if (!accepted.jobId) throw new Error('无法读取发送任务。');
+        if (isRejectedMailAdmission(accepted, payload.requestKey)) {
+          clearOptimisticReply(payload.requestKey);
+          sendQueue.retire(payload.requestKey);
+          invalidateOutboxHistory();
+          let reopenSpec: LiveMailComposerSpec | undefined;
+          try {
+            const releasedAt = await persistDraft({ ...spec, retryPayload: undefined, sendError: undefined }, payload.requestKey);
+            if (releasedAt !== undefined) reopenSpec = { ...spec, localDraftUpdatedAt: releasedAt, retryPayload: undefined, sendError: undefined };
+          } catch { /* preserve the exact pending draft on persistence failure */ }
+          if (!sameSession()) return;
+          if (reopenSpec) setComposer(active => active?.retryPayload?.requestKey === payload.requestKey ? reopenSpec! : active);
+          updateSentAttempt(payload.requestKey, { status: 'failed', recoveryDraft: reopenSpec ?? spec });
+          const copy = mailSendPresentation('failed', accepted.errorCode, reopenSpec ? 'saved' : 'unknown');
+          notify.error({ id: notifyId, event: 'mailSendFailed', source: 'mail', duration: Infinity,
+            title: copy.title, description: copy.detail ?? undefined,
+            ...(copy.settingsHref ? { href: copy.settingsHref, linkLabel: copy.actionLabel } : {}),
+            action: { label: reopenSpec ? '打开草稿' : '查看状态', onClick: () => {
+              if (!sameSession()) return;
+              if (reopenSpec) setComposer(current => current ?? reopenSpec!);
+              else watchSend(spec, payload, accountId, { recovered: true });
+            } },
+          });
+          return;
+        }
+        if (!accepted.jobId || ('admissionRejected' in accepted && accepted.admissionRejected === true)) throw new Error('无法读取发送任务。');
         invalidateOutboxHistory();
         notify.dismiss(notifyId);
         watchSend(spec, payload, accountId, { ...accepted, jobId: accepted.jobId });
       })
-      .catch(async (cause: unknown) => {
+      .catch(async (_cause: unknown) => {
         if (!sameSession()) return;
-        const info = getErrorInfo(cause);
-        if (isMailSendRejectedBeforeEnqueue(info.code)) {
-          clearOptimisticReply(payload.requestKey);
-          let reopenSpec: LiveMailComposerSpec = spec;
-          try {
-            const releasedAt = await persistDraft(
-              { ...spec, retryPayload: undefined, sendError: undefined },
-              payload.requestKey,
-            );
-            if (releasedAt !== undefined) {
-              reopenSpec = {
-                ...spec,
-                localDraftUpdatedAt: releasedAt,
-                retryPayload: undefined,
-                sendError: undefined,
-              };
-            }
-          } catch {
-            // Keep checkpointed spec so user can still inspect without losing draft.
-          }
-          updateSentAttempt(payload.requestKey, { status: 'failed', recoveryDraft: reopenSpec });
-          notify.error({
-            id: notifyId,
-            event: 'mailSendFailed',
-            source: 'mail',
-            duration: Infinity,
-            title: '邮件未发送',
-            description: info.message || '草稿已保留，可检查后重新发送。',
-            action: {
-              label: '打开草稿',
-              onClick: () => { if (sameSession()) setComposer((current) => current ?? reopenSpec); },
-            },
-          });
-          return;
-        }
         updateOptimisticReplyStatus(payload.requestKey, 'unconfirmed');
         updateSentAttempt(payload.requestKey, { status: 'unconfirmed', recoveryDraft: spec });
         notify.dismiss(notifyId);
@@ -4176,7 +4200,7 @@ function LocalInbox({
       {recoveryDialog}
       {composer && composerAccount && (
         <LiveMailComposer
-          key={composer.localDraftId ?? JSON.stringify([composer.kind, composer.accountId, composer.thread, composer.sourceMessageId])}
+          key={JSON.stringify([composer.localDraftId ?? [composer.kind, composer.accountId, composer.thread, composer.sourceMessageId], composer.retryPayload?.requestKey])}
           account={composerAccount}
           accounts={accounts}
           composer={composer}
