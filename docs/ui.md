@@ -98,13 +98,13 @@ WorkspaceSplit 可容纳由业务提供的可选导航栏。聊天当前使用�
 
 ## 集成配置向导
 
-Nylas、Zernio 和 Frankfurter 的配置复用现有居中弹窗、ReUI Frame 与固定操作区。配置弹窗使用 `width="wide"`，确认和简短提示保留默认宽度。集成目录复用 WorkspaceTabs 和现有服务卡；各服务的字段、测试和授权步骤留在所属配置弹窗，不强制套用 Stepper。同步范围仅在后端支持筛选时展示。
+Gmail、Zernio 和 Frankfurter 的配置复用现有居中弹窗、ReUI Frame 与固定操作区。配置弹窗使用 `width="wide"`，确认和简短提示保留默认宽度。集成目录复用 WorkspaceTabs 和现有服务卡；各服务的字段、测试和授权步骤留在所属配置弹窗，不强制套用 Stepper。同步范围仅在后端支持筛选时展示。
 
 「测试连接」不等于「保存配置」或「添加邮箱」。默认先验证必填字段，编辑后清除旧测试结果。没有厂商验证结果时不允许保存、不显示已连接；测试不启动同步。非安全上下文禁止输入凭据。密钥不保存在浏览器存储中；真正的验证与持久化只通过授权后的后端处理。
 
 ## 通知与操作反馈
 
-- 站内业务提醒复用 [`WorkspaceNotification`](../app/frontend/src/components/common/WorkspaceNotification.tsx) 和现有 Toaster，统一右下角堆叠、主题、图标及关闭控件，与招财 AI 错开。即时保存和失败反馈沿用现有 Toast，不上升为后台推送。
+- 站内业务提醒复用 [统一通知模块](../app/frontend/src/components/common/notifications/index.ts) 的 `notify` 与 `NotificationHost`，统一右下角堆叠、主题、图标及关闭控件，与招财 AI 错开。即时保存和失败反馈沿用现有 Toast，不上升为后台推送。
 - 邮件、Chat 等带目标的卡片按来源、标题、最多两行摘要呈现；整卡可用键盘打开对应站内目标，不另加「查看」按钮；关闭按钮只关闭，不导航或抢焦点。不要复制一套 CSS 或动效。浏览器系统通知遵守系统样式，复用经预览规则裁剪的文案，不要求与卡片像素一致。
 - 通知设置区分来源开关、设备权限、后台订阅和免打扰；只能由用户操作触发授权。不把未接入的 Windows 或渠道显示成可用。浅/深色、宽/窄屏和键盘均要验收。当前落地范围见[架构说明](architecture.md#通知边界)。
 

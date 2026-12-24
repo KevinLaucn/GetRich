@@ -11,7 +11,7 @@
 - **新增 JSON API**：在 Rust 的 `utoipa-axum` 路由注册中定义操作和 DTO，运行 `npm run api:generate`。前端从 `services/http-client.ts` 通过生成的 SDK 请求；不手改生成产物，不在业务组件直接调用 SDK、`fetch` 或拼接 API 地址。
 - **请求**：参数错误要在业务读写前拒绝。PATCH 中没传表示不修改，绝不把字符串 `"false"` 或 `null` 当作布尔值。权限、工作区归属、第三方签名、邮件内容清洗、业务约束仍由原有逻辑负责。
 - **响应**：保持类型、字段和可空约定；后端发现不匹配返回通用错误，日志只记录方法与路由，不记录请求值、邮件或凭据。前端也拒绝不合规的成功响应。
-- **非 JSON**：Nylas OAuth 回调按已登记的重定向运行，附件保留二进制，站内邮件通知保留 SSE（事件数据有独立契约）。Nylas 外部 Webhook 和打开跟踪是统一应用中的独立路由，仍遵守原有签名/凭据及传输协议，不走浏览器 API 客户端。
+- **非 JSON**：Google Gmail OAuth 回调按已登记的重定向运行，附件保留二进制，站内邮件通知保留 SSE（事件数据有独立契约）。Gmail Pub/Sub OIDC 推送 和打开跟踪是统一应用中的独立路由，仍遵守原有签名/凭据及传输协议，不走浏览器 API 客户端。
 - **验收**：`npm run check` 验证路由、OpenAPI/生成 SDK 一致性及前端网络边界；`npm test` 验证前端/仓库回归。另跑 Rust 路由测试和需要的[隔离 PostgreSQL 回归](../database-tests.md)，在真实 HTTP 入口验证拒绝逻辑、权限与兼容性。通过静态检查不等于实际请求通过。
 
 已有约定：[页面路径与回退边界](../../app/contracts/navigation/page-paths.mjs)、[邮件通知摘要](../../app/contracts/mail/notification-content.mjs)、[邮件设置](account-mail-preferences.md)、[邮件归档](mail-archive.md)、[聊天](chat-conversations.md)、[集成](integrations.md)。

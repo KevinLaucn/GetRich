@@ -1,5 +1,7 @@
 # Gmail Native 第五轮核心可用性验收（2026-12-25）
 
+> 历史专项审查记录：用于追溯当次基准和证据，不代表当前 MAIN 状态。现行运行说明和发布验收见 [Gmail 邮箱接入](gmail-mail.md) / [验收指南](gmail-migration-acceptance.md)。
+
 基准：migration/gmail-native / d626acc7b75f3c1b1e83339fabf09e83911b6a21。
 范围：本轮用户提供的专项审查及实际复审发现问题。不操作真实 Gmail、生产数据或 OAuth 配置。
 

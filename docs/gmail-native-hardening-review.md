@@ -1,5 +1,7 @@
 # Gmail Native review branch hardening — 2026-12-24
 
+> 历史专项审查记录：用于追溯当次基准和证据，不代表当前 MAIN 状态。现行运行说明和发布验收见 [Gmail 邮箱接入](gmail-mail.md) / [验收指南](gmail-migration-acceptance.md)。
+
 Base: `26d6bbe` (Gmail OAuth/Watch lifecycle fixes). This is a review build, not a production release or a successful real-Google acceptance.
 
 ## Evidence and scope

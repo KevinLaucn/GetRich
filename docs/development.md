@@ -40,7 +40,7 @@ Zernio 的集成配置、Chat 收发与部署边界见 [Zernio 接入](zernio.md
 
 仅发布服务端镜像时，在推送到 `main` 的最后一个提交消息中加 `[docker-only]`，并正常递增版本、写发布说明、推标签。服务端验证和镜像发布照常执行；Windows 安装包和 R2 更新源保持上次发布的版本。若另建 GitHub Release 记录本次服务端发布，设为非 Latest，避免取代 Windows 下载入口。
 
-Dockerfile 的 `production` 目标从当前源码在镜像构建阶段编译前端，只把生成的 `dist/` 和运行所需文件放进最终镜像；不读取主机现有的 `dist/`，不传入数据库、Nylas 或应用主密钥。运行检查只生成一次性测试密钥。工作流只发布镜像，不自动更新服务器或执行数据库迁移。
+Dockerfile 的 `production` 目标从当前源码在镜像构建阶段编译前端，只把生成的 `dist/` 和运行所需文件放进最终镜像；不读取主机现有的 `dist/`，不传入数据库、Gmail OAuth 或应用主密钥。运行检查只生成一次性测试密钥。工作流只发布镜像，不自动更新服务器或执行数据库迁移。
 
 Web 镜像在构建阶段为带指纹的 JS/CSS 生成 Brotli/gzip 副本，按文本使用最高 Brotli 压缩级别，压缩耗时只发生在构建时。Rust 静态路由按客户端的 `Accept-Encoding` 返回压缩版本或原文件，保留 `Vary`、每种表示独立的 ETag 和指纹资源长缓存。HTML 和 API 不走这套压缩路径；桌面安装包不携带额外副本。普通本地前端构建后，可运行 `node scripts/build/compress-web-assets.mjs dist` 在 Rust 预览中复测。
 
@@ -65,7 +65,7 @@ docker pull node:22-bookworm
 node scripts/check-mail-container-recovery.mjs getrich:local
 ```
 
-脚本使用随机 Compose 项目、回环端口、临时 PostgreSQL、Redis、测试管理员和模拟 Nylas，只允许发送到 `recipient@example.test`。发件覆盖 3 秒和 5 秒撤销窗口内暂停并恢复 App、重复请求、到期前撤销，以及停 Redis 后强杀和重建 App，同时核对数据库状态、尝试次数和模拟发送次数。收件覆盖补拉正文部分失败时保留上次成功时间、恢复后再更新时间。该检查不覆盖真实邮箱、服务商已经受理后强杀、在途历史同步或跨版本升级。
+脚本使用随机 Compose 项目、回环端口、临时 PostgreSQL、Redis、测试管理员和模拟 Gmail API，只允许发送到 `recipient@example.test`。发件覆盖 3 秒和 5 秒撤销窗口内暂停并恢复 App、重复请求、到期前撤销，以及停 Redis 后强杀和重建 App，同时核对数据库状态、尝试次数和模拟发送次数。收件覆盖补拉正文部分失败时保留上次成功时间、恢复后再更新时间。该检查不覆盖真实邮箱、服务商已经受理后强杀、在途历史同步或跨版本升级。
 
 生产部署使用 [HTTPS 与数据库初始化](production-https.md) 的编排与按服务拆分的环境文件。提交不包含私有 `.env` 或实际的 `config/*.env`。服务器用不可变 `GETRICH_IMAGE` 拉取、启动应用和一次性迁移任务，不在服务器构建、克隆源码或人工执行 SQL。宿主机反代独立管理 HTTPS，应用和长期数据库以外不运行其他生产容器；可选邮件任务由 Rust 应用执行，不新增 Compose profile。
 
@@ -103,7 +103,7 @@ npx shadcn@latest add @reui/<组件名>
 
 ## 邮件与聊天
 
-- 真实邮箱使用已授权的 Nylas，地址稳定标识线程，列表与正文按归档覆盖情况优先读取本地；外链图片、跟踪、附件和原文按[邮箱接入说明](nylas-local.md)与[邮件归档契约](contracts/mail-archive.md)处理。演示模式不请求外部邮箱，不把示例资料当作真实数据。
+- 真实邮箱使用已授权的 Gmail，地址稳定标识线程，列表与正文按归档覆盖情况优先读取本地；外链图片、跟踪、附件和原文按[邮箱接入说明](gmail-mail.md)与[邮件归档契约](contracts/mail-archive.md)处理。演示模式不请求外部邮箱，不把示例资料当作真实数据。
 - 写信、回复和转发复用共用编辑器和现有弹窗。真实邮件的草稿异步保存在本机；支持的真实发信走服务端授权和任务状态，受理不等于已发出。不把演示模式的定时发送界面当成生产能力。
 - 列表分页与滚动恢复参见[共享列表规范](architecture.md)。行菜单、键盘快捷键和详情操作共用已有配置，具体能力由真实账号权限和当前视图决定。
 - Chat 真实模式接入已绑定的 Zernio 渠道，支持分页读会话与现有会话纯文本回复；独立站访客聊天仍未接入。Webhook 回执用于刷新列表，不表示 Chat 已有系统通知。详见[会话契约](contracts/chat-conversations.md)与[通知边界](architecture.md#通知边界)。
@@ -168,7 +168,7 @@ DataGrid 通过公开的 tableClassNames 配置取消重复的逐行悬浮背景
 
 生产在私有 `config/app.env` 配置 `GETRICH_ADMIN_EMAIL` 和 `GETRICH_ADMIN_VERIFIER`（已有本机环境可继续使用旧变量）。
 用 `node scripts/admin-password-verifier.mjs 管理员邮箱` 从标准输入读取密码并输出哈希（不要把密码放进命令参数、Git 或镜像）。更换邮箱或密码时重新生成哈希并重启应用；重启后旧会话失效。
-生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。公网单管理员部署按 [HTTPS 部署说明](production-https.md) 配置；回环/SSH 私用仍将公开 origin 留空。账户登录本身不需要数据库；将邮件 provider 和数据库部署参数配置完成后，通过应用内集成管理保存 Nylas 凭据并授权邮箱。此模式要求有效管理员会话；授权回调只接受一次性状态，且发起会话必须仍有效。Nylas 需登记同一 origin 加固定回调路径；本机模式可继续使用 `http://localhost:4178`。发信和邮件状态写入依实际会话及邮箱授权执行，不按开发或生产人为禁用；Webhook、后台归档及浏览器后台推送仍分别受各自能力和配置约束。
+生产模式只接受这一个帐号，使用服务端会话和 HttpOnly、Secure、SameSite=Strict 的 Cookie。公网单管理员部署按 [HTTPS 部署说明](production-https.md) 配置；回环/SSH 私用仍将公开 origin 留空。账户登录本身不需要数据库；将邮件 provider 和数据库部署参数配置完成后，通过应用内集成管理保存 Google OAuth Client ID/Secret并授权邮箱。此模式要求有效管理员会话；授权回调只接受一次性状态，且发起会话必须仍有效。Google Cloud 需登记同一 Origin 加 `/api/integrations/gmail/callback`；本机模式可继续使用 `http://localhost:4178`。发信和邮件状态写入依实际会话及邮箱授权执行，不按开发或生产人为禁用；Webhook、后台归档及浏览器后台推送仍分别受各自能力和配置约束。
 
 ## Rust + TypeScript 常用开发与验证命令
 

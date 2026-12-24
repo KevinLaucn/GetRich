@@ -5,7 +5,7 @@ description: 开发、排查与验收搞钱办的 Gmail 官方 REST API 集成�
 
 # 搞钱办 · Gmail 官方 API 开发规范
 
-以 [Google Gmail REST API 官方文档](https://developers.google.com/workspace/gmail/api/guides/sync) 为唯一权威契约；不引入第三方代理或非官方 CLI 运行时依赖。
+以 [Google Gmail REST API 官方文档](https://developers.google.com/workspace/gmail/api/guides/sync) 为唯一权威契约；不引入第三方代理或非官方 CLI 运行时依赖。当前 MAIN 的实现及可复现验收见 [Gmail 邮箱接入](../../../docs/gmail-mail.md) 和 [Gmail 验收指南](../../../docs/gmail-migration-acceptance.md)。
 
 ## 1. OAuth 2.0 与 Restricted Scopes 数据边界
 
@@ -40,5 +40,6 @@ description: 开发、排查与验收搞钱办的 Gmail 官方 REST API 集成�
 ## 5. 限流、配额与错误恢复
 
 - 遵循官方 [Gmail API Quotas](https://developers.google.com/workspace/gmail/api/guides/quotas) 方法权重与优先级调度（`Send > Interactive > BackgroundSync`）。
+- 同步数量来自持久化正文计数，分母使用官方 `getProfile.messagesTotal` 观测，不以邮件数相等认定游标已追平。当前 `provider_limit` 也用于本地准入延迟；不得误称所有此类错误为 Google 返回 429。
 - 429 / 403 配额错误触发邮箱级 `cooldown_until` 与单调 `cooldown_gen`；早发晚回的 `2xx` 响应绝不允许清除更新的 `429` 冷却窗口。
 - 未知 `403`（含 `domainPolicy` / `orgPolicy` / `insufficientPermissions`）映射为权限受限，**不得**吊销 OAuth Refresh Token（仅 `401` 或刷新返回 `invalid_grant` 才标记需重新授权）。所有错误文本截断必须按 UTF-8 字符边界安全截断。

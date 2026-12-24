@@ -1,5 +1,7 @@
 # Gmail Native performance and CI follow-up — 2026-12-24
 
+> 历史专项审查记录：用于追溯当次基准和证据，不代表当前 MAIN 状态。现行运行说明和发布验收见 [Gmail 邮箱接入](gmail-mail.md) / [验收指南](gmail-migration-acceptance.md)。
+
 Base: review commit 1e0541b. This branch remains a test build only.
 
 ## Verified findings and changes

@@ -1191,7 +1191,16 @@ async fn mail_mutations_resume_exact_cursor_and_preserve_mailbox_order() {
     )
     .await
     .unwrap();
-    let workspace = getrich_db::jobs::SYSTEM_WORKSPACE_ID;
+    // Queue claims select any ready job in a workspace. The terminal-notice
+    // fixture uses SYSTEM_WORKSPACE_ID and briefly creates a pending mutation
+    // before marking it failed, so sharing that workspace races parallel CI.
+    let workspace: Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.workspaces (slug, name)
+         VALUES ('mail-mutation-order-fixture','Mail mutation order fixture') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
     let queue = BackgroundJobQueue::new(db.clone(), workspace, "mail_mutations").unwrap();
     let a = Uuid::new_v4().to_string();
     let b = Uuid::new_v4().to_string();

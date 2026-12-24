@@ -1,7 +1,6 @@
 # Gmail 官方 API 迁移与独立验收指南
 
-> 分支：`migration/gmail-native`（基于 `v0.1.51`）
-> 本文档仅描述本地分支已落地的架构与后续线上授权验收方法；本轮开发未连接真实邮箱、未安装/登录 `gwscli`、未操作生产数据。
+> 当前维护分支：`main`，Gmail 直连从旧版 v0.1.51 迁入；正式合并版本 v0.1.53。以下是执行步骤及证据清单，不把某个历史分支测试结果当作当前提交的发布证明。运行说明见 [Gmail 邮箱接入](gmail-mail.md)。
 
 ## 1. Google Cloud Console 与 Pub/Sub 配置清单
 
@@ -19,12 +18,13 @@
 
 2. **Cloud Pub/Sub Push 推送与 Watch**
    - 创建 GCP Pub/Sub Topic：**必须**与 OAuth 客户端处于同一 GCP 项目，**并且**为 `gmail-api-push@system.gserviceaccount.com` 授予该 Topic 的 `roles/pubsub.publisher` 权限（见官方 `users.watch` 文档：两者均需满足，缺一不可）。
+   - 创建专用推送 Service Account；OIDC 由 Google Pub/Sub 服务签发。无需下载私钥或给应用服务账号广泛权限。按 [Google 已认证 Push 规范](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions) 为创建订阅的操作者配置必要的 actAs 权限，并为 Pub/Sub 服务代理授予签发 OIDC 所需权限。域组织限制如需例外只在明确授权的最小范围处理。
    - 创建 Push Subscription：
      - Endpoint URL 填写配置页显示的 `<ORIGIN>/webhooks/gmail/pubsub`。
      - **必须开启 Enable authentication（OIDC JWT）**：后端 `/webhooks/gmail/pubsub` 采用 Fail-Closed 策略，强制校验 Google OIDC 签名、Issuer、`email_verified`、专用推送 Service Account 邮箱、Subscription 名称与 Audience；缺失任意配置时拒绝入库（`503` / `401`）。
      - Audience 填写同一个公开 HTTPS URL，并同步填入 GetRich 后台配置的 `OIDC Push Audience`、`Pub/Sub Subscription` 与专用推送 `Service Account Email`。
    - **验收 Ingress 无需实发邮件**：成功调用 `users.watch`（状态变更 `POST`）后，Google 会立即发送一条初始通知到 Pub/Sub；可直接观测 `/webhooks/gmail/pubsub` 返回 `204 No Content` 并写入 `facai.gmail_pubsub_notifications`。
-   - 后端每日自动检查 `watch_expiration`（剩余不足 24 小时即续期），且 `watch` / Pub/Sub 只更新 `observed_latest_history_id`，绝不跳过已持久化的 `processed_history_id`。
+   - 后端独立检查 Watch，按每日续订及剩余不足 24 小时触发续期，且 `watch` / Pub/Sub 只更新 `observed_latest_history_id`，绝不跳过已持久化的 `processed_history_id`。
 
 ## 2. 独立对账验证命令（需主人授权后执行）
 
@@ -34,13 +34,12 @@
 1. **Google 官方 `gwscli` 只读验证（按实际版本 schema 核对后使用）**
 
 ```sh
-# 1) 查询只读标签与草稿列表（gwscli service/action 语法）
-gws gmail list_labels
-gws gmail list_drafts
-
-# 2) 搜索线程与读取单封邮件（只读）
-gws gmail search_threads --query "rfc822msgid:<目标Message-ID>"
-gws gmail get_message --id "<gmail_message_id>"
+# 先检查当前 CLI 版本的实际 schema，不假设辅助命令存在
+gws schema gmail.users.getProfile
+gws gmail users getProfile --params '{"userId":"me","fields":"emailAddress,messagesTotal,historyId"}'
+gws gmail users messages list --params '{"userId":"me","q":"rfc822msgid:<目标Message-ID>","labelIds":["SENT"]}'
+gws gmail users labels list --params '{"userId":"me"}'
+gws gmail users drafts list --params '{"userId":"me"}'
 ```
 
 2. **官方 Gmail REST API `GET` 只读对账（`getProfile` / `history.list` / `messages.list` / `sendAs.list`）**
@@ -76,9 +75,9 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 - **向前兼容迁移**：`0095_gmail_native_migration.sql`、`0096_gmail_archive_writes.sql`、`0097_gmail_sync_hardening.sql`、`0098_gmail_tracking_account_connector.sql`、`0099_gmail_scoped_mail_reads_and_send_guard.sql` 不清空历史草稿、发送历史与 CRM/任务关联；历史已发布迁移 `0001`–`0094` 保持原样（checksum 不变）。
 - **彻底切换与旧路由下线**：可执行 Nylas 客户端、配置、路由、Webhook、Worker 与前端 SDK 已全部物理移除；旧 `/api/integrations/nylas/*` 与 `/webhooks/nylas` 路由返回 `404`。新邮件接口统一迁移至 `/api/mail/*`，服务端环境变量使用 `FACAI_MAIL_PROVIDER=gmail`（旧 `FACAI_MAIL_PROVIDER=nylas` 在部署预检阶段即拒绝）。
 - **旧 Nylas 绑定与发件保护**：历史 Nylas 账号标记为 `auth_status = 'reauth_required'`；旧 Nylas `mail_send` 待确认/排队任务在迁移 `0099` 及运行时均被严格阻断（`blocked` / `nylas_migrated_blocked`），绝不通过 Gmail 重发。重新通过 Google OAuth 授权后，从 Gmail 权威数据全量/按设置范围重新同步。
-- **回退限制（不可逆边界）**：旧版本回退依赖 Git 历史（`v0.1.51` / `adda3931d6a98f36e89e5778af311320a2006caa`）或旧版 Docker 镜像；**不承诺**仅切换代码即可回退数据库迁移（`0095`–`0099`）或已授权的 Gmail OAuth token / `watch` 状态。回退到旧镜像前须在评估库确认历史 Nylas 凭据与状态，且新授权的 Gmail 账号在旧镜像中不可用。
+- **回退限制（不可逆边界）**：旧版本回退依赖 Git 历史（`v0.1.51` / `adda3931d6a98f36e89e5778af311320a2006caa`）或旧版 Docker 镜像；**不承诺**仅切换代码即可回退数据库迁移（`0095` 起的已应用迁移）或已授权的 Gmail OAuth token / `watch` 状态。回退到旧镜像前须在评估库确认历史 Nylas 凭据与状态，且新授权的 Gmail 账号在旧镜像中不可用。
 - **旧邮箱本机草稿恢复**：旧版 IndexedDB 记录使用「登录账号 + 原邮箱 opaque ID」分区。旧绑定未保存可信 Google subject，即使 OAuth 重新验证相同邮箱地址，也不能自动将草稿归入新的 Gmail 身份。未连接邮箱的草稿保留原记录，浏览器端由同一服务器 Origin 的同一登录账号在「草稿 → 恢复旧邮箱草稿」逐封导出 ZIP（原正文、编辑器状态、附件字节、旧远端引用及待确认发送标记）。导出不删除、不重新保存、不请求远端草稿接口、不补发。发送结果待确认的旧草稿应先通过原邮箱核对，不能当作未发送草稿直接重发。桌面 WebView 在不同服务器之间共用 Origin；旧键没有服务器归属，因此禁止枚举或导出这类孤立草稿，提示恢复限制并保留原记录。
-- **旧版 Windows 客户端升级要求**：旧版 Windows 桌面客户端（`v0.1.51` 及之前）硬编码请求 `/api/integrations/nylas/mail/accounts`、`/api/integrations/nylas/mail/desktop-sync` 并依赖 `systemCapabilities.nylasEnabled`，与移除 Nylas 路由后的服务端不兼容（会收到 `404`）。升级服务端后，Windows 客户端必须同步升级至基于当前分支构建的新版本（已切换为 `/api/mail/accounts`、`/api/mail/desktop-sync` 与 `mailEnabled`）。
+- **旧版 Windows 客户端升级要求**：旧版 Windows 桌面客户端（`v0.1.51` 及之前）硬编码请求 `/api/integrations/nylas/mail/accounts`、`/api/integrations/nylas/mail/desktop-sync` 并依赖 `systemCapabilities.nylasEnabled`，与移除 Nylas 路由后的服务端不兼容（会收到 `404`）。升级服务端后，Windows 客户端必须同步升级至基于 MAIN 构建的 Gmail 原生版本（已切换为 `/api/mail/accounts`、`/api/mail/desktop-sync` 与 `mailEnabled`）。
 
 ## 4. 发布验收检查清单（可直接复制勾检）
 
@@ -86,14 +85,14 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 
 `0106_mail_list_bounded_preview.sql` 保留现有列表筛选、排序和游标口径，参考 Macro [PR #14915](https://github.com/macro-inc/macro/pull/14915)，按当前页中的线程通过受限索引探测读取消息键，只为每个会话选中的一条预览加载联系人、主题和摘要字段，附件存在性使用有界探测。隔离 PostgreSQL 16 的 60,000 条模拟邮件（其中一个线程 50,000 条）对照测试：收件箱、全部、未读、收藏、已发送、垃圾、废纸篓、重要、其他、归档，含搜索和第二页，旧、新 JSON 完全相等；单次实测收件箱 1765→1031 ms、重要 2067→1147 ms。此数据非生产 SLA，仍需在不同规模和分布下持续基准测试；不牺牲业务语义换性能。
 
-### A. 静态代码、契约与构建（本地已验证）
+### A. 静态代码、契约与构建（每次发布重新验收）
 - [ ] `cargo fmt --check`
 - [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - [ ] `cargo test --locked --workspace`
 - [ ] `npm run api:generate` & `npx tsc --noEmit -p app/frontend/tsconfig.json` & `npm run check` & `npm test` & `npm run build`
 - [ ] `node scripts/check-architecture.mjs`（含全仓 Nylas 防回流扫描）
 
-### B. 隔离 PostgreSQL / Redis + Mock Gmail HTTP 全链路（本地已验证）
+### B. 隔离 PostgreSQL / Redis + Mock Gmail HTTP 全链路（每次发布重新验收）
 - [ ] `bash scripts/check-db-migrations.sh`（按当前迁移目录完整校验迁移账本、升级和角色/权限 SQL 冒烟，含 Gmail 身份再次授权回归）
 - [ ] `bash app/backend/tests/run-rust-postgres.sh`（含 `gmail_e2e_postgres`、`gmail_sync_guard_postgres`、`zernio_settings_postgres`、`mail_translation_postgres`、`integrations_e2e_postgres`、`crm_postgres`、`tasks_postgres`、`agent_postgres`、`contracts_and_protocol`）
 
@@ -104,9 +103,9 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 - [ ] `node scripts/check-https-image.mjs`（Caddy HTTPS + 模拟 Gmail OAuth + Pub/Sub OIDC JWT + Zernio/Frankfurter）
 - [ ] `node scripts/check-mail-container-recovery.mjs`（容器暂停/重启恢复 + Gmail 发件对账 + 坏邮件修复）
 
-### D. 线上发布阻断项（未验证，须主人授权后执行最小手工真实联调）
-- [ ] **真实 Google Cloud OAuth 授权**：使用真实 Test User / Workspace 账号完成 `/api/integrations/gmail/callback` 授权、Token 刷新与撤销提示。
-- [ ] **真实 Pub/Sub Push & `users.watch`**：在独立测试项目配置同项目 Topic + `gmail-api-push@system.gserviceaccount.com` Publisher + OIDC Push Subscription，验证 `watch` 即刻通知入库与增量同步。
+### D. 线上验收（须明确授权；每次切换按风险补验）
+- [x] **真实 Google Cloud OAuth 首次授权（历史切换已验证，刷新/撤销实测另行授权）**：使用真实 Test User / Workspace 账号完成 `/api/integrations/gmail/callback` 授权、Token 刷新与撤销提示。
+- [x] **真实 Pub/Sub Push & `users.watch`（历史切换已验证，目标版本仍应检查）**：在独立测试项目配置同项目 Topic + `gmail-api-push@system.gserviceaccount.com` Publisher + OIDC Push Subscription，验证 `watch` 即刻通知入库与增量同步。
 - [ ] **最小手工双向发件对账**：测试邮箱 A → B 与 B → A 各发 1 封（含 1 个允许的 `sendAs` 别名与 1 个内联 CID 图片），双方记录精确 `RFC Message-ID` 与 Gmail `SENT`/`INBOX` 只读比对，确认无重复发送、无遗漏归档。
 - [ ] **真实 Windows 桌面客户端实机联调**：验证新版 Windows 安装包升级、版本协商、SQLite 缓存隔离与收发/同步。
 
@@ -117,3 +116,14 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 - Gmail Watch 记录实际成功续期时间及到期时间，按每日续期；只接受仍属于当前配置、授权和同步租约的响应，不能用 Watch 的 historyId 直接推进已处理游标。新授权与配置改变无需等下一次周期。真实 Watch/Pub/Sub 不健康时显示降级，History 周期补偿继续承担收件保障。
 - 明确 HTTP 401 拒绝发送后，刷新该次请求所用授权，原子记录一次安全重试及原 MIME；连续 401 终止，不自动重复提交。HTTP 超时、网络中断、5xx 与不明确响应仍只进入 SENT 核对，不走这条重试路径。
 - 隔离验收覆盖撤销后迟到的刷新写入、解绑/重新授权、配置错误、401 一次成功和连续 401 拒绝、Watch 续期/配置改变并行、失效通知及健康邮箱隔离。真实外部验收必须使用独立 Google Cloud **项目**和测试邮箱，不能仅更换同一项目的 OAuth Client ID；不要对生产授权执行撤销测试。
+
+## 5. 历史实测与仍需验收的边界（2026-12-25）
+
+以下为实际 Google 邮箱切换的证据，不是新版本的性能承诺，也不公开生产邮箱地址、密钥或邮件正文：
+
+- 已在明确授权下完成两个 Gmail 邮箱的真实 OAuth 绑定和 Watch 注册；修正 Push Subscription 名称后观察到真实 OIDC 推送入库。
+- 三封经授权的外部测试信已通过真实 Gmail 到达并归档；第三封使观测游标改变，从 GetRich 收到该通知到正文归档约 3.33 秒。当时历史回填仍在进行，不能据此证明本次正文一定由该推送触发或承诺稳态 SLA。
+- 在旧、新分支测试镜像之间验证全量同步断点：暂停时 4,189 封，恢复后 4,340 封，更新镜像后 4,570 封；同一扫描批次及基线未被重置，分页游标继续推进，无重复上游 ID。App 更新后的旧租约等待约三分钟，PostgreSQL/Redis 未重启。
+- v0.1.53 的本地针对性验收包括新增 0128/0129 迁移、真实 Chromium、隔离 Gmail HTTP 与受限数据库角色。正式 CI、签名 Windows 实机、真实双向发件/CID/退信、刷新令牌撤销及全量结束后的稳态 Push 延迟，必须记录各目标版本的独立实测结果。
+
+进行诊断时区分 Gmail API、Watch 注册、真实 Push 接收、History 处理和正文持久化；单一绿色徽章或相等的邮件数不能替代整条链路证据。

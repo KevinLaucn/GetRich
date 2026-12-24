@@ -1,5 +1,7 @@
 # Gmail Native fourth-round acceptance — 2026-12-24
 
+> 历史专项审查记录：用于追溯当次基准和证据，不代表当前 MAIN 状态。现行运行说明和发布验收见 [Gmail 邮箱接入](gmail-mail.md) / [验收指南](gmail-migration-acceptance.md)。
+
 Base branch: `migration/gmail-native`, commit `0aec805567b6bb9ba6941dc8dd4297443f29851d`. Scope: two supplied reviews plus independent call-chain review; no production/real mailbox operations.
 
 ## Functional issues and root-cause fixes

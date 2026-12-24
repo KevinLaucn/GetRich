@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-前端是 React + Vite 的中文运营工作台，使用官方 ReUI app-shell-31 和 shadcn/Base UI。助手和部分业务仍仅有演示适配；CRM 可保存浏览器资料。本机 Nylas 邮箱绑定、归档及账号邮件偏好使用 [PostgreSQL](postgresql.md)。
+前端是 React + Vite 的中文运营工作台，使用官方 ReUI app-shell-31 和 shadcn/Base UI。助手和部分业务仍仅有演示适配；CRM 可保存浏览器资料。Gmail OAuth 邮箱绑定、归档及账号邮件偏好使用 [PostgreSQL](postgresql.md)；邮件接入见 [Gmail](gmail-mail.md)。
 
 ## 目录
 
@@ -89,14 +89,14 @@ flowchart LR
 - `app/frontend/src/pages/settings/SettingsPage.tsx` 负责双栏骨架和设置导航。分组、条目、搜索关键字及子路由统一由 `settings-sections.ts` 定义。每项使用 `/app/settings/<id>`，地址决定选中项，支持直达、刷新和浏览器前进/后退。`/app/settings` 保留桌面默认内容，窄屏显示设置目录；子路由在窄屏直接打开详情。
 - 账号页在 `sections/AccountSettings.tsx`。登录邮箱只读，退出复用现有会话；全名停止输入后自动保存，失焦时立即写入；头像、时区、字体和着陆页变更时保存。偏好按账号保存在当前浏览器，不参与登录或邮件身份。邮箱所有权未经服务端确认时，账号页只显示登录邮箱图标。时区目前是个人资料字段，不改变邮件与聊天的现有日期口径。着陆页只影响无指定页面的打开或登录，直达链接优先。主题沿用浏览器的主题偏好。
 - 字体、光暗模式与掌柜助手入口集中在「账号 → 个人资料偏好」 (`sections/AccountSettings.tsx`)；不设独立外观页，也不展示主题色样板。邮件设置是邮箱账号和邮件偏好的唯一设置入口；邮件和网站消息共用的业务标签归「工作区 → 标签」。「应用」只收录已有的业务模块设置，目前为邮件、渠道；日历、任务、库存等实际有设置需求时再加入。没有内容的分类暂不实现设置操作。
-- 集成目录读取 `app/frontend/src/config/integrations/index.ts`。连接状态按会话共享；静态目录不代替配置。管理员在「服务连接」配置 Nylas、Zernio 和 Frankfurter。Nylas、Zernio 凭据经服务端加密后写入 PostgreSQL，普通状态/配置接口只返回元数据；管理员按需回显受[专门权限约束](contracts/integrations.md)。Frankfurter 预填官方公开 URL，启停、币种和验证状态按账户保存在数据库；当前没有定时汇率同步。
+- 集成目录读取 `app/frontend/src/config/integrations/index.ts`。连接状态按会话共享；静态目录不代替配置。管理员在「服务连接」配置 Gmail、Zernio、Frankfurter 及其他已实现连接器。Gmail、Zernio 凭据经服务端加密后写入 PostgreSQL，普通状态/配置接口只返回元数据；管理员按需回显受[专门权限约束](contracts/integrations.md)。Frankfurter 预填官方公开 URL，启停、币种和验证状态按账户保存在数据库；当前没有定时汇率同步。
 - 凭据有效、OAuth 回调登记及具体账号授权分别显示。邮箱设置和渠道设置可跳到相应服务配置，不把已保存的 API Key 当作已绑定邮箱或已接通社媒同步。部署密钥和公开 Origin 仍由服务器提供。
 
 前端目录、连接状态和真实操作分别维护，不再为目录卡片提供空表单。后端厂商客户端与业务持久化分开，见 [外部集成接入约定](contracts/integrations.md)。演示会话不授予生产权限；生产使用[服务端管理员会话](admin-auth.md)。
 
 ## 通知边界
 
-**当前**：邮件和集成异常已复用 `WorkspaceNotification`。Chat 的入站消息可通过 Webhook 创建通知事件并在同一事务入队；列表刷新回执、事件入队与实际送达是三件事。统一投递目前只枚举已登记的 Web Push 设备，普通生产环境和未登记设备不应承诺站内 Chat 通知；后台 Web Push 仍受[本机开发投递边界](mail-web-push.md)限制。Windows 已有本地通知调用入口，尚未接通业务事件，也没有退出后的投递。
+**当前**：邮件和集成异常已复用统一通知模块的 `notify` 与 `NotificationHost`。Chat 的入站消息可通过 Webhook 创建通知事件并在同一事务入队；列表刷新回执、事件入队与实际送达是三件事。统一投递目前只枚举已登记的 Web Push 设备，普通生产环境和未登记设备不应承诺站内 Chat 通知；后台 Web Push 仍受[本机开发投递边界](mail-web-push.md)限制。Windows 已有本地通知调用入口，尚未接通业务事件，也没有退出后的投递。
 
 **后续接入规范**：业务提交有稳定 ID、接收人作用域和类型化站内目标的事件；Rust/OpenAPI 定义契约，后端按权限与偏好选择投递和裁剪内容。关闭预览时不发送敏感摘要。可靠执行复用现有 PostgreSQL 队列，只通过引用关联业务数据。前台卡片与同设备系统通知共享事件 ID；前台真正展示后确认，不把推送服务受理当作已经弹窗。保留设备与会话撤销边界。Windows 通过独立展示适配接入，不承诺退出后的投递。界面复用见 [UI 通知规范](ui.md#通知与操作反馈)。
 
@@ -106,7 +106,7 @@ flowchart LR
   - `app/backend/crates/getrich-core`：纯业务规则、稳定 ID（HMAC-SHA256）、AES-256-GCM 加解密、scrypt 校验、路由规范与请求/响应 DTO（不含数据库连接、密钥或桌面 UI）。
   - `app/backend/crates/getrich-db`：PostgreSQL 存储和四个隔离的最小权限角色。迁移沿用已有 SQL 与账本，首次建表和升级都由镜像中的一次性初始化任务处理。
   - `app/backend/crates/getrich-infra`：公共 Redis 基础设施实现（连接管理与熔断降级、`CacheStore` 版本化缓存与防击穿、ZSET 延迟唤醒、分布式锁、限流与 Pub/Sub 事件总线）；通过 `GETRICH_REDIS_MODE=disabled|cache_only|hybrid` 控制运行模式。Redis 不阻塞 App 启动，缓存不可用时回源。缓存值按 App 运行实例隔离，共享作用域 Epoch：App 冷启动不会重新采用上个实例留在 Redis 的旧值，旧实例的值由 TTL 回收。此机制面向当前单 App 部署，不承诺多 App 并发写入时的故障一致性。
-  - `app/backend/crates/getrich-integrations`：Nylas v3、Frankfurter、Zernio、Web Push（VAPID）外部适配器。
+  - `app/backend/crates/getrich-integrations`：Gmail 官方 REST API、Frankfurter、Zernio、Web Push（VAPID）外部适配器。
   - `app/backend/crates/getrich-server`：Axum HTTP 服务端（`getrich-app`），独立的签名 webhook、像素路由和 Tokio 同步任务。各模块继续使用不同数据库角色；部署共用镜像和进程不等于授予共享权限。镜像内一次性数据库入口为 `getrich-bootstrap`，OpenAPI 生成入口为 `getrich-openapi`。
 - **生产部署边界**：长期运行应用、PostgreSQL 与内部 Redis（`app`、`migrate`、`postgres`、`redis`）；Compose 只管基础设施和启动依赖，宿主机现有反代负责域名和 TLS，PostgreSQL 与 Redis 均不对公网开放。生产业务配置由应用环境配置和数据库管理。见[生产部署](production-https.md)。
 - **Web 登录会话**：有 PostgreSQL 的部署只持久化会话摘要，浏览器仍用 HttpOnly/Secure/SameSite Cookie，最长 8 小时且不滑动续期。更换 App 不丢会话，退出、重新登录和凭据变更都使旧会话失效；Redis 不承担鉴权。没有数据库的独立预览仍使用进程内会话，桌面端保留独立的设备授权。
@@ -182,7 +182,12 @@ flowchart LR
 
 | 策略 ID | 所有者 | 存储与作用域 | 允许落盘字段 | 新鲜期 / 内存保留 / 磁盘 TTL | 失效与清理条件 |
 | --- | --- | --- | --- | --- | --- |
-| `integrationStatuses` | 集成连接与生命周期 | `localStorage`（`server::email::mode`） | `lifecycle`、`zernio`、`nylas`、`frankfurter` 非敏感状态摘要 | `5m` / `15m` / `30m` | 登出、401、切换账号、集成配置保存/启停 |
+| `integrationStatuses` | 集成连接与生命周期 | `localStorage`（`server::email::mode`） | `lifecycle`、`zernio`、`gmail`、`frankfurter` 非敏感状态摘要 | `5m` / `15m` / `30m` | 登出、401、切换账号、集成配置保存/启停 |
 | `socialInboxConfig` | 社媒渠道设置 | `localStorage`（`server::email::mode`） | `configured`、`serviceEnabled`、`revision`、`accounts`、`selectedAccountIds`、`channelSettings` | `1m` / `15m` / `30m` | 登出、401、切换账号、渠道开关/账号保存 |
-| `nylasConnection` | 邮箱连接设置 | `localStorage`（`server::email::mode`） | `callbackUrl`、`configured`、`managed`、`trackingAvailable` | `1m` / `15m` / `30m` | 登出、401、切换账号、Nylas 配置变更 |
-| `nylasAccounts` | 邮件工作区 / 邮箱设置 / 通知设置 | `localStorage`（`server::email::mode`） | `id`、`email`、`provider`、`canWrite`、`canTrack`、`aliases`、`senderName`、`signature` | `1m` / `15m` / `30m` | 登出、401、切换账号、授权回调/断连 |
+| `mailConnection` | 邮箱连接设置 | `localStorage`（`server::email::mode`） | `callbackUrl`、`configured`、`managed`、`trackingAvailable` | `1m` / `15m` / `30m` | 登出、401、切换账号、Gmail 配置变更 |
+| `mailAccounts` | 邮件工作区 / 邮箱设置 / 通知设置 | `localStorage`（`server::email::mode`） | `id`、`email`、`provider`、`canWrite`、`canTrack`、`aliases`、`senderName`、`signature`、`authStatus`、`reauthReason` | `1m` / `15m` / `30m` | 登出、401、切换账号、授权回调/断连；目录 schema v2 防止旧快照复用 |
+| `mailSentReceipts` | 发件确认日志 | localStorage | 最小发送意图标识及摘要；不存正文/附件 | 0 / 15m / 7d，最多 200 条 | 登出、失权、解绑、正式发送记录到达 |
+| `mailLists` | 邮件列表 | IndexedDB v2 | 邮件摘要和分页游标 | 3m / 10m / 12h，最多 40 项 | 邮箱与会话切换；发件、归档、已读等相关变更 |
+| `mailThreads` | 线程快照 | IndexedDB v2 | 线程摘要、分页游标；正文裁剪为空并标记缺失 | 1m / 15m / 24h，最多 200 项 | 邮箱与会话切换；邮件相关变更 |
+
+Gmail History 游标与本地内容修订号是不同概念：上游观测目标不能推进已处理游标；本地内容有实际提交后推进 `dataRevision`，客户端按当前活跃查询精确刷新。服务器端 Redis 缓存失效与 PostgreSQL 修订号协调；Redis 不可用时回源。详见 [Gmail 邮箱运行说明](gmail-mail.md)。

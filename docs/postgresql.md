@@ -15,6 +15,8 @@ FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh migrate
 
 ## 迁移与首次配置
 
+下表前半部分记录历史基础表，保留已发布的旧连接器迁移名仅用于升级账本，不表示当前支持旧服务。
+
 | 迁移 | 作用 |
 | --- | --- |
 | `0001_workspace_crm.sql` | 工作区、用户成员、设置、集成引用、CRM、来源、共用标签 |
@@ -30,6 +32,10 @@ FACAI_DEPLOY_DIR="$PWD/dev" scripts/facai-db.sh migrate
 | `0015_mail_archive_repair.sql` | 精确识别缺失正文和本地删除的邮件归档 |
 | `0016_mail_resync_request.sql` | 按邮箱防重复调度手动增量补齐 |
 | `0029_background_jobs.sql` | 复用已有同步任务表，增加[后台任务](background-jobs.md)的租约和重试边界 |
+| `0095`–`0099` | Gmail 原生授权、归档写入、同步及历史发送防重发 |
+| `0100`–`0127` | 授权身份、租约和分页恢复、缓存/发送/通知一致性及性能回归 |
+| `0128_gmail_pubsub_verification.sql` | 真实推送验证证据绑定当前配置及授权代次 |
+| `0129_gmail_profile_sync_progress.sql` | Gmail 邮件总量观测及账户授权信息查询 |
 
 迁移按文件名顺序执行；每个文件在独立事务中运行，记录 SHA-256 并用数据库锁串行化。已应用的迁移不可改，变更写新编号。首次预设只填默认工作区一次；后续不覆盖改名或已归档的选项。将来开户页面应在创建工作区的同一事务中复制经确认的预设，不能从别的工作区读数据。
 
@@ -42,13 +48,13 @@ Macro 的 `crm_contact_sources` 存联系人从哪个已连接邮箱发现的证
 
 ### 邮箱授权的存储边界
 
-「设置 → 邮件」选择 Google Workspace 或 IMAP。两者都走 Nylas 托管授权，回调校验成功后回到邮件设置。IMAP 要求在 Nylas 授权页配置 SMTP。邮箱密码不经搞钱办前端或后端，Nylas 管理邮箱服务商的访问及刷新令牌。Nylas 应用 API Key 加密保存，不进入镜像；浏览器仅在管理员主动查看时临时收到该字段。一次性授权码不持久化。
+「设置 → 邮件」通过 Google OAuth 授权 Gmail 或 Workspace 邮箱。Google OAuth Client Secret 与每个邮箱的 access/refresh token 仅由后端加密保存，不在前端显示或写日志。一次性 OAuth intent 绑定发起会话、配置版本、回调及预期身份，提交时校验授权代次并防止迟到刷新覆盖新凭据。
 
-Rust Docker 应用将授权绑定写入 `facai.mail_accounts`。数据按工作区 `studio`、Nylas 应用与区域隔离；`getrich_mail_app` 只获得此模块必要的函数执行权和指定配置表权限，不是数据库所有者。当前生产登录仍为单管理员，不把该角色当作多租户授权方案。
+Rust 应用将邮箱身份写入 `facai.mail_accounts`，OAuth 密文写入 `facai.gmail_oauth_credentials`，同步断点在 `facai.gmail_mailbox_sync`。按工作区、已授权 Gmail 账户、Google subject、应用配置与授权代次隔离；`getrich_mail_app`、`getrich_mail_sync`、`getrich_mail_webhook` 等角色遵循最小权限，不使用所有者执行应用请求。Redis 不存权威 OAuth 状态或同步游标。
 
 [生产编排](production-https.md)将 `/opt/GetRich/data/postgres` 挂到 PostgreSQL 容器，不开放数据库端口。已有部署应明确保留原卷或原绑定目录，不能用新空目录替换旧库。只在你明确需要**全新独立环境**时才使用新的项目与独立持久目录；不会假定要导入任何历史邮箱绑定。
 
-已有 **PostgreSQL** 绑定随原库保留，无需导入。如果只剩旧版私有 `grants.json`，保留为私有备份，并在「设置 → 邮件」重新授权；Rust 镜像不带旧版 Node 导入器，`import-mail-bindings` 会明确拒绝，不会读写任何数据。重新授权不会自动导入旧版其他配置。
+已有 PostgreSQL 业务数据随原库保留；历史旧服务邮箱绑定需重新执行 Google OAuth 才能连接 Gmail。不要清除客户、任务、草稿和发件历史。如果只剩旧版私有 `grants.json`，保留为私有备份，并在「设置 → 邮件」重新授权；Rust 镜像不带旧版 Node 导入器，`import-mail-bindings` 会明确拒绝，不会读写任何数据。重新授权不会自动导入旧版其他配置。
 
 - 给 API 接库前先建立服务器端身份及工作区授权，建立最小权限应用角色，不复用迁移所有者。已加同工作区外键；**这不是 API 鉴权或行级安全策略**，不能单凭这些表对外开放。访问邮箱还要独立验证可见权限，网站访客不能读取 Chat 内部便签。
 - 首先用测试邮箱验收同步：重复拉取去重；旧邮件变化对账；单文件夹历史扫描不能覆盖其他文件夹成员关系；邮箱重新授权外部 ID 改变不能盲目合并。原始 HTML 由隔离的阅读器安全展示。归档开关不启用发信或其他业务任务。

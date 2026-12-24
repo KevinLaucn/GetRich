@@ -12,7 +12,7 @@ WeChat 标志取自 [Simple Icons 16.0.0](https://github.com/simple-icons/simple
 | `amazon.png`      | [Amazon 新闻中心官方字标](https://press.aboutamazon.com/logos)，等比缩小                                        |
 | `amazon-dark.svg` | [Amazon 新闻中心深底字标](https://assets.aboutamazon.com/59/21/d658597b447d97f8bc9aef3362e0/logo-inverse-1.svg) |
 | `fedex.png`       | [FedEx 官网资源](https://www.fedex.com/waf/failover-objects/corp_logo.gif)，移除原 PNG 的透明留白               |
-| `nylas.png`       | [Nylas 官方站点图标](https://www.nylas.com/wp-content/uploads/nylas-site-icon-teal-512-150x150.png)             |
+| `gmail.svg`       | Gmail 产品标识（集成目录本地资源） |
 | `ups.svg`         | [UPS 官网资源](https://www.ups.com/assets/resources/webcontent/images/ups-logo.svg)                             |
 
 商标归各自所有者，仅在本地工作台用于识别服务商，不表示合作或背书。
@@ -22,5 +22,4 @@ WeChat 标志取自 [Simple Icons 16.0.0](https://github.com/simple-icons/simple
 ## 邮箱服务商
 
 - `mail/gmail.png`：[Google 官方 Gmail 产品图标](https://www.gstatic.com/images/branding/product/2x/gmail_2020q4_48dp.png)。
-- `mail/outlook.png`：[Microsoft 官方 Outlook 网页应用图标](https://res-h3.public.cdn.office.net/assets/mail/pwa/v1/pngs/Outlook.48x48x32.png)。
-- IMAP 是一种通用协议，使用现有 Lucide 图标，不把它当作品牌。图标随构建打包，运行时不请求第三方图片。
+- 现行真实邮件连接器仅为 Gmail / Google Workspace。其他协议未接入。图标随构建打包，运行时不请求第三方图片。
