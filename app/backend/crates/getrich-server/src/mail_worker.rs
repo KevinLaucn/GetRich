@@ -1282,16 +1282,20 @@ async fn execute_mail_send_job(
     .await
     {
         Ok(Ok(admission)) => admission,
-        _ => {
+        result => {
             // Capacity waits have not touched the provider. Pending/failed is
             // definite and may be retried safely without evidence read-back.
+            let (code, hint) = match &result {
+                Ok(Err(error)) => (error.code, error.retry_after.as_deref()),
+                _ => ("provider_unavailable", None),
+            };
             queue
                 .finish(
                     job.id,
                     lease_token,
                     "failed",
-                    Some("provider_unavailable"),
-                    send_retry_at(None, job.attempts),
+                    Some(code),
+                    send_retry_at(hint, job.attempts),
                 )
                 .await?;
             return Ok(());
@@ -1625,10 +1629,7 @@ async fn mirror_sent_reply(
 
 fn send_retry_at(retry_after: Option<&str>, attempts: i32) -> Option<chrono::DateTime<Utc>> {
     let now = Utc::now();
-    let absolute = retry_after
-        .and_then(|value| chrono::DateTime::parse_from_rfc2822(value).ok())
-        .map(|time| time.with_timezone(&Utc));
-    let retry_at = retry_delay(retry_after, attempts).max(absolute.unwrap_or(now));
+    let retry_at = retry_delay(retry_after, attempts).max(webhook_cooldown_until(retry_after, now));
     (retry_at <= now + ChronoDuration::minutes(30)).then_some(retry_at)
 }
 

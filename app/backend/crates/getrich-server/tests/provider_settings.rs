@@ -2073,7 +2073,7 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
         "/api/integrations/nylas/mail/send/{}",
         forward["jobId"].as_str().unwrap()
     );
-    let delivered = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let delivered = tokio::time::timeout(std::time::Duration::from_secs(40), async {
         loop {
             let (status, result) = request(
                 &app,
@@ -2090,17 +2090,10 @@ async fn provider_settings_are_verified_encrypted_and_admin_only() {
             }
             assert_ne!(result["state"], "failed", "{result}");
             assert_ne!(result["state"], "unconfirmed", "{result}");
-            // Advance the synthetic database's clock for a documented 429
-            // backoff without sleeping the real minimum retry interval.
-            sqlx::query(
-                "UPDATE facai.background_jobs SET next_run_at = now()
-                WHERE id::text = $1 AND status = 'pending' AND attempts = 1",
-            )
-            .bind(forward["jobId"].as_str().unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            // Exercise both the durable retry deadline and the process-wide
+            // provider cooldown with real time; moving only the database
+            // deadline would consume another attempt before the gate opens.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     })
     .await;

@@ -459,6 +459,10 @@ mod tests {
                     .unwrap();
                 assert!(!early_attempt);
                 assert_eq!(calls.reads.load(Ordering::SeqCst), i + 1);
+                // The fixture advances the database deadline above; also
+                // simulate passage of the real provider cooldown for the
+                // isolated mock so the next read actually reaches it.
+                client.clear_rate_limit_cooldown(&settings, GRANT);
             }
             let record = queue
                 .find_mail_send(Some(queued.id), None)

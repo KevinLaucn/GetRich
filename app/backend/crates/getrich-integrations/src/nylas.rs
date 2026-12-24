@@ -336,10 +336,12 @@ const NYLAS_MAX_CONCURRENT_PER_MAILBOX: usize = 3;
 const NYLAS_MAX_CONCURRENT_PER_APP: usize = 8;
 const NYLAS_MIN_INTERVAL_PER_MAILBOX: Duration = Duration::from_millis(40);
 const NYLAS_MIN_INTERVAL_PER_APP: Duration = Duration::from_millis(25);
+const NYLAS_DEFAULT_COOLDOWN_SECONDS: i64 = 15;
 
 struct RateLimitSlot {
     semaphore: Arc<tokio::sync::Semaphore>,
     pacing: tokio::sync::Mutex<Option<Instant>>,
+    cooldown_until: std::sync::Mutex<Option<DateTime<Utc>>>,
 }
 
 impl RateLimitSlot {
@@ -347,7 +349,28 @@ impl RateLimitSlot {
         Self {
             semaphore: Arc::new(tokio::sync::Semaphore::new(permits)),
             pacing: tokio::sync::Mutex::new(None),
+            cooldown_until: std::sync::Mutex::new(None),
         }
+    }
+
+    fn pause_until(&self, until: DateTime<Utc>) {
+        let mut deadline = self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *deadline = Some(deadline.map_or(until, |previous| previous.max(until)));
+    }
+
+    fn remaining(&self, now: DateTime<Utc>) -> Option<i64> {
+        let deadline = *self
+            .cooldown_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        deadline.filter(|until| *until > now).map(|until| {
+            let delta = until - now;
+            // Round up so a caller never retries before the provider deadline.
+            delta.num_seconds() + i64::from(delta.subsec_nanos() > 0)
+        })
     }
 
     async fn pace(&self, min_interval: Duration) {
@@ -368,19 +391,80 @@ struct NylasRateLimiter {
     mailbox_slots: std::sync::Mutex<HashMap<(String, String, String), Arc<RateLimitSlot>>>,
 }
 
+// All independently constructed clients in one application process share
+// admission and cooldowns. The effective origin isolates local test providers
+// from live credentials, and distinct applications/grants remain independent.
+static NYLAS_RATE_LIMITER: LazyLock<Arc<NylasRateLimiter>> =
+    LazyLock::new(|| Arc::new(NylasRateLimiter::default()));
+
 impl NylasRateLimiter {
-    fn app_slot(&self, app_id: &str, region: &str) -> Arc<RateLimitSlot> {
+    fn app_slot(&self, app_id: &str, origin: &str) -> Arc<RateLimitSlot> {
         let mut map = self.app_slots.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry((app_id.to_owned(), region.to_owned()))
+        map.entry((app_id.to_owned(), origin.to_owned()))
             .or_insert_with(|| Arc::new(RateLimitSlot::new(NYLAS_MAX_CONCURRENT_PER_APP)))
             .clone()
     }
 
-    fn mailbox_slot(&self, app_id: &str, region: &str, grant: &str) -> Arc<RateLimitSlot> {
+    fn mailbox_slot(&self, app_id: &str, origin: &str, grant: &str) -> Arc<RateLimitSlot> {
         let mut map = self.mailbox_slots.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry((app_id.to_owned(), region.to_owned(), grant.to_owned()))
+        map.entry((app_id.to_owned(), origin.to_owned(), grant.to_owned()))
             .or_insert_with(|| Arc::new(RateLimitSlot::new(NYLAS_MAX_CONCURRENT_PER_MAILBOX)))
             .clone()
+    }
+
+    fn slots(
+        &self,
+        settings: &NylasSettings,
+        path: &str,
+    ) -> (Arc<RateLimitSlot>, Option<Arc<RateLimitSlot>>) {
+        let origin = settings.effective_origin().trim_end_matches('/');
+        let grant = path
+            .strip_prefix("/v3/grants/")
+            .and_then(|rest| rest.split(['/', '?']).next())
+            .filter(|value| !value.is_empty());
+        (
+            self.app_slot(&settings.application_id, origin),
+            grant.map(|value| self.mailbox_slot(&settings.application_id, origin, value)),
+        )
+    }
+}
+
+fn nylas_cooldown_deadline(retry_after: Option<&str>, now: DateTime<Utc>) -> DateTime<Utc> {
+    match retry_after.map(str::trim) {
+        Some(value) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => value
+            .parse::<i64>()
+            .ok()
+            .and_then(chrono::Duration::try_seconds)
+            .and_then(|duration| now.checked_add_signed(duration))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC),
+        Some(value) => DateTime::parse_from_rfc2822(value).map_or_else(
+            |_| now + chrono::Duration::seconds(NYLAS_DEFAULT_COOLDOWN_SECONDS),
+            |time| time.with_timezone(&Utc).max(now),
+        ),
+        _ => now + chrono::Duration::seconds(NYLAS_DEFAULT_COOLDOWN_SECONDS),
+    }
+}
+
+fn check_nylas_cooldown(
+    app: &RateLimitSlot,
+    mailbox: Option<&RateLimitSlot>,
+) -> Result<(), NylasError> {
+    let now = Utc::now();
+    if let Some(seconds) = app
+        .remaining(now)
+        .max(mailbox.and_then(|slot| slot.remaining(now)))
+    {
+        return Err(NylasError::new("provider_limit", Some(seconds.to_string())));
+    }
+    Ok(())
+}
+
+fn safe_nylas_rate_limit_type(body: &Value) -> &'static str {
+    match body.pointer("/error/type").and_then(Value::as_str) {
+        Some("nylas_rate_limit_exceeded") => "nylas_rate_limit_exceeded",
+        Some("rate_limit_error" | "api.rate_limit_error") => "rate_limit_error",
+        Some("quota_exceeded_error") => "quota_exceeded_error",
+        _ => "unknown_rate_limit",
     }
 }
 
@@ -573,7 +657,7 @@ impl NylasClient {
         Self {
             http,
             folder_cache: Arc::new(FolderRoleCache::default()),
-            rate_limiter: Arc::new(NylasRateLimiter::default()),
+            rate_limiter: NYLAS_RATE_LIMITER.clone(),
             last_successful_mail_read_ms: Arc::new(AtomicI64::new(0)),
         }
     }
@@ -657,7 +741,24 @@ impl NylasClient {
         self.folder_cache.invalidate(&key);
     }
 
-    pub fn clear_rate_limit_cooldown(&self, _app_id: &str, _region: &str, _grant: &str) {}
+    // Integration tests may advance their disposable database clock. Never
+    // clear an actual provider's cooldown when testing/syncing live accounts.
+    pub fn clear_rate_limit_cooldown(&self, settings: &NylasSettings, grant: &str) {
+        if settings
+            .base_url_override
+            .as_deref()
+            .is_some_and(|origin| validate_isolated_test_api_origin(origin).is_ok())
+        {
+            let path = Self::mailbox_path(grant, "messages", &[]);
+            let (_, mailbox) = self.rate_limiter.slots(settings, &path);
+            if let Some(slot) = mailbox {
+                *slot
+                    .cooldown_until
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+    }
 
     pub async fn cached_folder_roles(
         &self,
@@ -711,14 +812,8 @@ impl NylasClient {
         path: &str,
     ) -> Result<NylasRequestPermits, NylasError> {
         let unavailable = |_| NylasError::new("provider_unavailable", None);
-        let grant_ref = path
-            .strip_prefix("/v3/grants/")
-            .and_then(|rest| rest.split('/').next())
-            .filter(|value| !value.is_empty());
-        let mailbox_slot = grant_ref.map(|grant| {
-            self.rate_limiter
-                .mailbox_slot(&settings.application_id, settings.region_str(), grant)
-        });
+        let (app_slot, mailbox_slot) = self.rate_limiter.slots(settings, path);
+        check_nylas_cooldown(&app_slot, mailbox_slot.as_deref())?;
         // Wait for capacity in this mailbox first. Requests waiting behind a
         // busy mailbox must not occupy application-wide slots.
         let mailbox = if let Some(slot) = &mailbox_slot {
@@ -732,9 +827,7 @@ impl NylasClient {
         } else {
             None
         };
-        let app_slot = self
-            .rate_limiter
-            .app_slot(&settings.application_id, settings.region_str());
+        check_nylas_cooldown(&app_slot, mailbox_slot.as_deref())?;
         let app = app_slot
             .semaphore
             .clone()
@@ -745,6 +838,8 @@ impl NylasClient {
         if let Some(slot) = &mailbox_slot {
             slot.pace(NYLAS_MIN_INTERVAL_PER_MAILBOX).await;
         }
+        // A 429 may arrive while an earlier request waits for a permit.
+        check_nylas_cooldown(&app_slot, mailbox_slot.as_deref())?;
         Ok(NylasRequestPermits {
             _app: app,
             _mailbox: mailbox,
@@ -805,16 +900,70 @@ impl NylasClient {
         })?;
 
         let status = res.status().as_u16();
-        let retry_after =
-            if status == 429 || (opts.sent_evidence_lookup && (500..=599).contains(&status)) {
-                res.headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .map(ToString::to_string)
-            } else {
-                None
-            };
+        let retry_after = if matches!(status, 403 | 429)
+            || (opts.sent_evidence_lookup && (500..=599).contains(&status))
+        {
+            res.headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string)
+        } else {
+            None
+        };
 
+        if matches!(status, 403 | 429) {
+            let (app_slot, mailbox_slot) = self.rate_limiter.slots(settings, path);
+            let deadline = nylas_cooldown_deadline(retry_after.as_deref(), Utc::now());
+            // Set the shared gate before reading an untrusted error body. An
+            // error for a grant must not stop another mailbox.
+            let slot = mailbox_slot.as_deref().unwrap_or(&app_slot);
+            if status == 429 {
+                slot.pause_until(deadline);
+            }
+            let number_header = |name| {
+                res.headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+            };
+            let gmail_quota_units = number_header("nylas-gmail-quota-usage");
+            let provider_request_count = number_header("nylas-provider-request-count");
+            let mut stream = res.bytes_stream();
+            let mut body = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(chunk) if body.len() + chunk.len() <= 16 * 1024 => {
+                        body.extend_from_slice(&chunk)
+                    }
+                    _ => {
+                        body.clear();
+                        break;
+                    }
+                }
+            }
+            let error = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+            let error_type = safe_nylas_rate_limit_type(&error);
+            // Nylas normally translates Google throttles to 429. If a typed
+            // throttle is returned as 403, do not falsely revoke the grant.
+            // A normal permission/authorization 403 remains terminal.
+            if status == 403 {
+                if error_type == "unknown_rate_limit" {
+                    return Err(NylasError::new("provider_auth", None));
+                }
+                slot.pause_until(deadline);
+            }
+            // Log only an allowlisted type and numeric diagnostics, never
+            // provider error messages, URLs, tokens, or mail data.
+            tracing::error!(
+                error_type,
+                mailbox_scoped = mailbox_slot.is_some(),
+                ?gmail_quota_units,
+                ?provider_request_count,
+                %deadline,
+                "Nylas request rate limited"
+            );
+            return Err(NylasError::new("provider_limit", retry_after));
+        }
         if !res.status().is_success() {
             if opts.revoke_grant && status == 404 {
                 let err_body: Option<Value> = res.json().await.ok();
@@ -843,7 +992,6 @@ impl NylasClient {
             }
             let code = match status {
                 401 | 403 => "provider_auth",
-                429 => "provider_limit",
                 404 => "provider_not_found",
                 500..=599 if opts.sent_evidence_lookup => "provider_unavailable",
                 400 if opts.sync_cursor => "mail_cursor_expired",
@@ -2789,9 +2937,10 @@ mod tests {
         for _ in 0..NYLAS_MAX_CONCURRENT_PER_MAILBOX {
             occupied.push(client.admit_send(&settings, "busy").await.unwrap());
         }
+        let independent_client = NylasClient::new();
         let mut queued = Vec::new();
         for _ in 0..NYLAS_MAX_CONCURRENT_PER_APP {
-            let mut pending = Box::pin(client.admit_send(&settings, "busy"));
+            let mut pending = Box::pin(independent_client.admit_send(&settings, "busy"));
             assert!(futures::poll!(pending.as_mut()).is_pending());
             queued.push(pending);
         }
@@ -2802,7 +2951,7 @@ mod tests {
                 .unwrap();
         let app = client
             .rate_limiter
-            .app_slot(&settings.application_id, settings.region_str());
+            .app_slot(&settings.application_id, settings.effective_origin());
         assert_eq!(
             app.semaphore.available_permits(),
             NYLAS_MAX_CONCURRENT_PER_APP - NYLAS_MAX_CONCURRENT_PER_MAILBOX - 1
@@ -2866,7 +3015,15 @@ mod tests {
         // 12 concurrent requests on one mailbox must stay <= NYLAS_MAX_CONCURRENT_PER_MAILBOX (3)
         // and be paced by NYLAS_MIN_INTERVAL_PER_MAILBOX.
         let started = Instant::now();
-        let futs = (0..12).map(|_| client.folders(&settings, "grant-burst", None));
+        let independent_client = NylasClient::new();
+        let futs = (0..12).map(|i| {
+            let client = if i % 2 == 0 {
+                &client
+            } else {
+                &independent_client
+            };
+            client.folders(&settings, "grant-burst", None)
+        });
         let results = futures::future::join_all(futs).await;
         for res in results {
             res.unwrap();
@@ -2882,6 +3039,134 @@ mod tests {
             started.elapsed() >= NYLAS_MIN_INTERVAL_PER_MAILBOX * 5,
             "expected paced burst, took {:?}",
             started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_cooldown_blocks_other_clients_before_network_and_recovers() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let limited_calls = Arc::new(AtomicUsize::new(0));
+        let healthy_calls = Arc::new(AtomicUsize::new(0));
+        let counts = (limited_calls.clone(), healthy_calls.clone());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0; 4096];
+                let size = socket.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..size]);
+                let limited = request.starts_with("GET /v3/grants/limited/");
+                let first = if limited {
+                    counts.0.fetch_add(1, Ordering::SeqCst) == 0
+                } else {
+                    counts.1.fetch_add(1, Ordering::SeqCst);
+                    false
+                };
+                let (status, headers, body) = if request.starts_with("GET /v3/grants/typed-rate/") {
+                    (
+                        "403 Forbidden",
+                        "Retry-After: 2\r\n",
+                        r#"{"error":{"type":"rate_limit_error"}}"#,
+                    )
+                } else if request.starts_with("GET /v3/grants/auth/") {
+                    ("403 Forbidden", "", r#"{"error":{"type":"access_denied"}}"#)
+                } else if first {
+                    (
+                        "429 Too Many Requests",
+                        "Retry-After: 1\r\nNylas-Gmail-Quota-Usage: 65\r\nNylas-Provider-Request-Count: 2\r\n",
+                        r#"{"error":{"type":"rate_limit_error","provider_error":{"code":403}}}"#,
+                    )
+                } else {
+                    ("200 OK", "", r#"{"data":[]}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let settings = NylasSettings {
+            application_id: "app-cooldown-test".into(),
+            region: NylasRegion::Us,
+            api_key: "fixture".into(),
+            base_url_override: Some(format!("http://{addr}")),
+        };
+        let client = NylasClient::new();
+        let other = NylasClient::new();
+        let first = client
+            .folders(&settings, "limited", None)
+            .await
+            .unwrap_err();
+        assert_eq!(first.code, "provider_limit");
+        assert_eq!(first.retry_after.as_deref(), Some("1"));
+        let gated = other.folders(&settings, "limited", None).await.unwrap_err();
+        assert_eq!(gated.code, "provider_limit");
+        assert_eq!(gated.retry_after.as_deref(), Some("1"));
+        // The send fence must not even be reached by an admission blocked
+        // by another independent client's 429.
+        assert!(matches!(other.admit_send(&settings, "limited").await,
+            Err(error) if error.code == "provider_limit"));
+        assert_eq!(limited_calls.load(Ordering::SeqCst), 1);
+        other.folders(&settings, "healthy", None).await.unwrap();
+        assert_eq!(healthy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            other
+                .folders(&settings, "typed-rate", None)
+                .await
+                .unwrap_err()
+                .code,
+            "provider_limit"
+        );
+        assert_eq!(
+            other
+                .folders(&settings, "auth", None)
+                .await
+                .unwrap_err()
+                .code,
+            "provider_auth"
+        );
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        other.folders(&settings, "limited", None).await.unwrap();
+        assert_eq!(limited_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn cooldown_respects_provider_deadline_and_safe_diagnostics() {
+        let now = Utc::now().with_timezone(&Utc);
+        assert_eq!(
+            nylas_cooldown_deadline(Some("120"), now),
+            now + chrono::Duration::seconds(120)
+        );
+        assert_eq!(
+            nylas_cooldown_deadline(None, now),
+            now + chrono::Duration::seconds(15)
+        );
+        let date = (now + chrono::Duration::seconds(120)).to_rfc2822();
+        assert!(nylas_cooldown_deadline(Some(&date), now) > now + chrono::Duration::seconds(118));
+        assert_eq!(
+            safe_nylas_rate_limit_type(
+                &serde_json::json!({"error":{"type":"nylas_rate_limit_exceeded"}})
+            ),
+            "nylas_rate_limit_exceeded"
+        );
+        assert_eq!(
+            safe_nylas_rate_limit_type(
+                &serde_json::json!({"error":{"type":"private arbitrary content"}})
+            ),
+            "unknown_rate_limit"
+        );
+        let slot = RateLimitSlot::new(1);
+        slot.pause_until(now + chrono::Duration::seconds(120));
+        slot.pause_until(now + chrono::Duration::seconds(15));
+        assert_eq!(slot.remaining(now), Some(120));
+        let app = RateLimitSlot::new(1);
+        assert!(check_nylas_cooldown(&app, None).is_ok());
+        app.pause_until(now + chrono::Duration::seconds(120));
+        assert!(
+            matches!(check_nylas_cooldown(&app, None), Err(error) if error.code == "provider_limit")
         );
     }
 }
