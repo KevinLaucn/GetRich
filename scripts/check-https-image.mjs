@@ -521,6 +521,29 @@ https://${pixelHost} {
   try {
     compose('down', '--volumes', '--remove-orphans');
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    try {
+      rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      execFileSync(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '--pull',
+          'never',
+          '--network',
+          'none',
+          '--entrypoint',
+          'sh',
+          '--mount',
+          `type=bind,src=${scratch},dst=/fixture`,
+          nodeImage,
+          '-ec',
+          'find /fixture -mindepth 1 -delete',
+        ],
+        { stdio: 'ignore' },
+      );
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
 }

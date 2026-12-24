@@ -480,5 +480,27 @@ http.createServer(async(req,res)=>{
       console.error('cleanup failed for', project, e.status);
       process.exitCode = 1;
     }
-  if (cleaned && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  if (cleaned && existsSync(dir)) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Container bind mounts (e.g. Postgres/App data) may be owned by a container UID on Linux.
+      docker(
+        'run',
+        '--rm',
+        '--pull',
+        'never',
+        '--network',
+        'none',
+        '--entrypoint',
+        'sh',
+        '--mount',
+        `type=bind,src=${dir},dst=/fixture`,
+        mockImage,
+        '-ec',
+        'find /fixture -mindepth 1 -delete',
+      );
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 }
