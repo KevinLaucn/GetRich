@@ -140,6 +140,15 @@ impl GmailClient {
         &self.quota
     }
 
+    /// Gmail's HTTP/1.1 edge requires an explicit zero-length body for
+    /// bodyless POST methods (otherwise it can reject the request with 411).
+    fn empty_post(&self, url: &str, access_token: &str) -> reqwest::RequestBuilder {
+        self.inner
+            .post(url)
+            .header(reqwest::header::CONTENT_LENGTH, "0")
+            .bearer_auth(access_token)
+    }
+
     /// Small token-budget waits are fine; provider cooldowns are handed
     /// back to the caller's durable scheduler instead of parking a worker.
     async fn acquire_request(
@@ -500,10 +509,7 @@ impl GmailClient {
         .await?;
         let url = format!("{}/users/me/stop", settings.endpoints().gmail_api_base);
         let res = self
-            .inner
-            .post(&url)
-            .header("Content-Length", "0")
-            .bearer_auth(access_token)
+            .empty_post(&url, access_token)
             .send()
             .await
             .map_err(|e| transport_error(e, false))?;
@@ -621,9 +627,7 @@ impl GmailClient {
             settings.endpoints().gmail_api_base
         );
         let res = self
-            .inner
-            .post(&url)
-            .bearer_auth(access_token)
+            .empty_post(&url, access_token)
             .send()
             .await
             .map_err(|e| transport_error(e, false))?;
@@ -656,9 +660,7 @@ impl GmailClient {
             settings.endpoints().gmail_api_base
         );
         let res = self
-            .inner
-            .post(&url)
-            .bearer_auth(access_token)
+            .empty_post(&url, access_token)
             .send()
             .await
             .map_err(|e| transport_error(e, false))?;
@@ -724,10 +726,7 @@ impl GmailClient {
             settings.endpoints().gmail_api_base
         );
         let res = self
-            .inner
-            .post(&url)
-            .header("Content-Length", "0")
-            .bearer_auth(access_token)
+            .empty_post(&url, access_token)
             .send()
             .await
             .map_err(|e| transport_error(e, false))?;
@@ -752,10 +751,7 @@ impl GmailClient {
             settings.endpoints().gmail_api_base
         );
         let res = self
-            .inner
-            .post(&url)
-            .header("Content-Length", "0")
-            .bearer_auth(access_token)
+            .empty_post(&url, access_token)
             .send()
             .await
             .map_err(|e| transport_error(e, false))?;
@@ -1271,6 +1267,11 @@ impl GmailClient {
                 }
             }
             400 => (GmailErrorKind::BadRequest, "invalid_mail_input", false),
+            411 => (
+                GmailErrorKind::BadRequest,
+                "provider_request_rejected",
+                false,
+            ),
             413 => (GmailErrorKind::PayloadTooLarge, "mail_size_limit", false),
             429 => (GmailErrorKind::RateLimited, "provider_limit", false),
             500..=599 => (GmailErrorKind::Unavailable, "provider_unavailable", is_send),

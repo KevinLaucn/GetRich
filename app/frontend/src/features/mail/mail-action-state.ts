@@ -27,7 +27,7 @@ export function mailActionFields(
         ? null
         : { folder: '已归档', snoozeUntil: null };
     case 'restoreArchive':
-      return { folder: '收件箱', snoozeUntil: null };
+      return message.folder === '已归档' ? { folder: '收件箱', snoozeUntil: null } : null;
     case 'trash':
       return message.folder === '废纸篓'
         ? null
@@ -35,7 +35,7 @@ export function mailActionFields(
     case 'restoreTrash':
       return message.folder !== '废纸篓'
         ? null
-        : { folder: message.previousFolder || '收件箱', previousFolder: null, snoozeUntil: null };
+        : { folder: '收件箱', previousFolder: null, snoozeUntil: null };
     case 'read':
       return message.unread ? { unread: false } : null;
     case 'unread':

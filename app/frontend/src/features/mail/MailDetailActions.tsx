@@ -307,7 +307,9 @@ export function MailActionMenuItems({
           onClick: onUnread,
         },
       ] : []),
-    ...(onArchive ? [{ id: 'archive', label: '归档', Icon: Archive, onClick: onArchive }] : []),
+    ...(onArchive ? [{ id: 'archive',
+      label: message?.folder === '已归档' ? '恢复到收件箱' : '归档',
+      Icon: message?.folder === '已归档' ? ArchiveRestore : Archive, onClick: onArchive }] : []),
   ];
 
   const shareItems: MenuItemSpec[] = [

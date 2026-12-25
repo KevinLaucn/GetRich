@@ -48,6 +48,7 @@ import {
   broadcastQueryInvalidation,
   getActiveCacheScopeKey,
   getMemoryCacheScope,
+  subscribeCacheScope,
   queryKeys,
   removePersistentIdbAccountEntries,
 } from '../../lib/query-client.ts';
@@ -89,6 +90,8 @@ const errorText: Record<string, string> = {
   provider_configuration_invalid: 'Google Cloud 应用凭据配置有误，请检查 Gmail 集成设置。',
   mail_mutation_pending: '邮件操作已受理，等待同步。',
   mail_mutation_partial: '部分邮件操作尚未完成，请核对同步后的状态。',
+  mail_mutation_busy: '该会话存在尚未同步的同类操作，请稍后重试。',
+  provider_request_rejected: '邮箱服务商拒绝了请求，请核对状态后重试。',
   provider_limit: 'Gmail API 限流，请稍后再试。',
   application_mismatch: '测试的应用和已保存的应用不同，原配置没有更改。',
   callback_unavailable: '回调地址尚未生效，请检查 Google Cloud OAuth 重定向 URI。',
@@ -315,25 +318,25 @@ export const setMailSenderDefaults = (
 export const archiveMailThread = (
   account: string,
   thread: string,
+  restore = false,
 ): Promise<MailArchivedResponse> =>
-  request<MailArchivedResponse>('mailArchive', { account }, { thread });
+  friendlyMutationRequest(requestGeneratedOperation('mailArchive', { query: { account }, body: { thread, ...(restore ? { restore: true } : {}) } }));
 
 export const spamMailThread = (account: string, thread: string): Promise<MailSpammedResponse> =>
-  request<MailSpammedResponse>('mailSpam', { account }, { thread });
+  friendlyMutationRequest(requestGeneratedOperation('mailSpam', { query: { account, async: true }, body: { thread } }));
 
 export const trashMailThread = (
   account: string,
   thread: string,
   restore = false,
 ): Promise<MailTrashResponse> =>
-  request<MailTrashResponse>(
-    'mailTrash',
-    { account },
-    {
+  friendlyMutationRequest(requestGeneratedOperation('mailTrash', {
+    query: { account, async: true },
+    body: {
       thread,
       ...(restore ? { restore: true } : {}),
     },
-  );
+  }));
 
 export const readMailboxAliases = (
   account: string,
@@ -696,16 +699,101 @@ export const updateMailUnread = (
   unread: boolean,
   message?: string,
 ): Promise<MailUnreadResponse> =>
-  request<MailUnreadResponse>(
-    'mailUnread',
-    { account },
-    { thread, unread, ...(message ? { message } : {}) },
-  );
+  friendlyMutationRequest(requestGeneratedOperation('mailUnread', {
+    query: { account, async: true },
+    body: { thread, unread, ...(message ? { message } : {}) },
+  }));
 
 export type MailSendQueuedResponse = import('@/generated/api').MailSentResponse;
 
 export const updateMailStar = (account: string, thread: string, starred: boolean) =>
-  requestGeneratedOperation('mailStar', { query: { account }, body: { thread, starred } });
+  friendlyMutationRequest(requestGeneratedOperation('mailStar', { query: { account, async: true }, body: { thread, starred } }));
+
+export const readMailMutationStatus = (account: string, jobId: string, signal?: AbortSignal) =>
+  requestGeneratedOperation('mailMutationStatus', { query: { account, jobId }, signal });
+
+export function mailMutationError(code: string, status?: number): MailRequestError {
+  return Object.assign(new Error(errorText[code] ?? `邮件操作未完成（${code}）。`), { code, status });
+}
+
+async function friendlyMutationRequest<T>(request: Promise<T>): Promise<T> {
+  try {
+    return await request;
+  } catch (error) {
+    const { code, status } = (error as { code?: string; status?: number } | null) ?? {};
+    if (code === 'connection_request_failed' && status === 400) {
+      // A rolling older server might reject the new opt-in query. The generic
+      // transport response cannot prove exactly where it failed; never retry
+      // a mutation with a changed protocol simply on a generic HTTP 400.
+      throw Object.assign(new Error('邮件操作请求未通过，若服务端仍为旧版请先升级。'), { code, status });
+    }
+    if (code) throw mailMutationError(code, status);
+    throw error;
+  }
+}
+
+// The POST receipt is admission, not success. Poll only the durable job; a
+// temporary status read failure must never resubmit the mailbox operation.
+export async function awaitMailMutation<T extends object>(
+  account: string, receipt: T, expectedScope = getMemoryCacheScope(),
+): Promise<T> {
+  const jobId = 'mutationId' in receipt && typeof receipt.mutationId === 'string' ? receipt.mutationId : null;
+  if (!jobId) return receipt;
+  const controller = new AbortController();
+  const checkScope = () => {
+    if (expectedScope !== getMemoryCacheScope()) controller.abort();
+  };
+  const unsubscribe = subscribeCacheScope(checkScope);
+  const { signal } = controller;
+  const delay = (ms: number) => new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    let wait = 350;
+    for (;;) {
+      checkScope();
+      signal.throwIfAborted();
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        let status: Awaited<ReturnType<typeof readMailMutationStatus>> | undefined;
+        try {
+          status = await readMailMutationStatus(account, jobId, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          const http = (error as { status?: number } | null)?.status;
+          // A missing/revoked receipt isn't proof of success or rollback.
+          if ((error as { code?: string } | null)?.code === 'invalid_response' ||
+              (http && http >= 400 && http < 500 && http !== 408 && http !== 429)) {
+            throw mailMutationError('mail_mutation_pending', http);
+          }
+        }
+        checkScope();
+        signal.throwIfAborted();
+        if (status?.state === 'succeeded') return receipt;
+        if (status?.state === 'failed') {
+          throw Object.assign(mailMutationError(status.errorCode || 'mail_mutation_partial'), { mutationTerminal: true });
+        }
+      }
+      await delay(wait);
+      wait = Math.min(wait * 2, 10_000);
+    }
+  } finally {
+    unsubscribe();
+  }
+}
+
+/** Status reconciliation must use the server; a desktop offline snapshot is
+ * not evidence that a pending provider mutation completed. */
+export const readAuthoritativeMailInbox = (account: string, view: MailView, cursor?: string | null, signal?: AbortSignal) =>
+  requestGeneratedOperation('mailInbox', { query: { account, view, ...(cursor ? { cursor } : {}) }, signal });
 
 export type MailSendStatusResult = import('@/generated/api').MailSendStatusResponse;
 

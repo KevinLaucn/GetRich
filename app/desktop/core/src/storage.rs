@@ -1006,6 +1006,7 @@ impl LocalDatabase {
         let mut invalidated_threads: BTreeSet<String> = BTreeSet::new();
         let mut invalidate_list_snapshots = false;
         let mut invalidate_all_snapshots = false;
+        let mut invalidate_workflow_snapshots = false;
 
         for item in items {
             let stable_id = item
@@ -1038,11 +1039,28 @@ impl LocalDatabase {
                 let old_logical = old_conv.as_ref().unwrap_or(old_thread).clone();
                 touched_logical_ids.insert(old_logical.clone());
                 cleanup_row_ids.insert(old_logical);
-                let was_included = prev_payload
+                let previous = prev_payload
                     .as_deref()
-                    .and_then(|raw| serde_json::from_str::<DesktopMailSyncItemPayload>(raw).ok())
-                    .is_some_and(|m| included_in_all_mail(&m));
+                    .and_then(|raw| serde_json::from_str::<DesktopMailSyncItemPayload>(raw).ok());
+                let was_included = previous.as_ref().is_some_and(included_in_all_mail);
                 invalidate_all_snapshots |= was_included != included_in_all_mail(item);
+                // Workflow changes are conveyed as effective folder roles. Old
+                // HTTP snapshots must not revive a moved or restored row.
+                invalidate_workflow_snapshots |= previous.as_ref().is_none_or(|old| {
+                    old.folders != item.folders
+                        && old
+                            .folders
+                            .iter()
+                            .chain(&item.folders)
+                            .any(|folder| canonical_mail_folder(folder) == "archive")
+                });
+            } else if item
+                .folders
+                .iter()
+                .any(|folder| canonical_mail_folder(folder) == "inbox")
+            {
+                // A new inbound can reopen an existing archived conversation.
+                invalidate_workflow_snapshots = true;
             }
             cleanup_row_ids.insert(item.thread_id.clone());
             let logical_id = item
@@ -1193,6 +1211,16 @@ impl LocalDatabase {
             )?;
         }
 
+        if invalidate_workflow_snapshots && !invalidate_list_snapshots {
+            for view in ["inbox", "unread", "important", "other", "archive"] {
+                tx.execute(
+                    "DELETE FROM kv_cache WHERE namespace = 'mail-inbox'
+                     AND substr(cache_key, 1, length(?1)) = ?1",
+                    [format!("mail:inbox:{mail_account_id}:{view}:")],
+                )?;
+            }
+        }
+
         for stale_id in &cleanup_row_ids {
             tx.execute(
                 "DELETE FROM mail_threads_cache WHERE account_id = ?1 AND thread_id = ?2",
@@ -1233,6 +1261,17 @@ impl LocalDatabase {
                 write_mail_thread_view(&tx, mail_account_id, "all", &thread_id, &full, &now)?;
             } else if let Some(projection) = project_mail_thread(&thread_id, &all) {
                 write_mail_thread_view(&tx, mail_account_id, "all", &thread_id, &projection, &now)?;
+            }
+            // The server's archive view excludes a conversation with any
+            // active inbox member. A new inbound message reopens the logical
+            // conversation, even if its older messages remain locally archived.
+            if msgs.iter().any(|m| {
+                included_in_all_mail(m)
+                    && m.folders
+                        .iter()
+                        .any(|folder| canonical_mail_folder(folder) == "inbox")
+            }) {
+                views.remove("archive");
             }
             for folder in views {
                 write_mail_thread_view(&tx, mail_account_id, &folder, &thread_id, &full, &now)?;
@@ -1989,6 +2028,39 @@ mod tests {
             attachments: vec![],
             files: vec![],
         }
+    }
+
+    #[test]
+    fn internal_archive_delta_reopens_on_new_inbox_message() {
+        let temp = tempdir().unwrap();
+        let mut db = LocalDatabase::open(&temp.path().join("workflow.db")).unwrap();
+        let mut old = base_msg(91, "old", "workflow-thread", None, 100, "old");
+        let cp = MailSyncCheckpoint {
+            backfill_done: true,
+            ..Default::default()
+        };
+        let count = |db: &LocalDatabase, folder: &str| {
+            db.read_mail_inbox_local("acc", folder, "all", None, None, 15)
+                .unwrap()
+                .unwrap()["threads"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        db.apply_mail_sync_batch("acc", &[old.clone()], "acc:all", Some(&cp))
+            .unwrap();
+        assert_eq!(count(&db, "inbox"), 1);
+        old.folders = vec!["archive".into()];
+        db.apply_mail_sync_batch("acc", &[old.clone()], "acc:all", Some(&cp))
+            .unwrap();
+        assert_eq!(count(&db, "inbox"), 0);
+        assert_eq!(count(&db, "archive"), 1);
+        let latest = base_msg(92, "new", "workflow-thread", None, 200, "new");
+        db.apply_mail_sync_batch("acc", &[latest], "acc:all", Some(&cp))
+            .unwrap();
+        assert_eq!(count(&db, "inbox"), 1);
+        assert_eq!(count(&db, "archive"), 0);
+        assert_eq!(count(&db, "all"), 1);
     }
 
     #[test]

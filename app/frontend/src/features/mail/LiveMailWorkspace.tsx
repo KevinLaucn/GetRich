@@ -7,11 +7,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type Dispatch,
   type ReactNode,
-  type SetStateAction,
 } from 'react';
-import type { InfiniteData } from '@tanstack/react-query';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
@@ -100,7 +97,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert';
 import {
-  archiveMailThread,
+  awaitMailMutation,
   canUseMailEndpoint,
   readMailAccounts,
   readMailInbox,
@@ -118,9 +115,7 @@ import {
   releaseMailSend,
   renameMailConversation,
   sendMailMessage,
-  spamMailThread,
   splitMailConversation,
-  trashMailThread,
   unlinkMailThread,
   updateMailUnread,
 } from '@/services/integrations/mail';
@@ -149,8 +144,8 @@ import {
 } from './MailThreadReader';
 import { isMailHeaderVisible } from './mail-visible-read';
 import { useMailSource } from './use-mail-source';
-import { useOptimisticMailStar, type OptimisticMailStarEntry } from './useOptimisticMailStar';
-import { projectMailStarRows } from './mail-star-projection';
+import { startMailMutation, useMailMutations } from './useOptimisticMailMutations';
+import { mutationUnread, projectMailMutationRows, projectMutationThread } from './mail-mutation-projection';
 import { resolveMailBlockSender, type ResolvedBlockSender } from './mail-block-sender';
 import { MailDetailActions, MailThreadHeader } from './MailDetailActions';
 import { MailConversationPopover } from './MailConversationPopover';
@@ -186,7 +181,6 @@ import {
   type MailThreadRevision,
 } from './mail-read-queries';
 import {
-  acknowledgeVisibleMessage,
   canClearThreadUnread,
   canRearmReadAck,
   isTransientReadAckFailure,
@@ -570,7 +564,7 @@ interface LiveThreadProps {
   folder: string;
   onContactChange?: (contact: MailContactSelection | null) => void;
   canWrite: boolean;
-  setUnread: (thread: BaseThread, unread: boolean) => Promise<boolean>;
+  setUnread: (thread: BaseThread, unread: boolean, beforeSubmit?: Promise<unknown>, knownMessageIds?: readonly string[]) => Promise<boolean>;
   onStar?: (thread: BaseThread) => void;
   onTrash?: (thread: BaseThread) => Promise<void> | void;
   onArchive?: (thread: BaseThread) => Promise<void> | void;
@@ -926,9 +920,13 @@ function LiveThread({
   );
   const readProjection = useSyncExternalStore(subscribeMailReadProjection, getMailReadProjection);
   const readObservations = mailReadObservations(readProjection, scope, account, thread.id);
+  const { changes: readerMutations } = useMailMutations(account);
+  const readerMutation = readerMutations.get(thread.id);
+  const explicitUnread = readerMutation ? mutationUnread(readerMutation.action) : undefined;
   const messages = useMemo(() => rawMessages.map((message) =>
-    message.unread && readObservations?.has(message.id) ? { ...message, unread: false } : message,
-  ), [rawMessages, readObservations]);
+    readerMutation?.knownMessageIds?.has(message.id) && explicitUnread !== undefined ? { ...message, unread: explicitUnread } :
+      message.unread && readObservations?.has(message.id) ? { ...message, unread: false } : message,
+  ), [rawMessages, readObservations, explicitUnread, readerMutation]);
   const latest = useMemo(
     () => [...messages].reverse().find((item) => !item.id.startsWith('optimistic:')),
     [messages],
@@ -987,7 +985,7 @@ function LiveThread({
   const preserveManualUnread = useRef(false);
   const readUpdateEntry = useRef(page.updateEntry);
   readUpdateEntry.current = page.updateEntry;
-  const readBlocked = Boolean(page.error);
+  const readBlocked = Boolean(page.error || readerMutations.has(thread.id));
   const ownAddresses = new Set([address, ...(aliases ?? [])].map((item) => item.trim().toLowerCase()).filter(Boolean));
   const candidates = new Map(rawMessages
     .filter((message) => message.unread === true && message.sent !== true &&
@@ -1022,21 +1020,11 @@ function LiveThread({
     // a late automatic request must not undo a manual mark-unread.
     preserveManualUnread.current = true;
     clearMailReadProjection(scope, account, thread.id);
-    for (const message of messages) {
-      page.updateEntry(message.id, (item) => ({ ...item, unread: desired }));
-    }
     const previous = readQueue.current;
-    const action = previous.then(() =>
-      getMemoryCacheScope() === scope
-        ? setUnread({ ...thread, unread: effectiveUnread }, desired)
-        : false,
-    );
+    const action = setUnread({ ...thread, unread: effectiveUnread }, desired, previous,
+      rawMessages.filter(message => !message.id.startsWith('optimistic:')).map(message => message.id));
     readQueue.current = action;
-    if (!(await action) && getMemoryCacheScope() === scope) {
-      for (const message of messages) {
-        page.updateEntry(message.id, (item) => ({ ...item, unread: message.unread }));
-      }
-    }
+    await action;
   }
 
   useEffect(() => {
@@ -1101,10 +1089,23 @@ function LiveThread({
               });
             };
             try {
-              const acknowledged = await acknowledgeVisibleMessage(
-                () => updateMailUnread(account, target, false, id),
-                isCurrent,
-              );
+              const acknowledged = isCurrent();
+              if (acknowledged) {
+                // Admission responses can be lost after a durable job is created.
+                // Do not POST twice; the failure path verifies authoritative state.
+                await (async () => {
+                  const receipt = await updateMailUnread(account, target, false, id);
+                  try { await awaitMailMutation(account, receipt, scope); }
+                  catch (error) {
+                    // Admission already happened; read acknowledgments must not
+                    // issue another POST when status polling fails.
+                    throw Object.assign(new Error(getErrorInfo(error).message), {
+                      code: getErrorInfo(error).code === 'mail_mutation_pending' ? 'mail_mutation_pending' : 'mail_mutation_partial',
+                      mutationTerminal: (error as { mutationTerminal?: boolean } | null)?.mutationTerminal,
+                    });
+                  }
+                })();
+              }
               if (acknowledged) confirm();
               else {
                 settle();
@@ -1113,10 +1114,14 @@ function LiveThread({
             } catch (error) {
               const code = getErrorInfo(error).code;
               if (code === 'mail_mutation_pending' || code === 'mail_mutation_partial') {
-                settle('unknown');
+                const terminal = (error as { mutationTerminal?: boolean } | null)?.mutationTerminal === true;
+                settle(terminal ? undefined : 'unknown');
                 if (getMemoryCacheScope() === scope) {
                   void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account), refetchType: 'none' });
-                  if (code === 'mail_mutation_partial') void page.refresh();
+                  if (code === 'mail_mutation_partial') {
+                    void page.refresh();
+                    notify.warning({ title: '未能完全标记为已读，正在核对服务器状态。' });
+                  }
                 }
                 return;
               }
@@ -1326,7 +1331,7 @@ function LiveThread({
         allowedActions={[
           ...(isMailThreadId(thread.id) ? ['popout', 'task'] : []),
           ...(canWrite
-            ? ['unread', 'trash', ...(onStar ? ['star'] : []), ...(onArchive ? ['archive'] : []), ...(latest ? ['reply', 'forward'] : [])]
+            ? [...(!readerMutation ? ['unread', ...(onTrash ? ['trash'] : []), ...(onStar ? ['star'] : []), ...(onArchive ? ['archive'] : [])] : []), ...(latest ? ['reply', 'forward'] : [])]
             : []),
         ]}
         onAction={(action) => {
@@ -1355,7 +1360,7 @@ function LiveThread({
         readOnly
         allowedActions={[
           ...(isMailThreadId(thread.id) ? ['popout'] : []),
-          ...(canWrite ? ['unread', 'trash'] : []),
+          ...(canWrite && !readerMutation ? ['unread', ...(onTrash ? ['trash'] : [])] : []),
         ]}
         onAction={(action) => {
           if (action === 'popout') onPopout(thread.id);
@@ -1368,7 +1373,7 @@ function LiveThread({
             ? (signal) => readMailBlockSender(account, thread.id, address, aliases, signal)
             : undefined
         }
-        canMoveBlockedThread={canWrite}
+        canMoveBlockedThread={canWrite && !readerMutation}
         onBlockSender={onBlockSender ? (payload) => onBlockSender(thread, payload) : undefined}
         onUnblockSender={onUnblockSender}
         mailSource={mailSource}
@@ -1556,14 +1561,11 @@ interface LiveInboxProps {
   folder: string;
   query: string;
   opened: OpenedThread | null;
-  patchOpened: Dispatch<SetStateAction<OpenedThread | null>>;
   openThread: (thread: LiveThreadItem) => void;
   closeThread: () => void;
   onContactChange?: (contact: MailContactSelection | null) => void;
   refreshTotal: () => void;
   canWrite: boolean;
-  pendingStars: readonly OptimisticMailStarEntry[];
-  writeStar: ReturnType<typeof useOptimisticMailStar>['setStar'];
   onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
   sendFailures: ReturnType<typeof projectMailSendFailures>;
   sentAttempts: LocalSentAttempt[];
@@ -1593,14 +1595,11 @@ function LiveInbox({
   folder,
   query,
   opened,
-  patchOpened,
   openThread,
   closeThread,
   onContactChange,
   refreshTotal,
   canWrite,
-  pendingStars,
-  writeStar,
   onCompose,
   sendFailures,
   sentAttempts,
@@ -1624,9 +1623,7 @@ function LiveInbox({
 }: LiveInboxProps) {
   const draftSummaries = useMemo(() => projectThreadDraftSummaries(formalDrafts), [formalDrafts]);
   const [notice, setNotice] = useState('');
-  const [mutationError, setMutationError] = useState('');
-  const updating = useRef(new Set<string>());
-  const threadOpSeq = useRef(new Map<string, number>());
+  const { changes: pendingMutations } = useMailMutations(account);
   const canBlockSender = typeof onUpdateBlockedSenders === 'function';
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
@@ -1703,39 +1700,17 @@ function LiveInbox({
     gcTime: cachePolicies.mailList.gcTime,
     refreshHeadOnly: true,
   });
-  const starOverrides = useMemo(() => new Map(pendingStars
-    .filter((entry) => entry.account === account && entry.generation === getCacheSessionGeneration())
-    .map((entry) => [entry.thread.id, entry])),
-  [account, inboxScope, pendingStars]);
-  const openedStar = opened ? starOverrides.get(opened.id) : undefined;
-  const visibleOpenedStar = openedStar?.starred ??
-    (opened ? page.entries.find((entry) => entry.id === opened.id)?.starred : undefined);
-  const openThreadWithStar = opened && visibleOpenedStar !== undefined && visibleOpenedStar !== opened.starred
-    ? { ...opened, starred: visibleOpenedStar } : opened;
+  const openedMutation = opened ? pendingMutations.get(opened.id) : undefined;
+  const openedRow = opened ? page.entries.find((entry) => entry.id === opened.id) : undefined;
+  const projectedOpened = opened ? projectMutationThread(
+    openedRow ? { ...opened, unread: openedRow.unread, starred: openedRow.starred } : opened,
+    openedMutation,
+  ) : null;
 
-  async function setStar(thread: BaseThread, starred: boolean, options?: { silent?: boolean }) {
-    if (!canWrite || starOverrides.has(thread.id)) return false;
-    setMutationError('');
-    const row = page.entries.find((entry) => entry.id === thread.id) ??
-      ('participants' in thread && 'hasAttachments' in thread && 'snippet' in thread
-        ? thread as LiveThreadItem : undefined);
-    // The authoritative Favorites view excludes Junk and Trash. Allow changing
-    // their provider star, but don't insert their folder-specific row there.
-    const favoritesRow = view === 'junk' || view === 'trash' ? undefined : row;
-    const session = getCacheSessionGeneration();
-    try {
-      const confirmed = await writeStar(account, row ?? thread, starred, favoritesRow);
-      if (session !== getCacheSessionGeneration()) return false;
-      if (confirmed) patchOpened((current) => current?.id === thread.id && current.account === account
-        ? { ...current, starred } : current);
-      return confirmed;
-    } catch (error: unknown) {
-      if (session !== getCacheSessionGeneration()) return false;
-      const message = getErrorInfo(error).message;
-      setMutationError(message);
-      if (!options?.silent) notify.error({ title: starred ? '收藏失败' : '取消收藏失败', description: message });
-      return false;
-    }
+  function setStar(thread: BaseThread, starred: boolean, options?: { silent?: boolean }) {
+    if (!canWrite || pendingMutations.has(thread.id) || thread.starred === starred) return Promise.resolve(false);
+    const row = page.entries.find((entry) => entry.id === thread.id);
+    return startMailMutation({ account, thread, row, view, action: starred ? 'star' : 'unstar', silent: options?.silent });
   }
   useEffect(() => {
     if (!account || view !== 'inbox' || page.fetching || !page.pages || page.error || opened) return;
@@ -1827,199 +1802,19 @@ function LiveInbox({
     account, view, syncMarker, syncStatus, syncInProgress,
     page.pending, page.pages, page.refresh, refreshTotal,
   ]);
-  function adjustSidebarUnreadOptimistically(
-    deltas: { inbox?: number; junk?: number; trash?: number },
-  ) {
-    if (deltas.inbox) {
-      const delta = deltas.inbox;
-      appQueryClient.setQueryData<number | null>(
-        queryKeys.mail.unreadCount(account),
-        (current) => (typeof current === 'number' ? Math.max(0, current + delta) : current),
-      );
-    }
-    if (deltas.junk || deltas.trash) {
-      appQueryClient.setQueryData<{
-        count: number | null;
-        importantCount: number | null;
-        junkUnreadCount: number | null;
-        trashUnreadCount: number | null;
-      } | null>(
-        [...queryKeys.mail.totalCount(account), 'sidebar-v2'],
-        (current) => {
-          if (!current) return current;
-          return {
-            ...current,
-            junkUnreadCount:
-              deltas.junk && typeof current.junkUnreadCount === 'number'
-                ? Math.max(0, current.junkUnreadCount + deltas.junk)
-                : current.junkUnreadCount,
-            trashUnreadCount:
-              deltas.trash && typeof current.trashUnreadCount === 'number'
-                ? Math.max(0, current.trashUnreadCount + deltas.trash)
-                : current.trashUnreadCount,
-          };
-        },
-      );
-    }
-  }
-
-  function patchCachedListsOptimistically(
+  function moveThread(
     thread: BaseThread,
-    kind: 'trash' | 'restore' | 'spam' | 'archive',
-  ) {
-    const removeFromViews = new Set<string>(
-      kind === 'archive'
-        ? ['inbox']
-        : kind === 'restore'
-          ? ['trash']
-          : ['inbox', 'all', 'sent', 'starred', 'archive'],
-    );
-    const addToView =
-      kind === 'trash'
-        ? 'trash'
-        : kind === 'spam'
-          ? 'junk'
-          : null;
-    const queries = appQueryClient.getQueriesData<InfiniteData<{ threads: LiveThreadItem[] }>>({
-      queryKey: queryKeys.mail.lists(account),
-    });
-    for (const [key, data] of queries) {
-      if (!data || !Array.isArray(key) || typeof key[3] !== 'string') continue;
-      const targetView = key[3];
-      if (targetView === view) continue;
-      if (removeFromViews.has(targetView)) {
-        appQueryClient.setQueryData<InfiniteData<{ threads: LiveThreadItem[] }>>(key, {
-          ...data,
-          pages: data.pages.map((p) => ({
-            ...p,
-            threads: p.threads.filter((item) => item.id !== thread.id),
-          })),
-        });
-      } else if (addToView && targetView === addToView && data.pages.length > 0) {
-        const exists = data.pages.some((p) => p.threads.some((item) => item.id === thread.id));
-        if (!exists) {
-          const entry = { ...(thread as LiveThreadItem), id: thread.id };
-          appQueryClient.setQueryData<InfiniteData<{ threads: LiveThreadItem[] }>>(key, {
-            ...data,
-            pages: data.pages.map((p, idx) =>
-              idx === 0 ? { ...p, threads: [entry, ...p.threads] } : p,
-            ),
-          });
-        }
-      }
-    }
-  }
-
-  async function moveThread(
-    thread: BaseThread,
-    kind: 'trash' | 'restore' | 'spam' | 'archive',
+    kind: 'trash' | 'restore' | 'spam' | 'archive' | 'restoreArchive',
     options?: { silent?: boolean },
   ): Promise<boolean> {
-    if (!canWrite || updating.current.has(thread.id)) return false;
-    updating.current.add(thread.id);
-    const session = getCacheSessionGeneration();
-    const sessionScope = getActiveCacheScopeKey();
-    const sameSession = () => getCacheSessionGeneration() === session;
-    const seq = (threadOpSeq.current.get(thread.id) ?? 0) + 1;
-    threadOpSeq.current.set(thread.id, seq);
-    const snapshotIndex = page.entries.findIndex((item) => item.id === thread.id);
-    const snapshotItem = snapshotIndex >= 0 ? page.entries[snapshotIndex] : null;
-    const wasOpened = opened?.id === thread.id;
-    setMutationError('');
-    // Cancel older reads before patching; TanStack cancellation otherwise
-    // restores the pre-fetch snapshot over our new optimistic state.
-    const cancelledReads = appQueryClient.cancelQueries({ queryKey: queryKeys.mail.lists(account) });
-    // 只有非收件箱内执行归档时保留当前列表条目；删除、恢复、移入垃圾邮件及收件箱归档均立即从当前列表移除。
-    const removeOptimistically = kind === 'archive' ? view === 'inbox' : true;
-    if (removeOptimistically) page.updateEntry(thread.id, () => null);
-    if (wasOpened) closeThread();
-    patchCachedListsOptimistically(thread, kind);
-    if (thread.unread) {
-      if (kind === 'trash') {
-        adjustSidebarUnreadOptimistically({
-          inbox: view === 'inbox' ? -1 : 0,
-          junk: folder === '垃圾邮件' ? -1 : 0,
-          trash: 1,
-        });
-      } else if (kind === 'restore') {
-        // Untrash preserves the provider's original labels; inbox membership is not known.
-        adjustSidebarUnreadOptimistically({ trash: -1 });
-      } else if (kind === 'archive' && view === 'inbox') {
-        adjustSidebarUnreadOptimistically({ inbox: -1 });
-      } else if (kind === 'spam') {
-        adjustSidebarUnreadOptimistically({
-          inbox: view === 'inbox' ? -1 : 0,
-          junk: 1,
-        });
-      }
-    }
-    try {
-      await cancelledReads;
-      if (!sameSession()) return false;
-      if (kind === 'trash' || kind === 'restore') {
-        await trashMailThread(account, thread.id, kind === 'restore');
-      } else if (kind === 'archive') {
-        await archiveMailThread(account, thread.id);
-      } else {
-        await spamMailThread(account, thread.id);
-      }
-      if (!sameSession()) return false;
-      if (threadOpSeq.current.get(thread.id) === seq) {
-        refreshTotal();
-        void removePersistentIdbEntries(`mailLists:${sessionScope}:${account}:`);
-        void removePersistentIdbEntries(`mailThreads:${sessionScope}:["${account}","${thread.id}"`);
-        void appQueryClient.invalidateQueries({
-          queryKey: queryKeys.mail.lists(account),
-          refetchType: 'none',
-        });
-        // The local projection is deliberately conservative: refresh the
-        // authoritative head without dropping loaded pages or inventing labels.
-        void page.refreshHead({ reportError: false });
-        if (!options?.silent) {
-          if (kind === 'trash') notify.success({ title: '已移至废纸篓' });
-          else if (kind === 'restore') notify.success({ title: '已从废纸篓恢复' });
-          else if (kind === 'archive') notify.success({ title: '已完成并归档' });
-        }
-      }
-      return true;
-    } catch (error: unknown) {
-      if (!sameSession()) return false;
-      if (threadOpSeq.current.get(thread.id) === seq) {
-        const code = getErrorInfo(error).code;
-        if (code === 'mail_mutation_pending' || code === 'mail_mutation_partial') {
-          refreshTotal();
-          void removePersistentIdbEntries(`mailLists:${sessionScope}:${account}:`);
-          void removePersistentIdbEntries(`mailThreads:${sessionScope}:["${account}","${thread.id}"`);
-          void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account), refetchType: 'none' });
-          // Pending was durably queued: don't restore a previous row or
-          // resubmit. Partial is terminal but requires authoritative recovery.
-          if (code === 'mail_mutation_partial') void page.refreshHead({ reportError: true });
-          notify.warning({ title: code === 'mail_mutation_pending' ? '邮件操作已受理，等待同步' : '部分邮件操作尚未完成，正在同步实际状态' });
-          return code === 'mail_mutation_pending';
-        }
-        if (removeOptimistically && snapshotItem && snapshotIndex >= 0) {
-          page.restoreEntry(snapshotItem, snapshotIndex);
-        }
-        refreshTotal();
-        void appQueryClient.invalidateQueries({ queryKey: queryKeys.mail.lists(account) });
-        const message = getErrorInfo(error).message;
-        setMutationError(message);
-        if (!options?.silent) {
-          const actionLabel =
-            kind === 'trash'
-              ? '移至废纸篓'
-              : kind === 'restore'
-                ? '恢复邮件'
-                : kind === 'archive'
-                  ? '归档'
-                  : '移入垃圾邮件';
-          notify.error({ title: `${actionLabel}失败`, description: message });
-        }
-      }
-      return false;
-    } finally {
-      updating.current.delete(thread.id);
-    }
+    if (!canWrite || pendingMutations.has(thread.id)) return Promise.resolve(false);
+    const row = page.entries.find((item) => item.id === thread.id);
+    return startMailMutation({
+      account, thread, row, view, action: kind, silent: options?.silent,
+      onStage: () => {
+        if (opened?.id === thread.id) closeThread();
+      },
+    });
   }
 
   async function handleBlockSender(
@@ -2069,80 +1864,18 @@ function LiveInbox({
     else notify.error({ title: '取消屏蔽失败，请重试' });
   }
 
-  async function setUnread(
+  function setUnread(
     thread: BaseThread,
     desiredUnread: boolean,
-    options?: { silent?: boolean },
+    options?: { silent?: boolean; beforeSubmit?: Promise<unknown>; knownMessageIds?: readonly string[] },
   ): Promise<boolean> {
-    if (!canWrite || updating.current.has(thread.id) || thread.unread === desiredUnread) return false;
+    if (!canWrite || pendingMutations.has(thread.id) || thread.unread === desiredUnread) return Promise.resolve(false);
     clearMailReadProjection(inboxScope, account, thread.id);
-    updating.current.add(thread.id);
-    const session = getCacheSessionGeneration();
-    const lists = queryKeys.mail.lists(account);
-    const patchUnread = (unread: boolean) => {
-      appQueryClient.setQueriesData<InfiniteData<{ threads: LiveThreadItem[] }>>(
-        { queryKey: lists },
-        (current) => current && {
-          ...current,
-          pages: current.pages.map((entry) => ({
-            ...entry,
-            threads: entry.threads.map((item) => item.id === thread.id ? { ...item, unread } : item),
-          })),
-        },
-      );
-      patchOpened((current) =>
-        current?.id === thread.id && current.account === account ? { ...current, unread } : current,
-      );
-    };
-    const unreadDelta = desiredUnread ? 1 : -1;
-    const adjustCount = (delta: number) => {
-      if (folder === '垃圾邮件') adjustSidebarUnreadOptimistically({ junk: delta });
-      else if (folder === '废纸篓') adjustSidebarUnreadOptimistically({ trash: delta });
-      else adjustSidebarUnreadOptimistically({ inbox: delta });
-    };
-    setMutationError('');
-    const cancelledReads = appQueryClient.cancelQueries({ queryKey: lists });
-    patchUnread(desiredUnread);
-    adjustCount(unreadDelta);
-    try {
-      await cancelledReads;
-      if (getCacheSessionGeneration() !== session) return false;
-      const { unread } = await updateMailUnread(account, thread.id, desiredUnread);
-      if (getCacheSessionGeneration() !== session) return false;
-      patchUnread(unread);
-      void syncMailThreadUnreadCache({
-        accountId: account,
-        threadId: thread.id,
-        unread,
-        patchList: false,
-        refetchLists: 'none',
-      });
-      void removePersistentIdbEntries(`mailLists:${getActiveCacheScopeKey()}:${account}:`);
-      void removePersistentIdbEntries(`mailThreads:${getActiveCacheScopeKey()}:["${account}","${thread.id}"`);
-      return true;
-    } catch (error: unknown) {
-      if (getCacheSessionGeneration() !== session) return false;
-      const code = getErrorInfo(error).code;
-      if (code === 'mail_mutation_pending' || code === 'mail_mutation_partial') {
-        void removePersistentIdbEntries(`mailLists:${getActiveCacheScopeKey()}:${account}:`);
-        void removePersistentIdbEntries(`mailThreads:${getActiveCacheScopeKey()}:["${account}","${thread.id}"`);
-        void appQueryClient.invalidateQueries({ queryKey: lists, refetchType: 'none' });
-        if (code === 'mail_mutation_partial') void page.refreshHead({ reportError: true });
-        refreshTotal();
-        notify.warning({ title: code === 'mail_mutation_pending' ? '已读操作已受理，等待同步' : '部分已读操作尚未完成，正在同步实际状态' });
-        return code === 'mail_mutation_pending';
-      }
-      patchUnread(thread.unread);
-      adjustCount(-unreadDelta);
-      const message = getErrorInfo(error).message;
-      setMutationError(message);
-      if (!options?.silent) {
-        notify.error({ title: '更新已读状态失败', description: message });
-      }
-      return false;
-    } finally {
-      updating.current.delete(thread.id);
-    }
+    const row = page.entries.find(item => item.id === thread.id);
+    return startMailMutation({
+      account, thread, row, view, action: desiredUnread ? 'unread' : 'read',
+      silent: options?.silent, beforeSubmit: options?.beforeSubmit, knownMessageIds: options?.knownMessageIds,
+    });
   }
 
   const { prefs, nowMs } = useDateTimeState();
@@ -2155,10 +1888,11 @@ function LiveInbox({
   const currentTerm = query.trim().toLocaleLowerCase();
   const readProjection = useSyncExternalStore(subscribeMailReadProjection, getMailReadProjection);
   const ordered = useMemo(() => {
-    return projectMailStarRows(page.entries, view === 'starred', starOverrides)
-      .map((row) => mailReadSummary(readProjection, inboxScope, account, row, mailThreadRevision(row)))
+    return projectMailMutationRows(page.entries, view, pendingMutations)
+      .map((row) => pendingMutations.has(row.id) && mutationUnread(pendingMutations.get(row.id)!.action) !== undefined
+        ? row : mailReadSummary(readProjection, inboxScope, account, row, mailThreadRevision(row)))
       .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
-  }, [account, inboxScope, page.entries, readProjection, starOverrides, view]);
+  }, [account, inboxScope, page.entries, readProjection, pendingMutations, view]);
   const sorted = useMemo(() => {
     if (!term) return ordered;
     return ordered.filter((item) => {
@@ -2272,8 +2006,8 @@ function LiveInbox({
     });
   }, [canWrite]);
   const selectedThreads = useMemo(
-    () => page.entries.filter((item) => picked.has(item.id)),
-    [page.entries, picked],
+    () => ordered.filter((item) => picked.has(item.id) && !pendingMutations.has(item.id)),
+    [ordered, picked, pendingMutations],
   );
   useEffect(() => {
     if (!canWrite || opened) return;
@@ -2287,9 +2021,9 @@ function LiveInbox({
         return;
       }
       const action = matchShortcut(event, mailListBindings, { allowCheckbox: true });
-      if (action === 'selectAll' && page.entries.length > 0) {
+      if (action === 'selectAll' && ordered.length > 0) {
         event.preventDefault();
-        setPicked(new Set(page.entries.map((item) => item.id)));
+        setPicked(new Set(ordered.filter(item => !pendingMutations.has(item.id)).map((item) => item.id)));
         setBulkMenuOpen(false);
       } else if (action === 'bulkMenu' && selecting) {
         event.preventDefault();
@@ -2300,7 +2034,7 @@ function LiveInbox({
       }
     }
     return listenForShortcuts(document, onListKey, { capture: true });
-  }, [canWrite, opened, page.entries, selecting, clearSelection, navigation.list]);
+  }, [canWrite, opened, ordered, pendingMutations, selecting, clearSelection, navigation.list]);
   async function applyBatch(actionId: MailBatchAction, label: string) {
     if (!canWrite || selectedThreads.length === 0) return;
     const targets = selectedThreads.filter((item) => {
@@ -2318,6 +2052,7 @@ function LiveInbox({
         if (actionId === 'unread') return setUnread(item, true, { silent: true });
         if (actionId === 'star' || actionId === 'unstar') return setStar(item, actionId === 'star', { silent: true });
         if (actionId === 'archive') return moveThread(item, 'archive', { silent: true });
+        if (actionId === 'restoreArchive') return moveThread(item, 'restoreArchive', { silent: true });
         if (actionId === 'trash') return moveThread(item, 'trash', { silent: true });
         if (actionId === 'restoreTrash') return moveThread(item, 'restore', { silent: true });
         return Promise.resolve(false);
@@ -2333,14 +2068,14 @@ function LiveInbox({
         title: `部分会话「${label}」未同步`,
         description: starAction
           ? `成功 ${succeededCount} 个，${failedCount} 个未能完全同步，请查看刷新后的状态`
-          : `成功 ${succeededCount} 个，${failedCount} 个失败已恢复原状态`,
+          : `成功 ${succeededCount} 个，${failedCount} 个未能完成，已核对实际状态`,
       });
     } else if (failedCount > 0) {
       notify.error({
         title: `「${label}」失败`,
         description: starAction
           ? `${failedCount} 个会话未能完全同步，请查看刷新后的状态`
-          : `${failedCount} 个会话未能同步到服务器，已恢复原状态`,
+          : `${failedCount} 个会话未能完成，已核对实际状态`,
       });
     }
   }
@@ -2468,11 +2203,6 @@ function LiveInbox({
           {notice}
         </p>
       )}
-      {mutationError && (
-        <p role="alert" className="mx-notice">
-          {mutationError}
-        </p>
-      )}
       {opened ? (
         <div ref={readerScroll} className="mx-scroll workspace-split-scroll workspace-scroll-no-gutter">
           <LiveThread
@@ -2480,18 +2210,18 @@ function LiveInbox({
             account={account}
             address={address}
             aliases={aliases}
-            thread={openThreadWithStar ?? opened}
+            thread={projectedOpened ?? opened}
             folder={folder}
             canWrite={canWrite}
-            setUnread={setUnread}
-            onStar={canWrite && !openedStar ? (item) => void setStar(item, !item.starred) : undefined}
-            onArchive={isInboxMailFolder(folder) && canWrite ? (item) => {
-              void moveThread(item, 'archive');
+            setUnread={(thread, unread, beforeSubmit, knownMessageIds) => setUnread(thread, unread, { beforeSubmit, knownMessageIds })}
+            onStar={canWrite && !openedMutation ? (item) => void setStar(item, !item.starred) : undefined}
+            onArchive={(isInboxMailFolder(folder) || folder === '已归档') && canWrite && !openedMutation ? (item) => {
+              void moveThread(item, folder === '已归档' ? 'restoreArchive' : 'archive');
             } : undefined}
-            onTrash={(item) => {
+            onTrash={canWrite && !openedMutation ? (item) => {
               const restoring = folder === '废纸篓';
               void moveThread(item, restoring ? 'restore' : 'trash');
-            }}
+            } : undefined}
             onCompose={onCompose}
             remoteImages={remoteImages}
             blockTrackers={blockTrackers}
@@ -2602,13 +2332,13 @@ function LiveInbox({
               return (
                 <MailListRow
                   key={item.id}
-                  readOnly={!canWrite}
-                  canDone={canWrite && isInboxMailFolder(folder)}
+                  readOnly={!canWrite || pendingMutations.has(item.id)}
+                  canDone={canWrite && !pendingMutations.has(item.id) && (isInboxMailFolder(folder) || folder === '已归档')}
                   picked={picked.has(item.id)}
                   selecting={selecting}
                   onToggle={() => togglePick(item.id)}
-                  canSetUnread={canWrite}
-                  canSetStar={canWrite && !starOverrides.has(item.id)}
+                  canSetUnread={canWrite && !pendingMutations.has(item.id)}
+                  canSetStar={canWrite && !pendingMutations.has(item.id)}
                   canCopyThreadLink={isMailThreadId(item.id)}
                   showTracking={showTracking}
                   sendFailure={view === 'sent' && sendFailures.bouncedThreadIds.has(item.id) ? '退信' : undefined}
@@ -2637,7 +2367,7 @@ function LiveInbox({
                           readMailBlockSender(account, item.id, address, aliases, signal)
                       : undefined
                   }
-                  canMoveBlockedThread={canWrite}
+                  canMoveBlockedThread={canWrite && !pendingMutations.has(item.id)}
                   onBlockSender={
                     canBlockSender ? (payload) => handleBlockSender(item, payload) : undefined
                   }
@@ -2660,7 +2390,7 @@ function LiveInbox({
                     }
                     if (action === 'unread') void setUnread(item, !item.unread);
                     if (action === 'star') void setStar(item, !item.starred);
-                    if (action === 'archive') void moveThread(item, 'archive');
+                    if (action === 'archive') void moveThread(item, folder === '已归档' ? 'restoreArchive' : 'archive');
                     if (action === 'trash') {
                       const restoring = folder === '废纸篓';
                       void moveThread(item, restoring ? 'restore' : 'trash');
@@ -2842,7 +2572,6 @@ function LocalInbox({
     setOptimisticReplies([]);
   }, [accountEmail]);
   const sendQueue = useMailSendQueue();
-  const optimisticStar = useOptimisticMailStar();
   const restoredDrafts = useSyncExternalStore(sendQueue.subscribe, sendQueue.snapshot);
   const previousView = useRef(view);
   const workflow = !routeId && view !== defaultMailView;
@@ -3355,6 +3084,7 @@ function LocalInbox({
     archiveStatus?.enabled ? archiveStatus.lastCompletedAt : null,
   );
   const inboxUnread = useLiveUnreadCount(account?.id);
+  const { counts: pendingMutationCounts } = useMailMutations(account?.id);
   const goSettings = () => navigateTo(workspaceSettingsPath('mail'));
   const closeThread = () => {
     setOpened(null);
@@ -4024,10 +3754,10 @@ function LocalInbox({
           selectView?.(defaultMailView);
         }}
         onConnect={goSettings}
-        inboxUnreadCount={inboxUnread.count}
+        inboxUnreadCount={pendingMutationCounts?.inbox ?? inboxUnread.count}
         draftCount={currentDrafts?.rows ? formalDraftList.length : null}
-        junkUnreadCount={sidebarCounts.junkUnreadCount}
-        trashUnreadCount={sidebarCounts.trashUnreadCount}
+        junkUnreadCount={pendingMutationCounts?.junk ?? sidebarCounts.junkUnreadCount}
+        trashUnreadCount={pendingMutationCounts?.trash ?? sidebarCounts.trashUnreadCount}
       />
       <MailOutboxHistory
         key={JSON.stringify([accountEmail, account.id])}
@@ -4179,13 +3909,10 @@ function LocalInbox({
             await Promise.all([inboxUnread.refresh(), sidebarCounts.refresh()]);
           }}
           opened={opened}
-          patchOpened={setOpened}
           openThread={openThread}
           closeThread={closeThread}
           onContactChange={onContactChange}
           canWrite={account.canWrite}
-          pendingStars={optimisticStar.entries}
-          writeStar={optimisticStar.setStar}
           onCompose={(next) => {
             setComposer({ ...next, accountId: account.id });
           }}

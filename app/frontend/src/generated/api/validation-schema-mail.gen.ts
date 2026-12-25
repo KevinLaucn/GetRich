@@ -230,6 +230,17 @@ export const zMailInlineImageResponse = z.object({
     url: z.string()
 });
 
+export const zMailMutationState = z.enum([
+    'pending',
+    'succeeded',
+    'failed'
+]);
+
+export const zMailMutationStatusResponse = z.object({
+    errorCode: z.string().nullish(),
+    state: zMailMutationState
+});
+
 export const zMailNotificationHealthSummary = z.object({
     activeSubscriptions: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     failedJobs7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
@@ -433,6 +444,7 @@ export const zMailSignatureResponse = z.object({
 });
 
 export const zMailSpammedResponse = z.object({
+    mutationId: z.string().nullish(),
     spammed: z.boolean()
 });
 
@@ -442,6 +454,7 @@ export const zMailStarRequest = z.object({
 });
 
 export const zMailStarResponse = z.object({
+    mutationId: z.string().nullish(),
     starred: z.boolean()
 });
 
@@ -574,9 +587,11 @@ export const zMailTrashRequest = z.object({
 
 export const zMailTrashResponse = z.union([
     z.object({
+        mutationId: z.string().nullish(),
         restored: z.boolean()
     }),
     z.object({
+        mutationId: z.string().nullish(),
         trashed: z.boolean()
     })
 ]);
@@ -592,6 +607,7 @@ export const zMailUnreadRequest = z.object({
 });
 
 export const zMailUnreadResponse = z.object({
+    mutationId: z.string().nullish(),
     unread: z.boolean()
 });
 
@@ -642,7 +658,7 @@ export const zMailAccountsResponse2 = zMailAccountsResponse;
 
 export const zMailAliasesResponse2 = zMailAliasesResponse;
 
-export const zMailArchiveBody = zMailThreadActionRequest;
+export const zMailArchiveBody = zMailTrashRequest;
 
 export const zMailArchiveResponse = zMailArchivedResponse;
 
@@ -703,6 +719,8 @@ export const zMailInboxResponse2 = zMailInboxResponse;
 export const zMailInlineImageResponse2 = zMailInlineImageResponse;
 
 export const zMailMessageResponse2 = zMailMessageResponse;
+
+export const zMailMutationStatusResponse2 = zMailMutationStatusResponse;
 
 export const zMailNotificationPreviewResponse2 = zMailNotificationPreviewResponse;
 

@@ -246,6 +246,16 @@ const mailRead = (path, result, query = account) =>
   m('GET', '/' + path, { query, response: result });
 const mailWrite = (path, body, result, bodyError = 'invalid_mail_input') =>
   m('POST', '/' + path, { query: account, body, response: result, bodyError });
+// The legacy parity registry permits the new opt-in only for these existing
+// mutation operations; strict old callers may continue omitting it.
+const mailMutationWrite = (path, body, result) =>
+  m('POST', '/' + path, {
+    query: account.extend({ async: z.enum(['true', 'false']).optional() }),
+    body, response: result, bodyError: 'invalid_mail_input',
+  });
+const mutationResult = (field) => z.strictObject({
+  [field]: b, mutationId: s.nullish(),
+});
 
 const frankfurterSettings = z.strictObject({
   apiUrl: s.optional(),
@@ -482,17 +492,17 @@ export const routes = Object.freeze({
     'aliases',
     z.strictObject({ aliases: z.array(s), providerSenderName: nullableText }),
   ),
-  mailUnread: mailWrite(
+  mailUnread: mailMutationWrite(
     'unread',
     z.strictObject({ thread: threadId, unread: b, message: opaqueId.optional() }),
-    z.strictObject({ unread: b }),
+    mutationResult('unread'),
   ),
-  mailArchive: mailWrite('archive', z.strictObject({ thread: threadId }), ok('archived')),
-  mailSpam: mailWrite('spam', z.strictObject({ thread: threadId }), ok('spammed')),
-  mailTrash: mailWrite(
+  mailArchive: mailWrite('archive', z.strictObject({ thread: threadId, restore: optBool }), ok('archived')),
+  mailSpam: mailMutationWrite('spam', z.strictObject({ thread: threadId }), mutationResult('spammed')),
+  mailTrash: mailMutationWrite(
     'trash',
     z.strictObject({ thread: threadId, restore: optBool }),
-    z.union([ok('restored'), ok('trashed')]),
+    z.union([mutationResult('restored'), mutationResult('trashed')]),
   ),
   mailSend: mailWrite('send', send, mailSendResult),
   mailSendHistory: mailRead('send-history', mailSendHistoryResult, account.extend({

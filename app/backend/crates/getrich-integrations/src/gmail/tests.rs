@@ -51,6 +51,116 @@ fn retry_after_accepts_all_http_date_formats_and_bounds_delays() {
 }
 
 #[tokio::test]
+async fn gmail_empty_post_operations_send_explicit_content_length() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for (path, body) in [
+            (
+                "/users/me/messages/msg/trash",
+                r#"{"id":"msg","labelIds":["TRASH"]}"#,
+            ),
+            (
+                "/users/me/messages/msg/untrash",
+                r#"{"id":"msg","labelIds":["INBOX"]}"#,
+            ),
+            (
+                "/users/me/threads/thr/trash",
+                r#"{"id":"thr","messages":[]}"#,
+            ),
+            (
+                "/users/me/threads/thr/untrash",
+                r#"{"id":"thr","messages":[]}"#,
+            ),
+            ("/users/me/stop", "{}"),
+        ] {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            loop {
+                let mut chunk = [0; 1024];
+                let n = peer.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&chunk[..n]);
+                if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8(bytes).unwrap();
+            assert!(request.lines().next().unwrap().starts_with("POST "));
+            assert!(request.lines().next().unwrap().contains(path));
+            assert!(
+                request.ends_with("\r\n\r\n"),
+                "expected empty body for {path}"
+            );
+            let explicit_empty = request.lines().any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.eq_ignore_ascii_case("content-length") && value.trim() == "0"
+                })
+            });
+            let response = if explicit_empty {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                // Google's HTTP/1.1 edge rejects empty POST without a length.
+                "HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned()
+            };
+            peer.write_all(response.as_bytes()).await.unwrap();
+        }
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        loop {
+            let mut chunk = [0; 1024];
+            let n = peer.read(&mut chunk).await.unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&chunk[..n]);
+            if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        peer.write_all(
+            b"HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    });
+    let settings = sample_settings(Some(origin));
+    let client = super::GmailClient::new();
+    let trash = client
+        .trash_message(&settings, "fixture", "token", "msg")
+        .await;
+    let restore = client
+        .untrash_message(&settings, "fixture", "token", "msg")
+        .await;
+    let thread_trash = client
+        .trash_thread(&settings, "fixture", "token", "thr")
+        .await;
+    let thread_restore = client
+        .untrash_thread(&settings, "fixture", "token", "thr")
+        .await;
+    let stop = client.stop_watch(&settings, "fixture", "token").await;
+    let error = client
+        .trash_message(&settings, "fixture", "token", "msg")
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(trash.expect("message trash").label_ids, ["TRASH"]);
+    assert_eq!(restore.expect("message restore").label_ids, ["INBOX"]);
+    assert_eq!(thread_trash.expect("thread trash").id, "thr");
+    assert_eq!(thread_restore.expect("thread restore").id, "thr");
+    stop.expect("stop watch");
+    assert_eq!(error.status, Some(411));
+    assert_eq!(error.code, "provider_request_rejected");
+    assert!(
+        !error.is_retryable_read(),
+        "a deterministic protocol rejection cannot recover by retrying identical requests"
+    );
+}
+
+#[tokio::test]
 async fn send_admitted_does_not_retry_or_redirect_and_preserves_uncertain_submission() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

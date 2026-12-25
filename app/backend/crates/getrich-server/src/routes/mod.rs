@@ -286,6 +286,7 @@ pub fn build_openapi_router(
             .routes(routes!(mail::post_archive))
             .routes(routes!(mail::post_spam))
             .routes(routes!(mail::post_trash))
+            .routes(routes!(mail::get_mutation_status))
             .merge(
                 OpenApiRouter::new()
                     .routes(routes!(mail::post_send))

@@ -5829,7 +5829,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MailThreadActionRequest"
+                "$ref": "#/components/schemas/MailTrashRequest"
               }
             }
           },
@@ -6867,6 +6867,61 @@
         }
       }
     },
+    "/api/mail/mutation-status": {
+      "get": {
+        "operationId": "mailMutationStatus",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "jobId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Durable mail mutation status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailMutationStatusResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mail/notification-preview": {
       "get": {
         "operationId": "mailNotificationPreview",
@@ -7289,6 +7344,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "async",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -7325,6 +7391,17 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "async",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           }
         ],
@@ -7613,6 +7690,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "async",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -7649,6 +7737,17 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "async",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           }
         ],
@@ -13573,6 +13672,32 @@
         },
         "additionalProperties": false
       },
+      "MailMutationState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "succeeded",
+          "failed"
+        ]
+      },
+      "MailMutationStatusResponse": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailMutationState"
+          }
+        },
+        "additionalProperties": false
+      },
       "MailNotificationHealthSummary": {
         "type": "object",
         "required": [
@@ -14486,6 +14611,13 @@
           "spammed"
         ],
         "properties": {
+          "mutationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present only when a newer client explicitly requests asynchronous admission."
+          },
           "spammed": {
             "type": "boolean"
           }
@@ -14514,6 +14646,13 @@
           "starred"
         ],
         "properties": {
+          "mutationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present only when a newer client explicitly requests asynchronous admission."
+          },
           "starred": {
             "type": "boolean"
           }
@@ -15091,6 +15230,12 @@
               "restored"
             ],
             "properties": {
+              "mutationId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "restored": {
                 "type": "boolean"
               }
@@ -15102,6 +15247,12 @@
               "trashed"
             ],
             "properties": {
+              "mutationId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "trashed": {
                 "type": "boolean"
               }
@@ -15151,6 +15302,13 @@
           "unread"
         ],
         "properties": {
+          "mutationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present only when a newer client explicitly requests asynchronous admission."
+          },
           "unread": {
             "type": "boolean"
           }

@@ -1360,6 +1360,13 @@ export type MailMessageResponse = {
     message: MailMessageDetail;
 };
 
+export type MailMutationState = 'pending' | 'succeeded' | 'failed';
+
+export type MailMutationStatusResponse = {
+    errorCode?: string | null;
+    state: MailMutationState;
+};
+
 export type MailNotificationHealthSummary = {
     activeSubscriptions: number;
     failedJobs7d: number;
@@ -1574,6 +1581,10 @@ export type MailSignatureResponse = {
 };
 
 export type MailSpammedResponse = {
+    /**
+     * Present only when a newer client explicitly requests asynchronous admission.
+     */
+    mutationId?: string | null;
     spammed: boolean;
 };
 
@@ -1583,6 +1594,10 @@ export type MailStarRequest = {
 };
 
 export type MailStarResponse = {
+    /**
+     * Present only when a newer client explicitly requests asynchronous admission.
+     */
+    mutationId?: string | null;
     starred: boolean;
 };
 
@@ -1714,8 +1729,10 @@ export type MailTrashRequest = {
 };
 
 export type MailTrashResponse = {
+    mutationId?: string | null;
     restored: boolean;
 } | {
+    mutationId?: string | null;
     trashed: boolean;
 };
 
@@ -1730,6 +1747,10 @@ export type MailUnreadRequest = {
 };
 
 export type MailUnreadResponse = {
+    /**
+     * Present only when a newer client explicitly requests asynchronous admission.
+     */
+    mutationId?: string | null;
     unread: boolean;
 };
 
@@ -5786,7 +5807,7 @@ export type MailAliasesResponses = {
 export type MailAliasesResponse2 = MailAliasesResponses[keyof MailAliasesResponses];
 
 export type MailArchiveData = {
-    body: MailThreadActionRequest;
+    body: MailTrashRequest;
     path?: never;
     query: {
         account: string;
@@ -6247,6 +6268,32 @@ export type MailMessageResponses = {
 
 export type MailMessageResponse2 = MailMessageResponses[keyof MailMessageResponses];
 
+export type MailMutationStatusData = {
+    body?: never;
+    path?: never;
+    query: {
+        account: string;
+        jobId: string;
+    };
+    url: '/api/mail/mutation-status';
+};
+
+export type MailMutationStatusErrors = {
+    '4XX': ApiErrorResponse;
+    '5XX': ApiErrorResponse;
+};
+
+export type MailMutationStatusError = MailMutationStatusErrors[keyof MailMutationStatusErrors];
+
+export type MailMutationStatusResponses = {
+    /**
+     * Durable mail mutation status
+     */
+    200: MailMutationStatusResponse;
+};
+
+export type MailMutationStatusResponse2 = MailMutationStatusResponses[keyof MailMutationStatusResponses];
+
 export type MailNotificationPreviewData = {
     body?: never;
     path?: never;
@@ -6481,6 +6528,7 @@ export type MailSpamData = {
     path?: never;
     query: {
         account: string;
+        async?: boolean | null;
     };
     url: '/api/mail/spam';
 };
@@ -6499,6 +6547,7 @@ export type MailStarData = {
     path?: never;
     query: {
         account: string;
+        async?: boolean | null;
     };
     url: '/api/mail/star';
 };
@@ -6667,6 +6716,7 @@ export type MailTrashData = {
     path?: never;
     query: {
         account: string;
+        async?: boolean | null;
     };
     url: '/api/mail/trash';
 };
@@ -6685,6 +6735,7 @@ export type MailUnreadData = {
     path?: never;
     query: {
         account: string;
+        async?: boolean | null;
     };
     url: '/api/mail/unread';
 };

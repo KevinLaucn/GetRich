@@ -1045,6 +1045,17 @@ export const zMailMessageQuery = z.object({
     thread: z.string()
 });
 
+export const zMailMutationState = z.enum([
+    'pending',
+    'succeeded',
+    'failed'
+]);
+
+export const zMailMutationStatusResponse = z.object({
+    errorCode: z.string().nullish(),
+    state: zMailMutationState
+});
+
 export const zMailNotificationHealthSummary = z.object({
     activeSubscriptions: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     failedJobs7d: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
@@ -1248,6 +1259,7 @@ export const zMailSignatureResponse = z.object({
 });
 
 export const zMailSpammedResponse = z.object({
+    mutationId: z.string().nullish(),
     spammed: z.boolean()
 });
 
@@ -1257,6 +1269,7 @@ export const zMailStarRequest = z.object({
 });
 
 export const zMailStarResponse = z.object({
+    mutationId: z.string().nullish(),
     starred: z.boolean()
 });
 
@@ -1438,9 +1451,11 @@ export const zMailTrashRequest = z.object({
 
 export const zMailTrashResponse = z.union([
     z.object({
+        mutationId: z.string().nullish(),
         restored: z.boolean()
     }),
     z.object({
+        mutationId: z.string().nullish(),
         trashed: z.boolean()
     })
 ]);
@@ -1456,6 +1471,7 @@ export const zMailUnreadRequest = z.object({
 });
 
 export const zMailUnreadResponse = z.object({
+    mutationId: z.string().nullish(),
     unread: z.boolean()
 });
 
@@ -3413,7 +3429,7 @@ export const zMailAliasesQuery = z.object({
  */
 export const zMailAliasesResponse2 = zMailAliasesResponse;
 
-export const zMailArchiveBody = zMailThreadActionRequest;
+export const zMailArchiveBody = zMailTrashRequest;
 
 export const zMailArchiveQuery = z.object({
     account: z.string()
@@ -3634,6 +3650,16 @@ export const zMailMessageQuery2 = z.object({
  */
 export const zMailMessageResponse2 = zMailMessageResponse;
 
+export const zMailMutationStatusQuery = z.object({
+    account: z.string(),
+    jobId: z.string()
+});
+
+/**
+ * Durable mail mutation status
+ */
+export const zMailMutationStatusResponse2 = zMailMutationStatusResponse;
+
 export const zMailNotificationPreviewQuery = z.object({
     account: z.string()
 });
@@ -3755,7 +3781,8 @@ export const zMailSignatureResponse2 = zMailSignatureResponse;
 export const zMailSpamBody = zMailThreadActionRequest;
 
 export const zMailSpamQuery = z.object({
-    account: z.string()
+    account: z.string(),
+    async: z.boolean().nullish()
 });
 
 /**
@@ -3766,7 +3793,8 @@ export const zMailSpamResponse = zMailSpammedResponse;
 export const zMailStarBody = zMailStarRequest;
 
 export const zMailStarQuery = z.object({
-    account: z.string()
+    account: z.string(),
+    async: z.boolean().nullish()
 });
 
 /**
@@ -3841,7 +3869,8 @@ export const zMailTotalCountResponse2 = zMailTotalCountResponse;
 export const zMailTrashBody = zMailTrashRequest;
 
 export const zMailTrashQuery = z.object({
-    account: z.string()
+    account: z.string(),
+    async: z.boolean().nullish()
 });
 
 /**
@@ -3852,7 +3881,8 @@ export const zMailTrashResponse2 = zMailTrashResponse;
 export const zMailUnreadBody = zMailUnreadRequest;
 
 export const zMailUnreadQuery = z.object({
-    account: z.string()
+    account: z.string(),
+    async: z.boolean().nullish()
 });
 
 /**

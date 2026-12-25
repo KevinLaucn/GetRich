@@ -58,11 +58,12 @@ audit: try {
   const rawMimeAudit = process.argv.includes('--mail-raw-mime');
   const blockSenderAudit = process.argv.includes('--mail-block-sender');
   const rowContextAudit = process.argv.includes('--mail-row-context');
+  const mutationAudit = process.argv.includes('--mail-mutation-async');
   const sendAudit = process.argv.includes('--mail-send-queue');
   const sendHistoryAudit = process.argv.includes('--mail-send-history');
   const readStateAudit = process.argv.includes('--mail-read-state');
   let readAuditState;
-  const localRefreshAudit = readStateAudit || rawMimeAudit || blockSenderAudit || rowContextAudit || sendAudit || sendHistoryAudit || process.argv.includes('--mail-local-refresh');
+  const localRefreshAudit = mutationAudit || readStateAudit || rawMimeAudit || blockSenderAudit || rowContextAudit || sendAudit || sendHistoryAudit || process.argv.includes('--mail-local-refresh');
   const rawFixture = (id) => id === 'c'.repeat(64)
     ? 'From: newer@example.test\r\nDate: Mon, 14 Dec 2026 02:00:00 GMT\r\nMessage-ID: <newest@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=browser-test\r\n\r\n--browser-test\r\nContent-Disposition: attachment; filename="proof.bin"\r\n\r\noriginal attachment\r\n--browser-test--\r\n'
     : 'MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nolder raw source\r\n';
@@ -74,6 +75,14 @@ audit: try {
   const fixtureRecipient = { email: 'to-only@example.test', name: '只是收件人' };
   const mailWrites = [];
   let rowArchived = false;
+  const mutationJobs = new Map();
+  const mutationPosts = [];
+  const mutationRows = new Map();
+  let releaseMutationPost;
+  let failMutationCounts = false;
+  let failedCountReads = 0;
+  const mutationThread = '709e1111-0000-4000-8000-000000000001';
+  const mutationSecond = '709e1111-0000-4000-8000-000000000002';
   const fixturePreferences = {
     mailRemoteImagesEnabled: false, mailRemoteImagesMode: 'manual', mailOpenTrackingEnabled: false,
     mailBlockTrackersEnabled: true, mailNotificationsEnabled: false, mailNotificationScope: 'all',
@@ -125,6 +134,10 @@ audit: try {
     const mailbox = 'a'.repeat(64);
     const thread = '709e1111-0000-4000-8000-000000000001';
     const base = '/api/mail/';
+    if (mutationAudit) {
+      mutationRows.set(mailbox, new Map([[mutationThread, { id: mutationThread, folder: 'inbox', unread: true, starred: false }], [mutationSecond, { id: mutationSecond, folder: 'inbox', unread: true, starred: false }]]));
+      mutationRows.set('e'.repeat(64), new Map([[mutationThread, { id: mutationThread, folder: 'inbox', unread: true, starred: false }]]));
+    }
     let fixtureUnread = true;
     let refuseUnread = false;
     let deferNextReadThread = true;
@@ -148,7 +161,7 @@ audit: try {
         body: Buffer.from(JSON.stringify(response)).toString('base64'),
       }).catch((error) => {
         // Closing the menu or switching routes aborts outstanding fixture reads.
-        if ((!blockSenderAudit && !rowContextAudit && !sendAudit && !sendHistoryAudit && !readStateAudit) || error.message !== 'Invalid InterceptionId.') throw error;
+        if ((!mutationAudit && !blockSenderAudit && !rowContextAudit && !sendAudit && !sendHistoryAudit && !readStateAudit) || error.message !== 'Invalid InterceptionId.') throw error;
       });
       if (sendHistoryAudit && path === base + 'send-history') {
         const selected = new URL(request.url).searchParams.get('account');
@@ -191,6 +204,31 @@ audit: try {
         fixtureUnread = payload.unread;
         return void await send({unread:fixtureUnread});
       }
+      if (mutationAudit && request.method === 'POST' && ['archive','trash','unread','star','spam'].some(action => path === base + action)) {
+        const account = new URL(request.url).searchParams.get('account');
+        const action = path.slice(base.length);
+        const payload = JSON.parse(request.postData);
+        const row = mutationRows.get(account)?.get(payload.thread);
+        assert.ok(row);
+        mutationPosts.push({action, account, ...payload, async: new URL(request.url).searchParams.get('async')});
+        if (action === 'archive') {
+          row.folder = payload.restore ? 'inbox' : 'archive';
+          return void await send({archived: !payload.restore});
+        }
+        assert.equal(new URL(request.url).searchParams.get('async'), 'true');
+        const jobId = crypto.randomUUID();
+        mutationJobs.set(jobId, {state: 'pending', row, action, payload});
+        if (mutationPosts.length === 1) await new Promise(resolve => { releaseMutationPost = resolve; });
+        const result = action === 'trash' ? payload.restore ? {restored:true} : {trashed:true}
+          : action === 'unread' ? {unread:payload.unread} : action === 'star' ? {starred:payload.starred} : {spammed:true};
+        return void await send({...result, mutationId:jobId});
+      }
+      if (mutationAudit && path === base + 'mutation-status') {
+        const jobId = new URL(request.url).searchParams.get('jobId');
+        const job = mutationJobs.get(jobId);
+        assert.ok(job, 'status must reference a real receipt');
+        return void await send({state:job.state, ...(job.state === 'failed' ? {errorCode:'mail_mutation_partial'} : {})});
+      }
       if (rowContextAudit && request.method === 'POST' && path === base + 'archive') {
         mailWrites.push({ account: new URL(request.url).searchParams.get('account'), ...JSON.parse(request.postData) });
         rowArchived = true;
@@ -229,8 +267,8 @@ audit: try {
       if (path === '/api/account/session') return void await send({ email: 'dialog-test@example.test', isSuperAdmin: false });
       if ((blockSenderAudit || sendAudit) && path === '/api/account/mail-preferences') return void await send(fixturePreferences);
       if (path === base + 'accounts') return void await send({ accounts: [
-        { id: mailbox, email: 'fixture@example.test', provider: 'google', ...(blockSenderAudit || rowContextAudit || sendAudit || readStateAudit ? { canWrite: true, aliases: ['alias@example.test'] } : {}), ...(sendAudit ? { signatureHtml: '<p>Signature A</p>' } : {}) },
-        ...(sendAudit ? [
+        { id: mailbox, email: 'fixture@example.test', provider: 'google', ...(mutationAudit || blockSenderAudit || rowContextAudit || sendAudit || readStateAudit ? { canWrite: true, aliases: ['alias@example.test'] } : {}), ...(sendAudit ? { signatureHtml: '<p>Signature A</p>' } : {}) },
+        ...(sendAudit || mutationAudit ? [
           { id: 'e'.repeat(64), email: 'second@example.test', provider: 'google', canWrite: true, signatureHtml: '<p>Signature B</p>' },
           { id: 'f'.repeat(64), email: 'readonly@example.test', provider: 'google', canWrite: false },
         ] : []),
@@ -242,6 +280,16 @@ audit: try {
       }
       if (path === base + 'inbox') {
         const view = new URL(request.url).searchParams.get('view') ?? 'inbox';
+        if (mutationAudit) {
+          const selected = new URL(request.url).searchParams.get('account');
+          const rows = [...(mutationRows.get(selected)?.values() ?? [])]
+            .filter(row => view === 'all' ? ['inbox','archive'].includes(row.folder)
+              : view === 'starred' ? row.starred && ['inbox','archive'].includes(row.folder) : row.folder === view);
+          return void await send({source:'archive',nextCursor:null,threads:rows.map(({folder,...row})=>({
+            ...row, subject:row.id===mutationThread?'Fixture A':'Fixture B', participants:sender,
+            snippet:'Fixture content',hasAttachments:false,timestamp:1781999999,count:1,
+          }))});
+        }
         if (rowContextAudit && (view === 'inbox' && rowArchived || view === 'archive' && !rowArchived))
           return void await send({ source: 'archive', nextCursor: null, threads: [] });
         // The workspace also prefetches other folders. Only the post-sync
@@ -290,6 +338,17 @@ audit: try {
       }
       if (path === base + 'thread-route') return void await send({ account: mailbox, thread: { id: thread, subject: original.subject, unread: readStateAudit && fixtureUnread, starred: false } });
       if (path === base + 'total-count') return void await send({ totalCount: 3 });
+      if (mutationAudit && (path === base + 'unread-count' || path === base + 'sidebar-counts')) {
+        if (failMutationCounts) { failedCountReads++; return void await send({error:'provider_unavailable'},503); }
+        const selected = new URL(request.url).searchParams.get('account');
+        const rows = [...(mutationRows.get(selected)?.values() ?? [])];
+        const count = folder => rows.filter(row=>row.folder===folder && row.unread).length;
+        return void await send(path.endsWith('unread-count') ? {unreadCount:count('inbox')} : {
+          allCount:rows.filter(row=>['inbox','archive'].includes(row.folder)).length,importantCount:0,
+          junkUnreadCount:count('junk'),trashUnreadCount:count('trash'),
+        });
+      }
+      if (path === base + 'sidebar-counts') return void await send({allCount:1,importantCount:0,junkUnreadCount:0,trashUnreadCount:0});
       if (path === base + 'unread-count') return void await send({ unreadCount: 0 });
       return void await send({ error: 'not_found' }, 404);
     });
@@ -524,7 +583,9 @@ audit: try {
     releaseDetail();
     await check(renderedMailBody('本地旧邮件正文'));
     await check(`document.querySelector('${unreadAction}')?.getAttribute('aria-label')?.includes('未读')`);
+    for (let i=0; i<40 && readAuditState.unreadRequests.length === 0; i++) await wait(100);
     assert.deepEqual(readAuditState.unreadRequests, [false], 'Viewing a loaded thread marks it read exactly once');
+    await check(`!document.querySelector('${unreadAction}').disabled`);
     await click(unreadAction);
     await check(`document.querySelector('${unreadAction}')?.getAttribute('aria-label')?.includes('已读')`);
     await wait(100);
@@ -546,6 +607,7 @@ audit: try {
     assert.deepEqual(readAuditState.unreadRequests, [false,true,false]);
     releaseDetail();
     await check(`document.querySelector('${unreadAction}')?.getAttribute('aria-label')?.includes('未读')`);
+    for (let i=0; i<40 && readAuditState.unreadRequests.length < 4; i++) await wait(100);
     assert.deepEqual(readAuditState.unreadRequests, [false,true,false,false], 'Direct link uses the same one-time read transition');
     await key('Escape', 'Escape', 27);
     await check(`!!document.querySelector('${row}:not(.unread)')`);
@@ -755,6 +817,133 @@ audit: try {
     assert.equal(await evaluate(action('屏蔽发件人')), false);
     assert.deepEqual(mailWrites, ['/api/account/mail-preferences']);
     console.log('Block sender: row right-click, keyboard context and thread menu agree on verified From; no automatic move and cancelled opt-in resets.');
+    break audit;
+  }
+  if (mutationAudit) {
+    const row = id => `[data-mail-row-key="${id}"]`;
+    const present = id => `!!document.querySelector(${JSON.stringify(row(id))})`;
+    const nav = label => click(`[aria-label="邮箱导航"] [data-workspace-row="${label}"]`);
+    const action = async (id, label) => {
+      await pointer(row(id),'right');
+      await check(`[...document.querySelectorAll('[role=menuitem]')].some(el=>el.textContent.includes(${JSON.stringify(label)}))`);
+      await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(el=>el.textContent.includes(${JSON.stringify(label)})).click()`);
+    };
+    const account = async email => {
+      await click('.mx-account-trigger');
+      await check(`[...document.querySelectorAll('[role=menuitemradio]')].some(el=>el.textContent.includes(${JSON.stringify(email)}))`);
+      await evaluate(`[...document.querySelectorAll('[role=menuitemradio]')].find(el=>el.textContent.includes(${JSON.stringify(email)})).click()`);
+      await check(`document.querySelector('.mx-account-trigger').textContent.includes(${JSON.stringify(email)})`);
+    };
+    const waitJob = async n => {
+      for (let i=0;i<75 && mutationJobs.size<n;i++) await wait(75);
+      assert.equal(mutationJobs.size,n);
+      return [...mutationJobs.values()][n-1];
+    };
+    const complete = (job, succeeded=true) => {
+      if (succeeded) {
+        if (job.action==='trash') job.row.folder=job.payload.restore?'inbox':'trash';
+        else if (job.action==='star') job.row.starred=job.payload.starred;
+        else if (job.action==='unread') job.row.unread=job.payload.unread;
+      }
+      job.state=succeeded?'succeeded':'failed';
+    };
+    const toast = label => `[...document.querySelectorAll('[data-sonner-toast]')].some(el=>el.textContent.includes(${JSON.stringify(label)}))`;
+    await check(present(mutationThread));
+    await check(present(mutationSecond));
+    await action(mutationThread,'移至废纸篓');
+    // The request has not even been acknowledged: destination and source
+    // both project immediately, and a mailbox switch cannot leak the overlay.
+    const trash = await waitJob(1);
+    await check(`!${present(mutationThread)} && ${present(mutationSecond)}`);
+    assert.equal(typeof releaseMutationPost,'function');
+    await nav('废纸篓');
+    await check(present(mutationThread));
+    await nav('收件箱');
+    await check(`!${present(mutationThread)} && ${present(mutationSecond)}`);
+    await account('second@example.test');
+    await check(present(mutationThread));
+    await account('fixture@example.test');
+    await check(`!${present(mutationThread)} && ${present(mutationSecond)}`);
+    assert.equal(mutationPosts.length,1);
+    releaseMutationPost();
+    await wait(650);
+    assert.equal(await evaluate(toast('已移至废纸篓')),false);
+    complete(trash);
+    await check(toast('已移至废纸篓'));
+    await nav('废纸篓');
+    await check(present(mutationThread));
+    await action(mutationThread,'从废纸篓恢复');
+    const failed = await waitJob(2);
+    await check(`!${present(mutationThread)}`);
+    await nav('收件箱');
+    await check(present(mutationThread));
+    complete(failed,false);
+    await check(toast('恢复邮件未能完全完成'));
+    await check(`!${present(mutationThread)}`);
+    await nav('废纸篓');
+    await check(present(mutationThread));
+    await action(mutationThread,'从废纸篓恢复');
+    const restore = await waitJob(3);
+    await nav('收件箱');
+    await check(present(mutationThread));
+    complete(restore);
+    await check(toast('已恢复到收件箱'));
+    await action(mutationThread,'收藏');
+    const star = await waitJob(4);
+    await nav('收藏');
+    await check(present(mutationThread));
+    complete(star);
+    await wait(1400);
+    await nav('收件箱');
+    await check(present(mutationThread));
+    await action(mutationThread,'标记为已读');
+    const read = await waitJob(5);
+    await check(`${present(mutationThread)} && !document.querySelector(${JSON.stringify(row(mutationThread))}).classList.contains('unread')`);
+    await nav('所有邮件');
+    await check(`${present(mutationThread)} && !document.querySelector(${JSON.stringify(row(mutationThread))}).classList.contains('unread')`);
+    complete(read);
+    await wait(1300);
+    await nav('收件箱');
+    failMutationCounts = true;
+    await action(mutationThread,'归档');
+    await check(toast('已完成并归档'));
+    await nav('已归档');
+    await check(present(mutationThread));
+    await action(mutationThread,'恢复到收件箱');
+    await check(`!${present(mutationThread)}`);
+    await nav('收件箱');
+    await check(`${present(mutationThread)} && ${present(mutationSecond)}`);
+    // The archive restore is visible optimistically before its read-back.
+    // Wait for its conflicting actions to be re-enabled before selecting both.
+    for(let i=0;i<60;i++){
+      await pointer(row(mutationThread),'right');
+      const allowed=await evaluate("!!document.querySelector('[role=menuitem][data-glide-row=archive]')");
+      await key('Escape','Escape',27);
+      if(allowed) break;
+      if(i===59) assert.fail('Archive restore did not settle');
+      await wait(100);
+    }
+    assert.ok(failedCountReads > 0, 'Ancillary counts failed while archive and restore still settled');
+    failMutationCounts = false;
+    // Batch admission sends distinct thread writes without treating either
+    // queued receipt as a success. A partial failure restores actual state.
+    await evaluate(`document.querySelector(${JSON.stringify(row(mutationThread))}).focus()`);
+    await key('a','KeyA',65,2);
+    await check("!!document.querySelector('[aria-label=批量邮件操作]')");
+    await evaluate("[...document.querySelectorAll('[aria-label=批量邮件操作] button')].find(el=>el.textContent.includes('操作')).click()");
+    await check("[...document.querySelectorAll('[role=menuitem]')].some(el=>el.textContent.includes('移到废纸篓'))");
+    await evaluate("[...document.querySelectorAll('[role=menuitem]')].find(el=>el.textContent.includes('移到废纸篓')).click()");
+    const batchLast=await waitJob(7);
+    const batchFirst=[...mutationJobs.values()][5];
+    await check(`!${present(mutationThread)} && !${present(mutationSecond)}`);
+    assert.equal(await evaluate(toast('已对 2 个会话')),false);
+    complete(batchFirst);
+    complete(batchLast,false);
+    await check(toast('部分会话'));
+    const failedRow=batchLast.row.id;
+    await check(present(failedRow));
+    assert.equal(mutationPosts.filter(({action})=>action!=='archive').length,7);
+    console.log('Mail mutation async: delayed admission, stale lists, folder and account switch, success and failed restore, star/read, internal archive/restore despite count errors and batch reconciliation verified.');
     break audit;
   }
   if (rowContextAudit) {

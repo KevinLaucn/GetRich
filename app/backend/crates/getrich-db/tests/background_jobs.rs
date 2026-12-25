@@ -1378,3 +1378,213 @@ async fn terminal_mail_mutation_notice_is_owner_scoped_and_deduplicated() {
         .bind(workspace).bind(&key).fetch_one(&db).await.unwrap();
     assert_eq!((event_count, delivery_count), (1, 1));
 }
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL fixture from scripts/check-db-migrations.sh"]
+async fn mail_mutation_receipts_are_scoped_and_unrelated_backoff_does_not_block() {
+    let port = std::env::var("GETRICH_JOB_FIXTURE_PORT").unwrap();
+    let password = std::env::var("GETRICH_JOB_FIXTURE_PASSWORD").unwrap();
+    let db = open_url_pool(
+        &format!("postgresql://facai_owner:{password}@127.0.0.1:{port}/facai"),
+        4,
+    )
+    .await
+    .unwrap();
+    let workspace: Uuid = sqlx::query_scalar(
+        "INSERT INTO facai.workspaces (slug, name)
+         VALUES ('mail-mutation-receipt-fixture','Mail mutation receipts') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let queue = BackgroundJobQueue::new(db.clone(), workspace, "mail_mutations").unwrap();
+    let account = Uuid::new_v4();
+    let wrong_account = Uuid::new_v4();
+    let owner = "fixture-owner";
+    let thread = Uuid::new_v4().to_string();
+    let different_thread = Uuid::new_v4().to_string();
+    let make = |thread: &str, id: &str| {
+        serde_json::json!({
+            "workspaceId": workspace, "accountId": account, "ownerScope": owner,
+            "threadRef": thread, "nextStep":0,
+            "steps":[{"kind":"trash","id":id,"trashed":true}]
+        })
+    };
+    let started: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let first = queue
+        .enqueue_mail_mutation(
+            &account.to_string(),
+            &Uuid::new_v4().to_string(),
+            &make(&thread, "first"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        queue
+            .mail_mutation_status_for_owner(first.id, owner, workspace, account)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        "pending"
+    );
+    assert!(
+        queue
+            .mail_mutation_status_for_owner(first.id, "wrong", workspace, account)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        queue
+            .mail_mutation_status_for_owner(first.id, owner, workspace, wrong_account)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        queue
+            .mail_mutation_status_for_owner(first.id, owner, Uuid::new_v4(), account)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        queue
+            .has_pending_mail_mutation_targets(
+                &account.to_string(),
+                &thread,
+                &["first".into()],
+                "folder",
+                started
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        queue
+            .has_pending_mail_mutation_targets(
+                &account.to_string(),
+                &different_thread,
+                &["first".into()],
+                "folder",
+                started
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !queue
+            .has_pending_mail_mutation_targets(
+                &account.to_string(),
+                &thread,
+                &["first".into()],
+                "read",
+                started
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !queue
+            .has_pending_mail_mutation_targets(
+                &account.to_string(),
+                &different_thread,
+                &["second".into()],
+                "folder",
+                started
+            )
+            .await
+            .unwrap()
+    );
+    let claimed = queue
+        .claim(&["mail.mutate"], 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, first.id);
+    let second = queue
+        .enqueue_mail_mutation(
+            &account.to_string(),
+            &Uuid::new_v4().to_string(),
+            &make(&different_thread, "second"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        queue
+            .claim(&["mail.mutate"], 120_000)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    queue
+        .finish(
+            first.id,
+            claimed.lease_token.unwrap(),
+            "failed",
+            Some("provider_unavailable"),
+            Some(Utc::now() + Duration::minutes(2)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let after_backoff = queue
+        .claim(&["mail.mutate"], 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_backoff.id, second.id);
+    queue
+        .finish(
+            second.id,
+            after_backoff.lease_token.unwrap(),
+            "succeeded",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        queue
+            .mail_mutation_status_for_owner(second.id, owner, workspace, account)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        "succeeded"
+    );
+    // A job committed after planner start still fences stale label targets.
+    assert!(
+        queue
+            .has_pending_mail_mutation_targets(
+                &account.to_string(),
+                &different_thread,
+                &["second".into()],
+                "folder",
+                started
+            )
+            .await
+            .unwrap()
+    );
+    let fresh: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(
+        !queue
+            .has_pending_mail_mutation_targets(
+                &account.to_string(),
+                &different_thread,
+                &["second".into()],
+                "folder",
+                fresh
+            )
+            .await
+            .unwrap()
+    );
+}

@@ -26,6 +26,7 @@ const actions: Array<{
   danger?: boolean;
 }> = [
   { id: 'archive', icon: Archive, label: '归档' },
+  { id: 'restoreArchive', icon: RotateCcw, label: '恢复到收件箱' },
   { id: 'read', icon: MailOpen, label: '标记为已读' },
   { id: 'unread', icon: Mail, label: '标记为未读' },
   { id: 'star', icon: Star, label: '收藏' },

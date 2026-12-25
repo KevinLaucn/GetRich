@@ -2153,6 +2153,13 @@ impl MailUnreadRequest {
 #[serde(deny_unknown_fields)]
 pub struct MailUnreadResponse {
     pub unread: bool,
+    /// Present only when a newer client explicitly requests asynchronous admission.
+    #[serde(
+        default,
+        rename = "mutationId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mutation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -2172,6 +2179,13 @@ impl MailStarRequest {
 #[serde(deny_unknown_fields)]
 pub struct MailStarResponse {
     pub starred: bool,
+    /// Present only when a newer client explicitly requests asynchronous admission.
+    #[serde(
+        default,
+        rename = "mutationId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mutation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -2209,13 +2223,36 @@ pub struct MailArchivedResponse {
 #[serde(deny_unknown_fields)]
 pub struct MailSpammedResponse {
     pub spammed: bool,
+    /// Present only when a newer client explicitly requests asynchronous admission.
+    #[serde(
+        default,
+        rename = "mutationId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mutation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(untagged)]
 pub enum MailTrashResponse {
-    Restored { restored: bool },
-    Trashed { trashed: bool },
+    Restored {
+        restored: bool,
+        #[serde(
+            default,
+            rename = "mutationId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        mutation_id: Option<String>,
+    },
+    Trashed {
+        trashed: bool,
+        #[serde(
+            default,
+            rename = "mutationId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        mutation_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2609,6 +2646,47 @@ impl AccountQuery {
     pub fn is_valid(&self) -> bool {
         is_opaque_id(&self.account)
     }
+}
+
+/// Explicit client opt-in preserves the response contract for old desktop clients.
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct MailMutationQuery {
+    pub account: String,
+    #[serde(default, rename = "async")]
+    pub async_mode: Option<bool>,
+}
+impl MailMutationQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailMutationStatusQuery {
+    pub account: String,
+    pub job_id: String,
+}
+impl MailMutationStatusQuery {
+    pub fn is_valid(&self) -> bool {
+        is_opaque_id(&self.account) && uuid::Uuid::parse_str(&self.job_id).is_ok()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MailMutationState {
+    Pending,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailMutationStatusResponse {
+    pub state: MailMutationState,
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema, IntoParams)]

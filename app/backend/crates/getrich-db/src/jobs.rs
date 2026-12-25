@@ -689,9 +689,9 @@ impl BackgroundJobQueue {
         // request runs under this lock. The subsequent SQL snapshot sees all
         // committed running rows, including rows claimed by another instance.
         let mut tx = self.pool.begin().await?;
-        if self.queue == "mail_send" {
+        if matches!(self.queue.as_str(), "mail_send" | "mail_mutations") {
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 62487))")
-                .bind(format!("mail_send:{}", self.workspace_id))
+                .bind(format!("{}:{}", self.queue, self.workspace_id))
                 .execute(&mut *tx)
                 .await?;
         }
@@ -707,8 +707,31 @@ impl BackgroundJobQueue {
                  AND ($2 <> 'mail_mutations' OR NOT EXISTS (
                    SELECT 1 FROM facai.background_jobs older
                    WHERE older.workspace_id=j.workspace_id AND older.queue=j.queue
-                     AND older.subject_ref=j.subject_ref AND older.status IN ('pending','running')
-                     AND (older.created_at, older.id) < (j.created_at, j.id)
+                     AND older.subject_ref=j.subject_ref AND older.id<>j.id
+                     AND (
+                       (older.status='running' AND older.lease_until>statement_timestamp())
+                       OR (older.status IN ('pending','running')
+                           AND (older.created_at, older.id) < (j.created_at, j.id)
+                           AND (
+                             older.status='running' OR older.next_run_at<=statement_timestamp()
+                             OR (older.payload->>'threadRef' IS NOT NULL AND
+                                 older.payload->>'threadRef'=j.payload->>'threadRef')
+                             OR EXISTS (
+                               SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(older.payload->'steps')='array' THEN older.payload->'steps' ELSE '[]'::jsonb END) a
+                               CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(j.payload->'steps')='array' THEN j.payload->'steps' ELSE '[]'::jsonb END) b
+                               WHERE a->>'id'=b->>'id'
+                                  OR (a->'ids') ? (b->>'id')
+                                  OR (b->'ids') ? (a->>'id')
+                                  OR EXISTS (
+                                    SELECT 1 FROM jsonb_array_elements_text(
+                                      CASE WHEN jsonb_typeof(a->'ids')='array'
+                                        THEN a->'ids' ELSE '[]'::jsonb END) x
+                                    WHERE (b->'ids') ? x
+                                  )
+                             )
+                           )
+                       )
+                     )
                  ))
                  AND ($2 <> 'mail_send' OR NOT EXISTS (
                    SELECT 1 FROM facai.background_jobs older
@@ -846,19 +869,76 @@ impl BackgroundJobQueue {
         Ok(job)
     }
 
-    /// Do not derive new inverse targets from a mailbox whose previous
-    /// mutation still has an unresolved provider outcome.
-    pub async fn has_pending_mail_mutation(&self, subject: &str) -> Result<bool, DbError> {
+    /// A pending action fences only overlapping messages in the same label
+    /// domain. Independent threads/labels may be admitted without waiting for
+    /// a previous provider attempt or its backoff.
+    pub async fn has_pending_mail_mutation_targets(
+        &self,
+        subject: &str,
+        thread_ref: &str,
+        message_ids: &[String],
+        domain: &str,
+        started_at: chrono::DateTime<Utc>,
+    ) -> Result<bool, DbError> {
         let found: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM facai.background_jobs j
-             WHERE j.workspace_id=$1 AND j.queue='mail_mutations' AND j.subject_ref=$2
-               AND j.status IN ('pending','running'))",
+             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(j.payload->'steps')='array' THEN j.payload->'steps' ELSE '[]'::jsonb END) step
+             WHERE j.workspace_id=$1 AND j.queue='mail_mutations' AND j.job_type='mail.mutate' AND j.subject_ref=$2
+               AND (j.status IN ('pending','running') OR j.updated_at >= $6)
+               AND (
+                  j.payload->>'threadRef' = $3
+                  OR step->>'id' = ANY($4::text[])
+                  OR (step->'ids') ?| $4::text[]
+               )
+               AND CASE $5
+                 WHEN 'read' THEN step->>'kind'='labels'
+                   AND ((step->'add') ? 'UNREAD' OR (step->'remove') ? 'UNREAD')
+                 WHEN 'star' THEN step->>'kind'='labels'
+                   AND ((step->'add') ? 'STARRED' OR (step->'remove') ? 'STARRED')
+                 ELSE step->>'kind'='trash' OR (step->>'kind'='labels'
+                   AND ((step->'add') ?| ARRAY['INBOX','TRASH','SPAM']
+                     OR (step->'remove') ?| ARRAY['INBOX','TRASH','SPAM']))
+               END)",
         )
         .bind(self.workspace_id)
         .bind(subject)
+        .bind(thread_ref)
+        .bind(message_ids)
+        .bind(domain)
+        .bind(started_at)
         .fetch_one(&self.pool)
         .await?;
         Ok(found)
+    }
+
+    /// Receipt lookup is scoped by both the authenticated owner and resolved
+    /// mailbox identity. Never return job payload or provider credentials.
+    pub async fn mail_mutation_status_for_owner(
+        &self,
+        id: Uuid,
+        owner: &str,
+        workspace: Uuid,
+        account: Uuid,
+    ) -> Result<Option<(String, Option<String>)>, DbError> {
+        let row = sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT j.status, CASE WHEN j.status IN ('failed','blocked','cancelled') THEN
+                 (SELECT r.error_code FROM facai.background_job_runs r
+                  WHERE r.workspace_id=j.workspace_id AND r.job_id=j.id
+                  ORDER BY r.attempt DESC LIMIT 1)
+                 ELSE NULL END
+             FROM facai.background_jobs j
+             WHERE j.workspace_id=$1 AND j.queue='mail_mutations' AND j.job_type='mail.mutate'
+               AND j.id=$2 AND j.subject_ref=$3 AND j.payload->>'ownerScope'=$4
+               AND j.payload->>'workspaceId'=$5 AND j.payload->>'accountId'=$3",
+        )
+        .bind(self.workspace_id)
+        .bind(id)
+        .bind(account.to_string())
+        .bind(owner)
+        .bind(workspace.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
     }
 
     /// Persist the exact resumable mutation cursor only with the current lease.

@@ -325,6 +325,22 @@ impl MailArchiveStore {
         Ok(count.and_then(|value| u64::try_from(value).ok()))
     }
 
+    pub async fn inbox_unread_count(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+    ) -> Result<Option<u64>, DbError> {
+        let count: Option<i64> =
+            sqlx::query_scalar("SELECT facai.local_mail_inbox_unread_count($1,$2,$3)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count.and_then(|value| u64::try_from(value).ok()))
+    }
+
     pub async fn sidebar_conversation_counts(
         &self,
         app_id: &str,
@@ -429,6 +445,50 @@ impl MailArchiveStore {
                 }
             })
             .collect())
+    }
+
+    /// Workflow state is local; provider labels remain authoritative and unchanged.
+    pub async fn set_gmail_workflow_archive(
+        &self,
+        app_id: &str,
+        region: &str,
+        grant_id: &str,
+        ext_message_ids: &[String],
+        archived: bool,
+        auth_generation: i32,
+    ) -> Result<bool, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT facai.set_gmail_workflow_archive($1, $2, $3, $4, $5, $6)")
+                .bind(app_id)
+                .bind(region)
+                .bind(grant_id)
+                .bind(ext_message_ids)
+                .bind(archived)
+                .bind(auth_generation)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// The parent send's admission time fences later manual workflow actions.
+    pub async fn set_gmail_workflow_archive_after_send(
+        &self,
+        app_id: &str,
+        grant_id: &str,
+        ext_message_ids: &[String],
+        auth_generation: i32,
+        send_job_id: Uuid,
+    ) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT facai.set_gmail_workflow_archive($1, 'google', $2, $3, true, $4, $5)",
+        )
+        .bind(app_id)
+        .bind(grant_id)
+        .bind(ext_message_ids)
+        .bind(auth_generation)
+        .bind(send_job_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn patch_gmail_message_labels(

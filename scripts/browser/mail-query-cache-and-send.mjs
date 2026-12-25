@@ -263,7 +263,7 @@ regression: try {
     }
     if (path === '/api/mail/sidebar-counts') {
       mailTotalRequests++;
-      return reply(200, { allCount: mailTotalCount, importantCount: 7 });
+      return reply(200, { allCount: mailTotalCount, importantCount: 7, junkUnreadCount: 0, trashUnreadCount: 0 });
     }
     if (path === '/api/mail/sync-status' || path === '/api/mail/sync-status-batch') {
       assert.equal(request.method, 'GET');
@@ -375,6 +375,8 @@ regression: try {
     if (path === '/api/mail/trash' && folderMembershipAudit) {
       const body = request.postData ? JSON.parse(request.postData) : {};
       trashedFixture = !body.restore;
+      // Explicit restore is a move to Inbox and clears the internal archive.
+      if (body.restore) archivedFixture = false;
       return reply(200, body.restore ? { restored: true } : { trashed: true });
     }
     if (path === '/api/mail/archive') {
@@ -612,32 +614,30 @@ regression: try {
       await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
     };
     const row = '[data-mail-row-key="' + T_COLD + '"]';
+    const clickWhen = async (selector) => until(
+      '(() => { const el = document.querySelector(' + JSON.stringify(selector) + '); if (!el || el.disabled) return false; el.click(); return true; })()'
+    );
     await nav('所有邮件');
-    await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
-    await evaluate('document.querySelector(' + JSON.stringify(row) + ').click()');
-    await until("Boolean(document.querySelector('[data-mail-action=archive]:not(:disabled)'))");
-    await evaluate("document.querySelector('[data-mail-action=archive]').click()");
+    await clickWhen(row);
+    await clickWhen('[data-mail-action=archive]:not(:disabled)');
     await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
     await until("!document.querySelector('[data-mail-action=archive]')");
     for (let i = 0; i < 60 && !archivedFixture; i++) await wait(40);
     assert.ok(archivedFixture);
     await nav('已归档');
-    await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
-    await evaluate('document.querySelector(' + JSON.stringify(row) + ').click()');
-    await until("Boolean(document.querySelector('[data-mail-action=trash]:not(:disabled)'))");
-    await evaluate("document.querySelector('[data-mail-action=trash]').click()");
+    await clickWhen(row);
+    await clickWhen('[data-mail-action=trash]:not(:disabled)');
     await nav('废纸篓');
-    await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
-    await evaluate('document.querySelector(' + JSON.stringify(row) + ').click()');
-    await until("Boolean(document.querySelector('[data-mail-action=trash]:not(:disabled)'))");
-    await evaluate("document.querySelector('[data-mail-action=trash]').click()");
+    await clickWhen(row);
+    await clickWhen('[data-mail-action=trash]:not(:disabled)');
     await until('!document.querySelector(' + JSON.stringify(row) + ')');
     await nav('收件箱');
-    await until("!document.querySelector('[data-mail-row-key]')");
-    await nav('已归档');
     await until('Boolean(document.querySelector(' + JSON.stringify(row) + '))');
+    await nav('已归档');
+    await until('!document.querySelector(' + JSON.stringify(row) + ')');
     for (let i = 0; i < 60 && trashedFixture; i++) await wait(40);
     assert.equal(trashedFixture, false);
+    assert.equal(archivedFixture, false);
 
     // Seed an authoritative receipt, then reload the same browser. The scope
     // must survive a document replacement, not another session or server.
@@ -660,7 +660,7 @@ regression: try {
     await until(`Boolean(document.querySelector('[data-mail-row-key="${T_SENT}"]'))`);
     await until(`!document.querySelector('[data-mail-row-key="send-attempt:receipt-fixture"]')`);
     assert.equal(sendRequests.length, 0);
-    console.log('Verified archived membership, restore without fake Inbox, confirmed receipt reload and canonical settlement; no send.');
+    console.log('Verified internal archive membership, restore into Inbox, confirmed receipt reload and canonical settlement; no send.');
     break regression;
   }
   if (sendFailureAudit) {

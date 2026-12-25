@@ -190,6 +190,7 @@ jobs:
           node scripts/browser/integration-settings.mjs
           node scripts/browser/focus-audit.mjs
           node scripts/browser/focus-audit.mjs --mail-row-context
+          node scripts/browser/focus-audit.mjs --mail-mutation-async
           node scripts/browser/chat-workspace-unified.mjs
 
   build-amd64:

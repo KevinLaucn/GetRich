@@ -109,6 +109,7 @@ const groups: Record<string, readonly [keyof typeof load, boolean]> = {
   "mailInbox": ['mail', true],
   "mailInlineImage": ['mail', true],
   "mailMessage": ['mail', true],
+  "mailMutationStatus": ['mail', true],
   "mailNotificationPreview": ['mail', true],
   "mailResync": ['mail', false],
   "mailSend": ['mail', false],

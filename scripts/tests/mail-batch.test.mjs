@@ -16,7 +16,7 @@ test('bulk read changes selected messages only, preserving other objects', () =>
   assert.equal(batch.rows[2], fixture[2]);
 });
 
-test('bulk archive skips drafts and bulk trash can be restored to original folders', () => {
+test('bulk archive skips drafts and restoring Trash always returns to Inbox', () => {
   const targets = new Set(['a', 'b']);
   const archived = applyMailBatch(fixture, targets, 'archive');
   assert.equal(archived.count, 1);
@@ -30,6 +30,6 @@ test('bulk archive skips drafts and bulk trash can be restored to original folde
   assert.equal(restored.count, 2);
   assert.deepEqual(
     restored.rows.map((x) => x.folder),
-    ['已归档', '草稿', '已发送'],
+    ['收件箱', '收件箱', '已发送'],
   );
 });

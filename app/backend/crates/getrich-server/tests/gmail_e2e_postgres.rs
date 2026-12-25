@@ -2295,6 +2295,7 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         Json, Router,
         body::Body,
         http::{Request, StatusCode, header},
+        response::IntoResponse,
         routing::post,
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -2304,6 +2305,11 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         .or_else(|_| std::env::var("FACAI_TEST_DB_URL"))
         .expect("isolated postgres test database URL");
     let pool = getrich_db::pool::open_url_pool(&db_url, 5).await.unwrap();
+    let owner_url = std::env::var("GETRICH_INTEGRATIONS_E2E_OWNER_DB_URL")
+        .expect("isolated postgres owner test database URL");
+    let owner_pool = getrich_db::pool::open_url_pool(&owner_url, 2)
+        .await
+        .unwrap();
 
     let batch_calls = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
     let batch_attempts = Arc::new(AtomicUsize::new(0));
@@ -2312,10 +2318,12 @@ async fn gmail_actions_labels_and_dsn_e2e() {
     let refresh = Arc::clone(&refresh_calls);
     let trash_calls = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
     let untrash_calls = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let restore_inbox_calls = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
 
     let bc = Arc::clone(&batch_calls);
     let tc = Arc::clone(&trash_calls);
     let uc = Arc::clone(&untrash_calls);
+    let ic = Arc::clone(&restore_inbox_calls);
     let second_trash_started = Arc::new(tokio::sync::Notify::new());
     let release_second_trash = Arc::new(tokio::sync::Notify::new());
     let entered = Arc::clone(&second_trash_started);
@@ -2350,21 +2358,26 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         .route(
             "/gmail/v1/users/me/messages/{id}/trash",
             post(
-                move |axum::extract::Path(id): axum::extract::Path<String>| {
+                move |headers: axum::http::HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| {
                     let tc = Arc::clone(&tc);
                     let entered = Arc::clone(&entered);
                     let release = Arc::clone(&release);
                     async move {
+                        assert_eq!(headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()), Some("0"));
+                        if id == "gm-trash-failure" {
+                            return StatusCode::BAD_REQUEST.into_response();
+                        }
                         let count = {
                             let mut calls = tc.lock().await;
                             calls.push(id.clone());
                             calls.len()
                         };
-                        if count == 2 {
+                        if count == 2 || count == 4 {
                             entered.notify_one();
                             release.notified().await;
                         }
-                        Json(json!({ "id": id, "labelIds": ["TRASH"] }))
+                        let labels = if id.contains("sent") { json!(["TRASH", "SENT"]) } else { json!(["TRASH"]) };
+                        Json(json!({ "id": id, "labelIds": labels })).into_response()
                     }
                 },
             ),
@@ -2372,14 +2385,32 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         .route(
             "/gmail/v1/users/me/messages/{id}/untrash",
             post(
-                move |axum::extract::Path(id): axum::extract::Path<String>| {
+                move |headers: axum::http::HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| {
                     let uc = Arc::clone(&uc);
                     async move {
                         uc.lock().await.push(id.clone());
-                        Json(json!({ "id": id, "labelIds": ["INBOX"] }))
+                        assert_eq!(headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()), Some("0"));
+                        // Restore from a previous Gmail archive (or SENT)
+                        // may return no INBOX at all. GetRich must explicitly
+                        // move eligible messages to Inbox.
+                        let labels = if id.contains("sent") { json!(["SENT"]) } else { json!(["IMPORTANT"]) };
+                        Json(json!({ "id": id, "labelIds": labels }))
                     }
                 },
             ),
+        )
+        .route(
+            "/gmail/v1/users/me/messages/{id}/modify",
+            post(move |axum::extract::Path(id): axum::extract::Path<String>, Json(body): Json<Value>| {
+                let ic = Arc::clone(&ic);
+                async move {
+                    assert_eq!(body["addLabelIds"], json!(["INBOX"]));
+                    assert_eq!(body["removeLabelIds"], json!(["SPAM"]));
+                    ic.lock().await.push(id.clone());
+                    let labels = if id.contains("sent") { json!(["INBOX", "SENT"]) } else { json!(["INBOX", "IMPORTANT"]) };
+                    Json(json!({ "id": id, "labelIds": labels }))
+                }
+            }),
         );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2473,6 +2504,27 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         Some(&crypto),
         "gmail:actions@example.test",
     );
+    gmail_store
+        .upsert_account_with_tokens(
+            "actions-client-id",
+            "gmail:actions-other@example.test",
+            "actions-other@example.test",
+            Some("sub-actions-other"),
+            Some("Other Actions User"),
+            &GmailOAuthTokens {
+                access_token: "other-token".to_owned(),
+                refresh_token: "other-refresh".to_owned(),
+                expires_at_ms: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                scopes: vec!["https://www.googleapis.com/auth/gmail.modify".to_owned()],
+                token_type: "Bearer".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let other_opaque = getrich_server::gmail_mail_ops::gmail_account_opaque_id(
+        Some(&crypto),
+        "gmail:actions-other@example.test",
+    );
 
     // Seed two threads merged into one logical conversation:
     // Thread 1 has inbound (INBOX), sent-only (SENT), and draft (DRAFT).
@@ -2488,6 +2540,18 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         ("gm-sent-1", "th-act-1", "outbound", json!(["SENT"])),
         ("gm-draft-1", "th-act-1", "outbound", json!(["DRAFT"])),
         ("gm-in-2", "th-act-2", "inbound", json!(["INBOX"])),
+        (
+            "gm-only-sent",
+            "th-act-sent-only",
+            "outbound",
+            json!(["SENT"]),
+        ),
+        (
+            "gm-trash-failure",
+            "th-act-failure",
+            "inbound",
+            json!(["INBOX"]),
+        ),
     ] {
         gmail_store
             .upsert_archived_message(
@@ -2526,6 +2590,28 @@ async fn gmail_actions_labels_and_dsn_e2e() {
             "google",
             "gmail:actions@example.test",
             "th-act-2",
+        )
+        .await
+        .unwrap()
+        .and_then(|t| t.thread_id)
+        .unwrap();
+    let sent_only_uuid = conv_store
+        .resolve_target(
+            "actions-client-id",
+            "google",
+            "gmail:actions@example.test",
+            "th-act-sent-only",
+        )
+        .await
+        .unwrap()
+        .and_then(|t| t.thread_id)
+        .unwrap();
+    let failure_uuid = conv_store
+        .resolve_target(
+            "actions-client-id",
+            "google",
+            "gmail:actions@example.test",
+            "th-act-failure",
         )
         .await
         .unwrap()
@@ -2619,7 +2705,8 @@ async fn gmail_actions_labels_and_dsn_e2e() {
     assert_eq!(unknown_res.status(), StatusCode::NOT_FOUND);
     assert!(batch_calls.lock().await.is_empty());
 
-    // Archive via local UUID th1_uuid -> must archive gm-in-1 AND gm-in-2 (merged), NEVER gm-sent-1 or gm-draft-1
+    // Archive is local only: merged incoming members are archived but actual
+    // Gmail INBOX / SENT / DRAFT labels remain unchanged.
     let arch_req = Request::builder()
         .method("POST")
         .uri(format!("/api/mail/archive?account={acct_opaque}"))
@@ -2634,6 +2721,36 @@ async fn gmail_actions_labels_and_dsn_e2e() {
         .unwrap();
     let arch_res = app.clone().oneshot(arch_req).await.unwrap();
     assert_eq!(arch_res.status(), StatusCode::OK);
+    assert_eq!(batch_attempts.load(Ordering::SeqCst), 0);
+    let archived_members: Vec<(String, Option<bool>, Option<Vec<String>>)> = sqlx::query_as(
+        "SELECT external_id,getrich_archived,gmail_label_ids FROM facai.mail_messages WHERE account_id=$1 ORDER BY external_id"
+    ).bind(acct_uuid).fetch_all(&owner_pool).await.unwrap();
+    for (id, archived, labels) in &archived_members {
+        if matches!(id.as_str(), "gm-in-1" | "gm-in-2") {
+            assert_eq!(*archived, Some(true));
+            assert!(labels.as_ref().unwrap().iter().any(|l| l == "INBOX"));
+        } else {
+            assert_ne!(*archived, Some(true));
+        }
+    }
+    // Verify the old client's synchronous 401-refresh path using a provider
+    // label action instead of internal archive.
+    let mark_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/mail/unread?account={acct_opaque}"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"thread": th1_uuid.to_string(), "unread": true}).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(mark_req).await.unwrap().status(),
+        StatusCode::OK
+    );
     assert_eq!(batch_attempts.load(Ordering::SeqCst), 2);
     assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
     {
@@ -2647,9 +2764,8 @@ async fn gmail_actions_labels_and_dsn_e2e() {
             .collect();
         assert!(ids.contains(&"gm-in-1"));
         assert!(ids.contains(&"gm-in-2"));
-        assert!(!ids.contains(&"gm-sent-1"));
         assert!(!ids.contains(&"gm-draft-1"));
-        assert_eq!(calls[0]["removeLabelIds"], json!(["INBOX"]));
+        assert_eq!(calls[0]["addLabelIds"], json!(["UNREAD"]));
     }
 
     // Trash & restore via local UUID -> never trashes gm-draft-1; restore untrashing does not add INBOX to SENT
@@ -2726,6 +2842,205 @@ async fn gmail_actions_labels_and_dsn_e2e() {
             .await
             .contains(&"gm-sent-1".to_string())
     );
+    {
+        let calls = restore_inbox_calls.lock().await;
+        assert_eq!(calls.len(), 2);
+        assert!(calls.contains(&"gm-in-1".to_string()));
+        assert!(calls.contains(&"gm-in-2".to_string()));
+        assert!(!calls.contains(&"gm-sent-1".to_string()));
+    }
+    let restored_members: Vec<(String, Option<bool>, Option<Vec<String>>)> = sqlx::query_as(
+        "SELECT external_id,getrich_archived,gmail_label_ids FROM facai.mail_messages WHERE account_id=$1 ORDER BY external_id"
+    ).bind(acct_uuid).fetch_all(&owner_pool).await.unwrap();
+    for (id, archived, labels) in restored_members {
+        if matches!(id.as_str(), "gm-in-1" | "gm-in-2") {
+            assert_eq!(archived, Some(false));
+            assert!(labels.as_ref().unwrap().iter().any(|l| l == "INBOX"));
+            assert!(!labels.as_ref().unwrap().iter().any(|l| l == "TRASH"));
+        } else if id == "gm-sent-1" {
+            let labels = labels.unwrap();
+            assert!(labels.iter().any(|l| l == "SENT"));
+            assert!(!labels.iter().any(|l| l == "INBOX" || l == "TRASH"));
+        }
+    }
+
+    // Async clients receive durable receipt without waiting for the provider.
+    // A pure-SENT conversation is deliberately restored into Inbox via one
+    // exact representative, retaining its SENT membership.
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/mail/trash?account={acct_opaque}&async=true"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"thread": sent_only_uuid.to_string()}).to_string(),
+        ))
+        .unwrap();
+    let res = tokio::time::timeout(std::time::Duration::from_secs(3), app.clone().oneshot(req))
+        .await
+        .expect("async receipt before provider completion")
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let receipt: Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let mutation_id = receipt["mutationId"].as_str().expect("durable receipt");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        second_trash_started.notified(),
+    )
+    .await
+    .unwrap();
+    let status_request = |account: &str| {
+        Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/mail/mutation-status?account={account}&jobId={mutation_id}"
+            ))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let status = app
+        .clone()
+        .oneshot(status_request(&acct_opaque))
+        .await
+        .unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
+    let status_body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(status.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status_body["state"], "pending");
+    assert_eq!(
+        app.clone()
+            .oneshot(status_request(&"0".repeat(64)))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(status_request(&other_opaque))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    release_second_trash.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let status = app
+                .clone()
+                .oneshot(status_request(&acct_opaque))
+                .await
+                .unwrap();
+            assert_eq!(status.status(), StatusCode::OK);
+            let body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(status.into_body(), 64 * 1024)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            if body["state"] == "succeeded" {
+                break;
+            }
+            assert_eq!(body["state"], "pending");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let restore_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/mail/trash?account={acct_opaque}"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"thread": sent_only_uuid.to_string(), "restore": true}).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(restore_req).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let labels: Vec<String> = sqlx::query_scalar("SELECT gmail_label_ids FROM facai.mail_messages WHERE account_id=$1 AND external_id='gm-only-sent'")
+        .bind(acct_uuid).fetch_one(&owner_pool).await.unwrap();
+    assert!(labels.iter().any(|l| l == "INBOX"));
+    assert!(labels.iter().any(|l| l == "SENT"));
+    assert!(!labels.iter().any(|l| l == "TRASH"));
+
+    let failure_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/mail/trash?account={acct_opaque}&async=true"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"thread": failure_uuid.to_string()}).to_string(),
+        ))
+        .unwrap();
+    let failure_res = app.clone().oneshot(failure_req).await.unwrap();
+    assert_eq!(failure_res.status(), StatusCode::OK);
+    let failure_receipt: Value = serde_json::from_slice(
+        &axum::body::to_bytes(failure_res.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let failure_job_id = failure_receipt["mutationId"].as_str().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/mail/mutation-status?account={acct_opaque}&jobId={failure_job_id}"
+                ))
+                .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(res.into_body(), 64 * 1024)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            if body["state"] == "failed" {
+                assert_eq!(body["errorCode"], "mail_mutation_partial");
+                break;
+            }
+            assert_eq!(body["state"], "pending");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let labels: Vec<String> = sqlx::query_scalar("SELECT gmail_label_ids FROM facai.mail_messages WHERE account_id=$1 AND external_id='gm-trash-failure'")
+        .bind(acct_uuid).fetch_one(&owner_pool).await.unwrap();
+    assert!(labels.iter().any(|l| l == "INBOX"));
+    assert!(!labels.iter().any(|l| l == "TRASH"));
 
     mutation_stop.send(true).unwrap();
 

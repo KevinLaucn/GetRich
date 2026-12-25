@@ -2068,11 +2068,10 @@ pub async fn get_unread_count(
                 let Some(ref archive) = mail.archive else {
                     return Ok(None);
                 };
-                let counts = archive
-                    .sidebar_conversation_counts(&cfg.app_id, cfg.region, &acc.grant_id)
+                archive
+                    .inbox_unread_count(&cfg.app_id, cfg.region, &acc.grant_id)
                     .await
-                    .map_err(|_| ())?;
-                Ok(counts.0)
+                    .map_err(|_| ())
             },
         )
         .await
@@ -3302,14 +3301,14 @@ pub async fn get_aliases(
     path = "/api/mail/unread",
     operation_id = "mailUnread",
     request_body = MailUnreadRequest,
-    params(AccountQuery),
+    params(getrich_core::contracts::MailMutationQuery),
     responses((status = 200, description = "mailUnread", body = MailUnreadResponse))
 )]
 pub async fn post_unread(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uri: Uri,
-    Query(q): Query<AccountQuery>,
+    Query(q): Query<getrich_core::contracts::MailMutationQuery>,
     body: Bytes,
 ) -> Response {
     let (mail, cfg, session) =
@@ -3360,6 +3359,7 @@ pub async fn post_unread(
             &req.thread,
             target_msg_id.as_deref(),
             req.unread,
+            q.async_mode.unwrap_or(false),
         )
         .await
         {
@@ -3375,14 +3375,14 @@ pub async fn post_unread(
     path = "/api/mail/star",
     operation_id = "mailStar",
     request_body = MailStarRequest,
-    params(AccountQuery),
+    params(getrich_core::contracts::MailMutationQuery),
     responses((status = 200, description = "mailStar", body = MailStarResponse))
 )]
 pub async fn post_star(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uri: Uri,
-    Query(q): Query<AccountQuery>,
+    Query(q): Query<getrich_core::contracts::MailMutationQuery>,
     body: Bytes,
 ) -> Response {
     let (_mail, cfg, session) =
@@ -3421,6 +3421,7 @@ pub async fn post_star(
             &owner_scope,
             &req.thread,
             req.starred,
+            q.async_mode.unwrap_or(false),
         )
         .await
         {
@@ -3435,7 +3436,7 @@ pub async fn post_star(
     post,
     path = "/api/mail/archive",
     operation_id = "mailArchive",
-    request_body = MailThreadActionRequest,
+    request_body = MailTrashRequest,
     params(AccountQuery),
     responses((status = 200, description = "mailArchive", body = MailArchivedResponse))
 )]
@@ -3464,7 +3465,7 @@ pub async fn post_archive(
     if let Ok(Some((acct, ws, account_uuid))) =
         crate::gmail_mail_ops::resolve_gmail_account_by_opaque_id(&state, &q.account).await
     {
-        let req = match parse_mail_body::<MailThreadActionRequest>(
+        let req = match parse_mail_body::<MailTrashRequest>(
             &headers,
             &body,
             MAX_BODY_BYTES,
@@ -3481,7 +3482,7 @@ pub async fn post_archive(
             account_uuid,
             &owner_scope,
             &req.thread,
-            true,
+            req.restore != Some(true),
         )
         .await
         {
@@ -3497,14 +3498,14 @@ pub async fn post_archive(
     path = "/api/mail/spam",
     operation_id = "mailSpam",
     request_body = MailThreadActionRequest,
-    params(AccountQuery),
+    params(getrich_core::contracts::MailMutationQuery),
     responses((status = 200, description = "mailSpam", body = MailSpammedResponse))
 )]
 pub async fn post_spam(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uri: Uri,
-    Query(q): Query<AccountQuery>,
+    Query(q): Query<getrich_core::contracts::MailMutationQuery>,
     body: Bytes,
 ) -> Response {
     let (_mail, cfg, session) =
@@ -3543,6 +3544,7 @@ pub async fn post_spam(
             &owner_scope,
             &req.thread,
             true,
+            q.async_mode.unwrap_or(false),
         )
         .await
         {
@@ -3558,14 +3560,14 @@ pub async fn post_spam(
     path = "/api/mail/trash",
     operation_id = "mailTrash",
     request_body = MailTrashRequest,
-    params(AccountQuery),
+    params(getrich_core::contracts::MailMutationQuery),
     responses((status = 200, description = "mailTrash", body = MailTrashResponse))
 )]
 pub async fn post_trash(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uri: Uri,
-    Query(q): Query<AccountQuery>,
+    Query(q): Query<getrich_core::contracts::MailMutationQuery>,
     body: Bytes,
 ) -> Response {
     let (_mail, cfg, session) =
@@ -3604,6 +3606,7 @@ pub async fn post_trash(
             &owner_scope,
             &req.thread,
             req.restore != Some(true),
+            q.async_mode.unwrap_or(false),
         )
         .await
         {
@@ -3612,6 +3615,75 @@ pub async fn post_trash(
         };
     }
     json_error(StatusCode::CONFLICT, "mail_not_connected")
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/mail/mutation-status",
+    operation_id = "mailMutationStatus",
+    params(getrich_core::contracts::MailMutationStatusQuery),
+    responses((status = 200, description = "Durable mail mutation status", body = getrich_core::contracts::MailMutationStatusResponse),
+        (status = "4XX", body = getrich_core::contracts::ApiErrorResponse),
+        (status = "5XX", body = getrich_core::contracts::ApiErrorResponse))
+)]
+pub async fn get_mutation_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<getrich_core::contracts::MailMutationStatusQuery>,
+) -> Response {
+    use getrich_core::contracts::{MailMutationState, MailMutationStatusResponse};
+    let (_mail, _cfg, session) =
+        match guard_mail_request_with_session(&state, &headers, "GET", &uri).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    if !q.is_valid() {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    }
+    let owner = match mail_send_owner_scope(&state, session.as_ref()) {
+        Ok(owner) => owner,
+        Err(response) => return response,
+    };
+    let (ws, account_uuid) =
+        match crate::gmail_mail_ops::resolve_gmail_account_by_opaque_id(&state, &q.account).await {
+            Ok(Some((_, ws, account))) => (ws, account),
+            Ok(None) => return json_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+        };
+    let Some(store) = state.gmail_store.as_ref() else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error");
+    };
+    let queue = match getrich_db::jobs::BackgroundJobQueue::new(
+        store.pool().clone(),
+        getrich_db::jobs::SYSTEM_WORKSPACE_ID,
+        "mail_mutations",
+    ) {
+        Ok(queue) => queue,
+        Err(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+    };
+    let Ok(id) = uuid::Uuid::parse_str(&q.job_id) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    match queue
+        .mail_mutation_status_for_owner(id, &owner, ws, account_uuid)
+        .await
+    {
+        Ok(Some((status, error_code))) => {
+            let state = match status.as_str() {
+                "succeeded" => MailMutationState::Succeeded,
+                "pending" | "running" => MailMutationState::Pending,
+                "failed" | "blocked" | "cancelled" => MailMutationState::Failed,
+                _ => return json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+            };
+            json_ok(
+                StatusCode::OK,
+                &MailMutationStatusResponse { state, error_code },
+            )
+        }
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => json_error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"),
+    }
 }
 
 #[utoipa::path(

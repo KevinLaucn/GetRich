@@ -749,6 +749,10 @@ pub(crate) enum MutationStep {
     Trash {
         id: String,
         trashed: bool,
+        // Old durable jobs preserve their original untrash semantics; newly
+        // accepted restore actions explicitly move eligible mail to Inbox.
+        #[serde(default)]
+        restore_inbox: bool,
     },
     DiscardDraft {
         id: String,
@@ -756,6 +760,36 @@ pub(crate) enum MutationStep {
         revision: String,
         owner_scope: String,
     },
+}
+
+fn plan_trash_steps(messages: &[ActionMessageTarget], trashed: bool) -> Vec<MutationStep> {
+    let targets: Vec<_> = messages
+        .iter()
+        .filter(|m| !m.is_draft() && m.in_trash() != trashed)
+        .collect();
+    // A mixed thread's incoming messages determine its Inbox membership.
+    // Preserve the SENT-only siblings, except when there is no incoming
+    // restore target and no existing Inbox member: an explicit restore must
+    // still put this conversation in Inbox. Choose one exact SENT member
+    // as representative, without removing its SENT label.
+    let restore_sent_representative = !trashed
+        && !targets.iter().any(|m| !m.is_sent())
+        && !messages
+            .iter()
+            .any(|m| !m.is_draft() && !m.in_trash() && !m.in_spam() && m.in_inbox());
+    let representative = restore_sent_representative
+        .then(|| targets.last().map(|m| m.external_message_id.clone()))
+        .flatten();
+    targets
+        .into_iter()
+        .map(|m| MutationStep::Trash {
+            id: m.external_message_id.clone(),
+            trashed,
+            restore_inbox: !trashed
+                && (!m.is_sent()
+                    || representative.as_deref() == Some(m.external_message_id.as_str())),
+        })
+        .collect()
 }
 
 fn label_steps(ids: Vec<String>, add: &[&str], remove: &[&str]) -> Vec<MutationStep> {
@@ -803,8 +837,36 @@ pub(crate) async fn submit_mutation(
     thread_ref: Option<&str>,
     steps: Vec<MutationStep>,
 ) -> Result<(), GmailError> {
+    dispatch_mutation(
+        state,
+        account,
+        settings,
+        expected_generation,
+        owner_scope,
+        thread_ref,
+        steps,
+        false,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// New clients receive a durable receipt after admission, without waiting on
+/// Gmail latency. Legacy clients retain the original synchronous confirmation
+/// and strict response shape; draft discard still uses that confirmation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_mutation(
+    state: &AppState,
+    account: &StoredGmailAccount,
+    settings: &GmailSettings,
+    expected_generation: i32,
+    owner_scope: &str,
+    thread_ref: Option<&str>,
+    steps: Vec<MutationStep>,
+    async_mode: bool,
+) -> Result<Option<String>, GmailError> {
     if steps.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let store = state
         .gmail_store
@@ -839,6 +901,9 @@ pub(crate) async fn submit_mutation(
         .await
         .map_err(|_| mutation_error("storage_error"))?;
     let _ = queue.notify_due().await;
+    if async_mode {
+        return Ok(Some(job.id.to_string()));
+    }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
     let mut signals = state.infra.subscribe_signals();
     let mut backoff_ms = 250u64;
@@ -847,7 +912,7 @@ pub(crate) async fn submit_mutation(
             return Err(mutation_error("mail_mutation_pending"));
         }
         match queue.get(job.id).await {
-            Ok(Some(j)) if j.status == "succeeded" => return Ok(()),
+            Ok(Some(j)) if j.status == "succeeded" => return Ok(None),
             Ok(Some(j)) if matches!(j.status.as_str(), "failed" | "blocked" | "cancelled") => {
                 let code = queue.latest_error_code(job.id).await.ok().flatten();
                 return Err(mutation_error(
@@ -956,6 +1021,27 @@ async fn perform_mutation_step(
             )
             .await
             .map_err(|_| mutation_error("storage_error"))?;
+        if matches!(
+            step,
+            MutationStep::Trash {
+                trashed: false,
+                restore_inbox: true,
+                ..
+            }
+        ) && !archive
+            .set_gmail_workflow_archive(
+                &settings.client_id,
+                "google",
+                &intent.grant_id,
+                &ids,
+                false,
+                intent.auth_generation,
+            )
+            .await
+            .map_err(|_| mutation_error("storage_error"))?
+        {
+            return Err(mutation_error("mail_mutation_identity_changed"));
+        }
     }
     state
         .invalidate_mail_scope(&settings.client_id, "google", &intent.grant_id)
@@ -989,8 +1075,12 @@ async fn perform_provider_mutation_step(
                 .await?;
             (ids.clone(), add.clone(), remove.clone())
         }
-        MutationStep::Trash { id, trashed } => {
-            let result = if *trashed {
+        MutationStep::Trash {
+            id,
+            trashed,
+            restore_inbox,
+        } => {
+            let mut result = if *trashed {
                 state
                     .gmail_client
                     .trash_message(settings, &intent.grant_id, token, id)
@@ -1001,8 +1091,58 @@ async fn perform_provider_mutation_step(
                     .untrash_message(settings, &intent.grant_id, token, id)
                     .await
             }?;
-            // Gmail decides whether untrash restores INBOX. Use the actual
-            // reply for these folder labels, not a guessed local patch.
+            if result.id != *id || result.label_ids.iter().any(|label| label == "TRASH") != *trashed
+            {
+                return Err(GmailError::new(
+                    GmailErrorKind::InvalidResponse,
+                    "invalid_response",
+                    "Gmail Trash operation returned unexpected labels or message identity",
+                ));
+            }
+            if !*trashed
+                && *restore_inbox
+                && (!result.label_ids.iter().any(|label| label == "INBOX")
+                    || result.label_ids.iter().any(|label| label == "SPAM"))
+            {
+                // Untrash alone restores Gmail's original labels, which may
+                // still be archived or spam. Explicitly request Inbox after
+                // rechecking authorization; do not invent a local INBOX.
+                checked_request_generation(
+                    state,
+                    settings,
+                    intent.workspace_id,
+                    intent.account_id,
+                    &intent.grant_id,
+                    Some(intent.auth_generation),
+                )
+                .await?;
+                result = state
+                    .gmail_client
+                    .modify_message_labels(
+                        settings,
+                        &intent.grant_id,
+                        token,
+                        id,
+                        &["INBOX"],
+                        &["SPAM"],
+                    )
+                    .await?;
+                if result.id != *id
+                    || !result.label_ids.iter().any(|label| label == "INBOX")
+                    || result
+                        .label_ids
+                        .iter()
+                        .any(|label| matches!(label.as_str(), "TRASH" | "SPAM"))
+                {
+                    return Err(GmailError::new(
+                        GmailErrorKind::InvalidResponse,
+                        "invalid_response",
+                        "Gmail restore did not confirm Inbox membership",
+                    ));
+                }
+            }
+            // Only use confirmed provider folder labels. SENT, STARRED and
+            // custom labels are not modified by this operation.
             let (add, remove): (Vec<_>, Vec<_>) = ["TRASH", "INBOX", "SPAM"]
                 .into_iter()
                 .map(str::to_owned)
@@ -1191,15 +1331,61 @@ pub fn start_mutation_workers(
     });
 }
 
-async fn guard_pending_mutation_targets(state: &AppState, account: Uuid) -> Result<(), GmailError> {
+#[derive(Clone, Copy)]
+enum MutationDomain {
+    Read,
+    Star,
+    Folder,
+}
+impl MutationDomain {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Star => "star",
+            Self::Folder => "folder",
+        }
+    }
+}
+
+async fn mutation_plan_started_at(
+    state: &AppState,
+) -> Result<chrono::DateTime<chrono::Utc>, GmailError> {
+    let store = state
+        .gmail_store
+        .as_ref()
+        .ok_or_else(|| mutation_error("storage_error"))?;
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(store.pool())
+        .await
+        .map_err(|_| mutation_error("storage_error"))
+}
+
+async fn guard_pending_mutation_targets(
+    state: &AppState,
+    account: Uuid,
+    thread_ref: &str,
+    messages: &[ActionMessageTarget],
+    domain: MutationDomain,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), GmailError> {
     let store = state
         .gmail_store
         .as_ref()
         .ok_or_else(|| mutation_error("storage_error"))?;
     let queue = BackgroundJobQueue::new(store.pool().clone(), SYSTEM_WORKSPACE_ID, MUTATION_QUEUE)
         .map_err(|_| mutation_error("storage_error"))?;
+    let ids = messages
+        .iter()
+        .map(|message| message.external_message_id.clone())
+        .collect::<Vec<_>>();
     if queue
-        .has_pending_mail_mutation(&account.to_string())
+        .has_pending_mail_mutation_targets(
+            &account.to_string(),
+            thread_ref,
+            &ids,
+            domain.as_str(),
+            started_at,
+        )
         .await
         .map_err(|_| mutation_error("storage_error"))?
     {
@@ -1218,6 +1404,7 @@ pub async fn apply_thread_unread(
     thread_ref: &str,
     message_ext_id: Option<&str>,
     unread: bool,
+    async_mode: bool,
 ) -> Result<MailUnreadResponse, GmailError> {
     let (_, settings) = load_gmail_settings(state).map_err(|code| {
         GmailError::new(
@@ -1230,7 +1417,7 @@ pub async fn apply_thread_unread(
         crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
             .await
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
-    guard_pending_mutation_targets(state, account_uuid).await?;
+    let plan_started_at = mutation_plan_started_at(state).await?;
     let generation = mutation_generation(state, account).await?;
     let messages = resolve_action_messages(
         state,
@@ -1242,6 +1429,15 @@ pub async fn apply_thread_unread(
         thread_ref,
     )
     .await?;
+    guard_pending_mutation_targets(
+        state,
+        account_uuid,
+        thread_ref,
+        &messages,
+        MutationDomain::Read,
+        plan_started_at,
+    )
+    .await?;
 
     let non_drafts: Vec<&ActionMessageTarget> = messages
         .iter()
@@ -1249,7 +1445,10 @@ pub async fn apply_thread_unread(
         .filter(|m| message_ext_id.is_none_or(|mid| m.external_message_id == mid))
         .collect();
     if non_drafts.is_empty() {
-        return Ok(MailUnreadResponse { unread });
+        return Ok(MailUnreadResponse {
+            unread,
+            mutation_id: None,
+        });
     }
     let target_ids: Vec<String> = if unread {
         let candidates: Vec<String> = non_drafts
@@ -1272,13 +1471,13 @@ pub async fn apply_thread_unread(
             .map(|m| m.external_message_id.clone())
             .collect()
     };
-    if !target_ids.is_empty() {
+    let mutation_id = if !target_ids.is_empty() {
         let (add, rem): (&[&str], &[&str]) = if unread {
             (&["UNREAD"], &[])
         } else {
             (&[], &["UNREAD"])
         };
-        submit_mutation(
+        dispatch_mutation(
             state,
             account,
             &settings,
@@ -1286,12 +1485,19 @@ pub async fn apply_thread_unread(
             owner_scope,
             Some(thread_ref),
             label_steps(target_ids, add, rem),
+            async_mode,
         )
-        .await?;
-    }
-    Ok(MailUnreadResponse { unread })
+        .await?
+    } else {
+        None
+    };
+    Ok(MailUnreadResponse {
+        unread,
+        mutation_id,
+    })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_thread_star(
     state: &AppState,
     account: &StoredGmailAccount,
@@ -1300,6 +1506,7 @@ pub async fn apply_thread_star(
     owner_scope: &str,
     thread_ref: &str,
     starred: bool,
+    async_mode: bool,
 ) -> Result<MailStarResponse, GmailError> {
     let (_, settings) = load_gmail_settings(state).map_err(|code| {
         GmailError::new(
@@ -1312,7 +1519,7 @@ pub async fn apply_thread_star(
         crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
             .await
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
-    guard_pending_mutation_targets(state, account_uuid).await?;
+    let plan_started_at = mutation_plan_started_at(state).await?;
     let generation = mutation_generation(state, account).await?;
     let messages = resolve_action_messages(
         state,
@@ -1324,10 +1531,22 @@ pub async fn apply_thread_star(
         thread_ref,
     )
     .await?;
+    guard_pending_mutation_targets(
+        state,
+        account_uuid,
+        thread_ref,
+        &messages,
+        MutationDomain::Star,
+        plan_started_at,
+    )
+    .await?;
 
     let non_drafts: Vec<&ActionMessageTarget> = messages.iter().filter(|m| !m.is_draft()).collect();
     if non_drafts.is_empty() {
-        return Ok(MailStarResponse { starred });
+        return Ok(MailStarResponse {
+            starred,
+            mutation_id: None,
+        });
     }
     let target_ids: Vec<String> = if starred {
         if non_drafts
@@ -1348,13 +1567,13 @@ pub async fn apply_thread_star(
             .map(|m| m.external_message_id.clone())
             .collect()
     };
-    if !target_ids.is_empty() {
+    let mutation_id = if !target_ids.is_empty() {
         let (add, rem): (&[&str], &[&str]) = if starred {
             (&["STARRED"], &[])
         } else {
             (&[], &["STARRED"])
         };
-        submit_mutation(
+        dispatch_mutation(
             state,
             account,
             &settings,
@@ -1362,83 +1581,96 @@ pub async fn apply_thread_star(
             owner_scope,
             Some(thread_ref),
             label_steps(target_ids, add, rem),
+            async_mode,
         )
-        .await?;
-    }
-    Ok(MailStarResponse { starred })
+        .await?
+    } else {
+        None
+    };
+    Ok(MailStarResponse {
+        starred,
+        mutation_id,
+    })
 }
 
 pub async fn apply_thread_archive(
     state: &AppState,
     account: &StoredGmailAccount,
-    ws: Uuid,
-    account_uuid: Uuid,
-    owner_scope: &str,
+    _ws: Uuid,
+    _account_uuid: Uuid,
+    _owner_scope: &str,
     thread_ref: &str,
     archived: bool,
 ) -> Result<MailArchivedResponse, GmailError> {
-    let (_, settings) = load_gmail_settings(state).map_err(|code| {
-        GmailError::new(
-            GmailErrorKind::AuthRevoked,
-            code,
-            "Gmail integration not available",
-        )
-    })?;
-    let _plan_guard =
-        crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
-            .await
-            .map_err(|_| mutation_error("mail_mutation_busy"))?;
-    guard_pending_mutation_targets(state, account_uuid).await?;
+    let (_, settings) = load_gmail_settings(state).map_err(mutation_error)?;
     let generation = mutation_generation(state, account).await?;
-    let messages = resolve_action_messages(
-        state,
-        account,
-        &settings,
-        ws,
-        account_uuid,
-        generation,
-        thread_ref,
-    )
-    .await?;
-
-    let target_ids: Vec<String> = if archived {
-        // Archive only removes INBOX from messages actually in INBOX; never touches SENT-only or DRAFTs.
-        messages
-            .iter()
-            .filter(|m| !m.is_draft() && m.in_inbox())
-            .map(|m| m.external_message_id.clone())
-            .collect()
+    let mail = state
+        .mail
+        .as_ref()
+        .ok_or_else(|| mutation_error("mail_archive_unavailable"))?;
+    let archive = mail
+        .archive
+        .as_ref()
+        .ok_or_else(|| mutation_error("mail_archive_unavailable"))?;
+    // An internal workflow change must never require a Gmail API request. Freeze
+    // only existing authorized members; a concurrent new inbound stays open.
+    let (target, target_is_uuid) = if Uuid::parse_str(thread_ref).is_ok() {
+        (thread_ref.to_owned(), true)
     } else {
-        // Unarchive only restores INBOX to inbound non-draft/non-trash/non-spam messages;
-        // never forces SENT-only messages into INBOX.
-        messages
-            .iter()
-            .filter(|m| {
-                !m.is_draft() && !m.is_sent() && !m.in_trash() && !m.in_spam() && !m.in_inbox()
-            })
-            .map(|m| m.external_message_id.clone())
-            .collect()
-    };
-    if !target_ids.is_empty() {
-        let (add, rem): (&[&str], &[&str]) = if archived {
-            (&[], &["INBOX"])
-        } else {
-            (&["INBOX"], &[])
+        let scope = mail.opaque_handle(&["scope", &settings.client_id, &account.grant_id]);
+        let Some(crate::state::HandleEntry::Thread {
+            scope: h_scope,
+            provider_id,
+            ..
+        }) = mail
+            .handles
+            .get(thread_ref, chrono::Utc::now().timestamp_millis())
+        else {
+            return Err(mutation_error("mail_cursor_expired"));
         };
-        submit_mutation(
-            state,
-            account,
-            &settings,
-            generation,
-            owner_scope,
-            Some(thread_ref),
-            label_steps(target_ids, add, rem),
+        if h_scope != scope {
+            return Err(mutation_error("provider_not_found"));
+        }
+        (provider_id, false)
+    };
+    let members = archive
+        .resolve_gmail_action_threads(
+            &settings.client_id,
+            "google",
+            &account.grant_id,
+            &target,
+            target_is_uuid,
         )
-        .await?;
+        .await
+        .map_err(|_| mutation_error("storage_error"))?;
+    let ids: Vec<_> = members
+        .into_iter()
+        .filter_map(|member| member.external_message_id)
+        .collect();
+    if ids.is_empty() {
+        return Err(mutation_error("provider_not_found"));
     }
+    if !archive
+        .set_gmail_workflow_archive(
+            &settings.client_id,
+            "google",
+            &account.grant_id,
+            &ids,
+            archived,
+            generation,
+        )
+        .await
+        .map_err(|_| mutation_error("storage_error"))?
+    {
+        return Err(mutation_error("mail_mutation_identity_changed"));
+    }
+    state
+        .invalidate_mail_scope(&settings.client_id, "google", &account.grant_id)
+        .await;
     Ok(MailArchivedResponse { archived })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_thread_spam(
     state: &AppState,
     account: &StoredGmailAccount,
@@ -1447,6 +1679,7 @@ pub async fn apply_thread_spam(
     owner_scope: &str,
     thread_ref: &str,
     spammed: bool,
+    async_mode: bool,
 ) -> Result<MailSpammedResponse, GmailError> {
     let (_, settings) = load_gmail_settings(state).map_err(|code| {
         GmailError::new(
@@ -1459,7 +1692,7 @@ pub async fn apply_thread_spam(
         crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
             .await
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
-    guard_pending_mutation_targets(state, account_uuid).await?;
+    let plan_started_at = mutation_plan_started_at(state).await?;
     let generation = mutation_generation(state, account).await?;
     let messages = resolve_action_messages(
         state,
@@ -1469,6 +1702,15 @@ pub async fn apply_thread_spam(
         account_uuid,
         generation,
         thread_ref,
+    )
+    .await?;
+    guard_pending_mutation_targets(
+        state,
+        account_uuid,
+        thread_ref,
+        &messages,
+        MutationDomain::Folder,
+        plan_started_at,
     )
     .await?;
 
@@ -1504,7 +1746,7 @@ pub async fn apply_thread_spam(
         ));
         steps
     };
-    submit_mutation(
+    let mutation_id = dispatch_mutation(
         state,
         account,
         &settings,
@@ -1512,11 +1754,16 @@ pub async fn apply_thread_spam(
         owner_scope,
         Some(thread_ref),
         steps,
+        async_mode,
     )
     .await?;
-    Ok(MailSpammedResponse { spammed })
+    Ok(MailSpammedResponse {
+        spammed,
+        mutation_id,
+    })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_thread_trash(
     state: &AppState,
     account: &StoredGmailAccount,
@@ -1525,6 +1772,7 @@ pub async fn apply_thread_trash(
     owner_scope: &str,
     thread_ref: &str,
     trashed: bool,
+    async_mode: bool,
 ) -> Result<MailTrashResponse, GmailError> {
     let (_, settings) = load_gmail_settings(state).map_err(|code| {
         GmailError::new(
@@ -1537,8 +1785,8 @@ pub async fn apply_thread_trash(
         crate::routes::mail_drafts::draft_lock("mail-mutation-plan", &account_uuid.to_string())
             .await
             .map_err(|_| mutation_error("mail_mutation_busy"))?;
-    guard_pending_mutation_targets(state, account_uuid).await?;
     let generation = mutation_generation(state, account).await?;
+    let plan_started_at = mutation_plan_started_at(state).await?;
     let messages = resolve_action_messages(
         state,
         account,
@@ -1549,17 +1797,17 @@ pub async fn apply_thread_trash(
         thread_ref,
     )
     .await?;
-
-    let non_drafts: Vec<&ActionMessageTarget> = messages.iter().filter(|m| !m.is_draft()).collect();
-    let steps = non_drafts
-        .iter()
-        .filter(|m| m.in_trash() != trashed)
-        .map(|m| MutationStep::Trash {
-            id: m.external_message_id.clone(),
-            trashed,
-        })
-        .collect();
-    submit_mutation(
+    guard_pending_mutation_targets(
+        state,
+        account_uuid,
+        thread_ref,
+        &messages,
+        MutationDomain::Folder,
+        plan_started_at,
+    )
+    .await?;
+    let steps = plan_trash_steps(&messages, trashed);
+    let mutation_id = dispatch_mutation(
         state,
         account,
         &settings,
@@ -1567,12 +1815,19 @@ pub async fn apply_thread_trash(
         owner_scope,
         Some(thread_ref),
         steps,
+        async_mode,
     )
     .await?;
     Ok(if trashed {
-        MailTrashResponse::Trashed { trashed: true }
+        MailTrashResponse::Trashed {
+            trashed: true,
+            mutation_id,
+        }
     } else {
-        MailTrashResponse::Restored { restored: true }
+        MailTrashResponse::Restored {
+            restored: true,
+            mutation_id,
+        }
     })
 }
 
@@ -1813,34 +2068,42 @@ pub async fn enqueue_gmail_send(
         }
     }
 
-    // Freeze baseline and eligible INBOX message IDs at admission time for archive-after-send.
-    let mut baseline_last_message_id: Option<String> = None;
+    // Freeze known logical members at admission time. Archive is a local
+    // workflow and later incoming messages must never be covered by this send.
+    let baseline_last_message_id: Option<String> = None;
     let mut frozen_inbox_message_ids: Vec<String> = Vec::new();
     if req.archive_after_send.unwrap_or(false)
         && let Some(ref tid) = external_thread_id
     {
-        let thread = state
-            .gmail_client
-            .get_thread(
-                &settings,
+        let archive = state
+            .mail
+            .as_ref()
+            .and_then(|mail| mail.archive.as_ref())
+            .ok_or("mail_archive_unavailable")?;
+        let members = archive
+            .resolve_gmail_action_threads(
+                &settings.client_id,
+                "google",
                 &account.grant_id,
-                access_token,
                 tid,
-                "minimal",
-                RequestPriority::Interactive,
+                false,
             )
             .await
-            .map_err(|e| e.code)?;
-        baseline_last_message_id = thread
-            .messages
-            .iter()
-            .max_by_key(|m| m.internal_date.unwrap_or(0))
-            .map(|m| m.id.clone());
-        frozen_inbox_message_ids = thread
-            .messages
+            .map_err(|_| "storage_error")?;
+        frozen_inbox_message_ids = members
             .into_iter()
-            .filter(|m| m.label_ids.iter().any(|l| l == "INBOX"))
-            .map(|m| m.id)
+            .filter_map(|member| {
+                let labels = &member.label_ids;
+                let eligible = !labels
+                    .iter()
+                    .any(|l| matches!(l.as_str(), "DRAFT" | "DRAFTS" | "SPAM" | "TRASH"))
+                    && (!labels.iter().any(|l| l == "SENT") || labels.iter().any(|l| l == "INBOX"));
+                if eligible {
+                    member.external_message_id
+                } else {
+                    None
+                }
+            })
             .collect();
     }
 
@@ -2252,5 +2515,95 @@ mod request_401_tests {
             assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
             assert_eq!(refreshes.load(Ordering::SeqCst), expected_refreshes);
         }
+    }
+}
+
+#[cfg(test)]
+mod trash_planning_tests {
+    use super::*;
+
+    fn target(id: &str, labels: &[&str]) -> ActionMessageTarget {
+        ActionMessageTarget {
+            external_message_id: id.into(),
+            folder: "archive".into(),
+            unread: false,
+            starred: false,
+            label_ids: labels.iter().map(|label| (*label).to_owned()).collect(),
+        }
+    }
+
+    fn planned(messages: &[ActionMessageTarget], trashed: bool) -> Vec<(String, bool, bool)> {
+        plan_trash_steps(messages, trashed)
+            .into_iter()
+            .map(|step| match step {
+                MutationStep::Trash {
+                    id,
+                    trashed,
+                    restore_inbox,
+                } => (id, trashed, restore_inbox),
+                _ => panic!("unexpected step"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn restore_targets_inbox_without_relabeling_sent_siblings_or_drafts() {
+        let members = [
+            target("incoming", &["TRASH", "IMPORTANT"]),
+            target("outgoing", &["TRASH", "SENT"]),
+            target("draft", &["TRASH", "DRAFT"]),
+            target("already-inbox", &["INBOX"]),
+        ];
+        assert_eq!(
+            planned(&members, false),
+            [
+                ("incoming".into(), false, true),
+                ("outgoing".into(), false, false),
+            ]
+        );
+        assert_eq!(
+            planned(&members, true),
+            [("already-inbox".into(), true, false),]
+        );
+    }
+
+    #[test]
+    fn explicit_restore_of_only_sent_members_uses_one_inbox_representative() {
+        let sent = [
+            target("sent-1", &["TRASH", "SENT"]),
+            target("sent-2", &["TRASH", "SENT"]),
+        ];
+        assert_eq!(
+            planned(&sent, false),
+            [
+                ("sent-1".into(), false, false),
+                ("sent-2".into(), false, true),
+            ]
+        );
+        let mut mixed = sent.to_vec();
+        mixed.push(target("already-inbox", &["INBOX"]));
+        assert_eq!(
+            planned(&mixed, false),
+            [
+                ("sent-1".into(), false, false),
+                ("sent-2".into(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn already_durable_legacy_restore_intent_remains_decodable() {
+        let step: MutationStep = serde_json::from_value(serde_json::json!({
+            "kind": "trash", "id": "legacy", "trashed": false,
+        }))
+        .unwrap();
+        assert!(matches!(
+            step,
+            MutationStep::Trash {
+                trashed: false,
+                restore_inbox: false,
+                ..
+            }
+        ));
     }
 }

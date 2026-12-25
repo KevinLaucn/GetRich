@@ -1112,15 +1112,18 @@ impl GmailSendProcessor {
             app_id: Option<String>,
             account_uuid: Option<Uuid>,
             auth_generation: Option<i32>,
-            thread_id: String,
             message_ids: Vec<String>,
-            sent_id: String,
-            sent_date: Option<i64>,
         }
         let target = raw
+            .as_ref()
             .and_then(|v| v.get("archive_target").cloned())
             .and_then(|v| serde_json::from_value::<ArchiveTarget>(v).ok());
-        let Some(target) = target else {
+        let parent = raw
+            .as_ref()
+            .and_then(|v| v.get("send_job_id"))
+            .and_then(|v| v.as_str())
+            .and_then(|v| Uuid::parse_str(v).ok());
+        let (Some(target), Some(parent)) = (target, parent) else {
             finish_send_job(
                 queue,
                 job_id,
@@ -1141,23 +1144,10 @@ impl GmailSendProcessor {
             else {
                 return Err(None);
             };
+            let settings = saved.settings(override_origin.map(str::to_string));
             if status != "active"
                 || target.account_uuid != Some(acct)
                 || target.auth_generation != Some(generation)
-            {
-                return Err(None);
-            }
-            if let Some(delay) = self.client.quota().cooldown_remaining(&target.grant).await {
-                return Err(Some(delay.as_secs().saturating_add(1)));
-            }
-            let settings = saved.settings(override_origin.map(str::to_string));
-            let mut credentials = self
-                .token_manager
-                .get_valid_credentials(&self.store, &self.client, &settings, ws, acct, false)
-                .await
-                .map_err(followup_retry_delay)?;
-            if credentials.auth_generation != generation
-                || credentials.oauth_client_id.as_deref() != Some(settings.client_id.as_str())
                 || target
                     .app_id
                     .as_ref()
@@ -1165,167 +1155,31 @@ impl GmailSendProcessor {
             {
                 return Err(None);
             }
-            let mut refreshed_once = false;
-            let mut thread = self
-                .client
-                .get_thread(
-                    &settings,
-                    &target.grant,
-                    &credentials.tokens.access_token,
-                    &target.thread_id,
-                    "metadata",
-                    RequestPriority::Interactive,
-                )
-                .await;
-            if matches!(&thread, Err(err) if err.status == Some(401)) {
-                refreshed_once = true;
-                credentials = self
-                    .token_manager
-                    .refresh_after_unauthorized(&self.store, &self.client, &settings, &credentials)
-                    .await
-                    .map_err(followup_retry_delay)?;
-                if credentials.auth_generation != generation {
-                    return Err(None);
-                }
-                thread = self
-                    .client
-                    .get_thread(
-                        &settings,
-                        &target.grant,
-                        &credentials.tokens.access_token,
-                        &target.thread_id,
-                        "metadata",
-                        RequestPriority::Interactive,
-                    )
-                    .await;
-            }
-            let thread = thread.map_err(followup_retry_delay)?;
-            // A late inbound message or missing sent date must not archive a
-            // newly active conversation. The frozen IDs additionally bound every mutation.
-            if target.sent_date.is_none()
-                || thread.messages.iter().any(|m| {
-                    m.id != target.sent_id
-                        && !target.message_ids.contains(&m.id)
-                        && !m.label_ids.iter().any(|l| l == "SENT")
-                        && m.internal_date
-                            .is_none_or(|d| d >= target.sent_date.unwrap_or(0))
-                })
-            {
-                return Ok(());
-            }
-            for mid in &target.message_ids {
-                if !matches!(queue.renew(job_id, lease_token, 120_000).await, Ok(true)) {
-                    return Err(Some(15));
-                }
-                if thread
-                    .messages
-                    .iter()
-                    .any(|m| m.id == *mid && m.label_ids.iter().any(|l| l == "INBOX"))
-                {
-                    loop {
-                        // Lock only around the exact authorization validation
-                        // and mutation, never around token refresh.
-                        let (mailbox_guard, configuration_guard) =
-                            self.lock_archive_lifecycle(ws, acct).await;
-                        let current = self
-                            .store
-                            .resolve_account_identity(&target.grant)
-                            .await
-                            .map_err(|_| Some(15))?;
-                        if !current.is_some_and(|v| {
-                            v.0 == ws && v.1 == acct && v.3 == "active" && v.5 == generation
-                        }) || credentials.auth_generation != generation
-                            || !matches!(queue.renew(job_id, lease_token, 120_000).await, Ok(true))
-                        {
-                            return Err(None);
-                        }
-                        let current_creds = self
-                            .store
-                            .read_credentials(ws, acct)
-                            .await
-                            .map_err(|_| Some(15))?;
-                        if !current_creds.is_some_and(|v| {
-                            v.auth_generation == generation
-                                && v.auth_state == "active"
-                                && v.oauth_client_id.as_deref() == Some(settings.client_id.as_str())
-                        }) {
-                            return Err(None);
-                        }
-                        self.token_manager
-                            .ensure_current_configuration(&settings)
-                            .map_err(followup_retry_delay)?;
-                        let result = self
-                            .client
-                            .modify_message_labels(
-                                &settings,
-                                &target.grant,
-                                &credentials.tokens.access_token,
-                                mid,
-                                &[],
-                                &["INBOX"],
-                            )
-                            .await;
-                        // Release in reverse order before any refresh.
-                        drop(configuration_guard);
-                        drop(mailbox_guard);
-                        if matches!(&result, Err(err) if err.status == Some(401)) && !refreshed_once
-                        {
-                            refreshed_once = true;
-                            credentials = self
-                                .token_manager
-                                .refresh_after_unauthorized(
-                                    &self.store,
-                                    &self.client,
-                                    &settings,
-                                    &credentials,
-                                )
-                                .await
-                                .map_err(followup_retry_delay)?;
-                            continue;
-                        }
-                        result.map_err(followup_retry_delay)?;
-                        break;
-                    }
-                }
-            }
-            let (archive_local_guard, configuration_guard) =
-                self.lock_archive_lifecycle(ws, acct).await;
-            let current = self
-                .store
-                .resolve_account_identity(&target.grant)
-                .await
-                .map_err(|_| Some(15))?;
-            if !current
-                .is_some_and(|v| v.0 == ws && v.1 == acct && v.3 == "active" && v.5 == generation)
-                || !matches!(queue.renew(job_id, lease_token, 120_000).await, Ok(true))
-            {
-                return Err(None);
-            }
+            let (mailbox_guard, configuration_guard) = self.lock_archive_lifecycle(ws, acct).await;
             self.token_manager
                 .ensure_current_configuration(&settings)
                 .map_err(followup_retry_delay)?;
-            let confirmed_ids = target
-                .message_ids
-                .iter()
-                .filter(|mid| thread.messages.iter().any(|m| m.id == **mid))
-                .cloned()
-                .collect::<Vec<_>>();
-            getrich_db::mail_archive::MailArchiveStore::new(self.pool.clone())
-                .patch_gmail_message_labels(
+            if !matches!(queue.renew(job_id, lease_token, 120_000).await, Ok(true)) {
+                return Err(Some(15));
+            }
+            // Exact frozen members only. A later inbound mail or manual workflow
+            // action is preserved. No Gmail writes or reads are needed here.
+            let changed = getrich_db::mail_archive::MailArchiveStore::new(self.pool.clone())
+                .set_gmail_workflow_archive_after_send(
                     &settings.client_id,
-                    "google",
                     &target.grant,
-                    &confirmed_ids,
-                    &[],
-                    &["INBOX"],
+                    &target.message_ids,
+                    generation,
+                    parent,
                 )
                 .await
                 .map_err(|_| Some(15))?;
+            if !changed {
+                return Err(None);
+            }
             drop(configuration_guard);
-            drop(archive_local_guard);
-            if !confirmed_ids.is_empty()
-                && let Some(ref infra) = self.infra
-            {
+            drop(mailbox_guard);
+            if let Some(ref infra) = self.infra {
                 crate::state::invalidate_mail_scope_durable(
                     infra,
                     &self.pool,
@@ -1337,6 +1191,7 @@ impl GmailSendProcessor {
             }
             Ok(())
         };
+
         let outcome = match tokio::time::timeout(Duration::from_secs(90), result).await {
             Ok(Ok(())) => JobOutcome::Succeeded,
             Ok(Err(None)) => JobOutcome::Failed {

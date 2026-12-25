@@ -26,15 +26,15 @@ description: 开发、排查与验收搞钱办的 Gmail 官方 REST API 集成�
 ## 3. 消息级标签（Labels）操作矩阵
 
 - Gmail 标签归属在 **Message** 而非 Thread 上；`threads.modify` 会作用于线程内全部现有成员，且新来信不会继承历史线程标签；`DRAFT` 不支持常规标签变更，严禁写入 `SENT` / `DRAFT`，严禁永久 `messages.delete`。
-- 所有前端邮件动作（`unread` / `star` / `archive` / `spam` / `trash` / `restore`）必须先经服务端将本地 UUID / 逻辑会话 `conversation_id` 解析并校验归属为同账号的真实 Gmail 成员消息（含合并会话），再通过 `messages.batchModify` / `messages.trash` / `messages.untrash` 精确修改：
-  - **归档 / 取消归档**：归档仅移除当前带有 `INBOX` 的非草稿消息；取消归档仅向非草稿、非 `SENT` 的入站消息恢复 `INBOX`，绝不把纯 `SENT` 邮件强行塞回收件箱。
+- 所有前端邮件动作（`unread` / `star` / `spam` / `trash` / `restore`）必须先经服务端将本地 UUID / 逻辑会话 `conversation_id` 解析并校验归属为同账号的真实 Gmail 成员消息（含合并会话），再通过 `messages.batchModify` / `messages.trash` / `messages.untrash` 精确修改：
+  - **归档 / 取消归档**：GetRich 内部工作流，按当前已知逻辑会话成员冻结具体本地 ID，仅写 PostgreSQL `getrich_archived`，不请求 Gmail 修改任何标签；取消归档恢复内部收件箱状态。后来的新 INBOX 邮件自然重新打开会话，旧同步不覆盖内部状态。历史 NULL 兼容原先 Gmail 归档视图。
   - **垃圾邮件 / 恢复**：标记垃圾移除 `INBOX` 并添加 `SPAM`；恢复时移除 `SPAM`，仅非 `SENT` 消息恢复 `INBOX`。
-  - **废纸篓 / 还原**：仅对非草稿消息调用 `messages.trash` / `messages.untrash`，由 Gmail 还原原始标签。
+  - **废纸篓 / 还原**：仅对非草稿消息调用 `messages.trash` / `messages.untrash`，还原后确认目标入站邮件的 INBOX 标签；保留正常 SENT 成员，不将混合会话中所有已发送邮件强制移入收件箱。
 
 ## 4. 发件、对账与 RFC 3464 DSN 退信
 
 - **不可变提交栅栏**：入队即生成不可变 MIME 与唯一 `RFC Message-ID`；提交前持久化 DB Submit Fence，任何超时/断流/未知响应（`submitting` / `submitted_uncertain` / `accepted`）禁止二次 POST，优先读取已知 Gmail Message ID 的元数据核实 `SENT` 和 RFC Message-ID；未知 ID 时按 `SENT` + 精确 `rfc822msgid:` 唯一匹配只读对账。快查 3/5/15/60s 后还有持久化长间隔核对（300/900/1800/3600/21600/86400 秒）。明确 HTTP 401 拒绝可在同一授权代次下受控刷新并安全重试一次，未知结果不能走此路径。HTTP 客户端明确禁用自动重试与重定向；只读请求/已明确拒绝的可重放标签操作仅在同授权代次明确 HTTP 401 时由应用层受控刷新一次，不能用于发信或创建草稿的未知结果重放。429、5xx、超时等只读查询失败独立计数与退避（最多 24 次查询错误重试），不会消耗正常的无匹配核对机会；耗尽仍为待确认/blocked，不得重发。
-- **发送并归档**：入队时冻结当时在收件箱中的具体消息 ID，发送确认后独立后置归档，绝不误归档发件期间新到达的回复。
+- **发送并归档**：入队时冻结已知会话的可归档本地邮件 ID，发送确认后独立写入 GetRich 内部状态，绝不误归档发件期间新到达的回复或覆盖后来手动恢复。
 - **RFC 3464 DSN 退信**：同步遇到 `multipart/report; report-type=delivery-status` 或 `message/delivery-status` 时，严格按同邮箱 `Original-Message-ID` 匹配唯一已发送任务，区分永久失败（`failed` / `5xx`）与临时延迟（`delayed` / `4xx`）；缺 `Original-Message-ID` 或匹配不唯一时跳过自动归因，严禁按主题猜测。
 
 ## 5. 限流、配额与错误恢复
