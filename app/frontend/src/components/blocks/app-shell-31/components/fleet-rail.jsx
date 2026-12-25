@@ -1,6 +1,6 @@
 'use client';
 import { Button } from '@/components/ui/button';
-import { RAIL_ITEMS } from './data';
+import { availableRailItems } from '@/config/navigation';
 import { OperatorMenu } from './operator-menu';
 import { ReuiGlyph } from './reui-mark';
 import { GLASS_LEAN } from './shell-tokens';
@@ -38,6 +38,7 @@ function Pill({ tint, children }) {
 
 export function FleetRail({
   active,
+  vaultEnabled = false,
   onActiveChange,
   onSearch,
   onSettings,
@@ -68,7 +69,7 @@ export function FleetRail({
       </Pill>
 
       <Pill tint="">
-        {RAIL_ITEMS.map((item) => {
+        {availableRailItems(vaultEnabled).map((item) => {
           const current = item.id === active;
           return (
             <Button

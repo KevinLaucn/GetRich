@@ -3,13 +3,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
 } from 'react';
 import {
   clampContextPanelWidth,
-  DEFAULT_CONTEXT_PANEL_WIDTH,
   type ContextPanelPreferences,
   type ContextPanelState,
   type ContextToolDefinition,
@@ -17,88 +17,68 @@ import {
 
 export { clampContextPanelWidth };
 
-const STORAGE_KEY = 'getrich.contextPanel.prefs';
-
-function readStoredPreferences(): ContextPanelPreferences {
-  try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
-    if (!raw) {
-      return {
-        open: false,
-        width: DEFAULT_CONTEXT_PANEL_WIDTH,
-        activeToolsByModule: {},
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<ContextPanelPreferences>;
-    return {
-      open: parsed.open === true,
-      width: clampContextPanelWidth(Number(parsed.width)),
-      activeToolsByModule:
-        parsed.activeToolsByModule && typeof parsed.activeToolsByModule === 'object'
-          ? parsed.activeToolsByModule
-          : {},
-    };
-  } catch {
-    return {
-      open: false,
-      width: DEFAULT_CONTEXT_PANEL_WIDTH,
-      activeToolsByModule: {},
-    };
-  }
-}
-
-function writeStoredPreferences(prefs: ContextPanelPreferences): void {
-  try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage unavailability
-  }
-}
+import { getActiveCacheScopeKey } from '@/lib/query-client';
+import { readContextPanelPreferences, writeContextPanelPreferences } from './context-panel-preferences';
 
 const ContextPanelContext = createContext<ContextPanelState | null>(null);
 
 export function ContextPanelProvider({
   moduleId,
+  scopeKey,
   globalTools = [],
   children,
 }: {
   moduleId: string;
+  scopeKey: string;
   globalTools?: readonly ContextToolDefinition[];
   children: ReactNode;
 }) {
-  const [prefs, setPrefs] = useState<ContextPanelPreferences>(() => readStoredPreferences());
-  const [toolsByModule, setToolsByModule] = useState<
-    Record<string, readonly ContextToolDefinition[]>
-  >({});
+  const initialPrefs = useMemo(() => readContextPanelPreferences(scopeKey), [scopeKey]);
+  const [preferenceState, setPreferenceState] = useState(() => ({ scope: scopeKey, prefs: initialPrefs }));
+  const prefs = preferenceState.scope === scopeKey ? preferenceState.prefs : initialPrefs;
+  const [toolState, setToolState] = useState<{ scope: string; tools: Record<string, readonly ContextToolDefinition[]> }>({ scope: scopeKey, tools: {} });
+  const toolsByModule = toolState.scope === scopeKey ? toolState.tools : {};
   const [dragging, setDragging] = useState(false);
+
+  // The prop is derived from App's owner before any child can hydrate. A scope
+  // switch never renders another owner's saved active tool or module tools.
+  useLayoutEffect(() => {
+    setPreferenceState(prev => prev.scope === scopeKey ? prev : { scope: scopeKey, prefs: initialPrefs });
+    setToolState(prev => prev.scope === scopeKey ? prev : { scope: scopeKey, tools: {} });
+    setDragging(false);
+  }, [scopeKey, initialPrefs]);
 
   const updatePrefs = useCallback(
     (
       updater: (prev: ContextPanelPreferences) => ContextPanelPreferences,
       persist = true,
     ) => {
-      setPrefs((prev) => {
-        const next = updater(prev);
-        if (persist) writeStoredPreferences(next);
-        return next;
+      setPreferenceState((prev) => {
+        if (!scopeKey || scopeKey !== getActiveCacheScopeKey()) return prev;
+        const next = updater(prev.scope === scopeKey ? prev.prefs : initialPrefs);
+        if (persist) writeContextPanelPreferences(scopeKey, next);
+        return prev.scope === scopeKey && prev.prefs === next ? prev : { scope: scopeKey, prefs: next };
       });
     },
-    [],
+    [scopeKey, initialPrefs],
   );
 
   const registerModuleTools = useCallback(
     (targetModuleId: string, tools: readonly ContextToolDefinition[]) => {
-      setToolsByModule((prev) => ({ ...prev, [targetModuleId]: tools }));
+      setToolState((prev) => {
+        if (scopeKey !== getActiveCacheScopeKey()) return prev;
+        return { scope: scopeKey, tools: { ...(prev.scope === scopeKey ? prev.tools : {}), [targetModuleId]: tools } };
+      });
       return () => {
-        setToolsByModule((prev) => {
-          if (!(targetModuleId in prev)) return prev;
-          const next = { ...prev };
+        setToolState((prev) => {
+          if (prev.scope !== scopeKey || prev.tools[targetModuleId] !== tools) return prev;
+          const next = { ...prev.tools };
           delete next[targetModuleId];
-          return next;
+          return { ...prev, tools: next };
         });
       };
     },
-    [],
+    [scopeKey],
   );
 
   const moduleTools = useMemo(() => toolsByModule[moduleId] ?? [], [toolsByModule, moduleId]);

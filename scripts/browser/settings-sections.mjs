@@ -9,18 +9,28 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 const desktopAccountOnly = process.argv.includes('--desktop-account-only');
 const webAccountOnly = process.argv.includes('--web-account-only');
-const startupOnly = process.argv.includes('--startup-only');
+const startupOnly = process.argv.includes('--startup-only') || process.argv.includes('--signin-assets');
+const routeRecovery = process.argv.includes('--route-recovery');
+const shellRecovery = process.argv.includes('--shell-recovery');
+const signinAssets = process.argv.includes('--signin-assets');
+const assistantIsolation = process.argv.includes('--assistant-isolation');
+
+const vaultwardenOnly = process.argv.includes('--vaultwarden-only');
+const vaultwardenDialogOnly = process.argv.includes('--vaultwarden-dialog-only');
 const accountOnly = desktopAccountOnly || webAccountOnly;
 const testDesktopDefault = desktopAccountOnly && process.env.GETRICH_DESKTOP_UNFLAGGED !== '1';
 let suppliedUrl = process.env.GETRICH_PREVIEW_URL;
 let embeddedPreview;
+if (routeRecovery || shellRecovery || signinAssets || assistantIsolation) {
+  assert.ok(webAccountOnly && suppliedUrl, 'Run against an isolated Vite account fixture on another loopback port');
+}
 if (accountOnly && !suppliedUrl) {
   // CI serves the exact dist emitted by Tauri's beforeBuildCommand, not an
   // account-API-enabled development preview. No real backend is contacted.
   const root = resolve(process.env.GETRICH_DESKTOP_DIST ||
     fileURLToPath(new URL('../../dist/', import.meta.url)));
   const index = await readFile(join(root, 'index.html'));
-  const mime = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
+  const mime = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2', '.wasm': 'application/wasm' };
   embeddedPreview = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
     if (path.startsWith('/api/')) { res.writeHead(503).end(); return; }
@@ -90,6 +100,7 @@ try {
   }
 
   await call('Page.enable');
+  if(assistantIsolation){await call('Runtime.enable');socket.addEventListener('message',({data})=>{const m=JSON.parse(data);if(m.method==='Runtime.exceptionThrown')console.info('BROWSER_FIXTURE_ERROR',m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);});}
   await call('Network.enable');
   await call('Network.setBlockedURLs', { urls: [origin + '/api/*', 'https://*/*'] });
   const measureOnly = process.env.GETRICH_SETTINGS_MEASURE_ONLY === '1';
@@ -97,7 +108,19 @@ try {
     const email = 'settings-sections@example.test';
     const server = 'https://settings.example.test';
     const isDesktop = new URL(location.href).searchParams.has('desktop');
-    if (!${testDesktopDefault}) localStorage.setItem('fcj-account-profile:' + email, JSON.stringify({ dataSource: 'live' }));
+    if (!${testDesktopDefault} || ${vaultwardenOnly}) localStorage.setItem('fcj-account-profile:' + email, JSON.stringify({ dataSource: ${assistantIsolation} ? 'sample' : 'live' }));
+    if (${assistantIsolation}) {
+      const counts=window.fixtureReactCommits={};
+      window.__REACT_DEVTOOLS_GLOBAL_HOOK__={
+        renderers:new Map(),supportsFiber:true,inject(renderer){this.renderers.set(1,renderer);return 1;},
+        onCommitFiberRoot(_id,root){
+          const visit=node=>{if(!node)return;const name=node.type?.name;
+            if(name&&node.flags&1)counts[name]=(counts[name]||0)+1;
+            visit(node.child);visit(node.sibling);
+          };visit(root.current);
+        },onCommitFiberUnmount(){}
+      };
+    }
     const realFetch = window.fetch;
     const requests = window.settingsRequests = [];
     const preferenceWrites = window.settingsPreferenceWrites = [];
@@ -109,6 +132,9 @@ try {
       syncMode: 'smart', syncHistoryRange: 'days90', updateChannel: 'stable',
     };
     const isMember = new URL(location.href).searchParams.has('member');
+    window.fixtureVaultwardenExternal = [];
+    window.fixtureOpenedVault = [];
+    window.fixtureVaultwardenOrigin = new URL(location.href).searchParams.has('vault-enabled') ? 'https://vault.example.test' : null;
     const settingsUnavailable = new URL(location.href).searchParams.has('prefs-unavailable');
     const settingsWriteDenied = new URL(location.href).searchParams.has('prefs-write-denied');
     const prefs = JSON.parse(sessionStorage.getItem('fixture-mail-preferences') || 'null') || {
@@ -127,13 +153,19 @@ try {
       '/api/account/agent/preferences': {},
       '/api/account/agent/sessions': { items: [], hasMore: false, nextCursor: null },
       '/api/account/integrations/lifecycle': { integrations: [] },
+      '/api/account/integrations/vaultwarden': { revision: null, origin: 'https://'+'a'.repeat(55)+'.example.test', enabled: false, verifiedVersion: null, hasPassword:false },
+      '/api/account/integrations/vaultwarden/test': { origin: 'https://'+'a'.repeat(55)+'.example.test', version: '1.38.0' },
       '/api/account/integrations/frankfurter': { enabled: false },
       '/api/account/integrations/zernio/status': { state: 'not_configured' },
       '/api/integrations/gmail': { configured: false, enabled: true, syncEnabled: true, pubsubEnabled: false, trackingEnabled: true, clientId: '', hasClientSecret: false },
       '/api/mail/accounts': { accounts: [] },
       '/api/integrations/gmail/status': { configured: null, callbackUrl: '', managed: true, trackingAvailable: true },
     };
-    const fixtureFor = (path) => Object.hasOwn(fixtures, path)
+    const fixtureFor = (path) => path === '/api/account/integrations/vaultwarden/test' && window.fixtureVaultwardenProbeError
+      ? {status:400, body:{error:window.fixtureVaultwardenProbeError}}
+      : path === '/api/account/session' && window.fixtureVaultwardenOrigin
+      ? { status: 200, body: {...fixtures[path], vaultwardenOrigin: window.fixtureVaultwardenOrigin} }
+      : Object.hasOwn(fixtures, path)
       ? { status: 200, body: fixtures[path] }
       : { status: 404, body: { error: 'settings_fixture_unavailable' } };
     window.fetch = async (input, init) => {
@@ -169,6 +201,11 @@ try {
           id: '00000000-0000-4000-8000-000000000099', name: '测试包装公司', type: 'company',
         }] : []}));
       }
+      if (url.pathname==='/api/account/integrations/vaultwarden' && request.method==='PUT' && window.fixtureVaultwardenSave) {
+        const submitted=await request.json();
+        window.fixtureVaultwardenSavedBody=submitted;
+        return Response.json({revision:'fixture-revision',origin:submitted.origin.endsWith('/')?submitted.origin.slice(0,-1):submitted.origin,enabled:submitted.enabled,verifiedVersion:'1.38.0',hasPassword:false});
+      }
       const { status, body } = fixtureFor(url.pathname);
       return Promise.resolve(Response.json(body, { status }));
     };
@@ -190,9 +227,14 @@ try {
               sessionStorage.setItem('fixture-mail-preferences', JSON.stringify(prefs));
             }
           }
+          if(pathname==='/api/account/integrations/vaultwarden'&&args.request.method==='PUT'&&window.fixtureVaultwardenSave){
+            const submitted=JSON.parse(args.request.body);window.fixtureVaultwardenSavedBody=submitted;
+            return {status:200,body:JSON.stringify({revision:'fixture-revision',origin:submitted.origin.endsWith('/')?submitted.origin.slice(0,-1):submitted.origin,enabled:submitted.enabled,verifiedVersion:'1.38.0',hasPassword:false}),headers:{'content-type':'application/json'}};
+          }
           const { status, body } = fixtureFor(pathname);
           return { status, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } };
         }
+        if (command === 'desktop_open_external_url') {window.fixtureVaultwardenExternal.push(args.url); return null;}
         nativeReads.push(command);
         if (command === 'desktop_get_settings') return fixtureSettings;
         if (command === 'desktop_save_settings') {
@@ -242,7 +284,162 @@ try {
   const reload = () => navigateDocument(call, evaluate);
   const applicationRequests = () => evaluate('settingsRequests');
   const nativeReads = () => evaluate('settingsNativeReads');
-  if (startupOnly) {
+  if (assistantIsolation) {
+    await navigate('/app/home?fixture=1');
+    await until("[...document.querySelectorAll('button')].some(e=>e.getAttribute('aria-label')==='招财 AI')");
+    await evaluate("[...document.querySelectorAll('button')].find(e=>e.getAttribute('aria-label')==='招财 AI').click()");
+    await until("!!document.querySelector('textarea[aria-label=\"询问招财 AI\"]')");
+    await wait(500);
+    const input="document.querySelector('textarea[aria-label=\"询问招财 AI\"]')";
+    const commits=()=>evaluate('({...window.fixtureReactCommits})');
+    const before=await commits();
+    for(let i=1;i<=8;i++){
+      await evaluate(`(()=>{const el=${input};Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'fixture question '.slice(0,${i}));el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+      await wait(70);
+    }
+    const after=await commits();
+    assert.ok((after.AssistantModelProvider??0)>(before.AssistantModelProvider??0),'assistant model commits must be observed');
+    assert.equal(after.AuthenticatedWorkspace,before.AuthenticatedWorkspace,'assistant prompt updates must not rerender workspace');
+    console.info('ASSISTANT_PROMPT_COMMIT_ISOLATION_PASS', before.AuthenticatedWorkspace,after.AuthenticatedWorkspace,before.AssistantModelProvider,after.AssistantModelProvider);
+    await evaluate(`(()=>{const el=${input};Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await evaluate("document.querySelector('button[aria-label=模拟语音输入]').click()");
+    await wait(400);
+    const heard=await evaluate(`${input}.value`);
+    assert.ok(heard.length>=2,'simulated dictation must survive model updates');
+    await until("!!document.querySelector('button[aria-label=模拟语音输入]')");
+    await evaluate("document.querySelector('button[aria-label=提交问题]').click()");
+    await until("!!document.querySelector('[data-turn-status=complete]')");
+    const streamed=await commits();
+    assert.equal(streamed.AuthenticatedWorkspace,before.AuthenticatedWorkspace,'assistant stream must not rerender workspace');
+    console.info('ASSISTANT_DEMO_STREAM_COMMIT_ISOLATION_PASS',before.AuthenticatedWorkspace,streamed.AuthenticatedWorkspace,streamed.AssistantModelProvider);
+    await evaluate("document.querySelector('button[aria-label=模拟语音输入]').click()");
+    await wait(250);await evaluate("document.querySelector('button[aria-label=任务]').click()");
+    await until("location.pathname==='/app/tasks'");
+    await wait(250);assert.equal(await evaluate("!!document.querySelector('button[aria-label=停止模拟语音输入]')"),false);
+    console.info('ASSISTANT_ROUTE_DICTATION_CLEANUP_PASS');
+  } else if (routeRecovery) {
+    await call('Network.setBlockedURLs',{urls:[origin+'/api/*','https://*/*',origin+'/src/pages/tasks/TasksPage.tsx*']});
+    await navigate('/app/home?fixture=1');await until("!!document.querySelector('button[aria-label=邮件中心]')");
+    await evaluate("window.fixtureRouteMarker='same document';document.querySelector('button[aria-label=任务]').click()");
+    await until("!!document.querySelector('[data-workspace-route-error=chunk]')");
+    assert.ok(await evaluate("!!document.querySelector('button[aria-label=邮件中心]')"));assert.equal(await evaluate("window.fixtureRouteMarker"),'same document');
+    await wait(1500);assert.equal(await evaluate("window.fixtureRouteMarker"),'same document');
+    console.info('BLOCKED_ROUTE_CHUNK_SHELL_RETAINS_NO_AUTORELOAD_PASS');
+    await evaluate("document.querySelector('button[aria-label=设置]').click()");await until("!!document.querySelector('[aria-label=设置分类]')");
+    await call('Network.setBlockedURLs',{urls:[origin+'/api/*','https://*/*',origin+'/src/pages/settings/sections/NotificationSettings.tsx*']});
+    await click('通知');await until("!!document.querySelector('[data-workspace-route-error=chunk]')");
+    assert.ok(await evaluate("!!document.querySelector('[aria-label=设置分类]')"));assert.equal(await evaluate("window.fixtureRouteMarker"),'same document');
+    await click('账号');await until(heading('个人资料'));assert.equal(await evaluate("!!document.querySelector('[data-workspace-route-error]')"),false);
+    await click('通知');await until("!!document.querySelector('[data-workspace-route-error=chunk]')");
+    await call('Network.setBlockedURLs',{urls:[origin+'/api/*','https://*/*']});
+    await evaluate("[...document.querySelectorAll('[data-workspace-route-error] button')].find(b=>b.innerText.trim()==='刷新页面').click()");
+    await until("!!document.querySelector('[aria-label=新邮件通知]')");
+    assert.equal(await evaluate("!!window.fixtureRouteMarker"),false);
+    console.info('SETTINGS_CHUNK_ERROR_CONTAINED_EXPLICIT_RELOAD_RECOVERY_PASS');
+  } else if (shellRecovery) {
+    await call('Network.setBlockedURLs',{urls:[origin+'/api/*','https://*/*',origin+'/src/app/App.tsx*']});
+    await navigate('/app/home?fixture=1');await until("!!document.querySelector('[data-workspace-route-error=chunk]')");
+    assert.ok(await evaluate("document.body.innerText.includes('未能加载工作台')"));
+    await call('Network.setBlockedURLs',{urls:[origin+'/api/*','https://*/*']});
+    await evaluate("[...document.querySelectorAll('[data-workspace-route-error] button')].find(b=>b.innerText.trim()==='刷新页面').click()");
+    await until("!!document.querySelector('button[aria-label=邮件中心]')");
+    console.info('AUTHENTICATED_SHELL_CHUNK_RECOVERY_PASS');
+  } else if (signinAssets) {
+    assert.ok(startupOnly);await navigate('/sign-in');await until("typeof window.releaseFixtureSession==='function'");
+    const resources=await evaluate("performance.getEntriesByType('resource').map(r=>r.name)");
+    assert.ok(!resources.some(r=>r.includes('/src/services/integrations/mail.ts')||r.includes('/src/services/integrations/connection-state.ts')||r.includes('/src/app/App.tsx')));
+    await evaluate("window.releaseFixtureSession(401)");
+    console.info('UNAUTHENTICATED_SIGNIN_EXCLUDES_INTEGRATION_RUNTIME_PASS');
+  } else if (vaultwardenDialogOnly) {
+    assert.ok(accountOnly, 'Vaultwarden dialog requires authenticated account fixture');
+    const modeQuery = desktopAccountOnly ? '&desktop=1' : '&fixture=1';
+    const dialog = `document.querySelector('[data-slot="dialog-content"]')`;
+    await call('Emulation.setDeviceMetricsOverride',{width:436,height:563,deviceScaleFactor:1,mobile:true});
+    await navigate('/app/settings/connections?category=tools'+ modeQuery);
+    await until(`!!document.querySelector('[role="article"][aria-label="Vaultwarden"] button')`);
+    await evaluate(`[...document.querySelectorAll('[role="article"][aria-label="Vaultwarden"] button')].find(e=>e.innerText.trim()==='连接').click()`);
+    await until(`${dialog}?.querySelector('input')?.value.startsWith('https://')`);
+    await evaluate("window.fixtureVaultwardenProbeError='forbidden_outbound_target'");
+    await evaluate(`[...${dialog}.querySelectorAll('button')].find(e=>e.innerText.trim()==='测试连接').click()`);
+    await until(`${dialog}?.querySelector('[role="alert"]')?.innerText.includes('Fake-IP')`);
+    assert.equal(await evaluate(`${dialog}.querySelector('[role="alert"]').innerText.includes('地址格式')`),false,'a restricted resolved IP is not a malformed URL');
+    await evaluate("window.fixtureVaultwardenProbeError=null");
+    await evaluate(`[...${dialog}.querySelectorAll('button')].find(e=>e.innerText.trim()==='测试连接').click()`);
+    await until(`${dialog}?.innerText.includes('1.38.0')`);
+    await evaluate(`${dialog}.querySelector('[role="switch"]').click()`);
+    assert.equal(await evaluate(`!![...${dialog}.querySelectorAll('button')].find(b=>b.innerText.trim()==='验证并启用'&&!b.disabled)`),true,'service enables only verified configuration');
+    assert.equal(await evaluate(`!!${dialog}.querySelector('input[type=password]')`),false,'GetRich must never collect the vault master password');
+    const measure = () => evaluate(`(()=>{const d=${dialog};const body=d.querySelector('.business-dialog');const rect=d.getBoundingClientRect();return {viewport:innerWidth,dialogWidth:d.clientWidth,dialogScroll:d.scrollWidth,bodyWidth:body.clientWidth,bodyScroll:body.scrollWidth,buttons:[...d.querySelectorAll('button')].filter(b=>b.offsetWidth).map(b=>({label:b.innerText, left:b.getBoundingClientRect().left, right:b.getBoundingClientRect().right})), overflow:[...d.querySelectorAll('*')].filter(e=>e.clientWidth>0&&e.scrollWidth>e.clientWidth+2&&e.tagName!=='INPUT').map(e=>({tag:e.tagName,className:String(e.className).slice(0,120),width:e.clientWidth,scroll:e.scrollWidth})),rect:{left:rect.left,right:rect.right},status:[...d.querySelectorAll('[role=status]')].map(e=>e.innerText).join(' ')};})()`);
+    const desktop = await measure();
+    await call('Emulation.setDeviceMetricsOverride',{width:320,height:563,deviceScaleFactor:1,mobile:true});
+    await wait(250);
+    const narrow = await measure();
+    console.info('Vaultwarden dialog geometry:', JSON.stringify({desktop,narrow}));
+    for (const layout of [desktop,narrow]) {
+      assert.ok(layout.dialogScroll<=layout.dialogWidth+1, 'dialog must not scroll horizontally');
+      assert.ok(layout.bodyScroll<=layout.bodyWidth+1, 'body must not scroll horizontally');
+      assert.ok(layout.buttons.every(b=>b.left>=layout.rect.left-1&&b.right<=layout.rect.right+1), 'all buttons stay inside dialog');
+      assert.equal(layout.status,'连接成功 · 1.38.0');
+    }
+    assert.deepEqual((await applicationRequests()).filter(p=>p.includes('vaultwarden')), ['/api/account/integrations/vaultwarden','/api/account/integrations/vaultwarden/test','/api/account/integrations/vaultwarden/test']);
+    // Saving enables the service only. Login belongs to the independent
+    // browser frame; no official-site redirect or master password submission.
+    await evaluate("window.fixtureVaultwardenSave=true");
+    await evaluate(`[...${dialog}.querySelectorAll('button')].find(b=>b.innerText.trim()==='验证并启用').click()`);
+    await until("!!window.fixtureVaultwardenSavedBody");
+    const savedBody=await evaluate("window.fixtureVaultwardenSavedBody");
+    assert.deepEqual(Object.keys(savedBody).sort(),['enabled','origin','revision']);
+    assert.equal(savedBody.enabled,true);
+    await until(`!${dialog}`);
+    assert.equal(await evaluate("location.pathname"),'/app/settings/connections');
+  } else if (vaultwardenOnly) {
+    assert.ok(accountOnly, 'Vaultwarden requires authenticated account fixture');
+    const modeQuery = desktopAccountOnly ? '?desktop=1' : '?fixture=1';
+    const rail = `document.querySelector('button[aria-label="保险库"]')`;
+    const loadedPage = "performance.getEntriesByType('resource').some(r=>r.name.includes('/VaultPage-'))";
+    const vaultRequests = () => evaluate("settingsRequests.filter(p=>p.includes('vaultwarden'))");
+    const mailReads = () => evaluate("settingsRequests.filter(p=>p==='/api/mail/accounts').length");
+    await navigate('/app/vault' + modeQuery);
+    await until("location.pathname==='/app/home' && Boolean(document.querySelector('button[aria-label=邮件中心]'))");
+    assert.equal(await evaluate(`!!${rail}`), false);
+    assert.equal(await evaluate(loadedPage), false, 'disabled direct route may not download vault page');
+    assert.deepEqual(await vaultRequests(), []);
+    await until("settingsRequests.includes('/api/mail/accounts')");
+    await wait(300);
+    const initialMailReads = await mailReads();
+    await evaluate("window.fixtureVaultwardenOrigin='https://vault.example.test'; window.dispatchEvent(new Event('getrich:vaultwarden-configuration-changed'))");
+    await until(`!!${rail}`);
+    await evaluate(`${rail}.click()`);
+    await until("location.pathname==='/app/vault'");
+    await until(txt('此服务地址暂不支持原生密码管理'));
+    assert.equal(await evaluate(loadedPage),true);
+    assert.equal(await evaluate("!!document.querySelector('iframe[title=密码保险库]')"),false,'native client may never use an iframe');
+    assert.equal(await evaluate("!!document.querySelector('input[type=password]')"),false,'disabled native build must not collect the master password');
+    await evaluate("window.fixtureVaultwardenOrigin='http://127.0.0.1:8222'; window.dispatchEvent(new Event('getrich:vaultwarden-configuration-changed'))");
+    await until(`!!${rail}`);
+    await evaluate(`${rail}.click()`);
+    await until(txt('当前 HTTP 服务仅用于探活'));
+    assert.equal(await evaluate("!!document.querySelector('iframe[title=密码保险库]')"),false);
+    await evaluate("window.fixtureVaultwardenOrigin='https://vault.example.test/vault'; window.dispatchEvent(new Event('getrich:vaultwarden-configuration-changed'))");
+    await until(`!!${rail} && location.pathname==='/app/home'`);
+    await evaluate(`${rail}.click()`);
+    await until("location.pathname==='/app/vault'");
+    await until(txt('此服务地址暂不支持原生密码管理'));
+    assert.deepEqual(await vaultRequests(), []);
+    assert.equal(await mailReads(), initialMailReads, 'vault activation must not refetch mail account directory');
+    await call('Emulation.setDeviceMetricsOverride',{width:500,height:820,deviceScaleFactor:1,mobile:true});
+    await until("!!document.querySelector('button[aria-label=打开导航]')");
+    await evaluate("document.querySelector('button[aria-label=打开导航]').click()");
+    await until("!!document.querySelector('[role=dialog] button[aria-label=保险库]')");
+    await evaluate("document.querySelector('[role=dialog] button[aria-label=保险库]').click()");
+    await until("!document.querySelector('[role=dialog] button[aria-label=保险库]')");
+
+    await evaluate("window.fixtureVaultwardenOrigin=null; window.dispatchEvent(new Event('getrich:vaultwarden-configuration-changed'))");
+    await until(`location.pathname==='/app/home' && !${rail}`);
+    assert.deepEqual(await vaultRequests(), []);
+    assert.equal(await mailReads(), initialMailReads, 'vault deactivation must not refetch mail account directory');
+    console.info('Vaultwarden disabled direct route, lazy loading, mobile desktop navigation and enable/disable passed; vault requests=0; mail directory reads unchanged='+initialMailReads);
+  } else if (startupOnly) {
     assert.ok(webAccountOnly, 'startup check requires the real web account API build');
     const loader = 'document.querySelector(\'main[aria-label="正在加载工作台"]\')';
     await navigate('/app/settings/mail');

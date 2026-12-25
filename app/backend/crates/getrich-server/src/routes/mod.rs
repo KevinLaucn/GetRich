@@ -15,6 +15,7 @@ mod social_inbox;
 mod social_webhook;
 pub mod static_spa;
 pub mod tasks;
+mod vaultwarden;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -107,6 +108,9 @@ pub fn build_openapi_router(
             ))
             .routes(routes!(integration_settings::get_zernio_status))
             .routes(routes!(integration_settings::get_lifecycle_list))
+            .routes(routes!(vaultwarden::get_config, vaultwarden::put_config))
+            .routes(routes!(vaultwarden::test_config))
+            .routes(routes!(vaultwarden::unlock_config))
             .routes(routes!(integration_settings::patch_integration_enabled))
             .routes(routes!(
                 gmail::get_gmail_integration,

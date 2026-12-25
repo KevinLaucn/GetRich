@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertCircle, Blocks, CheckCircle2, Link2 } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
 import { Button } from '@/components/ui/button';
@@ -29,6 +29,8 @@ import {
   type IntegrationStatusEntry,
 } from '@/services/integrations/connection-state';
 import { usesAccountApi } from '@/services/auth/account-session';
+import { Spinner } from '@/components/ui/spinner';
+import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { Switch } from '@/components/ui/switch';
 import { IntegrationCard, type IntegrationCardApp } from '@/features/integrations/IntegrationCard';
 import {
@@ -57,6 +59,7 @@ import type { ZernioCheckResult } from '@/services/integrations/zernio';
 import { readMailAuthOutcome } from '@/features/mail/mailbox-auth-outcome';
 import { settingsSectionPath } from '../settings-sections';
 
+const VaultwardenSettingsDialog = lazy(() => import('@/features/integrations/VaultwardenSettingsDialog').then(({ VaultwardenSettingsDialog }) => ({ default: VaultwardenSettingsDialog })));
 const dotPatternCells = Array.from({ length: 144 }, (_, index) => {
   const row = Math.floor(index / 12);
   const col = index % 12;
@@ -185,6 +188,8 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
   const search = useSyncExternalStore(subscribeToPath, readSearch);
   const legacyMailbox =
     section === 'connections' && new URLSearchParams(search).get('category') === 'mail';
+  const vaultwardenOrigin = useVaultwardenOrigin();
+  const [vaultwardenDialogOpen, setVaultwardenDialogOpen] = useState(false);
   const live = dataSource === 'live' && usesAccountApi;
   const snapshot = useSyncExternalStore(
     integrationStatuses.subscribe,
@@ -320,7 +325,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
 
   const selected = integrationCategoryFromLocation(section, search);
   const allApps: IntegrationAppSummary[] = listIntegrationCatalog().map((app: { id: string }) =>
-    summarizeIntegration(
+    app.id === 'vaultwarden' ? { ...app, connected: live && Boolean(vaultwardenOrigin), connectionStatus: live && vaultwardenOrigin ? 'healthy' : 'not_connected' } as IntegrationAppSummary : summarizeIntegration(
       app,
       app.id === 'zernio' ? zernioEntry : app.id === 'gmail' ? gmailEntry : live ? snapshot[app.id] : undefined,
       live ? getLifecycleSummary(snapshot, app.id) : undefined,
@@ -441,7 +446,7 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
               : [];
           const filteredApps =
             id === 'all'
-              ? [...matchingApps].sort(
+              ? matchingApps.sort(
                   (a, b) => Number(Boolean(b.connected)) - Number(Boolean(a.connected)),
                 )
               : matchingApps;
@@ -481,7 +486,18 @@ export function ConnectionsSettings({ section, dataSource, isSuperAdmin }: Conne
               ) : (
                 <div className="grid grid-cols-1 gap-5 @sm:grid-cols-2 @2xl:grid-cols-3">
                   {filteredApps.map((app) =>
-                    app.id === 'gmail' ? (
+                    app.id === 'vaultwarden' ? (
+                      <IntegrationCard key={dataSource + app.id} app={app}
+                        statusLabel={vaultwardenOrigin && live ? '已验证' : '未启用'}
+                        statusDetail={!live ? '示例模式' : vaultwardenOrigin ? '服务已验证 · 账号单独登录' : '尚未启用保险库'}
+                        connectionControls={live && isSuperAdmin ? <>
+                          <Button variant="outline" size="sm" radius="lg" onClick={() => setVaultwardenDialogOpen(true)}>
+                            {vaultwardenOrigin ? '配置' : '连接'}
+                          </Button>
+                          {vaultwardenDialogOpen && <Suspense fallback={<Spinner />}><VaultwardenSettingsDialog close={() => setVaultwardenDialogOpen(false)} /></Suspense>}
+                        </> : null}
+                      />
+                    ) : app.id === 'gmail' ? (
                       <IntegrationCard
                         key={dataSource + app.id}
                         app={app}

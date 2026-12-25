@@ -132,9 +132,39 @@ services:
       timeout: 3s
       retries: 15
 
+
+  # Optional vault profile. Default GetRich startup never pulls or runs this.
+  vaultwarden:
+    profiles:
+      - vault
+    container_name: ${GETRICH_VAULTWARDEN_CONTAINER_NAME:-GetRich-Vault}
+    image: getrich-vault:1.38.0
+    pull_policy: never
+    ports:
+      - '127.0.0.1:${GETRICH_VAULTWARDEN_HOST_PORT:-8223}:80'
+      # A containerized reverse proxy may additionally require a verified private
+      # host bridge binding, e.g. '172.17.0.1:8223:80'. Never expose 0.0.0.0.
+    environment:
+      DOMAIN: ${GETRICH_VAULTWARDEN_PUBLIC_URL:-https://vault.invalid/vault}
+      SIGNUPS_ALLOWED: 'false'
+      INVITATIONS_ALLOWED: 'false'
+      LOG_LEVEL: warn
+    networks:
+      - vault
+    volumes:
+      - vaultwarden_data:/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+
 networks:
   database:
     internal: true
+  vault:
 
 volumes:
   codex_data:
+  vaultwarden_data:
+    external: true
+    name: ${GETRICH_VAULTWARDEN_DATA_VOLUME:-getrich-vaultwarden_vaultwarden_data}

@@ -1,29 +1,5 @@
 /* Single authoring entry: fonts, official shadcn/ReUI colors, and business roles. */
-/* Optional HarmonyOS Sans SC faces: only downloaded on-demand when user selects 'harmony'. */
-@font-face {
-  font-family: 'HarmonyOS Sans SC';
-  src: url('../assets/fonts/HarmonyOS_Sans_SC_Regular.ttf') format('truetype');
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
 @custom-variant dark (&:is(.dark *));
-@font-face {
-  font-family: 'HarmonyOS Sans SC';
-  src: url('../assets/fonts/HarmonyOS_Sans_SC_Medium.ttf') format('truetype');
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'HarmonyOS Sans SC';
-  src: url('../assets/fonts/HarmonyOS_Sans_SC_Bold.ttf') format('truetype');
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-}
 
 @theme inline {
   --spacing: 0.25rem;

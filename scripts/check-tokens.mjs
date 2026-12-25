@@ -114,12 +114,15 @@ for (const name of [
     `Missing Tailwind mapping: ${name}`,
   );
 }
-for (const weight of ['Regular', 'Medium', 'Bold']) {
-  assert(
-    files.length > 0 &&
-      readFileSync(join(src, `assets/fonts/HarmonyOS_Sans_SC_${weight}.ttf`)).length > 0,
-  );
-}
+assert.match(tokens, /:root\[data-workspace-font='harmony'\]\s*\{\s*--font-family:\s*'HarmonyOS Sans SC', var\(--font-device-sans\)/);
+assert.doesNotMatch(tokens, /@font-face[\s\S]*?HarmonyOS Sans SC/);
+assert.equal(
+  walk(src).some(file => /HarmonyOS.*\.(?:ttf|otf|woff2?)$/i.test(file)),
+  false,
+  'HarmonyOS is device-only; its restricted font assets must not be distributed',
+);
+assert.ok(readFileSync(join(src, 'assets/fonts/HarmonyOS-Sans-LICENSE.txt')).length > 0,
+  'Preserve the original font license notice');
 assert.match(
   read(join(src, 'features/mail/mail-workspace.css')),
   /\.mx-row\s*\{[^}]*font-size:\s*var\(--font-size-body\)/,

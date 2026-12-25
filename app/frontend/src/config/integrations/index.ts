@@ -59,6 +59,19 @@ const googleTranslate: IntegrationProvider = {
   },
 };
 
+const vaultwarden: IntegrationProvider = {
+  id: 'vaultwarden',
+  category: 'tools',
+  name: 'Vaultwarden',
+  purpose: '兼容 Bitwarden 客户端协议的 Rust 服务端',
+  homepage: 'https://github.com/dani-garcia/vaultwarden',
+  implemented: true,
+  capabilities: {
+    canConfigure: true, canToggle: true, canAuthorize: false,
+    canSync: false, canWebhook: false, canHealthCheck: true,
+  },
+};
+
 const wechatBot: IntegrationProvider = {
   id: 'wechat-bot',
   category: 'social',
@@ -241,6 +254,7 @@ export const integrationProviders: IntegrationProvider[] = [
   openaiCodex,
   customAiApi,
   googleTranslate,
+  vaultwarden,
   frankfurterProvider,
 ];
 

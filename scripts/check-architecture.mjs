@@ -349,7 +349,12 @@ for (const bannedJsRedis of ['redis', 'ioredis']) {
 const composeExample = readFileSync(join(root, 'docker-compose.example.yml'), 'utf8');
 const serviceBlock = composeExample.split('\nservices:')[1]?.split(/\n[a-z]/)[0] ?? '';
 const composeServices = [...serviceBlock.matchAll(/^  ([a-z0-9_-]+):/gm)].map((m) => m[1]);
-assert.deepEqual(composeServices.sort(), ['app', 'migrate', 'postgres', 'redis'], 'Production compose must stay modular monolith (app, migrate, postgres, redis)');
+assert.deepEqual(composeServices.sort(), ['app', 'migrate', 'postgres', 'redis', 'vaultwarden'], 'Production compose permits only core services plus optional vault');
+const vaultService = serviceBlock.slice(serviceBlock.indexOf('  vaultwarden:'));
+assert.match(vaultService, /profiles:\s*\n\s*- vault\b/, 'Vaultwarden must be profile-gated');
+assert(!/depends_on:|env_file:|\bdatabase\b/.test(vaultService), 'Vaultwarden must remain independent of core services and secrets');
+assert.match(vaultService, /image: getrich-vault:1\.38\.0\b/);
+assert.match(vaultService, /pull_policy: never\b/);
 
 for (const file of walk(frontendSrc).filter((item) => /\.(?:ts|tsx|js|jsx)$/.test(item))) {
   const rel = relRoot(file);

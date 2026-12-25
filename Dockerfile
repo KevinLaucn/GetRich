@@ -1,6 +1,7 @@
 # Frontend production build (TypeScript + Vite)
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-build
 WORKDIR /app
+ARG GETRICH_SOURCE_COMMIT
 COPY package.json package-lock.json ./
 COPY app/frontend/package.json ./app/frontend/
 RUN npm ci --ignore-scripts --no-audit --no-fund && mkdir -p app/frontend/node_modules
@@ -13,7 +14,15 @@ COPY app/contracts/navigation ./app/contracts/navigation
 COPY app/contracts/openapi.json ./app/contracts/openapi.json
 RUN FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1 npm run build --workspace @getrich/frontend
 COPY scripts/build/compress-web-assets.mjs ./scripts/build/
-RUN node scripts/build/compress-web-assets.mjs dist
+COPY scripts/release/check-native-vault-bundle.mjs ./scripts/release/
+COPY scripts/release/prepare-client-notices.mjs ./scripts/release/
+COPY LICENSE.md ./
+COPY docs/brands.md ./docs/
+COPY docs/notices ./docs/notices
+COPY app/frontend/LICENSE app/frontend/NOTICE.md ./app/frontend/
+COPY app/desktop/LICENSE app/desktop/NOTICE.md ./app/desktop/
+RUN if [ -n "$GETRICH_SOURCE_COMMIT" ]; then CI=1 node scripts/release/prepare-client-notices.mjs dist --commit "$GETRICH_SOURCE_COMMIT"; else node scripts/release/prepare-client-notices.mjs dist; fi \
+  && node scripts/release/check-native-vault-bundle.mjs dist && node scripts/build/compress-web-assets.mjs dist
 
 # Rust workspace release build (zero Node runtime in production)
 FROM rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd AS rust-builder
@@ -24,7 +33,13 @@ COPY app/backend/migrations ./app/backend/migrations
 COPY app/desktop ./app/desktop
 # Optional cap for resource-constrained local smoke builds; CI keeps Cargo defaults.
 ARG CARGO_BUILD_JOBS
-RUN cargo build --locked --release --bin getrich-app --bin getrich-bootstrap
+# Explicitly opt in only when building the isolated local development image.
+ARG GETRICH_LOCAL_VAULTWARDEN_TEST=0
+RUN case "$GETRICH_LOCAL_VAULTWARDEN_TEST" in \
+      0) cargo build --locked --release --bin getrich-app --bin getrich-bootstrap ;; \
+      1) cargo build --locked --release --bin getrich-app --bin getrich-bootstrap --features getrich-server/local-vaultwarden-test ;; \
+      *) exit 2 ;; \
+    esac
 
 # Fetch the pinned native Codex CLI binary for the target platform without shipping Node.js in production
 FROM --platform=$TARGETPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS codex-fetch

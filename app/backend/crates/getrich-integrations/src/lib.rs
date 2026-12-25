@@ -8,6 +8,7 @@ pub mod medusa;
 pub mod openai_translate;
 pub mod outbound;
 pub mod shipping;
+pub mod vaultwarden;
 pub mod web_push;
 pub mod zernio;
 

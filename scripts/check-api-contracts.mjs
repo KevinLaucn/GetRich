@@ -104,6 +104,16 @@ function walk(dir) {
       const file = relative(root, path).replaceAll('\\', '/');
       if (
         file === 'app/frontend/src/services/http-client.ts' ||
+        // The dedicated SDK/secret worker cannot route plaintext credentials
+        // via the normal React request layer. Its self-contained transport is
+        // deliberately restricted to Vaultwarden and two fixed account routes.
+        [
+          'app/frontend/src/features/vault/worker/sdk.js',
+          'app/frontend/src/features/vault/worker/auth-diagnostics.js',
+          'app/frontend/src/features/vault/worker/native-worker.js',
+          'app/frontend/src/features/vault/worker/desktop-transport.js',
+          'app/frontend/src/services/integrations/vaultwarden-session.ts',
+        ].includes(file) ||
         file.startsWith('app/frontend/src/generated/api/') ||
         file.endsWith('.d.ts') ||
         file.endsWith('.d.mts')

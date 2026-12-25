@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-前端是 React + Vite 的中文运营工作台，使用官方 ReUI app-shell-31 和 shadcn/Base UI。真实模式已接入 CRM、待办、Gmail、Zernio 与 Codex 助手的服务端契约；首页销售与询价等尚未完成真实业务接入的部分保持演示或空态，不能把示例当真实业务。CRM 浏览器模式与服务器模式隔离。Gmail OAuth 邮箱绑定、归档及账号邮件偏好使用 [PostgreSQL](postgresql.md)；邮件接入见 [Gmail](gmail-mail.md)。
+前端是 React + Vite 的中文运营工作台，采用本项目维护的工作台布局（GetRich Workspace Shell）及 shadcn/Base UI 等基础组件。第三方源码来源与许可单独记录于 [第三方声明](notices/BRICKLANE-THIRD-PARTY.md)。真实模式已接入 CRM、待办、Gmail、Zernio 与 Codex 助手的服务端契约；首页销售与询价等尚未完成真实业务接入的部分保持演示或空态，不能把示例当真实业务。CRM 浏览器模式与服务器模式隔离。Gmail OAuth 邮箱绑定、归档及账号邮件偏好使用 [PostgreSQL](postgresql.md)；邮件接入见 [Gmail](gmail-mail.md)。
 
 ## 目录
 

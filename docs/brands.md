@@ -13,6 +13,7 @@ WeChat 标志取自 [Simple Icons 16.0.0](https://github.com/simple-icons/simple
 | `amazon-dark.svg` | [Amazon 新闻中心深底字标](https://assets.aboutamazon.com/59/21/d658597b447d97f8bc9aef3362e0/logo-inverse-1.svg) |
 | `fedex.png`       | [FedEx 官网资源](https://www.fedex.com/waf/failover-objects/corp_logo.gif)，移除原 PNG 的透明留白               |
 | `gmail.svg`       | Gmail 产品标识（集成目录本地资源） |
+| `vaultwarden.svg` / `vaultwarden-dark.svg` | [Vaultwarden 1.38.0 官方图标](https://github.com/dani-garcia/vaultwarden/tree/1.38.0/resources)，原始 `vaultwarden-icon.svg` / `vaultwarden-icon-white.svg`，沿用原图与仓库 [AGPL-3.0 许可](https://github.com/dani-garcia/vaultwarden/blob/1.38.0/LICENSE.txt)（[原许可全文](notices/VAULTWARDEN-AGPL-3.0.txt)），仅用于品牌识别。 |
 | `ups.svg`         | [UPS 官网资源](https://www.ups.com/assets/resources/webcontent/images/ups-logo.svg)                             |
 
 商标归各自所有者，仅在本地工作台用于识别服务商，不表示合作或背书。

@@ -5,9 +5,12 @@ import { Mail, Upload, UserRound } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
+declare const __GETRICH_CLIENT_SOURCE_URL__: string;
 import { WorkspaceFileInput, WorkspaceInput } from '@/components/common/WorkspaceField';
-import { nav } from '@/config/navigation';
-import { defaultWorkspaceFont, workspaceFontOptions } from '@/config/workspace-fonts';
+import { availableNav } from '@/config/navigation';
+import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
+import { workspaceFontOptions } from '@/config/workspace-fonts';
 import { useContextPanel } from '@/components/common/context-panel';
 import { avatarMimeTypes, prepareAvatar, profileNameLimit } from '@/services/auth/local-profile';
 import harmonyLicense from '@/assets/fonts/HarmonyOS-Sans-LICENSE.txt?url';
@@ -20,9 +23,6 @@ const themes = [
   { value: 'dark', label: '深色' },
   { value: 'system', label: '跟随系统' },
 ];
-const landingPages = nav
-  .filter(([route]) => route !== 'settings')
-  .map(([value, label]) => ({ value, label }));
 const zonePresets = [
   ['Asia/Shanghai', '中国大陆（上海）'],
   ['Asia/Hong_Kong', '香港'],
@@ -64,10 +64,10 @@ export function AccountSettings({
   profile,
   updateProfile,
 }: AccountSettingsProps) {
+  const landingPages = availableNav(Boolean(useVaultwardenOrigin())).filter(([route]) => route !== 'settings' && route !== 'vault').map(([value, label]) => ({ value, label }));
   const { open: contextOpen, activeToolId, selectTool } = useContextPanel();
   const assistant = contextOpen && activeToolId === 'assistant';
   const { theme, setTheme } = useTheme();
-  const fontLicense = profile.font === defaultWorkspaceFont ? harmonyLicense : undefined;
   const [fullName, setFullName] = useState<string>(profile.fullName);
   const [feedback, setFeedback] = useState<string>('');
   const [uploading, setUploading] = useState<boolean>(false);
@@ -242,12 +242,11 @@ export function AccountSettings({
           title="字体"
           description={
             <>
-              仅影响工作台。其他字族使用设备已安装的字体，未安装时回退到默认字体。{' '}
-              {fontLicense && (
-                <a className="font-credit underline" href={fontLicense} target="_blank" rel="noopener">
-                  字体许可
-                </a>
-              )}
+              仅影响工作台。所有可选字族均使用设备已安装的字体，未安装时回退到默认字体。{' '}
+              HarmonyOS Sans SC（设备字体） ·{' '}
+              <a className="font-credit underline" href={harmonyLicense} target="_blank" rel="noopener">
+                字体许可
+              </a>
             </>
           }
         >
@@ -262,7 +261,7 @@ export function AccountSettings({
           <AccountChoice
             label="着陆页"
             options={landingPages}
-            value={profile.landing}
+            value={profile.landing === 'vault' ? 'home' : profile.landing}
             onChange={(landing) => persist({ landing })}
           />
         </SettingsRow>
@@ -279,6 +278,9 @@ export function AccountSettings({
           >
             {assistant ? '收起' : '打开'}
           </Button>
+        </SettingsRow>
+        <SettingsRow title="开源许可与对应源代码" description="GetRich 客户端及第三方组件许可说明。">
+          {isDesktopRuntime() ? <Button type="button" variant="outline" size="sm" onClick={()=>void desktopPlatform.openExternalUrl(__GETRICH_CLIENT_SOURCE_URL__)}>查看许可与源代码</Button> : <Button size="sm" variant="outline" nativeButton={false} render={<a href="/licenses/GETRICH-CLIENT-SOURCE.txt" target="_blank" rel="noopener noreferrer"/>}>查看许可与源代码</Button>}
         </SettingsRow>
       </SettingsGroup>
     </div>

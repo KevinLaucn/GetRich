@@ -200,6 +200,8 @@ pub async fn get_session(
         &SessionResponse {
             email: session.email,
             is_super_admin: is_admin,
+            vaultwarden_origin: super::vaultwarden::active_vaultwarden_origin(&state, &headers)
+                .await,
         },
     )
 }
@@ -281,6 +283,10 @@ pub async fn post_login(
                 &SessionResponse {
                     email,
                     is_super_admin: is_admin,
+                    vaultwarden_origin: super::vaultwarden::active_vaultwarden_origin(
+                        &state, &headers,
+                    )
+                    .await,
                 },
             );
             if let Ok(cookie_val) =
@@ -354,6 +360,8 @@ pub async fn post_desktop_session_refresh(
         StatusCode::OK,
         &SessionResponse {
             is_super_admin: sessions.is_super_admin(&entry.email),
+            vaultwarden_origin: super::vaultwarden::active_vaultwarden_origin(&state, &headers)
+                .await,
             email: entry.email,
         },
     );

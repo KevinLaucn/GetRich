@@ -22,6 +22,12 @@ static TXT_LICENSE_RE: LazyLock<Regex> =
 static TTF_FONT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^/assets/HarmonyOS_Sans_SC_(Regular|Medium|Bold)-[A-Za-z0-9_-]+\.ttf$").unwrap()
 });
+// Private build: only the pinned SDK's fingerprinted WASM and worker.
+static VAULT_WASM_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^/assets/bitwarden_wasm_internal_bg-[A-Za-z0-9_-]{6,}\.wasm$").unwrap()
+});
+static VAULT_WORKER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/assets/native-worker-[A-Za-z0-9_-]{6,}\.js$").unwrap());
 static HASHED_BUNDLE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/assets/.+-[A-Za-z0-9_-]{6,}\.(js|css|svg)$").unwrap());
 
@@ -162,6 +168,7 @@ fn content_type_for_ext(ext: &str) -> Option<&'static str> {
         ".css" => Some("text/css; charset=utf-8"),
         ".html" => Some("text/html; charset=utf-8"),
         ".svg" => Some("image/svg+xml"),
+        ".wasm" => Some("application/wasm"),
         ".png" => Some("image/png"),
         ".ttf" => Some("font/ttf"),
         ".woff2" => Some("font/woff2"),
@@ -235,21 +242,33 @@ pub async fn handle_request(
     };
 
     if !is_page {
+        if ext == ".wasm" && !VAULT_WASM_RE.is_match(path) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         if ext == ".png" && !PNG_ASSET_RE.is_match(path) {
             return StatusCode::NOT_FOUND.into_response();
         }
         if ext == ".woff2" && !WOFF2_ASSET_RE.is_match(path) {
             return StatusCode::NOT_FOUND.into_response();
         }
-        if ext == ".txt" && path != "/assets/Inter-OFL.txt" && !TXT_LICENSE_RE.is_match(path) {
+        if ext == ".txt"
+            && !matches!(
+                path,
+                "/assets/Inter-OFL.txt"
+                    | "/licenses/GETRICH-CLIENT-SOURCE.txt"
+                    | "/licenses/LICENSES.txt"
+            )
+            && !TXT_LICENSE_RE.is_match(path)
+        {
             return StatusCode::NOT_FOUND.into_response();
         }
     }
 
     // Sidecars are generated only for public, fingerprinted JS/CSS. HTML,
     // attachments and authenticated API responses never opt into this path.
-    let vary_encoding =
-        !is_page && matches!(ext.as_str(), ".js" | ".css") && HASHED_BUNDLE_RE.is_match(path);
+    let vary_encoding = !is_page
+        && ((matches!(ext.as_str(), ".js" | ".css") && HASHED_BUNDLE_RE.is_match(path))
+            || (ext == ".wasm" && VAULT_WASM_RE.is_match(path)));
     let (bytes, encoding) = if vary_encoding {
         match read_bundle_variant(&target, &dist_root, &headers).await {
             Ok(variant) => variant,
@@ -279,6 +298,7 @@ pub async fn handle_request(
             || (ext == ".png" && PNG_ASSET_RE.is_match(path))
             || (ext == ".woff2" && WOFF2_ASSET_RE.is_match(path))
             || (ext == ".txt" && TXT_LICENSE_RE.is_match(path))
+            || (ext == ".wasm" && VAULT_WASM_RE.is_match(path))
             || HASHED_BUNDLE_RE.is_match(path));
     let cache_control = if is_hashed_asset {
         "public, max-age=31536000, immutable"
@@ -293,8 +313,13 @@ pub async fn handle_request(
     } else {
         "'none'"
     };
+    let script_src = if !is_page && VAULT_WORKER_RE.is_match(path) {
+        "'self' 'wasm-unsafe-eval'"
+    } else {
+        "'self'"
+    };
     let csp = format!(
-        "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self'; style-src 'self'; connect-src {connect_src}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        "default-src 'self'; img-src 'self' data: blob: https:; script-src {script_src}; style-src 'self'; connect-src {connect_src}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     );
 
     let not_modified = headers

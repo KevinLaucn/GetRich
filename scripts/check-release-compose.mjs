@@ -36,7 +36,8 @@ try {
 
   // Stale values in the interpolation-only file must not be injected into service containers.
   writeEnv('.env', { GETRICH_IMAGE: image, GETRICH_HOST_PORT: '14380', PORT: '14379',
-    POSTGRES_PASSWORD: 'wrong-interpolation-owner', NYLAS_API_KEY: 'not-a-long-lived-key' });
+    POSTGRES_PASSWORD: 'wrong-interpolation-owner', NYLAS_API_KEY: 'not-a-long-lived-key',
+    GETRICH_VAULTWARDEN_PUBLIC_URL: 'https://getrich.example.test/vault' });
   writeEnv('config/app.env', { GETRICH_ADMIN_EMAIL: 'admin@example.test',
     GETRICH_ADMIN_VERIFIER: verifier, GETRICH_MASTER_KEY: masterKey,
     GETRICH_PUBLIC_ORIGIN: 'https://getrich.example.test' });
@@ -44,8 +45,8 @@ try {
   writeEnv('config/database-roles.env', rolePasswords);
   const composeEnv = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => !/^(GETRICH_|POSTGRES_|NYLAS_|ZERNIO_|COMPOSE_|PORT$)/.test(key)));
-  const readConfig = () => JSON.parse(execFileSync('docker', ['compose', '--project-directory', directory,
-    'config', '--format', 'json'], { encoding: 'utf8', env: composeEnv }));
+  const readConfig = (...profileArgs) => JSON.parse(execFileSync('docker', ['compose', '--project-directory', directory,
+    ...profileArgs, 'config', '--format', 'json'], { encoding: 'utf8', env: composeEnv }));
   const config = readConfig();
 
   const { app, migrate, postgres, redis } = config.services;
@@ -97,6 +98,26 @@ try {
   assert.deepEqual(Object.keys(postgres.networks), ['database']);
   assert.deepEqual(Object.keys(migrate.networks), ['database']);
   assert.equal(app.profiles, undefined);
+  const withVault = readConfig('--profile', 'vault');
+  assert.deepEqual(Object.keys(withVault.services).sort(), ['app','migrate','postgres','redis','vaultwarden']);
+  for (const name of ['app','migrate','postgres','redis']) assert.deepEqual(withVault.services[name], config.services[name]);
+  const vault = withVault.services.vaultwarden;
+  assert.deepEqual(vault.profiles, ['vault']);
+  assert.equal(vault.container_name, 'GetRich-Vault');
+  assert.equal(vault.image, 'getrich-vault:1.38.0');
+  assert.equal(vault.pull_policy, 'never');
+  assert.equal(vault.depends_on, undefined);
+  assert.deepEqual(Object.keys(vault.networks), ['vault']);
+  assert.equal(vault.ports[0].host_ip, '127.0.0.1');
+  assert.equal(String(vault.ports[0].published), '8223');
+  assert.equal(vault.ports[0].target, 80);
+  assert.equal(vault.volumes[0].source, 'vaultwarden_data');
+  assert.equal(vault.volumes[0].target, '/data');
+  assert.equal(withVault.volumes.vaultwarden_data.external, true);
+  assert.equal(withVault.volumes.vaultwarden_data.name, 'getrich-vaultwarden_vaultwarden_data');
+  assert.deepEqual(vault.environment, {DOMAIN:'https://getrich.example.test/vault',SIGNUPS_ALLOWED:'false',INVITATIONS_ALLOWED:'false',LOG_LEVEL:'warn'});
+  assert.ok(Object.keys(vault.environment).every(key=>!key.includes('PASSWORD')&&!key.includes('TOKEN')));
+
 
   // A containerized reverse proxy can join a stable DNS network without database access.
   writeFileSync(join(directory, 'docker-compose.override.yml'), JSON.stringify({

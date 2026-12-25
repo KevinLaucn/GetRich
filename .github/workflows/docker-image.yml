@@ -93,6 +93,8 @@ jobs:
         with:
           context: .
           target: production
+          build-args: |
+            GETRICH_SOURCE_COMMIT=${{ github.sha }}
           platforms: linux/amd64
           load: true
           tags: getrich:ci
@@ -227,6 +229,8 @@ jobs:
         with:
           context: .
           target: production
+          build-args: |
+            GETRICH_SOURCE_COMMIT=${{ github.sha }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.image.outputs.tag }}

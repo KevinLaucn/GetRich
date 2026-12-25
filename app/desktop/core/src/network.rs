@@ -13,6 +13,10 @@ const SESSION_PATH: &str = "/api/account/session";
 const LOGIN_PATH: &str = "/api/account/login";
 const LOGOUT_PATH: &str = "/api/account/logout";
 const REFRESH_PATH: &str = "/api/account/desktop/refresh";
+const VAULT_CONFIG_PATH: &str = "/api/account/integrations/vaultwarden";
+const VAULT_UNLOCK_PATH: &str = "/api/account/integrations/vaultwarden/unlock";
+const VAULT_REQUEST_MAX: usize = 4 * 1024 * 1024;
+const VAULT_HEADER_MAX: usize = 16 * 1024;
 const DEVICE_COOKIE_PREFIX: &str = "getrich_desktop_device_";
 
 #[derive(Debug, Error)]
@@ -78,6 +82,7 @@ pub struct DesktopHttpResponse {
 /// - 仅允许调用 `/api/*` 相对路径，拒绝外部任意 URL 代理。
 pub struct DesktopHttpClient {
     client: Client,
+    vault_client: Client,
     sessions: RwLock<OriginSessions>,
     auth_gate: Mutex<()>,
 }
@@ -156,8 +161,16 @@ impl DesktopHttpClient {
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
+        let vault_client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .cookie_store(false)
+            .build()?;
         Ok(Self {
             client,
+            vault_client,
             sessions: RwLock::default(),
             auth_gate: Mutex::new(()),
         })
@@ -192,6 +205,217 @@ impl DesktopHttpClient {
         if generation == sessions.generation {
             sessions.merge(origin, pairs);
         }
+    }
+
+    /// The worker owns its Vault token and encryption state. This native bridge
+    /// accepts only the finite SDK operation surface at the authenticated
+    /// server's own HTTPS /vault mount. Never forward GetRich session cookies.
+    pub async fn execute_vault(
+        &self,
+        server_url: &str,
+        owner_email: &str,
+        req: DesktopHttpRequest,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
+        let origin = vault_server_origin(server_url)?;
+        self.execute_vault_checked(&origin, owner_email, req).await
+    }
+
+    async fn execute_vault_checked(
+        &self,
+        origin: &str,
+        owner_email: &str,
+        req: DesktopHttpRequest,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
+        let is_write = validate_vault_request(&req)?;
+        let generation = self.vault_generation(origin)?;
+        self.verify_vault_owner(origin, owner_email, generation)
+            .await?;
+        // Fetch the actual owner's configuration using the pinned GetRich
+        // session, not the worker's claim. This also checks revocation/role.
+        let config = self
+            .execute_api(
+                origin,
+                DesktopHttpRequest {
+                    method: "GET".into(),
+                    path: VAULT_CONFIG_PATH.into(),
+                    headers: HashMap::new(),
+                    body: None,
+                },
+            )
+            .await
+            .map_err(|_| vault_error("保险库授权检查失败"))?;
+        self.ensure_vault_generation(origin, generation)?;
+        if config.status != 200 {
+            return Err(vault_error("保险库需要当前管理员授权"));
+        }
+        let config: VaultBridgeConfig =
+            serde_json::from_str(&config.body).map_err(|_| vault_error("保险库配置无效"))?;
+        if is_write && !config.permits_write(origin) {
+            return Err(vault_error("保险库配置已更改或未启用"));
+        }
+        // Prelogin/token/sync may verify the fixed same-host mount before the
+        // user saves its integration; no mutation is permitted in that mode.
+        self.send_vault_request(origin, req, generation).await
+    }
+
+    // Sensitive account PUT/unlock POST traverse the authenticated account API,
+    // but require the same native identity and generation checks before and after.
+    pub async fn execute_vault_account(
+        &self,
+        server_url: &str,
+        owner_email: &str,
+        req: DesktopHttpRequest,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
+        let origin = vault_server_origin(server_url)?;
+        if !vault_account_secret_request(&req)
+            || req.body.as_ref().is_some_and(|body| body.len() > 16_384)
+            || req.headers.len() > 16
+            || req
+                .headers
+                .iter()
+                .any(|(k, v)| k.len() > 80 || v.len() > 4096)
+        {
+            return Err(vault_error("保险库账号请求不受支持"));
+        }
+        let generation = self.vault_generation(&origin)?;
+        self.verify_vault_owner(&origin, owner_email, generation)
+            .await?;
+        // Do not call execute_api here: it would capture a fresh generation if
+        // the session changes between the verification and actual dispatch.
+        let response = self
+            .send_api(&origin, &req, generation)
+            .await
+            .map_err(|_| vault_error("保险库账号请求失败"))?;
+        self.ensure_vault_generation(&origin, generation)?;
+        Ok(response)
+    }
+
+    async fn verify_vault_owner(
+        &self,
+        origin: &str,
+        owner_email: &str,
+        generation: u64,
+    ) -> Result<(), NetworkError> {
+        let session = self
+            .execute_api(
+                origin,
+                DesktopHttpRequest {
+                    method: "GET".into(),
+                    path: SESSION_PATH.into(),
+                    headers: HashMap::new(),
+                    body: None,
+                },
+            )
+            .await
+            .map_err(|_| vault_error("保险库授权检查失败"))?;
+        self.ensure_vault_generation(origin, generation)?;
+        let email = serde_json::from_str::<serde_json::Value>(&session.body)
+            .ok()
+            .and_then(|v| v.get("email")?.as_str().map(str::to_owned));
+        if session.status != 200
+            || !email.is_some_and(|value| value.trim().eq_ignore_ascii_case(owner_email.trim()))
+        {
+            return Err(vault_error("保险库需要当前登录会话"));
+        }
+        Ok(())
+    }
+
+    async fn send_vault_request(
+        &self,
+        origin: &str,
+        req: DesktopHttpRequest,
+        generation: u64,
+    ) -> Result<DesktopHttpResponse, NetworkError> {
+        self.ensure_vault_generation(origin, generation)?;
+        let method =
+            Method::from_bytes(req.method.as_bytes()).map_err(|_| vault_error("保险库请求无效"))?;
+        let mut builder = self
+            .vault_client
+            .request(method, format!("{origin}{}", req.path));
+        for (name, value) in &req.headers {
+            let name = name.to_ascii_lowercase();
+            // Browser-owned Cookie/Origin/Referer and any unrecognised headers
+            // are discarded; Vault auth is independent from GetRich auth.
+            if vault_header_allowed(&name) {
+                let mut value = header::HeaderValue::from_str(value)
+                    .map_err(|_| vault_error("保险库请求头无效"))?;
+                // Do not let diagnostic formatting expose bearer credentials,
+                // encoded email, or device identifiers.
+                value.set_sensitive(true);
+                builder = builder.header(name, value);
+            }
+        }
+        if let Some(body) = req.body {
+            builder = builder.body(body);
+        }
+        self.ensure_vault_generation(origin, generation)?;
+        let response = builder
+            .send()
+            .await
+            .map_err(|_| vault_error("保险库网络请求失败"))?;
+        self.ensure_vault_generation(origin, generation)?;
+        let status = response.status();
+        if status.is_redirection() {
+            return Err(vault_error("保险库拒绝重定向"));
+        }
+        let mut headers = HashMap::new();
+        for name in [header::CONTENT_TYPE, header::RETRY_AFTER] {
+            if let Some(value) = response.headers().get(&name).and_then(|v| v.to_str().ok()) {
+                if value.len() <= 1024 {
+                    headers.insert(name.as_str().to_owned(), value.to_owned());
+                }
+            }
+        }
+        let body = self.read_vault_body(response, origin, generation).await?;
+        Ok(DesktopHttpResponse {
+            status: status.as_u16(),
+            headers,
+            body,
+            body_base64: None,
+        })
+    }
+
+    fn vault_generation(&self, origin: &str) -> Result<u64, NetworkError> {
+        let sessions = self.sessions.read().unwrap();
+        if sessions.access_cookie(origin).is_none() {
+            return Err(vault_error("保险库需要当前登录会话"));
+        }
+        Ok(sessions.generation)
+    }
+
+    fn ensure_vault_generation(&self, origin: &str, expected: u64) -> Result<(), NetworkError> {
+        if self.vault_generation(origin)? != expected {
+            return Err(vault_error("已切换登录会话"));
+        }
+        Ok(())
+    }
+
+    async fn read_vault_body(
+        &self,
+        mut response: reqwest::Response,
+        origin: &str,
+        generation: u64,
+    ) -> Result<String, NetworkError> {
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_DESKTOP_RESPONSE_BYTES as u64)
+        {
+            return Err(vault_error("保险库响应过大"));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| vault_error("保险库响应中断"))?
+        {
+            self.ensure_vault_generation(origin, generation)?;
+            if chunk.len() > MAX_DESKTOP_RESPONSE_BYTES.saturating_sub(bytes.len()) {
+                return Err(vault_error("保险库响应过大"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        self.ensure_vault_generation(origin, generation)?;
+        String::from_utf8(bytes).map_err(|_| vault_error("保险库响应格式无效"))
     }
 
     pub async fn check_capabilities(
@@ -234,14 +458,31 @@ impl DesktopHttpClient {
         if path.split('?').next() == Some(REFRESH_PATH) {
             return Err(NetworkError::DisallowedPath(req.path));
         }
-        let original = self.sessions.read().unwrap().generation;
+        let vault_sensitive = vault_account_secret_request(&req);
+        let original = if vault_sensitive {
+            self.vault_generation(&origin)?
+        } else {
+            self.sessions.read().unwrap().generation
+        };
+        if vault_sensitive && !origin.starts_with("https://") {
+            return Err(vault_error("保险库需要 HTTPS"));
+        }
         // Serialize login, logout and renewal so a late refresh cannot revive a signed-out device.
         if matches!(path, LOGIN_PATH | LOGOUT_PATH) {
             let _gate = self.auth_gate.lock().await;
             return self.send_api(&origin, &req, original).await;
         }
         let access_before = self.sessions.read().unwrap().access_cookie(&origin);
-        let first = self.send_api(&origin, &req, original).await?;
+        let first = if vault_sensitive {
+            self.send_api(&origin, &req, original)
+                .await
+                .map_err(|_| vault_error("保险库账号请求失败"))?
+        } else {
+            self.send_api(&origin, &req, original).await?
+        };
+        if vault_sensitive {
+            self.ensure_vault_generation(&origin, original)?;
+        }
         if !req.method.eq_ignore_ascii_case("GET") || first.status != 401 {
             return Ok(first);
         }
@@ -351,6 +592,16 @@ impl DesktopHttpClient {
                 builder = builder.header("x-getrich-mail-send-protocol", v);
             } else if k.eq_ignore_ascii_case("x-getrich-mail-health") && v == "2" {
                 builder = builder.header("x-getrich-mail-health", "2");
+            } else if k.eq_ignore_ascii_case("x-getrich-vault-unlock")
+                && v == "1"
+                && vault_account_secret_request(req)
+            {
+                builder = builder.header("x-getrich-vault-unlock", "1");
+            } else if k.eq_ignore_ascii_case("x-getrich-vaultwarden")
+                && v == "1"
+                && matches!(req.path.as_str(), SESSION_PATH | LOGIN_PATH)
+            {
+                builder = builder.header("x-getrich-vaultwarden", "1");
             }
         }
         if let Some(body) = &req.body {
@@ -359,6 +610,32 @@ impl DesktopHttpClient {
 
         let resp = builder.send().await?;
         let status = resp.status().as_u16();
+        if vault_account_secret_request(req) {
+            self.ensure_vault_generation(origin, expected_generation)?;
+            if resp.status().is_redirection() {
+                return Err(vault_error("保险库拒绝重定向"));
+            }
+            let mut headers = HashMap::new();
+            if let Some(value) = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+            {
+                if value.len() <= 1024 {
+                    headers.insert("content-type".into(), value.to_owned());
+                }
+            }
+            let body = self
+                .read_vault_body(resp, origin, expected_generation)
+                .await?;
+            // Secret responses must never affect the session cookie jar.
+            return Ok(DesktopHttpResponse {
+                status,
+                headers,
+                body,
+                body_base64: None,
+            });
+        }
         let mut resp_headers = HashMap::new();
         let mut captured_cookies = Vec::new();
         for (name, val) in resp.headers() {
@@ -424,6 +701,126 @@ impl DesktopHttpClient {
     }
 }
 
+fn vault_error(message: &str) -> NetworkError {
+    NetworkError::InvalidResponse(message.into())
+}
+
+#[derive(Deserialize)]
+struct VaultBridgeConfig {
+    enabled: bool,
+    origin: Option<String>,
+}
+
+impl VaultBridgeConfig {
+    fn permits_write(&self, server: &str) -> bool {
+        self.enabled && self.origin.as_deref() == Some(format!("{server}/vault").as_str())
+    }
+}
+
+fn vault_server_origin(raw: &str) -> Result<String, NetworkError> {
+    let parsed = url::Url::parse(raw).map_err(|_| vault_error("保险库服务器地址无效"))?;
+    if parsed.scheme() != "https"
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(vault_error("保险库需要同一 HTTPS 服务端"));
+    }
+    Ok(parsed.origin().ascii_serialization())
+}
+
+pub fn vault_account_secret_request(req: &DesktopHttpRequest) -> bool {
+    (req.method.eq_ignore_ascii_case("PUT") && req.path == VAULT_CONFIG_PATH)
+        || (req.method.eq_ignore_ascii_case("POST") && req.path == VAULT_UNLOCK_PATH)
+}
+
+fn vault_header_allowed(name: &str) -> bool {
+    matches!(
+        name,
+        "authorization"
+            | "content-type"
+            | "accept"
+            | "bitwarden-client-name"
+            | "bitwarden-client-version"
+            | "bitwarden-package-type"
+            | "device-type"
+            | "device-identifier"
+            | "user-agent"
+            | "auth-email"
+    )
+}
+
+/// Return whether a request mutates the vault. Match raw path segments exactly;
+/// never allow URL parsing or percent decoding to expand the operation surface.
+fn validate_vault_request(req: &DesktopHttpRequest) -> Result<bool, NetworkError> {
+    let reject = || vault_error("保险库请求不受支持");
+    if req.path.len() > 120
+        || req
+            .body
+            .as_ref()
+            .is_some_and(|b| b.len() > VAULT_REQUEST_MAX)
+        || req.headers.len() > 32
+        || req
+            .headers
+            .iter()
+            .any(|(k, v)| k.len() > 80 || v.len() > VAULT_HEADER_MAX)
+        || req
+            .headers
+            .iter()
+            .map(|(k, v)| k.len() + v.len())
+            .sum::<usize>()
+            > VAULT_HEADER_MAX
+    {
+        return Err(reject());
+    }
+    let write = match (req.method.as_str(), req.path.as_str()) {
+        (
+            "POST",
+            "/vault/identity/accounts/prelogin/password"
+            | "/vault/identity/accounts/prelogin"
+            | "/vault/identity/connect/token",
+        ) => false,
+        ("GET", "/vault/api/sync") if req.body.is_none() => false,
+        ("POST", "/vault/api/ciphers" | "/vault/api/ciphers/create" | "/vault/api/folders") => true,
+        ("PUT", path) => {
+            let tail = path
+                .strip_prefix("/vault/api/ciphers/")
+                .ok_or_else(reject)?;
+            let (id, suffix) = tail.split_once('/').unwrap_or((tail, ""));
+            if id.len() != 36
+                || uuid::Uuid::parse_str(id).is_err()
+                || !matches!(suffix, "" | "delete" | "restore")
+            {
+                return Err(reject());
+            }
+            // A trailing slash is not a permitted alternative endpoint.
+            if path.ends_with('/') {
+                return Err(reject());
+            }
+            true
+        }
+        _ => return Err(reject()),
+    };
+    // Forward only Bearer auth to vault data APIs, not the identity server.
+    let authorizations: Vec<_> = req
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        .collect();
+    if authorizations.len() > 1
+        || (req.path.starts_with("/vault/api/")
+            && !authorizations
+                .first()
+                .is_some_and(|(_, v)| v.starts_with("Bearer ") && v.len() > 7))
+        || (req.path.starts_with("/vault/identity/") && !authorizations.is_empty())
+    {
+        return Err(reject());
+    }
+    Ok(write)
+}
+
 pub fn response_error_is(response: &DesktopHttpResponse, code: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(&response.body)
         .ok()
@@ -436,7 +833,18 @@ pub fn response_error_is(response: &DesktopHttpResponse, code: &str) -> bool {
 }
 
 pub fn validate_api_path(path: &str) -> Result<(), NetworkError> {
-    if !path.starts_with("/api/") || path.contains("://") || path.starts_with("//") {
+    let route = path.split('?').next().unwrap_or_default();
+    if !path.starts_with("/api/")
+        || path.contains("://")
+        || path.contains('#')
+        || route.contains('%')
+        || route.contains('\\')
+        || route.contains("//")
+        || route
+            .bytes()
+            .any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
+        || route.split('/').any(|part| matches!(part, "." | ".."))
+    {
         return Err(NetworkError::DisallowedPath(path.to_string()));
     }
     Ok(())
@@ -471,6 +879,398 @@ pub fn evaluate_compatibility(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vault_req(method: &str, path: &str) -> DesktopHttpRequest {
+        let headers = if path.starts_with("/vault/api/") {
+            HashMap::from([("Authorization".into(), "Bearer synthetic".into())])
+        } else {
+            HashMap::new()
+        };
+        DesktopHttpRequest {
+            method: method.into(),
+            path: path.into(),
+            headers,
+            body: None,
+        }
+    }
+
+    #[test]
+    fn vault_allowlist_contains_only_exact_supported_operations() {
+        assert_eq!(
+            vault_server_origin("https://fixture.test").unwrap(),
+            "https://fixture.test"
+        );
+        for bad in [
+            "http://127.0.0.1:1234",
+            "https://fixture.test/vault",
+            "https://fixture.test?x=1",
+            "https://user@fixture.test",
+            "https://fixture.test/#fragment",
+        ] {
+            assert!(vault_server_origin(bad).is_err(), "{bad}");
+        }
+        for (method, path, write) in [
+            ("POST", "/vault/identity/accounts/prelogin/password", false),
+            ("POST", "/vault/identity/connect/token", false),
+            ("GET", "/vault/api/sync", false),
+            ("POST", "/vault/api/folders", true),
+            ("POST", "/vault/api/ciphers", true),
+            (
+                "PUT",
+                "/vault/api/ciphers/123e4567-e89b-42d3-a456-426614174000",
+                true,
+            ),
+            (
+                "PUT",
+                "/vault/api/ciphers/123e4567-e89b-42d3-a456-426614174000/delete",
+                true,
+            ),
+            (
+                "PUT",
+                "/vault/api/ciphers/123e4567-e89b-42d3-a456-426614174000/restore",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                validate_vault_request(&vault_req(method, path)).unwrap(),
+                write
+            );
+        }
+        for (method, path) in [
+            ("GET", "/vault/api/sync?excludeDomains=false"),
+            ("POST", "/vault/api/ciphers/import"),
+            (
+                "DELETE",
+                "/vault/api/ciphers/123e4567-e89b-42d3-a456-426614174000",
+            ),
+            (
+                "PUT",
+                "/vault/api/ciphers/123e4567-e89b-42d3-a456-426614174000/attachment",
+            ),
+            (
+                "PUT",
+                "/vault/api/ciphers/123e4567-e89b-42d3-a456-426614174000%2fdelete",
+            ),
+            ("PUT", "/vault/api/ciphers/../sync"),
+            ("GET", "https://evil.test/vault/api/sync"),
+            ("GET", "/vault/../api/account/session"),
+            ("GET", "/vault/api/sync#fragment"),
+            ("GET", "/vault/api/sync/"),
+            ("GET", "/vault//api/sync"),
+            ("GET", "/vault/api/sync\\.."),
+        ] {
+            assert!(
+                validate_vault_request(&vault_req(method, path)).is_err(),
+                "{method} {path}"
+            );
+        }
+        for path in [
+            "/api/../vault/api/sync",
+            "/api/%2e%2e/vault/api/sync",
+            "/api/\\..\\vault/api/sync",
+            "/api//vault",
+        ] {
+            assert!(validate_api_path(path).is_err(), "{path}");
+        }
+        assert!(validate_api_path("/api/mail/search?q=https%3A%2F%2Ffixture.test%2Fa").is_ok());
+        let mut oversized = vault_req("POST", "/vault/api/folders");
+        oversized.body = Some("x".repeat(VAULT_REQUEST_MAX + 1));
+        assert!(validate_vault_request(&oversized).is_err());
+        let mut auth = vault_req("GET", "/vault/api/sync");
+        auth.headers.clear();
+        assert!(validate_vault_request(&auth).is_err());
+        auth.headers
+            .insert("Authorization".into(), "Basic YQ==".into());
+        assert!(validate_vault_request(&auth).is_err());
+        let mut auth = vault_req("POST", "/vault/identity/connect/token");
+        auth.headers
+            .insert("Authorization".into(), "Bearer synthetic".into());
+        assert!(validate_vault_request(&auth).is_err());
+        assert!(
+            VaultBridgeConfig {
+                enabled: true,
+                origin: Some("https://fixture.test/vault".into())
+            }
+            .permits_write("https://fixture.test")
+        );
+        for c in [
+            VaultBridgeConfig {
+                enabled: false,
+                origin: Some("https://fixture.test/vault".into()),
+            },
+            VaultBridgeConfig {
+                enabled: true,
+                origin: Some("https://other.test/vault".into()),
+            },
+            VaultBridgeConfig {
+                enabled: true,
+                origin: None,
+            },
+        ] {
+            assert!(!c.permits_write("https://fixture.test"));
+        }
+        assert!(vault_account_secret_request(&vault_req(
+            "POST",
+            VAULT_UNLOCK_PATH
+        )));
+        assert!(!vault_account_secret_request(&vault_req(
+            "GET",
+            VAULT_UNLOCK_PATH
+        )));
+        assert!(!vault_account_secret_request(&vault_req(
+            "PUT",
+            "/api/account/integrations/vaultwarden?extra=1"
+        )));
+    }
+
+    #[tokio::test]
+    async fn vault_native_transport_never_leaks_cookies_redirects_or_retired_results() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let client = Arc::new(DesktopHttpClient::new().unwrap());
+        client.restore_session_cookie(
+            &origin,
+            "getrich_session_fixture=not-vault; getrich_desktop_device_fixture=not-vault-either",
+        );
+        for (status, extra, body, retire) in [
+            (
+                "200 OK",
+                "Set-Cookie: leaked=bad\r\nX-Untrusted: hidden\r\nContent-Length: 2\r\n",
+                "{}",
+                false,
+            ),
+            (
+                "307 Temporary Redirect",
+                "Location: http://example.invalid/unapproved\r\nContent-Length: 0\r\n",
+                "",
+                false,
+            ),
+            ("200 OK", "Content-Length: 33554433\r\n", "", false),
+            ("200 OK", "Content-Length: 2\r\n", "{}", true),
+        ] {
+            let mut req = vault_req("GET", "/vault/api/sync");
+            req.headers.extend(HashMap::from([
+                ("Cookie".into(), "should-not-arrive=true".into()),
+                ("Origin".into(), "https://other.test".into()),
+                ("Referer".into(), "https://other.test".into()),
+                ("X-Secret".into(), "synthetic-secret".into()),
+            ]));
+            let generation = client.vault_generation(&origin).unwrap();
+            let c = Arc::clone(&client);
+            let o = origin.clone();
+            let request =
+                tokio::spawn(async move { c.send_vault_request(&o, req, generation).await });
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /vault/api/sync "));
+            let mut auth = false;
+            loop {
+                line.clear();
+                socket.read_line(&mut line).await.unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                auth |= lower.starts_with("authorization: bearer synthetic");
+                assert!(
+                    !lower.starts_with("cookie:")
+                        && !lower.starts_with("origin:")
+                        && !lower.starts_with("referer:")
+                        && !lower.starts_with("x-secret:")
+                );
+            }
+            assert!(auth);
+            // Retire only after actual request reached the fixture, before result returns.
+            if retire {
+                client.clear_session_cookies();
+            }
+            socket.get_mut().write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n{extra}\r\n{body}").as_bytes()).await.unwrap();
+            drop(socket);
+            let result = request.await.unwrap();
+            if status == "200 OK" && body == "{}" && !retire {
+                let result = result.unwrap();
+                assert_eq!(result.body, "{}");
+                assert_eq!(result.headers.len(), 1);
+                assert!(
+                    !client
+                        .current_session_cookie(&origin)
+                        .unwrap()
+                        .contains("leaked")
+                );
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        assert!(client.vault_generation(&origin).is_err());
+    }
+
+    #[tokio::test]
+    async fn vault_dispatch_checks_current_identity_and_config_before_mutation() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        for (owner_ok, role_ok, enabled, same_mount, write, expected_ok) in [
+            (false, true, true, true, true, false),
+            (true, false, true, true, true, false),
+            (true, true, false, true, true, false),
+            (true, true, true, false, true, false),
+            (true, true, true, true, true, true),
+            (true, true, false, true, false, true),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let client = Arc::new(DesktopHttpClient::new().unwrap());
+            client.restore_session_cookie(&origin, "getrich_session_fixture=owner-secret");
+            let request = if write {
+                vault_req("POST", "/vault/api/folders")
+            } else {
+                vault_req("GET", "/vault/api/sync")
+            };
+            // Public command rejects plain HTTP regardless of active account.
+            assert!(
+                client
+                    .execute_vault(&origin, "owner@example.test", request.clone())
+                    .await
+                    .is_err()
+            );
+            let c = client.clone();
+            let o = origin.clone();
+            let call = tokio::spawn(async move {
+                c.execute_vault_checked(&o, "owner@example.test", request)
+                    .await
+            });
+            let mut expected = vec![(
+                SESSION_PATH,
+                200,
+                format!(
+                    r#"{{"email":"{}"}}"#,
+                    if owner_ok {
+                        "owner@example.test"
+                    } else {
+                        "other@example.test"
+                    }
+                ),
+            )];
+            if owner_ok {
+                let config_origin = if same_mount {
+                    format!("{origin}/vault")
+                } else {
+                    "https://unapproved.invalid/vault".into()
+                };
+                expected.push((
+                    VAULT_CONFIG_PATH,
+                    if role_ok { 200 } else { 403 },
+                    format!(r#"{{"enabled":{enabled},"origin":"{config_origin}"}}"#),
+                ));
+            }
+            if expected_ok {
+                expected.push((
+                    if write {
+                        "/vault/api/folders"
+                    } else {
+                        "/vault/api/sync"
+                    },
+                    200,
+                    "{}".into(),
+                ));
+            }
+            for (path, status, body) in expected {
+                let (socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                assert_eq!(line.split_whitespace().nth(1), Some(path));
+                let mut cookie = false;
+                let mut bearer = false;
+                loop {
+                    line.clear();
+                    socket.read_line(&mut line).await.unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    let line = line.to_ascii_lowercase();
+                    cookie |= line.starts_with("cookie:")
+                        && line.contains("getrich_session_fixture=owner-secret");
+                    bearer |= line.starts_with("authorization: bearer synthetic");
+                }
+                assert_eq!(cookie, !path.starts_with("/vault/"));
+                assert_eq!(bearer, path.starts_with("/vault/"));
+                socket.get_mut().write_all(format!("HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(3), call)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_ok(),
+                expected_ok
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn vault_unlock_header_is_exact_scoped_and_secret_response_cannot_set_cookie() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        let client = DesktopHttpClient::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        client.restore_session_cookie(&origin, "getrich_session_fixture=owner-secret");
+        let fixture = tokio::spawn(async move {
+            for (expected, secret) in [(true, true), (true, true), (false, false), (false, false)] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                let mut allowed = false;
+                let mut cookie = false;
+                loop {
+                    line.clear();
+                    socket.read_line(&mut line).await.unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    allowed |= lower.starts_with("x-getrich-vault-unlock: 1");
+                    cookie |= lower.contains("getrich_session_fixture=owner-secret");
+                }
+                assert_eq!(allowed, expected);
+                assert!(cookie);
+                let cookie = if secret {
+                    "Set-Cookie: getrich_session_fixture=corrupt\r\n"
+                } else {
+                    ""
+                };
+                socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n{cookie}\r\n{{}}").as_bytes()).await.unwrap();
+            }
+        });
+        for (method, path) in [
+            ("PUT", VAULT_CONFIG_PATH),
+            ("POST", VAULT_UNLOCK_PATH),
+            ("GET", VAULT_CONFIG_PATH),
+            ("POST", "/api/account/integrations/other"),
+        ] {
+            let mut req = vault_req(method, path);
+            req.headers
+                .insert("x-getrich-vault-unlock".into(), "1".into());
+            let generation = client.vault_generation(&origin).unwrap();
+            let response = client.send_api(&origin, &req, generation).await.unwrap();
+            assert_eq!(response.status, 200);
+            assert_eq!(
+                client.current_session_cookie(&origin).as_deref(),
+                Some("getrich_session_fixture=owner-secret")
+            );
+        }
+        fixture.await.unwrap();
+    }
 
     #[test]
     fn rejects_non_api_proxy_paths() {
@@ -696,6 +1496,54 @@ mod tests {
             .unwrap();
         assert_eq!(response.status, 200);
         assert!(response.body.contains("admissionRejected"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vaultwarden_session_opt_in_header_is_forwarded_only_for_account_session() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for expected in [true, false] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(stream);
+                let mut header = false;
+                loop {
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("x-getrich-vaultwarden")
+                        && value.trim() == "1"
+                    {
+                        header = true;
+                    }
+                }
+                assert_eq!(header, expected);
+                let body = r#"{"email":"fixture@example.test","isSuperAdmin":true}"#;
+                socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let client = DesktopHttpClient::new().unwrap();
+        for path in [SESSION_PATH, "/api/account/mail-preferences"] {
+            let response = client
+                .execute_api(
+                    &format!("http://{addr}"),
+                    DesktopHttpRequest {
+                        method: "GET".into(),
+                        path: path.into(),
+                        headers: HashMap::from([("x-getrich-vaultwarden".into(), "1".into())]),
+                        body: None,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status, 200);
+        }
         server.await.unwrap();
     }
 

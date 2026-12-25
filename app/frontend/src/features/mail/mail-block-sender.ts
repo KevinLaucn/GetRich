@@ -43,7 +43,6 @@ export function resolveMailBlockSender(
   ]);
   const ordered = (Array.isArray(messages) ? messages : [])
     .filter((message) => message?.draft !== true)
-    .slice()
     .sort((a, b) => timestamp(b) - timestamp(a));
   for (const message of ordered) {
     // If the newest unresolved author is ambiguous, don't substitute an older

@@ -557,6 +557,43 @@ export const zUpsUpdateRequest = z.object({
     revision: z.string().nullish()
 });
 
+export const zVaultwardenConfigurationResponse = z.object({
+    enabled: z.boolean(),
+    hasPassword: z.boolean().optional(),
+    origin: z.string().nullish(),
+    revision: z.string().nullish(),
+    vaultEmail: z.string().nullish(),
+    verifiedVersion: z.string().nullish()
+});
+
+export const zVaultwardenTestRequest = z.object({
+    origin: z.string()
+});
+
+export const zVaultwardenTestResponse = z.object({
+    origin: z.string(),
+    version: z.string()
+});
+
+export const zVaultwardenUnlockRequest = z.object({
+    challenge: z.string().nullish(),
+    origin: z.string()
+});
+
+export const zVaultwardenUnlockResponse = z.object({
+    challenge: z.string().nullish(),
+    email: z.string().nullish(),
+    masterPassword: z.string().nullish()
+});
+
+export const zVaultwardenUpdateRequest = z.object({
+    enabled: z.boolean(),
+    masterPassword: z.string().nullish(),
+    origin: z.string(),
+    revision: z.string().nullish(),
+    vaultEmail: z.string().nullish()
+});
+
 export const zYunTuConfigurationResponse = z.object({
     appId: z.string().nullish(),
     configured: z.boolean(),
@@ -787,6 +824,20 @@ export const zUpsConfigUpdateResponse = zUpsConfigurationResponse;
 export const zUpsConfigTestBody = zUpsTestRequest;
 
 export const zUpsConfigTestResponse = zShippingTestResponse;
+
+export const zVaultwardenConfigGetResponse = zVaultwardenConfigurationResponse;
+
+export const zVaultwardenConfigUpdateBody = zVaultwardenUpdateRequest;
+
+export const zVaultwardenConfigUpdateResponse = zVaultwardenConfigurationResponse;
+
+export const zVaultwardenConfigTestBody = zVaultwardenTestRequest;
+
+export const zVaultwardenConfigTestResponse = zVaultwardenTestResponse;
+
+export const zVaultwardenUnlockBody = zVaultwardenUnlockRequest;
+
+export const zVaultwardenUnlockResponse2 = zVaultwardenUnlockResponse;
 
 export const zYuntuConfigGetResponse = zYunTuConfigurationResponse;
 

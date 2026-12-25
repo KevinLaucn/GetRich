@@ -1,0 +1,31 @@
+# Merge these handlers into the EXISTING GetRich host site, not a second listener.
+# No access log for vault paths (may contain sensitive identifiers and tokens).
+app.chnprints.com {
+    @vaultRoot path /vault
+    @vaultPath path /vault /vault/*
+    log_skip @vaultPath
+    route {
+        redir @vaultRoot /vault/ 308
+        handle /vault/* {
+            reverse_proxy 127.0.0.1:8223 {
+                header_up -Forwarded
+                # Defense in depth for any stale/root-path CRM cookie. Preserve
+                # Vaultwarden cookies and Authorization. Also prevent upstream
+                # from setting CRM-reserved cookie names.
+                header_up Cookie "(^|;[[:blank:]]*)(getrich_|fcj_)[^=;[:blank:]]+=[^;]*" ""
+                header_up Cookie "^[;[:blank:]]+" ""
+                header_down Set-Cookie "^[[:blank:]]*(getrich_|fcj_)[^=;[:blank:]]+=.*$" ""
+                transport http {
+                    dial_timeout 5s
+                    response_header_timeout 30s
+                    max_response_header 64KiB
+                }
+            }
+        }
+        handle {
+            reverse_proxy 127.0.0.1:4178 {
+                header_up -Forwarded
+            }
+        }
+    }
+}

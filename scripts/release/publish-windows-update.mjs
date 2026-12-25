@@ -7,13 +7,19 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const root = new URL('../../', import.meta.url);
-const config = JSON.parse(readFileSync(new URL('app/desktop/windows/src-tauri/tauri.conf.json', root)));
+const config = JSON.parse(
+  readFileSync(new URL('app/desktop/windows/src-tauri/tauri.conf.json', root)),
+);
 const feed = new URL(config.plugins.updater.endpoints[0]);
 const bucket = 'getrich';
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 export function prepareWindowsUpdate(version, bundleDir) {
-  assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, 'Stable release version required');
+  assert.match(
+    version,
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/,
+    'Stable release version required',
+  );
   assert.equal(feed.protocol, 'https:');
   assert.match(feed.pathname, /^\/windows\/stable\/latest\.json$/);
   const installers = readdirSync(bundleDir).filter((name) => name.endsWith('-setup.exe'));
@@ -22,39 +28,127 @@ export function prepareWindowsUpdate(version, bundleDir) {
   const installer = join(bundleDir, name);
   const signature = readFileSync(`${installer}.sig`, 'utf8').trim();
   assert.match(signature, /^[A-Za-z0-9+/]+={0,2}$/, 'Missing or malformed Tauri signature');
-  // Private GitHub release notes may contain operational details.
-  const notes = `GetRich ${version}`;
+  const sourceFile = join(bundleDir, 'CLIENT-SOURCE.txt');
+  const licenseFile = join(bundleDir, 'CLIENT-LICENSES.txt');
+  const identity = readFileSync(sourceFile, 'utf8').match(/^Source identity: ([a-f0-9]{40})$/m);
+  assert.ok(identity, 'Missing corresponding source identity for update');
+  assert.ok(
+    readFileSync(licenseFile, 'utf8').includes('GNU GENERAL PUBLIC LICENSE'),
+    'Missing client GPL license notice',
+  );
+  // Keep the standard updater schema. Public source and license details are
+  // linked in its notes; both text files are immutable, versioned artifacts.
+  const sourceUrl = new URL(`./${version}/CLIENT-SOURCE.txt`, feed);
+  const licenseUrl = new URL(`./${version}/CLIENT-LICENSES.txt`, feed);
+  const sourceArchive = `https://github.com/KevinLaucn/GetRich/archive/${identity[1]}.tar.gz`;
+  const notes = `GetRich ${version}\nClient source: ${sourceUrl.href}\nLicenses: ${licenseUrl.href}`;
   const url = new URL(`./${version}/${name}`, feed);
-  const platforms = Object.fromEntries(['windows-x86_64', 'windows-x86_64-nsis'].map((key) => [key, { url: url.href, signature }]));
-  return { installer, url, manifest: { version, notes, platforms } };
+  const platforms = Object.fromEntries(
+    ['windows-x86_64', 'windows-x86_64-nsis'].map((key) => [key, { url: url.href, signature }]),
+  );
+  return {
+    installer,
+    url,
+    sourceFile,
+    licenseFile,
+    sourceUrl,
+    licenseUrl,
+    sourceArchive,
+    manifest: { version, notes, platforms },
+  };
 }
 
 async function publish(bundleDir) {
   const version = readFileSync(new URL('VERSION', root), 'utf8').trim();
-  const { installer, url, manifest } = prepareWindowsUpdate(version, bundleDir);
+  const {
+    installer,
+    url,
+    sourceFile,
+    licenseFile,
+    sourceUrl,
+    licenseUrl,
+    sourceArchive,
+    manifest,
+  } = prepareWindowsUpdate(version, bundleDir);
   const account = process.env.GETRICH_R2_ACCOUNT_ID ?? '';
   assert.match(account, /^[a-f0-9]{32}$/, 'Set GitHub variable GETRICH_R2_ACCOUNT_ID');
-  assert.ok(process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY, 'Configure the bucket-scoped R2 publishing credentials');
+  assert.ok(
+    process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY,
+    'Configure the bucket-scoped R2 publishing credentials',
+  );
   function put(file, target, cache, type) {
-    execFileSync('aws', ['--endpoint-url', `https://${account}.r2.cloudflarestorage.com`, '--region', 'auto', 's3api', 'put-object', '--bucket', bucket, '--key', target.pathname.slice(1), '--body', file, '--cache-control', cache, '--content-type', type, '--no-cli-pager'], { stdio: 'inherit' });
+    execFileSync(
+      'aws',
+      [
+        '--endpoint-url',
+        `https://${account}.r2.cloudflarestorage.com`,
+        '--region',
+        'auto',
+        's3api',
+        'put-object',
+        '--bucket',
+        bucket,
+        '--key',
+        target.pathname.slice(1),
+        '--body',
+        file,
+        '--cache-control',
+        cache,
+        '--content-type',
+        type,
+        '--no-cli-pager',
+      ],
+      { stdio: 'inherit' },
+    );
   }
-  const read = (target) => fetch(target, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(90_000) });
+  const read = (target) =>
+    fetch(target, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(90_000) });
   const previous = await read(feed);
   if (previous.status === 200) {
     const current = (await previous.json()).version;
     assert.match(current, /^\d+\.\d+\.\d+$/);
-    const diff = version.split('.').map(Number).map((n, i) => n - Number(current.split('.')[i])).find(Boolean) ?? 0;
+    const diff =
+      version
+        .split('.')
+        .map(Number)
+        .map((n, i) => n - Number(current.split('.')[i]))
+        .find(Boolean) ?? 0;
     assert.ok(diff >= 0, `Refusing to replace newer feed version ${current}`);
   } else assert.equal(previous.status, 404, 'Existing update feed is not readable');
 
-  const expected = digest(readFileSync(installer));
-  let asset = await read(url);
-  if (asset.status === 404) {
-    put(installer, url, 'public, max-age=31536000, immutable', 'application/octet-stream');
-    asset = await read(url);
+  // Source access must work without release credentials before publishing the
+  // update feed. GitHub redirects its source archive to codeload.
+  const archiveResponse = await fetch(sourceArchive, {
+    method: 'HEAD',
+    redirect: 'follow',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(30_000),
+  });
+  assert.equal(archiveResponse.status, 200, 'Corresponding source is not anonymously available');
+  assert.equal(new URL(archiveResponse.url).protocol, 'https:');
+  for (const [file, target, type] of [
+    [sourceFile, sourceUrl, 'text/plain; charset=utf-8'],
+    [licenseFile, licenseUrl, 'text/plain; charset=utf-8'],
+    [installer, url, 'application/octet-stream'],
+  ]) {
+    const expected = digest(readFileSync(file));
+    let asset = await read(target);
+    if (asset.status === 404) {
+      put(file, target, 'public, max-age=31536000, immutable', type);
+      asset = await read(target);
+    }
+    assert.equal(
+      asset.status,
+      200,
+      'Release artifact is not anonymously downloadable: ' + target.pathname,
+    );
+    assert.equal(
+      digest(Buffer.from(await asset.arrayBuffer())),
+      expected,
+      'Published artifact differs; use a new version, never overwrite the same version: ' +
+        target.pathname,
+    );
   }
-  assert.equal(asset.status, 200, 'Signed installer is not anonymously downloadable');
-  assert.equal(digest(Buffer.from(await asset.arrayBuffer())), expected, 'Published asset differs; use a new version, never overwrite the same version');
 
   const temp = mkdtempSync(join(tmpdir(), 'getrich-update-'));
   try {
@@ -63,7 +157,11 @@ async function publish(bundleDir) {
     put(file, feed, 'no-store', 'application/json; charset=utf-8');
     const confirmed = await read(feed);
     assert.equal(confirmed.status, 200);
-    assert.deepEqual(await confirmed.json(), manifest, 'Update feed does not match what was published');
+    assert.deepEqual(
+      await confirmed.json(),
+      manifest,
+      'Update feed does not match what was published',
+    );
     console.log(`Verified Windows ${version} installer and update feed over anonymous HTTPS.`);
   } finally {
     rmSync(temp, { recursive: true, force: true });

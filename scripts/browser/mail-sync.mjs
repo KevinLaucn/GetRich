@@ -155,7 +155,7 @@ regression: try {
         }
         const account=mailboxName(url.searchParams.get('account'));
         const route=url.pathname;
-        if(route.startsWith('/api/integrations/gmail/')) window.liveMailRequests++;
+        if(route.startsWith('/api/mail/')) window.liveMailRequests++;
         if(route==='/api/account/session') {
           const value={email,isSuperAdmin:sessionStorage.getItem('mail-admin-fixture')==='yes'};
           if (window.sessionRead) return Promise.resolve(Response.json(value));
@@ -263,10 +263,11 @@ regression: try {
           sessionStorage.setItem('removed:'+account,'yes');
           return Promise.resolve(Response.json({disconnected:true}));
         }
-        if(route.endsWith('/mail/inbox') && auditPartialInbox && url.searchParams.get('view') === 'important') {
+        if(route.endsWith('/mail/inbox') && auditPartialInbox && url.searchParams.get('view') === 'inbox') {
           const phase = window.partialInboxPhase ?? 'pending';
           window.partialInboxReads = (window.partialInboxReads || 0) + 1;
-          if (phase === 'pending') return Response.json({error:'mail_inbox_classification_pending'},{status:409});
+          // Current UI uses unified Inbox, not Important/Other classification.
+          if (phase === 'pending') return Response.json({threads:[],nextCursor:null,source:'archive'});
           if (phase === 'error') return Response.json({error:'storage_error'},{status:500});
           const row = (id,subject) => ({
             id, subject, timestamp:1800000000, unread:true, snippet:'Partial sync fixture',
@@ -288,9 +289,14 @@ regression: try {
           }] : [],
           nextCursor:null,
         });
-        if(route.endsWith('/mail/total-count')) return Promise.resolve(Response.json({
-          totalCount: Object.hasOwn(window,'mailboxTotalFixture') ? window.mailboxTotalFixture : 15,
-        }));
+        if(route.endsWith('/mail/sidebar-counts')) {
+          window.sidebarCountReads = (window.sidebarCountReads || 0) + 1;
+          return Promise.resolve(Response.json({
+            allCount:15, importantCount:0, trashUnreadCount:0,
+            junkUnreadCount:Object.hasOwn(window,'mailboxJunkFixture') ? window.mailboxJunkFixture : 0,
+          }));
+        }
+        if(route.endsWith('/mail/total-count')) return Promise.resolve(Response.json({totalCount:15}));
         if(route.endsWith('/mail/unread-count')) return Promise.resolve(Response.json({unreadCount:0}));
         if(route.endsWith('/mail/sync-status') || route.endsWith('/mail/sync-status-batch')) {
           const status = id => auditMailPreferences
@@ -477,6 +483,9 @@ regression: try {
     await toggle('启用免打扰', false);
     await poll(2);
     assert.equal(await evaluate('window.notifications.length'), 0); // No replay of mail suppressed by quiet hours.
+    // Each scenario below asserts a single-mail card, not the intentional
+    // 3-second same-mailbox burst aggregation into an inbox summary.
+    await wait(3100);
     await poll(3);
     assert.equal(await evaluate('window.notifications.length'), 0);
     assert.equal(await evaluate('window.playedSounds'), 2);
@@ -518,6 +527,8 @@ regression: try {
       id:'eb442abaf70c4b1afb9959e0bde3c703', account:'a'.repeat(64), title:'Sensitive fixture',
       subtitle:'Subject', description:'Summary', path:mailPath, receipt:'d097d005-b3b3-4416-8eed-d1b27d1c683c',
     };
+    // Separate the independently tested push burst from the preceding poll.
+    await wait(3100);
     const soundsBeforePush = await evaluate('window.playedSounds');
     await evaluate(`window.streams.at(-1).offer(${JSON.stringify(pushFixture)})`);
     await check(`window.receipts.includes('${pushFixture.receipt}')`);
@@ -696,6 +707,7 @@ regression: try {
       const detail = await evaluate('({ url: location.href, reads: window.partialInboxReads, text: document.body.innerText.slice(0,800) })');
       throw Error(error.message + '\n' + JSON.stringify({ ...detail, runtimeErrors }));
     });
+    assert.equal(await evaluate("[...document.querySelectorAll('button.mx-folder')].some(button=>/^(重要|其他)$/.test(button.textContent.trim()))"), false);
     const header = "document.querySelector('.mx-heading')";
     const refresh = `${header}.querySelector('button[aria-label^=刷新]')`;
     assert.equal(await evaluate(`${header}.querySelectorAll('[data-slot=spinner]').length`), 1);
@@ -705,11 +717,11 @@ regression: try {
     assert.equal(await evaluate("document.body.innerText.includes('未能读取邮件')"), false);
     await evaluate("window.partialInboxPhase='empty'; changeSync('mailbox-a',{state:'running',syncedCount:7,totalCount:10})");
     await check("window.partialInboxReads > 1");
-    assert.equal(await evaluate("document.body.innerText.includes('暂无重要邮件')"), false);
-    await evaluate("window.partialInboxPhase='partial'; changeSync('mailbox-a',{state:'running',syncedCount:8,totalCount:10})");
+    assert.equal(await evaluate("document.body.innerText.includes('此视图没有邮件')"), false);
+    await evaluate("window.partialInboxPhase='partial'; changeSync('mailbox-a',{state:'running',syncedCount:8,totalCount:10,dataRevision:'8'})");
     await check("document.body.innerText.includes('First synchronized fixture')");
     assert.equal(await evaluate("document.querySelector('.mx-heading [role=status]').textContent.includes('同步中')"), true);
-    await evaluate("window.partialInboxPhase='complete'; changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,lastCompletedAt:new Date().toISOString()})");
+    await evaluate("window.partialInboxPhase='complete'; changeSync('mailbox-a',{state:'complete',syncedCount:10,totalCount:10,dataRevision:'10',lastCompletedAt:new Date().toISOString()})");
     await check("document.body.innerText.includes('Second synchronized fixture') && !document.querySelector('.mx-heading [role=status]')?.textContent.includes('同步中')");
     await check(`Boolean(${refresh}) && ${header}.querySelectorAll('[data-slot=spinner]').length === 0`);
     assert.equal(await evaluate(`window.originalMailHeader === ${header}`), true);
@@ -717,19 +729,19 @@ regression: try {
     await evaluate(`window.partialInboxPhase='error'; document.querySelector('.mx-heading button[aria-label^=刷新]').click()`);
     await check("document.body.innerText.includes('未能读取邮件')");
     assert.equal(await evaluate("document.body.innerText.includes('First synchronized fixture')"), true);
-    console.log('Verified incremental Gmail classification, sync status, retained rows, and real errors.');
+    console.log('Verified incremental unified Inbox, sync status, retained rows, and real errors (legacy Important/Other UI retired).');
     break regression;
   }
   if (process.argv.includes('--mail-count-only')) {
-    await call('Page.addScriptToEvaluateOnNewDocument', { source: 'window.mailboxTotalFixture = null' });
+    await call('Page.addScriptToEvaluateOnNewDocument', { source: 'window.mailboxJunkFixture = null' });
     await call('Page.navigate', { url: new URL('/app/mail', previewOrigin).href });
-    const allMail = "[...document.querySelectorAll('button.mx-folder')].find(button=>button.textContent.trim().startsWith('所有邮件'))";
-    await check(`!!(${allMail}) && window.liveMailRequests >= 3`);
-    assert.equal(await evaluate(`(${allMail}).querySelector('.mx-folder-count')`), null);
-    await evaluate(`window.mailboxTotalFixture = 970;
+    const junkMail = "[...document.querySelectorAll('button.mx-folder')].find(button=>button.textContent.trim().startsWith('垃圾邮件'))";
+    await check(`!!(${junkMail}) && window.sidebarCountReads > 0`);
+    assert.equal(await evaluate(`(${junkMail}).querySelector('.mx-folder-count')`), null);
+    await evaluate(`window.mailboxJunkFixture = 7;
       changeSync('mailbox-a',{state:'complete',syncedCount:970,totalCount:null,lastCompletedAt:'2026-12-16T02:50:00Z'});`);
-    await check(`(${allMail}).querySelector('.mx-folder-count')?.textContent.trim() === '970'`);
-    console.log('Verified sidebar hides unknown total and refreshes when initial mail sync completes.');
+    await check(`(${junkMail}).querySelector('.mx-folder-count')?.textContent.trim() === '7'`);
+    console.log('Verified sidebar hides unknown unread count and refreshes when initial mail sync completes.');
     break regression;
   }
   await openSettings();

@@ -10,6 +10,7 @@ import { WorkspacePanel } from './workspace-panel';
 
 export function AppShell({
   active,
+  vaultEnabled = false,
   onActiveChange,
   tabs,
   value,
@@ -40,6 +41,7 @@ export function AppShell({
       <div className="hidden shrink-0 lg:flex">
         <FleetRail
           active={railItem}
+          vaultEnabled={vaultEnabled}
           onActiveChange={setRailItem}
           onSearch={onSearch}
           onSettings={onSettings}
@@ -52,6 +54,7 @@ export function AppShell({
       <div className="workspace-shell-body relative flex min-w-0 flex-1 flex-col gap-4 py-6 lg:flex-row lg:gap-6">
         <MobileRailSheet
           active={railItem}
+          vaultEnabled={vaultEnabled}
           onActiveChange={setRailItem}
           onSearch={onSearch}
           onSettings={onSettings}

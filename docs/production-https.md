@@ -98,6 +98,36 @@ networks:
 
 至少从公网验证证书可信、登录页能访问、未登录的受保护 API 被拒绝。仅容器健康不等于公网证书、正式邮箱授权、Webhook 投递或像素已验收。启用邮件能力应另做测试邮箱端到端验收。同一应用内的收发和邮件状态写入仍要求有效会话、同源请求及实际邮箱授权；公开入口上线不等于各项集成都已验收。
 
+### 可选 Vaultwarden 独立服务
+
+默认 GetRich 主 Compose 不启动、拉取或依赖 Vaultwarden；`vaultwarden` 属于可选 `vault` profile，仍使用独立网络、容器、镜像和外部持久卷（无共享 PostgreSQL、Redis 或 Docker socket）。只有启用保险库时操作该服务。配置主项目 `.env`（不写进 GetRich App 环境）：
+
+```sh
+# .env：使用实际 HTTPS 域名（根地址或 /vault，无末尾斜杠）
+GETRICH_VAULTWARDEN_PUBLIC_URL=https://app.chnprints.com/vault
+```
+
+在部署目录准备版本锁定的 [Dockerfile.vault](../Dockerfile.vault)，构建独立镜像，首次初始化时单独创建外部卷。已有保险库直接复用原卷，不重新创建内容：
+
+```sh
+docker build -f Dockerfile.vault -t getrich-vault:1.38.0 .
+docker volume inspect getrich-vaultwarden_vaultwarden_data >/dev/null 2>&1 || \
+  docker volume create getrich-vaultwarden_vaultwarden_data
+docker compose --profile vault config --quiet
+docker compose --profile vault up -d --no-deps --pull never vaultwarden
+docker compose --profile vault ps vaultwarden
+```
+
+版本锁定为 upstream 1.38.0 官方多架构 manifest（自动选择宿主机架构），本地独立镜像名 `getrich-vault:1.38.0`、容器 `GetRich-Vault`；回环端口 8223 指向独立服务。`/data` 使用外部命名卷 `getrich-vaultwarden_vaultwarden_data`，请勿删除该卷、勿运行 `down -v`。默认关闭公开注册及普通用户邀请，初始化账号需通过 Vaultwarden 官方管理员预邀请流程单独处理（切勿把主密码写入环境变量或日志）；没有管理员令牌时管理入口不可用。未启用 profile 时无需新镜像和该数据卷。主应用升级不能顺带开启 vault profile；仅保险库更新时明确更新、启动该服务，不运行全站 `up`。
+
+将 [示例处理器](examples/vaultwarden/Caddyfile) 合并到**现有** GetRich HTTPS 站点。它仅对精确 `/vault` 做 308 跳转到 `/vault/`，只将 `/vault/*` 原路径转发到回环 8223，不 strip 前缀；Caddy 自动处理 WebSocket 升级。其他所有路径，包括 `/app/vault`（GetRich 导航）、`/api/` 和 `/webhooks/gmail/pubsub`，保持原有 GetRich 路由。Vaultwarden 路径禁用访问日志，上游响应头限制 64 KiB，使用现有 Caddy 全局请求头限制，不改全站策略。反代仅在保险库路径过滤 GetRich 保留 cookie 名称前缀 getrich_ 和 fcj_，拒绝上游同名前缀 Set-Cookie（转为空值，浏览器忽略），保留 Vaultwarden 自己的 cookie 和 Authorization；这些规则适用于同一 reverse_proxy 的普通 HTTP 及 WebSocket 握手。先 `caddy validate --config /etc/caddy/Caddyfile`，确认现有站点中没有重复或更宽的路径处理器，再执行配置热重载，不重启 GetRich 或数据库。
+
+若反代运行在容器内，不能直接使用宿主机的 127.0.0.1:8223。优先让反代与独立 Vaultwarden 加入专用外部代理网络，由明确别名提供上游；若现有 Caddy 已通过宿主机桥接连接其他上游，可在主 Compose 的 vaultwarden ports 额外绑定已核实的私有桥接 IP（生产示例为 `172.17.0.1:8223:80`），不绑定公网地址。两种方案均不加入 GetRich database 网络。现有其他 GetRich 路由和服务配置保持不变。同一 Compose 内独立升级、停止和启动 profile 服务，始终明确指定 `vaultwarden`。比如 `docker compose --profile vault stop vaultwarden` 后独立测试 GetRich 登录/邮件，再 `docker compose --profile vault start vaultwarden` 恢复。
+
+验收：公开可信 HTTPS 下 `/vault/api/config` 必须返回包含 `/vault/api`、`/vault/identity`、`/vault/notifications` 的 Vaultwarden 配置，`/vault/api/version` 返回 1.38.0；`/api/account/session` 仍然走 GetRich；`/webhooks/gmail/pubsub` 及 `/app/mail` 的原路径不变。用隔离测试账号完成注册、登录、同步、锁定后，在 GetRich 集成设置填写 `https://app.chnprints.com/vault` 验证并启用，Bitwarden 客户端自托管地址也填写同一 URL。GetRich 默认发布客户端仅验证服务连通；私人原生客户端账号验证后，如明确开启服务器加密保存，可将密码加密保存；服务器主密钥控制方可解密，区别于零知识客户端模式。 若本地开发容器因 Clash Fake-IP 等代理 DNS 返回 198.18.0.0/15 等保留地址，服务测试会按 SSRF 安全规则拒绝目标；不要放宽规则。应先独立核验公开 DNS 和原域名 HTTPS 证书，必要时在本机私有开发 Compose override 的 app 服务针对唯一已验证域名配置 `extra_hosts`，使用本地环境变量保存真实公网 IP。代理恢复真实 DNS 后移除此条映射；不要将本地固定 IP 写入业务源码或正式编排。
+
+**安全边界：** 同域不同路径共享浏览器 origin，其 JavaScript、存储及同源请求权限不是隔离的。路径分流、独立容器、会话 cookie Path 与 GetRich 限定在 /app/ 的 service worker 仅防止意外路由/缓存串扰，不能防止同源 XSS；GetRich 与保险库任一方遭受脚本注入都可能危及另一方。更强的隔离方案是独立域名/子域名，仍受 GetRich 支持。切勿放宽 GetRich 全局 CSP、跨域认证或 cookie 安全属性。
+
 ## 4. 升级和回退
 
 ### 从老编排一次性接管

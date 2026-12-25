@@ -867,11 +867,57 @@ async fn desktop_http_request(
     server_url: String,
     request: DesktopHttpRequest,
 ) -> Result<DesktopHttpResponse, String> {
+    if getrich_desktop_core::network::vault_account_secret_request(&request) {
+        let owner = active_vault_owner(&state, &server_url)?;
+        let result = state
+            .http
+            .execute_vault_account(&server_url, &owner.1, request)
+            .await
+            .map_err(|e| e.to_string())?;
+        if active_vault_owner(&state, &server_url)? != owner {
+            return Err("已切换登录会话".into());
+        }
+        return Ok(result);
+    }
     state
         .http
         .execute_api(&server_url, request)
         .await
         .map_err(|e| e.to_string())
+}
+
+fn active_vault_owner(
+    state: &DesktopRuntime,
+    server_url: &str,
+) -> Result<(String, String), String> {
+    let origin =
+        normalize_server_url(server_url).map_err(|_| "保险库服务器地址无效".to_string())?;
+    if !origin.starts_with("https://") {
+        return Err("保险库需要 HTTPS".into());
+    }
+    state
+        .auth
+        .active_account()
+        .filter(|(server, _)| server == &origin)
+        .ok_or_else(|| "保险库需要当前登录会话".into())
+}
+
+#[tauri::command]
+async fn desktop_vault_http_request(
+    state: State<'_, Arc<DesktopRuntime>>,
+    server_url: String,
+    request: DesktopHttpRequest,
+) -> Result<DesktopHttpResponse, String> {
+    let owner = active_vault_owner(&state, &server_url)?;
+    let result = state
+        .http
+        .execute_vault(&server_url, &owner.1, request)
+        .await
+        .map_err(|e| e.to_string())?;
+    if active_vault_owner(&state, &server_url)? != owner {
+        return Err("已切换登录会话".into());
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1604,6 +1650,7 @@ pub fn run() {
             desktop_restore_session,
             desktop_sign_out,
             desktop_http_request,
+            desktop_vault_http_request,
             desktop_cache_put,
             desktop_cache_get,
             desktop_cache_delete,

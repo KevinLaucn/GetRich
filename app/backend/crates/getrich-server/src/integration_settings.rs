@@ -408,10 +408,20 @@ impl<T: Clone> CommerceVerificationFlight<T> {
     }
 }
 
+pub struct VaultwardenUnlockChallenge {
+    pub nonce: Uuid,
+    pub session_digest: [u8; 32],
+    pub revision: Uuid,
+    pub expires: std::time::Instant,
+}
+
 /// The stored record is authoritative. A watch snapshot fans committed changes
 /// out immediately to the single app's mailbox, ingress and worker modules.
 pub struct IntegrationAdministration {
     pub store: IntegrationSettingsStore,
+    pub vaultwarden_origin: watch::Sender<Option<String>>,
+    pub vaultwarden_write: Mutex<()>,
+    pub vaultwarden_unlock: Mutex<Option<VaultwardenUnlockChallenge>>,
     pub gmail: watch::Sender<Option<SavedGmailSettings>>,
     pub gmail_write: Arc<Mutex<()>>,
     pub zernio_write: Mutex<()>,
@@ -452,6 +462,17 @@ impl IntegrationAdministration {
         sync_available: bool,
     ) -> Result<Self, IntegrationSettingsError> {
         let gmail = store.read(Provider::Gmail).await?.map(|(_, value)| value);
+        // The optional vault never adds database work to account/session reads.
+        // Like Gmail this single-app committed snapshot is updated by its writer.
+        let vaultwarden_origin = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            store.read_vaultwarden(),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .filter(|cfg| cfg.enabled && cfg.verified_version.is_some())
+        .and_then(|cfg| cfg.origin);
         let read_origin = |name| {
             std::env::var(name)
                 .ok()
@@ -468,6 +489,9 @@ impl IntegrationAdministration {
         };
         Ok(Self {
             store,
+            vaultwarden_origin: watch::channel(vaultwarden_origin).0,
+            vaultwarden_write: Mutex::new(()),
+            vaultwarden_unlock: Mutex::new(None),
             gmail: watch::channel(gmail).0,
             gmail_write: Arc::new(Mutex::new(())),
             zernio_write: Mutex::new(()),

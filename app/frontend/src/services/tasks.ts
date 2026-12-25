@@ -1,9 +1,7 @@
-import { toast } from 'sonner';
-import { taskDetailPath } from '@/config/page-paths';
-import { navigateTo } from '@/lib/browser-navigation';
 import {
   appQueryClient,
   broadcastQueryInvalidation,
+  getMemoryCacheScope,
   queryKeys,
 } from '@/lib/query-client';
 import type {
@@ -195,18 +193,14 @@ export async function deleteTaskReminder(taskId: string): Promise<TaskRecord> {
   });
 }
 
-export async function createTaskWithFeedback(
+export async function createTaskAndRefresh(
   body: CreateTaskRequest,
 ): Promise<TaskRecord> {
+  const scope = getMemoryCacheScope();
   const created = await createTask(body);
+  if (scope !== getMemoryCacheScope()) throw new DOMException('Account context changed', 'AbortError');
   void appQueryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
   broadcastQueryInvalidation(queryKeys.tasks.all);
-  toast.success('已添加到待办任务', {
-    action: {
-      label: '查看详情',
-      onClick: () => navigateTo(taskDetailPath(created.id)),
-    },
-  });
   return created;
 }
 

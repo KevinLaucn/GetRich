@@ -77,6 +77,9 @@ audit: try {
   let failNextPage = deepLinkRetryAudit;
   let changeToken = '1:0';
   let statusReads = 0;
+  const chatReplyRequests = [];
+  let chatReplyFail = true;
+  let sessionEmail = 'admin@example.com';
   const messageHistoryRequests = [];
   const bulk1000 = Array.from({ length: 1000 }, (_, i) => ({
     id: `conv-${i}`,
@@ -114,7 +117,7 @@ audit: try {
     };
 
     if (path === '/api/account/session') {
-      return reply(200, { email: 'admin@example.com', isSuperAdmin: true });
+      return reply(200, { email: sessionEmail, isSuperAdmin: true });
     }
     if (path === '/api/account/integrations/lifecycle') {
       return reply(200, {
@@ -188,6 +191,13 @@ audit: try {
         nextCursor: null,
       });
     }
+    if (path === '/api/account/chat/inbox/reply') {
+      const body = request.postData ? JSON.parse(request.postData) : {};
+      chatReplyRequests.push(body);
+      return chatReplyFail
+        ? reply(502, { error: 'inbox_reply_unconfirmed' })
+        : reply(200, { conversationId: body.conversationId, messageId: 'synthetic-reply' });
+    }
     if (path === '/api/account/chat/inbox/webhook-status') {
       statusReads += 1;
       return reply(200, { configured: true, changeToken });
@@ -195,6 +205,73 @@ audit: try {
     return reply(200, {});
   });
 
+  if (process.argv.includes('--reply-attempt-storage')) {
+    const conversation = 'acc-ig-1:conv-0';
+    const content = 'Secret synthetic chat reply 中文';
+    const keyPrefix = 'getrich:chat-reply-attempt:';
+    const until = async (condition) => {
+      for (let i = 0; i < 200; i++) {
+        if (await evaluate(condition)) return;
+        await wait(60);
+      }
+      const detail = await evaluate(`({url:location.href,body:document.body.innerText.slice(-1200),value:document.querySelector('[aria-label=输入回复]')?.value,disabled:document.querySelector('[aria-label=输入回复]')?.disabled,sendDisabled:document.querySelector('[aria-label=发送回复]')?.disabled})`);
+      throw Error('Not observed: ' + condition + ' ' + JSON.stringify(detail));
+    };
+    const openReply = async () => {
+      await until('!!document.querySelector("[aria-label=输入回复]")');
+      await evaluate(`(() => {
+        const input = document.querySelector('[aria-label=输入回复]');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(content)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await until('!document.querySelector("[aria-label=发送回复]")?.disabled');
+      await evaluate('document.querySelector("[aria-label=发送回复]").click()');
+    };
+    await call('Page.navigate', { url: `${BASE_URL}/app/chat?conversation=${encodeURIComponent(conversation)}` });
+    await openReply();
+    await until("document.body.innerText.includes('原文重试会沿用同一发送编号')");
+    assert.equal(chatReplyRequests.length, 1, 'Only one request after an uncertain send');
+    const attempt = await evaluate(`Object.entries(sessionStorage).filter(([key]) => key.startsWith(${JSON.stringify(keyPrefix)}))`);
+    assert.equal(attempt.length, 1);
+    assert.ok(attempt[0][0].startsWith(keyPrefix + 'v2:'));
+    assert.ok(!JSON.stringify(attempt).includes(content), 'Reply text never enters sessionStorage');
+    assert.equal(JSON.parse(attempt[0][1])[0][1], chatReplyRequests[0].idempotencyKey);
+    await call('Page.reload');
+    await until('document.readyState === "complete" && !!document.querySelector("[aria-label=输入回复]") && document.querySelector("[aria-label=输入回复]").value === ""');
+    await openReply();
+    await until("document.body.innerText.includes('原文重试会沿用同一发送编号')");
+    assert.equal(chatReplyRequests.length, 2);
+    assert.equal(chatReplyRequests[0].idempotencyKey, chatReplyRequests[1].idempotencyKey);
+    chatReplyFail = false;
+    await until('!document.querySelector("[aria-label=发送回复]")?.disabled');
+    await evaluate('document.querySelector("[aria-label=发送回复]").click()');
+    await until("document.body.innerText.includes('已提交，送达状态以平台回执为准')");
+    assert.equal(chatReplyRequests.length, 3);
+    assert.equal(chatReplyRequests[0].idempotencyKey, chatReplyRequests[2].idempotencyKey);
+    assert.equal(await evaluate(`Object.keys(sessionStorage).filter(key => key.startsWith(${JSON.stringify(keyPrefix)})).length`), 0);
+    // A new unresolved reply followed by a different authenticated identity
+    // must neither expose the prior marker nor reuse its idempotency key.
+    chatReplyFail = true;
+    await openReply();
+    await until("document.body.innerText.includes('原文重试会沿用同一发送编号')");
+    assert.equal(chatReplyRequests.length, 4);
+    assert.notEqual(chatReplyRequests[3].idempotencyKey, chatReplyRequests[0].idempotencyKey,
+      'A new reply after confirmed success gets a new key');
+    sessionEmail = 'another@example.com';
+    await call('Page.reload');
+    await until('document.readyState === "complete" && !!document.querySelector("[aria-label=输入回复]") && document.querySelector("[aria-label=输入回复]").value === ""');
+    await until(`import('/src/lib/query-client.ts').then(m => m.getActiveCacheScopeKey().includes('another@example.com'))`);
+    await until("document.body.innerText.includes('Hello from conv-0')");
+    assert.equal(await evaluate(`Object.keys(sessionStorage).filter(key => key.startsWith(${JSON.stringify(keyPrefix)})).length`), 0, 'Different authenticated scope removes retired transient reply metadata');
+    chatReplyFail = false;
+    await openReply();
+    await until("document.body.innerText.includes('已提交，送达状态以平台回执为准')");
+    assert.equal(chatReplyRequests.length, 5);
+    assert.notEqual(chatReplyRequests[4].idempotencyKey, chatReplyRequests[3].idempotencyKey,
+      'Same provider account/conversation identifiers under a different owner cannot reuse the prior key');
+    console.log('Chat uncertain reply: same scoped UUID across real reload; no plaintext; definitive success removes attempt; changed user retires old marker and key.');
+    break audit;
+  }
   if (deepLinkRetryAudit) {
     const linkedId = 'acc-ig-1:conv-1000';
     await call('Page.navigate', { url: `${BASE_URL}/app/chat?conversation=${encodeURIComponent(linkedId)}` });
@@ -234,6 +311,43 @@ audit: try {
     };
     tick();
   })`);
+
+  if (process.argv.includes('--time-format-projection')) {
+    const counts = await evaluate(`(async () => {
+      const { chatTime } = await import('/src/lib/chat-time.ts');
+      const { getDateTimePreferences, setDateTimePreferences } = await import('/src/lib/datetime/clock.ts');
+      const original = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format');
+      const oldPrefs = getDateTimePreferences();
+      let reads = 0;
+      Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', {
+        ...original,
+        get() { reads++; return original.get.call(this); }
+      });
+      try {
+        // Equivalent to the old eager mapper: every loaded conversation.
+        const timestamps = ${JSON.stringify(bulk1000.map(({ updatedAt }) => updatedAt))};
+        for (const timestamp of timestamps) chatTime({ sentAt: timestamp });
+        const eagerReads = reads;
+        reads = 0;
+        const mounted = document.querySelectorAll('[data-chat-row-key]').length;
+        const timeZone = oldPrefs.timeZone === 'America/Los_Angeles' ? 'UTC' : 'America/Los_Angeles';
+        setDateTimePreferences({ timeZone });
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const actualReads = reads;
+        const mountedAfter = document.querySelectorAll('[data-chat-row-key]').length;
+        const firstLabel = document.querySelector('.cx-row-time')?.textContent;
+        return { eagerReads, actualReads, mounted, mountedAfter, firstLabel };
+      } finally {
+        Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', original);
+        setDateTimePreferences(oldPrefs);
+      }
+    })()`);
+    assert.equal(counts.mounted, counts.mountedAfter, 'Changing display preferences must preserve visible row count');
+    assert.ok(counts.firstLabel, 'Live row still shows a date');
+    assert.ok(counts.actualReads < counts.eagerReads / 4, 'Do not eagerly format 1,000 rows on preference changes');
+    console.log(JSON.stringify(counts));
+    break audit;
+  }
 
   // 1. Default view must NOT open any conversation and must NOT fetch message history!
   const hasBackOnDefault = await evaluate(`Boolean(document.querySelector('[data-chat-back]'))`);

@@ -91,6 +91,11 @@ export const desktopPlatform = {
     bodyBase64?: string;
   }> => invokeDesktop('desktop_http_request', { serverUrl, request }),
 
+  vaultHttpRequest: (
+    serverUrl: string,
+    request: { method: string; path: string; headers?: Record<string, string>; body?: string },
+  ): Promise<DesktopHttpResponse> => invokeDesktop('desktop_vault_http_request', { serverUrl, request }),
+
   putLocalCache: (namespace: string, cacheKey: string, payload: unknown): Promise<void> =>
     invokeDesktop<void>('desktop_cache_put', {
       namespace,

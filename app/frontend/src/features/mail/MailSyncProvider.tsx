@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,6 +17,8 @@ import { integrationStatuses } from '@/services/integrations/connection-state';
 import { createMailSendQueue, type MailSendQueue } from './mail-send-queue';
 import { createMailboxPoller } from './mail-sync-poller';
 import { createMailSyncMicrobatch } from './mail-sync-microbatch';
+import { createMailSyncEntryStore, type MailSyncEntryState } from './mail-sync-entry-store';
+export type { MailSyncEntryState } from './mail-sync-entry-store';
 import {
   readMailHealthSummary,
   readMailSyncBatch,
@@ -24,13 +27,11 @@ import {
 } from '@/services/integrations/mail';
 import {
   isSyncInProgress,
+  lastSyncTimestamp,
   mailSyncStatusChanged,
   mailSyncRequestNotice,
   normalizeMailSyncStatus,
-  syncCountLabel,
-  syncFailureHint,
   syncFreshnessAdvanced,
-  syncNotification,
   type MailSyncStatusInput,
   type NormalizedMailSyncStatus,
 } from './mail-sync-status';
@@ -40,23 +41,23 @@ export interface SyncAccountEntry {
   email?: string | null;
 }
 
-export interface MailSyncEntryState {
-  status?: NormalizedMailSyncStatus;
-  unavailable?: string;
-  pending?: boolean;
-  retryError?: string;
-}
-
-export interface MailSyncContextValue {
+interface MailSyncRegistration {
   watchAccounts: (mailboxes: SyncAccountEntry[]) => void;
   setQuietHours: (quiet: boolean) => void;
-  entries: Record<string, MailSyncEntryState>;
-  retry: (id: string, action?: 'retry' | 'resync') => Promise<void>;
-  resync: (id: string) => Promise<void>;
-  sendQueue: MailSendQueue;
 }
 
-const MailSyncContext = createContext<MailSyncContextValue | null>(null);
+interface MailSyncService {
+  scope: string;
+  store: ReturnType<typeof createMailSyncEntryStore>;
+  retry: (id: string, action?: 'retry' | 'resync') => Promise<void>;
+}
+
+// A provider value must not carry polling snapshots. Only consumers observing
+// a changed mailbox should render; registration and the global send queue have
+// independent lifetimes and do not subscribe to any mailbox status.
+const MailSyncRegistrationContext = createContext<MailSyncRegistration | null>(null);
+const MailSyncServiceContext = createContext<MailSyncService | null>(null);
+const MailSendQueueContext = createContext<MailSendQueue | null>(null);
 const activePollInterval = 4_000;
 const inactivePollInterval = 30_000;
 const healthPollInterval = 120_000;
@@ -100,13 +101,12 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
 
   const scope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   const [accounts, setAccounts] = useState<SyncAccountEntry[]>([]);
-  const [entries, setEntries] = useState<Record<string, MailSyncEntryState>>({});
+  const [store] = useState(() => createMailSyncEntryStore(scope));
   const resumeMailboxPoll = useRef<(id: string) => void>(() => {});
-  const integrationSnapshot = useSyncExternalStore(
+  const mailSyncEnabled = useSyncExternalStore(
     integrationStatuses.subscribe,
-    integrationStatuses.getSnapshot,
+    () => integrationStatuses.getSnapshot().gmail?.data?.syncEnabled,
   );
-  const mailSyncEnabled = integrationSnapshot.gmail?.data?.syncEnabled;
   const latest = useRef(new Map<string, NormalizedMailSyncStatus>());
   const retryRequests = useRef(new Map<string, AbortController>());
   const version = useRef(new Map<string, number>());
@@ -162,11 +162,12 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     notifiedAlerts.current.clear();
     for (const keys of activeToastIds.current.values()) for (const key of keys) notify.dismiss(key);
     activeToastIds.current.clear();
-    setEntries({});
+    store.reset(scope);
     setAccounts([]);
-  }, [scope, sendQueue]);
+  }, [scope, sendQueue, store]);
 
   const watchAccounts = useCallback((mailboxes: SyncAccountEntry[]) => {
+    if (scope !== getMemoryCacheScope()) return;
     const next = mailboxes
       .filter(({ id }) => typeof id === 'string' && Boolean(id))
       .map(({ id, email }) => ({ id, email }));
@@ -183,7 +184,8 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
     const last = latest.current.get(id) ?? previousStatus(id);
     const next = normalizeMailSyncStatus(payload);
     if (!next) {
-      setEntries((current) => ({ ...current, [id]: { ...current[id], unavailable: requestStatus } }));
+      store.update(scope, id, (current) => current?.unavailable === requestStatus
+        ? current : { ...current, unavailable: requestStatus });
       return;
     }
     // A response lacking the semantic revision cannot reset an already
@@ -202,12 +204,10 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
         void appQueryClient.invalidateQueries({ queryKey: key, type: 'inactive', refetchType: 'none' });
       }
     }
-    setEntries((current) =>
-      !changed && current[id]?.status && !current[id]?.unavailable
-        ? current
-        : { ...current, [id]: { status: next } },
+    store.update(scope, id, (current) =>
+      !changed && current?.status && !current.unavailable ? current : { status: next },
     );
-  }, [scope]);
+  }, [scope, store]);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -236,7 +236,8 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
             if (['mail_not_connected', 'mail_sync_unavailable'].includes(code)) {
               apply(account, { enabled: false });
             } else {
-              setEntries((entries) => ({ ...entries, [id]: { ...entries[id], unavailable: requestStatus } }));
+              store.update(scope, id, (entry) => entry?.unavailable === requestStatus
+                ? entry : { ...entry, unavailable: requestStatus });
             }
           }
         }
@@ -258,7 +259,7 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
       poller.dispose();
       batch.dispose();
     };
-  }, [accounts, apply, mailSyncEnabled, scope]);
+  }, [accounts, apply, mailSyncEnabled, scope, store]);
 
   useEffect(() => {
     if (!accounts.length) return;
@@ -329,14 +330,11 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
   const retry = useCallback(
     async (id: string, action: 'retry' | 'resync' = 'retry') => {
       const account = accounts.find((item) => item.id === id);
-      if (!account || retryRequests.current.has(id)) return;
+      if (scope !== getMemoryCacheScope() || !account || retryRequests.current.has(id)) return;
       const controller = new AbortController();
       retryRequests.current.set(id, controller);
       version.current.set(id, (version.current.get(id) ?? 0) + 1);
-      setEntries((current) => ({
-        ...current,
-        [id]: { ...current[id], pending: true, retryError: '' },
-      }));
+      store.update(scope, id, (current) => ({ ...current, pending: true, retryError: '' }));
       try {
         const value = await (action === 'resync' ? resyncMail : retryMailSync)(
           id,
@@ -366,58 +364,49 @@ export function MailSyncProvider({ children }: { children: ReactNode }) {
               : error instanceof Error
                 ? error.message
                 : '';
-          setEntries((current) => ({
+          store.update(scope, id, (current) => ({
             ...current,
-            [id]: {
-              ...current[id],
-              retryError:
-                action === 'resync'
-                  ? message || '未能启动同步，请稍后再试。'
-                  : message || '未能重试，请稍后再试。',
-            },
+            retryError: action === 'resync'
+              ? message || '未能启动同步，请稍后再试。'
+              : message || '未能重试，请稍后再试。',
           }));
         }
       } finally {
         if (retryRequests.current.get(id) === controller) retryRequests.current.delete(id);
         if (!controller.signal.aborted && scope === getMemoryCacheScope()) {
-          setEntries((current) => ({
-            ...current,
-            [id]: { ...current[id], pending: false },
-          }));
+          store.update(scope, id, (current) =>
+            current?.pending === false ? current : { ...current, pending: false });
           resumeMailboxPoll.current(id);
         }
       }
     },
-    [accounts, apply, scope],
+    [accounts, apply, scope, store],
   );
 
+  const registration = useMemo(() => ({ watchAccounts, setQuietHours }), [watchAccounts, setQuietHours]);
+  const service = useMemo(() => ({ scope, store, retry }), [scope, store, retry]);
   return (
-    <MailSyncContext.Provider
-      value={{
-        watchAccounts,
-        setQuietHours,
-        entries,
-        retry,
-        resync: (id) => retry(id, 'resync'),
-        sendQueue,
-      }}
-    >
-      {children}
-    </MailSyncContext.Provider>
+    <MailSendQueueContext.Provider value={sendQueue}>
+      <MailSyncRegistrationContext.Provider value={registration}>
+        <MailSyncServiceContext.Provider value={service}>
+          {children}
+        </MailSyncServiceContext.Provider>
+      </MailSyncRegistrationContext.Provider>
+    </MailSendQueueContext.Provider>
   );
 }
 
 export function useMailSendQueue(): MailSendQueue {
-  const ctx = useContext(MailSyncContext);
-  if (!ctx) throw new Error('useMailSendQueue must be used within MailSyncProvider');
-  return ctx.sendQueue;
+  const queue = useContext(MailSendQueueContext);
+  if (!queue) throw new Error('useMailSendQueue must be used within MailSyncProvider');
+  return queue;
 }
 
 export function useWatchMailSyncAccounts(
   accounts: SyncAccountEntry[] | null | undefined,
   quietHours?: boolean,
 ): void {
-  const { watchAccounts, setQuietHours } = useContext(MailSyncContext) ?? {};
+  const { watchAccounts, setQuietHours } = useContext(MailSyncRegistrationContext) ?? {};
   useEffect(() => {
     if (Array.isArray(accounts)) watchAccounts?.(accounts);
   }, [accounts, watchAccounts]);
@@ -427,10 +416,50 @@ export function useWatchMailSyncAccounts(
 }
 
 export function useMailSyncStatus(accountId: string) {
-  const service = useContext(MailSyncContext);
-  return {
-    ...service?.entries[accountId],
-    retry: () => service?.retry(accountId),
-    resync: () => service?.resync(accountId),
-  };
+  const service = useContext(MailSyncServiceContext);
+  const subscribe = useCallback((listener: () => void) =>
+    service?.store.subscribe(accountId, listener) ?? (() => {}), [service?.store, accountId]);
+  const snapshot = useCallback(() =>
+    service?.store.snapshot(service.scope, accountId), [service?.store, service?.scope, accountId]);
+  const entry = useSyncExternalStore(subscribe, snapshot);
+  const retry = useCallback(() => service?.retry(accountId), [service?.retry, accountId]);
+  const resync = useCallback(() => service?.retry(accountId, 'resync'), [service?.retry, accountId]);
+  return useMemo(() => ({ ...entry, retry, resync }), [entry, retry, resync]);
+}
+
+/** Select a primitive snapshot so progress/error fields cannot rerender
+ * a consumer interested only in authoritative archive freshness. */
+function useMailSyncSelector<T extends string | null>(accountId: string, select: (entry: MailSyncEntryState | undefined) => T): T {
+  const service = useContext(MailSyncServiceContext);
+  const subscribe = useCallback((listener: () => void) =>
+    service?.store.subscribe(accountId, listener) ?? (() => {}), [service?.store, accountId]);
+  const snapshot = useCallback(() => select(service?.store.snapshot(service.scope, accountId)),
+    [service?.store, service?.scope, accountId, select]);
+  return useSyncExternalStore(subscribe, snapshot);
+}
+
+const selectCompletedAt = (entry: MailSyncEntryState | undefined) =>
+  entry?.status?.enabled ? entry.status.lastCompletedAt : null;
+
+export function useMailLastCompletedAt(accountId: string): string | null {
+  return useMailSyncSelector(accountId, selectCompletedAt);
+}
+
+const selectReaderMarker = (entry: MailSyncEntryState | undefined): string => {
+  const status = entry?.status;
+  return status?.enabled
+    ? JSON.stringify([status.dataRevision ?? status.processedHistoryId ?? lastSyncTimestamp(status),
+        status.dataRevision === null ? status.unresolvedBadMessages : null,
+        status.dataRevision === null ? status.lastCompletedAt : null])
+    : '';
+};
+
+/** Reader revalidation compares the last authoritative observation on a
+ * semantic change. Reading the full status on demand avoids progress commits. */
+export function useMailReaderSyncStatus(accountId: string) {
+  const service = useContext(MailSyncServiceContext);
+  const marker = useMailSyncSelector(accountId, selectReaderMarker);
+  const readStatus = useCallback(() => service?.store.snapshot(service.scope, accountId)?.status,
+    [service?.store, service?.scope, accountId]);
+  return { marker, readStatus };
 }

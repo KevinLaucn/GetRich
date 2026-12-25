@@ -1919,6 +1919,7 @@ export type ReplyMode = 'reply' | 'replyAll';
 export type SessionResponse = {
     email: string;
     isSuperAdmin: boolean;
+    vaultwardenOrigin?: string | null;
 };
 
 export type ShippingCarrierQuoteOutcome = {
@@ -2264,6 +2265,43 @@ export type UsageInfo = {
     cachedTokens?: number | null;
     inputTokens?: number | null;
     outputTokens?: number | null;
+};
+
+export type VaultwardenConfigurationResponse = {
+    enabled: boolean;
+    hasPassword?: boolean;
+    origin?: string | null;
+    revision?: string | null;
+    vaultEmail?: string | null;
+    verifiedVersion?: string | null;
+};
+
+export type VaultwardenTestRequest = {
+    origin: string;
+};
+
+export type VaultwardenTestResponse = {
+    origin: string;
+    version: string;
+};
+
+export type VaultwardenUnlockRequest = {
+    challenge?: string | null;
+    origin: string;
+};
+
+export type VaultwardenUnlockResponse = {
+    challenge?: string | null;
+    email?: string | null;
+    masterPassword?: string | null;
+};
+
+export type VaultwardenUpdateRequest = {
+    enabled: boolean;
+    masterPassword?: string | null;
+    origin: string;
+    revision?: string | null;
+    vaultEmail?: string | null;
 };
 
 export type WorkspaceNotificationEvent = {
@@ -4687,6 +4725,98 @@ export type UpsConfigTestResponses = {
 };
 
 export type UpsConfigTestResponse = UpsConfigTestResponses[keyof UpsConfigTestResponses];
+
+export type VaultwardenConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/vaultwarden';
+};
+
+export type VaultwardenConfigGetErrors = {
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type VaultwardenConfigGetError = VaultwardenConfigGetErrors[keyof VaultwardenConfigGetErrors];
+
+export type VaultwardenConfigGetResponses = {
+    200: VaultwardenConfigurationResponse;
+};
+
+export type VaultwardenConfigGetResponse = VaultwardenConfigGetResponses[keyof VaultwardenConfigGetResponses];
+
+export type VaultwardenConfigUpdateData = {
+    body: VaultwardenUpdateRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/vaultwarden';
+};
+
+export type VaultwardenConfigUpdateErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    409: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type VaultwardenConfigUpdateError = VaultwardenConfigUpdateErrors[keyof VaultwardenConfigUpdateErrors];
+
+export type VaultwardenConfigUpdateResponses = {
+    200: VaultwardenConfigurationResponse;
+};
+
+export type VaultwardenConfigUpdateResponse = VaultwardenConfigUpdateResponses[keyof VaultwardenConfigUpdateResponses];
+
+export type VaultwardenConfigTestData = {
+    body: VaultwardenTestRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/vaultwarden/test';
+};
+
+export type VaultwardenConfigTestErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    502: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type VaultwardenConfigTestError = VaultwardenConfigTestErrors[keyof VaultwardenConfigTestErrors];
+
+export type VaultwardenConfigTestResponses = {
+    200: VaultwardenTestResponse;
+};
+
+export type VaultwardenConfigTestResponse = VaultwardenConfigTestResponses[keyof VaultwardenConfigTestResponses];
+
+export type VaultwardenUnlockData = {
+    body: VaultwardenUnlockRequest;
+    path?: never;
+    query?: never;
+    url: '/api/account/integrations/vaultwarden/unlock';
+};
+
+export type VaultwardenUnlockErrors = {
+    400: ApiErrorResponse;
+    401: ApiErrorResponse;
+    403: ApiErrorResponse;
+    404: ApiErrorResponse;
+    409: ApiErrorResponse;
+    503: ApiErrorResponse;
+};
+
+export type VaultwardenUnlockError = VaultwardenUnlockErrors[keyof VaultwardenUnlockErrors];
+
+export type VaultwardenUnlockResponses = {
+    200: VaultwardenUnlockResponse;
+};
+
+export type VaultwardenUnlockResponse2 = VaultwardenUnlockResponses[keyof VaultwardenUnlockResponses];
 
 export type YuntuConfigGetData = {
     body?: never;

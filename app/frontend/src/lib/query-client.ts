@@ -114,6 +114,79 @@ const LEGACY_CACHE_KEYS = [
   'fcj-mail-connection:v1',
 ] as const;
 
+// The following operational markers are not business records or user preferences.
+// They retain only bounded dedupe/observation data and belong to an exact auth scope.
+const SESSION_AUXILIARY_STORAGE = {
+  mailNotificationSeen: { storage: 'localStorage', prefix: 'getrich-notified:v3:' },
+  integrationAlert: { storage: 'localStorage', prefix: 'getrich-integration-alert:v2:', legacy: 'getrich-integration-alert:' },
+  mailSyncObserved: { storage: 'sessionStorage', prefix: 'getrich-mail-sync-observed:v2:' },
+  chatReplyAttempt: { storage: 'sessionStorage', prefix: 'getrich:chat-reply-attempt:v2:', legacy: 'getrich:chat-reply-attempt:' },
+} as const;
+type SessionAuxiliaryKind = keyof typeof SESSION_AUXILIARY_STORAGE;
+
+export function sessionAuxiliaryStorageKey(kind: SessionAuxiliaryKind, scopeKey: string, id: string): string {
+  return SESSION_AUXILIARY_STORAGE[kind].prefix + JSON.stringify([scopeKey, id]);
+}
+
+export function readSessionAuxiliaryStorage(kind: SessionAuxiliaryKind, scopeKey: string, id: string): string | null {
+  if (!scopeKey || scopeKey !== getActiveCacheScopeKey()) return null;
+  try {
+    return globalThis[SESSION_AUXILIARY_STORAGE[kind].storage]?.getItem(sessionAuxiliaryStorageKey(kind, scopeKey, id)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSessionAuxiliaryStorage(
+  kind: SessionAuxiliaryKind,
+  scopeKey: string,
+  id: string,
+  value: string,
+  expectedGeneration: number,
+): boolean {
+  if (!scopeKey || scopeKey !== getActiveCacheScopeKey() || expectedGeneration !== cacheSessionGeneration) return false;
+  try {
+    const storage = globalThis[SESSION_AUXILIARY_STORAGE[kind].storage];
+    if (!storage) return false;
+    storage.setItem(sessionAuxiliaryStorageKey(kind, scopeKey, id), value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Exact prefix + parsed scope, never substring matching or blanket storage.clear. */
+function removeSessionAuxiliaryEntries(scopeKey?: string, legacyOnly = false, sessionOnly = false, keepScope?: string): void {
+  for (const policy of Object.values(SESSION_AUXILIARY_STORAGE)) {
+    if (sessionOnly && policy.storage !== 'sessionStorage') continue;
+    try {
+      const storage = globalThis[policy.storage];
+      if (!storage) continue;
+      const keys: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (!key) continue;
+        if (key.startsWith(policy.prefix)) {
+          try {
+            const tuple: unknown = JSON.parse(key.slice(policy.prefix.length));
+            if (!Array.isArray(tuple) || typeof tuple[0] !== 'string' || !tuple[0] ||
+                (!legacyOnly && tuple[0] !== keepScope && (!scopeKey || tuple[0] === scopeKey))) keys.push(key);
+          } catch {
+            keys.push(key);
+          }
+        } else if ('legacy' in policy && key.startsWith(policy.legacy)) {
+          // Legacy owner-only keys are ambiguous across servers and may even
+          // contain old plaintext. Never adopt them into the active identity.
+          keys.push(key);
+        }
+      }
+      for (const key of keys) storage.removeItem(key);
+    } catch {
+      // Storage can be unavailable (e.g. privacy mode).
+    }
+  }
+}
+
 let activeScope: { serverOrigin: string; accountEmail: string; dataSource: string } | null = null;
 let cacheSessionGeneration = 1;
 const cacheScopeListeners = new Set<() => void>();
@@ -161,6 +234,13 @@ export function setActiveCacheScope(input: CacheScopeInput): void {
   const nextKey = next ? formatCacheScopeKey(next) : '';
   const scopeChanged = Boolean(prevKey && prevKey !== nextKey);
   activeScope = next;
+  // Legacy ambiguous keys are discarded even on initial bootstrap; exact
+  // current-scope markers survive reload until the scope is actually retired.
+  if (!prevKey || prevKey !== nextKey) removeSessionAuxiliaryEntries(prevKey || undefined, !prevKey);
+  // SessionStorage belongs to one tab. On authenticated bootstrap, remove
+  // operational markers from prior identities even if the page was reloaded
+  // during a switch; preserve the newly verified identity's recovery keys.
+  if (!prevKey && nextKey) removeSessionAuxiliaryEntries(undefined, false, true, nextKey);
   if (scopeChanged) {
     cacheSessionGeneration += 1;
     void appQueryClient.cancelQueries();
@@ -287,16 +367,27 @@ export function removePersistentCacheEntries(scopeKey?: string): void {
 }
 
 const uiViewStateStore = new Map<string, unknown>();
+const UI_VIEW_STATE_LIMIT = 200;
 
 export function getUiViewState<T>(key: string, fallback: T): T {
   const scope = getActiveCacheScopeKey() || 'default';
   const fullKey = `${scope}::${key}`;
-  return uiViewStateStore.has(fullKey) ? (uiViewStateStore.get(fullKey) as T) : fallback;
+  if (!uiViewStateStore.has(fullKey)) return fallback;
+  const value = uiViewStateStore.get(fullKey) as T;
+  uiViewStateStore.delete(fullKey);
+  uiViewStateStore.set(fullKey, value);
+  return value;
 }
 
 export function setUiViewState<T>(key: string, value: T): void {
   const scope = getActiveCacheScopeKey() || 'default';
-  uiViewStateStore.set(`${scope}::${key}`, value);
+  const fullKey = `${scope}::${key}`;
+  uiViewStateStore.delete(fullKey);
+  uiViewStateStore.set(fullKey, value);
+  if (uiViewStateStore.size > UI_VIEW_STATE_LIMIT) {
+    const oldest = uiViewStateStore.keys().next().value;
+    if (oldest !== undefined) uiViewStateStore.delete(oldest);
+  }
 }
 
 export function resetPersistentCacheScopeForTests(): void {
@@ -972,6 +1063,8 @@ function ensureSyncChannel(): BroadcastChannel | null {
       if (event.data?.type === 'clear') {
         // The sender already handled shared storage. Retire this tab's in-flight writes too.
         clearSessionQueryCache(false, false);
+        // SessionStorage is tab-local: the sender only cleared its own.
+        removeSessionAuxiliaryEntries(undefined, false, true);
         for (const listener of peerClearListeners) listener();
       } else if (event.data?.type === 'invalidate' && isSafeQueryKey(event.data.key)) {
         void appQueryClient.invalidateQueries({ queryKey: event.data.key });
@@ -998,6 +1091,7 @@ export function clearSessionQueryCache(broadcast = false, clearPersisted = true)
   uiViewStateStore.clear();
   if (clearPersisted) {
     removePersistentCacheEntries();
+    removeSessionAuxiliaryEntries();
   }
   notifyCacheScope();
   if (broadcast) {

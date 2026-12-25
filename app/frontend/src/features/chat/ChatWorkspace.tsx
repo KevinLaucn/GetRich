@@ -1,8 +1,8 @@
 import { useScrollTopFade } from '@/hooks/useScrollTopFade';
-import { getUiViewState, setUiViewState } from '@/lib/query-client';
+import { getActiveCacheScopeKey, getCacheSessionGeneration, getUiViewState, setUiViewState } from '@/lib/query-client';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { QuickTaskDialog, type QuickTaskDraft } from '@/components/common/QuickTaskDialog';
-import { createTaskWithFeedback } from '@/services/tasks';
+import { createTaskAndRefresh } from '@/services/tasks';
 import { SquareCheckBig } from 'lucide-react';
 import {
   WorkspaceListHeader,
@@ -81,6 +81,12 @@ import {
   type SocialInboxState,
 } from './useSocialInbox';
 import { chatTime } from '@/lib/chat-time';
+import {
+  chatReplyAttemptStorageKey,
+  chatReplyFingerprint,
+  loadChatReplyAttempts,
+  saveChatReplyAttempts,
+} from './chat-reply-attempt';
 import { useDateTimeState } from '@/lib/datetime/index';
 import { dayKey } from '@/lib/local-date';
 import { chatChannelNames, type ChatChannelKey } from '@/config/chat-channels';
@@ -150,27 +156,31 @@ export function ChatWorkspace({
   );
   const { prefs, nowMs } = useDateTimeState();
   const today = dayKey(new Date(nowMs));
-  const liveItems = useMemo(
-    () =>
-      (inbox?.data?.conversations ?? []).map((row) => ({
-        row,
-        id: `${row.accountId}:${row.id}`,
-        from: row.name,
-        avatarUrl: row.participantPicture ?? undefined,
-        handle: row.participantUsername ?? undefined,
-        name:
-          row.accountUsername ??
-          inbox?.data?.accounts.find((account) => account.id === row.accountId)?.label ??
-          chatChannelNames[row.channel as ChatChannelKey],
-        channel: row.channel,
-        body: row.preview,
-        time: chatTime({ sentAt: row.updatedAt }).time,
-        topic: '',
-        unread: row.unread,
-        status: (row.archived ? 'resolved' : 'open') as ChatStateKey,
-      })),
-    [inbox?.data, prefs, today],
-  );
+  // Keep the live inbox projection and list keys stable when display-time
+  // preferences or the shared clock change. Only mounted rows need formatting.
+  const liveItems = useMemo(() => {
+    const accounts = new Map<string, string>();
+    for (const account of inbox?.data?.accounts ?? []) {
+      if (!accounts.has(account.id)) accounts.set(account.id, account.label);
+    }
+    return (inbox?.data?.conversations ?? []).map((row) => ({
+      row,
+      id: `${row.accountId}:${row.id}`,
+      from: row.name,
+      avatarUrl: row.participantPicture ?? undefined,
+      handle: row.participantUsername ?? undefined,
+      name:
+        row.accountUsername ??
+        accounts.get(row.accountId) ??
+        chatChannelNames[row.channel as ChatChannelKey],
+      channel: row.channel,
+      body: row.preview,
+      time: row.updatedAt,
+      topic: '',
+      unread: row.unread,
+      status: (row.archived ? 'resolved' : 'open') as ChatStateKey,
+    }));
+  }, [inbox?.data]);
 
   const openedId = useSyncExternalStore(subscribeToPath, readChatConversationRoute);
   const [linkFailure, setLinkFailure] = useState<{ id: string; message: string } | null>(null);
@@ -204,7 +214,10 @@ export function ChatWorkspace({
   const [taskDialogDraft, setTaskDialogDraft] = useState<QuickTaskDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
-  const replyAttempts = useRef(new Map<string, Map<string, string>>());
+  const replyAttempts = useRef({
+    generation: getCacheSessionGeneration(),
+    byConversation: new Map<string, Map<string, string>>(),
+  });
   const itemsRef = useRef<ChatConversationRecord[]>(items);
   const scroll = useRef<HTMLDivElement | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
@@ -340,9 +353,15 @@ export function ChatWorkspace({
   const displayNumber = formatChatConversationNumber(current?.displayNumber);
   const presence = example ? exampleChatVisitorSession(current)?.presence : undefined;
 
+  const selectedContact = useMemo(
+    () => !example && current
+      ? { ...current, time: chatTime({ sentAt: current.time }).time }
+      : current,
+    [current, example, prefs, today],
+  );
   useEffect(() => {
-    onContactChange?.(current ?? null);
-  }, [current, onContactChange]);
+    onContactChange?.(selectedContact ?? null);
+  }, [selectedContact, onContactChange]);
 
   const currentStatus: ChatStateKey =
     current && Object.hasOwn(chatStates, current.status)
@@ -439,59 +458,63 @@ export function ChatWorkspace({
     const id = current.id;
     if (!example) {
       if (!liveRow || liveRow.archived || !value || !globalThis.isSecureContext) return;
-      const attemptStorageKey = `getrich:chat-reply-attempt:${liveRow.accountId}:${liveRow.id}`;
-      const attempts = replyAttempts.current.get(id) ?? new Map<string, string>();
-      let existingKey = attempts.get(value);
-      if (!existingKey) {
-        try {
-          const raw = sessionStorage.getItem(attemptStorageKey);
-          if (raw) {
-            const parsed = JSON.parse(raw) as { text?: string; key?: string };
-            if (parsed.text === value && typeof parsed.key === 'string' && parsed.key) {
-              existingKey = parsed.key;
-            }
-          }
-        } catch {
-          /* ignore storage read errors */
-        }
+      const scope = getActiveCacheScopeKey();
+      const generation = getCacheSessionGeneration();
+      if (!scope) {
+        setFileNotice(id, '账号状态已更新，请重新打开会话后再发送。');
+        return;
       }
-      const key = existingKey ?? crypto.randomUUID();
-      attempts.set(value, key);
-      replyAttempts.current.set(id, attempts);
-      try {
-        sessionStorage.setItem(attemptStorageKey, JSON.stringify({ text: value, key }));
-      } catch {
-        /* ignore storage write errors */
-      }
-      function settle() {
-        attempts.delete(value);
-        if (!attempts.size) replyAttempts.current.delete(id);
-        try {
-          sessionStorage.removeItem(attemptStorageKey);
-        } catch {
-          /* ignore storage remove errors */
-        }
-      }
+      const isCurrent = () =>
+        scope === getActiveCacheScopeKey() && generation === getCacheSessionGeneration();
+      const attemptStorageKey = chatReplyAttemptStorageKey(scope, liveRow.accountId, liveRow.id);
+      // Reserve the submit slot before the asynchronous digest: repeated clicks
+      // must never create two distinct keys for the same reply.
       sending.current = true;
       setBusy(true);
       setFileNotice(id, '');
       try {
-        await requestAccountOperation('socialInboxReply', {
-          body: {
-            accountId: liveRow.accountId,
-            conversationId: liveRow.id,
-            text: value,
-            idempotencyKey: key,
-          },
-        });
-        settle();
-        setDrafts((previous) => ({ ...previous, [draftKey]: {} }));
-        setFileNotice(id, '已提交，送达状态以平台回执为准。');
-        inbox?.refresh();
-      } catch (error: unknown) {
-        const failure = socialReplyFailure(error);
-        if (!existingKey && failure.definitelyNotSent) settle();
-        setFileNotice(id, failure.message);
+        const digest = await chatReplyFingerprint(attemptStorageKey, value);
+        if (!isCurrent()) return;
+        if (replyAttempts.current.generation !== generation) {
+          replyAttempts.current = { generation, byConversation: new Map() };
+        }
+        const byConversation = replyAttempts.current.byConversation;
+        const attempts = byConversation.get(attemptStorageKey) ?? loadChatReplyAttempts(attemptStorageKey);
+        const existingKey = attempts.get(digest);
+        const key = existingKey ?? crypto.randomUUID();
+        attempts.set(digest, key);
+        byConversation.set(attemptStorageKey, attempts);
+        const persisted = saveChatReplyAttempts(attemptStorageKey, attempts);
+        function settle() {
+          if (!isCurrent()) return;
+          attempts.delete(digest);
+          if (!attempts.size) byConversation.delete(attemptStorageKey);
+          saveChatReplyAttempts(attemptStorageKey, attempts);
+        }
+        try {
+          await requestAccountOperation('socialInboxReply', {
+            body: {
+              accountId: liveRow.accountId,
+              conversationId: liveRow.id,
+              text: value,
+              idempotencyKey: key,
+            },
+          });
+          if (!isCurrent()) return;
+          settle();
+          setDrafts((previous) => ({ ...previous, [draftKey]: {} }));
+          setFileNotice(id, '已提交，送达状态以平台回执为准。');
+          inbox?.refresh();
+        } catch (error: unknown) {
+          if (!isCurrent()) return;
+          const failure = socialReplyFailure(error);
+          if (!existingKey && failure.definitelyNotSent) settle();
+          setFileNotice(id, failure.message + (!failure.definitelyNotSent && !persisted
+            ? ' 浏览器无法保存重试凭据，刷新后请先核对聊天记录，避免重复发送。'
+            : ''));
+        }
+      } catch {
+        if (isCurrent()) setFileNotice(id, '无法安全准备回复，请稍后重试。');
       } finally {
         sending.current = false;
         setBusy(false);
@@ -1041,7 +1064,10 @@ export function ChatWorkspace({
                             <span className="cx-row-preview">{previewText}</span>
                           </span>
                           <span className="cx-row-side">
-                            <small className="cx-row-time">{latest?.time ?? x.time}</small>
+                            <small className="cx-row-time">
+                              {latest?.time ??
+                                (example ? x.time : chatTime({ sentAt: x.time }, new Date(nowMs)).time)}
+                            </small>
                             {showUnreadDot && Boolean(x.unread) && (
                               <span className="cx-dot" aria-label="未读" />
                             )}
@@ -1070,9 +1096,7 @@ export function ChatWorkspace({
           if (!open) setTaskDialogDraft(null);
         }}
         draft={taskDialogDraft}
-        onSubmit={async (payload) => {
-          await createTaskWithFeedback(payload);
-        }}
+        onSubmit={(payload) => createTaskAndRefresh(payload)}
       />
     </WorkspaceSplit>
   );

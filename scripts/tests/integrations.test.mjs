@@ -167,8 +167,12 @@ test('a rejected service toggle does not roll back a different successful servic
 
 test('integration directory contains each service once, including Gmail', () => {
   const all = listIntegrationCatalog();
-  assert.equal(all.length, 15);
+  assert.equal(all.length, 16);
   assert.equal(all.find(({ id }) => id === 'gmail')?.category, 'social');
+  const vault = all.find(({ id }) => id === 'vaultwarden');
+  assert.equal(vault.purpose, '兼容 Bitwarden 客户端协议的 Rust 服务端');
+  assert.equal(vault.capabilities.canSync, false);
+  assert.equal(vault.capabilities.canAuthorize, false);
   assert.equal(new Set(all.map(({ id }) => id)).size, all.length);
   assert.ok(all.every((app) => !Object.hasOwn(app, 'setup') && !Object.hasOwn(app, 'connectionStatus')));
   const categorized = integrationCategories
@@ -194,7 +198,7 @@ test('the directory retains category filtering', () => {
   );
   assert.deepEqual(
     listIntegrationCatalog('tools').map(({ id }) => id),
-    ['google-translate', 'frankfurter'],
+    ['google-translate', 'vaultwarden', 'frankfurter'],
   );
   assert.deepEqual(
     listIntegrationCatalog('commerce').map(({ id }) => id),

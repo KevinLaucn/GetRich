@@ -114,7 +114,8 @@ export const zMailPreferencesPatch = z.object({
 
 export const zSessionResponse = z.object({
     email: z.string(),
-    isSuperAdmin: z.boolean()
+    isSuperAdmin: z.boolean(),
+    vaultwardenOrigin: z.string().nullish()
 });
 
 export const zSystemCapabilitiesResponse = z.object({

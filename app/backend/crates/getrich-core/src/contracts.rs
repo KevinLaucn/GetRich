@@ -51,6 +51,68 @@ pub struct SessionResponse {
     pub email: String,
     #[serde(rename = "isSuperAdmin")]
     pub is_super_admin: bool,
+    #[serde(
+        rename = "vaultwardenOrigin",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vaultwarden_origin: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultwardenConfigurationResponse {
+    pub revision: Option<String>,
+    pub origin: Option<String>,
+    pub enabled: bool,
+    pub verified_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_email: Option<String>,
+    #[serde(default)]
+    pub has_password: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VaultwardenUpdateRequest {
+    pub revision: Option<String>,
+    pub origin: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub vault_email: Option<String>,
+    #[serde(default)]
+    pub master_password: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VaultwardenUnlockRequest {
+    pub origin: String,
+    pub challenge: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultwardenUnlockResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master_password: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VaultwardenTestRequest {
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultwardenTestResponse {
+    pub origin: String,
+    pub version: String,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]

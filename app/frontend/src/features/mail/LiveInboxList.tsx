@@ -1,0 +1,949 @@
+import { useScrollTopFade } from '@/hooks/useScrollTopFade';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ArrowLeft } from 'lucide-react';
+import { notify } from '@/components/common/notifications';
+import { EmptyTrayIllustration, VirtualList } from '@/components/list';
+import { useListScrollRestoration, useListVirtualizer } from '@/hooks/list';
+import { LIST_DEFAULTS, shouldAutoFillContainer, shouldAutoPrefetch, type VirtualListRow } from '@/lib/list';
+import { appQueryClient, cachePolicies, getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, subscribeCacheScope, queryKeys, readPersistentIdbEntry, showPagedMailSnapshot, removePersistentIdbEntry, writePersistentIdbEntry } from '@/lib/query-client';
+import { ariaShortcut, mailListBindings, mailNavigationBindings } from '@/lib/shortcuts/bindings';
+import { listenForShortcuts, matchShortcut } from '@/lib/shortcuts/events';
+import { hasOpenKeyboardLayer } from '@/lib/focus/modalTabEntry';
+import { MailBulkToolbar } from './MailBulkToolbar';
+import type { MailBatchAction } from './mail-action-state';
+import { useMailNavigationKeys } from './useMailNavigationKeys';
+import { useMailSyncStatus } from './MailSyncProvider';
+import { isSyncInProgress, lastSyncTimestamp, syncFreshnessAdvanced, type NormalizedMailSyncStatus } from './mail-sync-status';
+import { MailSyncStatus } from './MailSyncStatus';
+import { projectMailSendFailures, projectOptimisticSentAttempts, type MailSendHistoryEntry } from './mail-send-failures';
+import { WorkspaceAction } from '@/components/common/WorkspaceAction';
+import { WorkspaceSplitMain } from '@/components/common/WorkspaceSplit';
+import { DateGroupHeader } from '@/components/common/datetime';
+import { resolveEffectiveTimeZone, useDateTimeState } from '@/lib/datetime';
+import { Button } from '@/components/ui/button';
+import { readMailInbox, readMailSendStatus } from '@/services/integrations/mail';
+import { isMailThreadId } from '@/config/page-paths';
+import { isClassifiedMailFolder, isInboxMailFolder, mailLocation, openMailWindow } from './mail-location';
+import { useMailReadingScrollAnchor } from './MailThreadReader';
+import { startMailMutation, useMailMutations } from './useOptimisticMailMutations';
+import { mutationUnread, projectMailMutationRows, projectMutationThread } from './mail-mutation-projection';
+import { type ResolvedBlockSender } from './mail-block-sender';
+import { type LiveMailComposerSpec } from './LiveMailComposer';
+import { MailListRow } from './MailListRow';
+import { mailListCorrespondent } from './mail-list-correspondent';
+import { dateGroup, dayKey } from './mail-time';
+import { useLiveMailPage, type FetchLiveMailPage, type LiveMailPageResponse } from './useLiveMailPage';
+import { mailThreadRevision } from './mail-read-queries';
+import { clearMailReadProjection, getMailReadProjection, mailReadSummary, subscribeMailReadProjection } from './mail-read-projection';
+import type { BaseThread } from '@/services/http-client';
+import { projectThreadDrafts, projectThreadDraftSummaries, type MailDraftIndexRow } from './local-mail-drafts';
+import { type LiveThreadItem, type BlockedSenderEntry, type OptimisticMailReply, type LocalSentAttempt, type MailContactSelection, liveViews, dateFields, subject, addressList, getErrorInfo, folderEmptyCopy, MailState, MailLoading, MailReadError, type OpenedThread, readMailBlockSender, readLatestMailSource } from './live-mail-workspace-shared';
+import { LiveThread } from './LiveThreadView';
+
+interface LiveInboxProps {
+  account: string;
+  address: string;
+  aliases?: string[];
+  folder: string;
+  query: string;
+  opened: OpenedThread | null;
+  openThread: (thread: LiveThreadItem) => void;
+  closeThread: () => void;
+  onContactChange?: (contact: MailContactSelection | null) => void;
+  refreshTotal: () => void;
+  canWrite: boolean;
+  onCompose: (spec: Omit<LiveMailComposerSpec, 'accountId'>) => void;
+  sendFailures: ReturnType<typeof projectMailSendFailures>;
+  sentAttempts: LocalSentAttempt[];
+  onOpenSentAttempt: (attempt: LocalSentAttempt) => void;
+  onSettleSentAttempts: (keys: readonly string[]) => void;
+  onSentThreadId: (requestKey: string, threadId: string) => void;
+  onOpenFailedAttempt: (jobId: string) => void;
+  remoteImages?: boolean | 'manual' | 'always' | 'never';
+  blockTrackers?: boolean;
+  showTracking?: boolean;
+  showUnreadDot?: boolean;
+  blockedSenders?: BlockedSenderEntry[];
+  onUpdateBlockedSenders?: (next: BlockedSenderEntry[]) => Promise<boolean>;
+  optimisticReplies?: OptimisticMailReply[];
+  onClearOptimisticReply?: (requestKey: string) => void;
+  formalDrafts?: readonly MailDraftIndexRow[];
+  activeComposerDraftId?: string | null;
+  activeComposerThreadId?: string | null;
+  onResumeDraft?: (draft: MailDraftIndexRow) => void;
+  onDeleteDraft?: (draft: MailDraftIndexRow) => void;
+}
+
+export function LiveInbox({
+  account,
+  address,
+  aliases,
+  folder,
+  query,
+  opened,
+  openThread,
+  closeThread,
+  onContactChange,
+  refreshTotal,
+  canWrite,
+  onCompose,
+  sendFailures,
+  sentAttempts,
+  onOpenSentAttempt,
+  onSettleSentAttempts,
+  onSentThreadId,
+  onOpenFailedAttempt,
+  remoteImages,
+  blockTrackers,
+  showTracking,
+  showUnreadDot,
+  blockedSenders = [],
+  onUpdateBlockedSenders,
+  optimisticReplies = [],
+  onClearOptimisticReply,
+  formalDrafts = [],
+  activeComposerDraftId = null,
+  activeComposerThreadId = null,
+  onResumeDraft,
+  onDeleteDraft,
+}: LiveInboxProps) {
+  const readerReplies = useMemo(() => opened
+    ? optimisticReplies.filter((item) => item.threadId === opened.id) : [], [optimisticReplies, opened?.id]);
+  const readerDrafts = useMemo(() => opened
+    ? projectThreadDrafts(formalDrafts, opened.id, activeComposerDraftId) : [], [formalDrafts, opened?.id, activeComposerDraftId]);
+  const draftSummaries = useMemo(() => projectThreadDraftSummaries(formalDrafts), [formalDrafts]);
+  const [notice, setNotice] = useState('');
+  const { changes: pendingMutations } = useMailMutations(account);
+  const canBlockSender = typeof onUpdateBlockedSenders === 'function';
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
+  const { status: syncStatus } = useMailSyncStatus(account);
+  const classifiedFolder = isClassifiedMailFolder(folder);
+  const syncInProgress = Boolean(syncStatus?.enabled && isSyncInProgress(syncStatus));
+  const syncMarker = syncStatus?.enabled
+    ? `${syncStatus.dataRevision ?? syncStatus.processedHistoryId ?? lastSyncTimestamp(syncStatus) ?? ''}:${syncStatus.lastCompletedAt ?? ''}:${syncStatus.unresolvedBadMessages ?? ''}:${syncStatus.syncedCount ?? ''}:${syncStatus.state}`
+    : '';
+  const lastSyncMarker = useRef<{ scope: string; marker: string; status?: NormalizedMailSyncStatus }>({ scope: '', marker: '' });
+  const navigation = useMailNavigationKeys(opened?.id, closeThread);
+  const readerScroll = useRef<HTMLDivElement>(null);
+  useScrollTopFade(navigation.list, opened?.id);
+  useScrollTopFade(readerScroll, opened?.id);
+  useMailReadingScrollAnchor(readerScroll, opened?.id);
+  const view = liveViews.get(folder) ?? 'all';
+  const deferredQuery = useDeferredValue(query);
+  const filterQuery = query.trim() ? deferredQuery.trim() : '';
+  const scrollScope = `mail:${account}:${view}:${filterQuery}`;
+  const inboxScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
+  const inboxQueryKey = useMemo(() => queryKeys.mail.inbox(account, view), [account, view]);
+  useEffect(() => {
+    if (!account || appQueryClient.getQueryData(inboxQueryKey) !== undefined) return;
+    const expectedScope = inboxScope;
+    const generation = getCacheSessionGeneration();
+    void readPersistentIdbEntry<
+      LiveMailPageResponse<LiveThreadItem, 'threads'> & { threads: LiveThreadItem[] }
+    >('mailLists', `${account}:${view}`, Date.now(), generation).then((cached) => {
+      if (!cached || getMemoryCacheScope() !== expectedScope) return;
+      showPagedMailSnapshot(inboxQueryKey, cached.data, cached.updatedAt);
+    });
+  }, [inboxScope, account, view, inboxQueryKey]);
+  const fetchPage = useCallback<FetchLiveMailPage<LiveThreadItem, 'threads'>>(
+    async (cursor, signal) => {
+      const generation = getCacheSessionGeneration();
+      const expectedScope = getMemoryCacheScope();
+      const expectedScopeKey = getActiveCacheScopeKey();
+      try {
+        const result = (await readMailInbox(
+          account,
+          cursor,
+          signal,
+          view as Parameters<typeof readMailInbox>[3],
+        )) as unknown as LiveMailPageResponse<LiveThreadItem, 'threads'> & {
+          threads: LiveThreadItem[];
+        };
+        signal.throwIfAborted();
+        if (getMemoryCacheScope() !== expectedScope) {
+          throw new DOMException('Mail scope changed.', 'AbortError');
+        }
+        if (cursor === null) {
+          void writePersistentIdbEntry(
+            'mailLists',
+            `${account}:${view}`,
+            result,
+            generation,
+            Date.now(),
+            expectedScopeKey,
+            account,
+          );
+        }
+        return result;
+      } catch (error) {
+        if (cursor !== null && (error as { code?: string } | null)?.code === 'mail_cursor_expired') {
+          void removePersistentIdbEntry('mailLists', `${account}:${view}`, expectedScopeKey);
+        }
+        throw error;
+      }
+    },
+    [account, view],
+  );
+  const page = useLiveMailPage(inboxQueryKey, fetchPage, 'threads', {
+    staleTime: cachePolicies.mailList.staleTime,
+    gcTime: cachePolicies.mailList.gcTime,
+    refreshHeadOnly: true,
+  });
+  const openedMutation = opened ? pendingMutations.get(opened.id) : undefined;
+  const openedRow = opened ? page.entries.find((entry) => entry.id === opened.id) : undefined;
+  const projectedOpened = opened ? projectMutationThread(
+    openedRow ? { ...opened, unread: openedRow.unread, starred: openedRow.starred } : opened,
+    openedMutation,
+  ) : null;
+
+  function setStar(thread: BaseThread, starred: boolean, options?: { silent?: boolean }) {
+    if (!canWrite || pendingMutations.has(thread.id) || thread.starred === starred) return Promise.resolve(false);
+    const row = page.entries.find((entry) => entry.id === thread.id);
+    return startMailMutation({ account, thread, row, view, action: starred ? 'star' : 'unstar', silent: options?.silent });
+  }
+  useEffect(() => {
+    if (!account || view !== 'inbox' || page.fetching || !page.pages || page.error || opened) return;
+    if (document.visibilityState !== 'visible') return;
+    const expectedScope = inboxScope;
+    const generation = getCacheSessionGeneration();
+    let cancelled = false;
+    let idleId: number | undefined;
+    const warmFromDisk = async () => {
+      for (const targetView of ['sent', 'archive'] as const) {
+        if (cancelled || getMemoryCacheScope() !== expectedScope || document.visibilityState !== 'visible') return;
+        const targetKey = queryKeys.mail.inbox(account, targetView);
+        const state = appQueryClient.getQueryState(targetKey);
+        if (state?.fetchStatus === 'fetching' || state?.data) continue;
+        const cached = await readPersistentIdbEntry<
+          LiveMailPageResponse<LiveThreadItem, 'threads'> & { threads: LiveThreadItem[] }
+        >('mailLists', `${account}:${targetView}`, Date.now(), generation);
+        if (cancelled || getMemoryCacheScope() !== expectedScope || document.visibilityState !== 'visible') return;
+        if (cached && Date.now() - cached.updatedAt <= cachePolicies.mailList.staleTime) {
+          showPagedMailSnapshot(targetKey, cached.data, cached.updatedAt);
+        }
+      }
+    };
+    // No off-screen server reads: a fresh disk snapshot can make switching instant,
+    // while an authoritative fetch belongs to the selected folder.
+    const timer = setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(() => void warmFromDisk());
+      } else {
+        void warmFromDisk();
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      if (idleId !== undefined) window.cancelIdleCallback?.(idleId);
+    };
+  }, [account, inboxScope, opened, page.error, page.fetching, page.pages, view]);
+  const classificationPending = classifiedFolder &&
+    getErrorInfo(page.error).code === 'mail_inbox_classification_pending';
+  const waitingForRows = classificationPending || syncInProgress;
+  const autoFilledRef = useRef(0);
+  useEffect(() => {
+    autoFilledRef.current = 0;
+  }, [scrollScope]);
+  useEffect(() => {
+    const el = navigation.list.current;
+    if (!el || page.pending) return;
+    if (
+      shouldAutoFillContainer({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        hasNextPage: Boolean(page.cursor),
+        isFetchingNextPage: page.pending,
+        autoFilledPages: autoFilledRef.current,
+        maxAutoFillPages: LIST_DEFAULTS.autoFillMaxPages,
+        hasError: Boolean(page.error),
+      })
+    ) {
+      autoFilledRef.current += 1;
+      void page.load(page.cursor);
+    }
+  }, [navigation.list, page.cursor, page.entries.length, page.error, page.load, page.pending]);
+  useEffect(() => {
+    if (!syncMarker) return;
+    const scope = `${account}:${view}`;
+    if (lastSyncMarker.current.scope !== scope) {
+      lastSyncMarker.current = { scope, marker: syncMarker, status: syncStatus };
+      return;
+    }
+    if (lastSyncMarker.current.marker === syncMarker || page.pending) return;
+    const before = lastSyncMarker.current.status;
+    lastSyncMarker.current = { scope, marker: syncMarker, status: syncStatus };
+    const completed = syncStatus?.enabled && syncFreshnessAdvanced(before, syncStatus);
+    if (completed) {
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.mail.threads(account),
+        type: 'inactive',
+        refetchType: 'none',
+      });
+    }
+    // Do not replay a long pagination chain on every progress tick.
+    const progressChanged = before?.enabled && syncStatus?.enabled && before.syncedCount !== syncStatus.syncedCount;
+    if (completed || (syncInProgress && page.pages <= 1 && progressChanged)) {
+      void page.refresh();
+      void refreshTotal();
+    }
+  }, [
+    account, view, syncMarker, syncStatus, syncInProgress,
+    page.pending, page.pages, page.refresh, refreshTotal,
+  ]);
+  function moveThread(
+    thread: BaseThread,
+    kind: 'trash' | 'restore' | 'spam' | 'archive' | 'restoreArchive',
+    options?: { silent?: boolean },
+  ): Promise<boolean> {
+    if (!canWrite || pendingMutations.has(thread.id)) return Promise.resolve(false);
+    const row = page.entries.find((item) => item.id === thread.id);
+    return startMailMutation({
+      account, thread, row, view, action: kind, silent: options?.silent,
+      onStage: () => {
+        if (opened?.id === thread.id) closeThread();
+      },
+    });
+  }
+
+  async function handleBlockSender(
+    thread: BaseThread,
+    { sender, moveToSpam }: { sender: ResolvedBlockSender; moveToSpam?: boolean },
+  ): Promise<void> {
+    if (!sender?.email || !onUpdateBlockedSenders) return;
+    const session = getCacheSessionGeneration();
+    const normalizedEmail = sender.email.trim().toLowerCase();
+    const existing = blockedSenders.filter(
+      (item) => item.email?.toLowerCase() !== normalizedEmail,
+    );
+    const next: BlockedSenderEntry[] = [
+      {
+        email: normalizedEmail,
+        name: sender.name || normalizedEmail,
+        blockedAt: new Date().toISOString(),
+      },
+      ...existing,
+    ];
+    const saved = await onUpdateBlockedSenders(next);
+    if (session !== getCacheSessionGeneration()) return;
+    if (!saved) {
+      notify.error({ title: '保存屏蔽列表失败，请重试' });
+      return;
+    }
+    if (moveToSpam && thread) {
+      const moved = await moveThread(thread, 'spam', { silent: true });
+      if (session !== getCacheSessionGeneration()) return;
+      if (moved) {
+        notify.success({ title: '已屏蔽该发件人并将当前邮件移入垃圾邮件' });
+      } else {
+        notify.warning({ title: '已屏蔽该发件人，但未能将当前邮件移入垃圾邮件。' });
+      }
+    } else {
+      notify.success({ title: '已屏蔽该发件人' });
+    }
+  }
+
+  async function handleUnblockSender(sender: ResolvedBlockSender): Promise<void> {
+    const email = sender.email;
+    if (!email || !onUpdateBlockedSenders) return;
+    const normalizedEmail = email.trim().toLowerCase();
+    const next = blockedSenders.filter((item) => item.email?.toLowerCase() !== normalizedEmail);
+    const saved = await onUpdateBlockedSenders(next);
+    if (saved) notify.success({ title: '已取消屏蔽' });
+    else notify.error({ title: '取消屏蔽失败，请重试' });
+  }
+
+  function setUnread(
+    thread: BaseThread,
+    desiredUnread: boolean,
+    options?: { silent?: boolean; beforeSubmit?: Promise<unknown>; knownMessageIds?: readonly string[] },
+  ): Promise<boolean> {
+    if (!canWrite || pendingMutations.has(thread.id) || thread.unread === desiredUnread) return Promise.resolve(false);
+    clearMailReadProjection(inboxScope, account, thread.id);
+    const row = page.entries.find(item => item.id === thread.id);
+    return startMailMutation({
+      account, thread, row, view, action: desiredUnread ? 'unread' : 'read',
+      silent: options?.silent, beforeSubmit: options?.beforeSubmit, knownMessageIds: options?.knownMessageIds,
+    });
+  }
+
+  const { prefs, nowMs } = useDateTimeState();
+  const timeZone = resolveEffectiveTimeZone(prefs.timeZone);
+  const today = dayKey(nowMs);
+  const group = useMemo(() => dateGroup(new Date(nowMs)), [today, timeZone]);
+  const searchIndex = useMemo(() => new WeakMap<LiveThreadItem, string[]>(), [inboxScope]);
+  const itemDayIndex = useMemo(() => new WeakMap<object, string>(), [timeZone]);
+  const term = filterQuery.toLocaleLowerCase();
+  const currentTerm = query.trim().toLocaleLowerCase();
+  const readProjection = useSyncExternalStore(subscribeMailReadProjection, getMailReadProjection);
+  const ordered = useMemo(() => {
+    return projectMailMutationRows(page.entries, view, pendingMutations)
+      .map((row) => pendingMutations.has(row.id) && mutationUnread(pendingMutations.get(row.id)!.action) !== undefined
+        ? row : mailReadSummary(readProjection, inboxScope, account, row, mailThreadRevision(row)))
+      .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+  }, [account, inboxScope, page.entries, readProjection, pendingMutations, view]);
+  const sorted = useMemo(() => {
+    if (!term) return ordered;
+    return ordered.filter((item) => {
+      let parts = searchIndex.get(item);
+      if (!parts) {
+        parts = [subject(item), item.snippet, addressList(item.participants)].map((value) => value.toLocaleLowerCase());
+        searchIndex.set(item, parts);
+      }
+      return parts.some((value) => value.includes(term));
+    });
+  }, [ordered, searchIndex, term]);
+  const sentProjection = useMemo(() => projectOptimisticSentAttempts(
+    view === 'sent' ? sentAttempts : [],
+    new Set(page.entries.map(({ id }) => id)),
+  ), [view, sentAttempts, page.entries]);
+  useEffect(() => {
+    if (sentProjection.settled.length) onSettleSentAttempts(sentProjection.settled.map(({ requestKey }) => requestKey));
+  }, [sentProjection.settled, onSettleSentAttempts]);
+  const syncingSent = JSON.stringify(sentProjection.visible.flatMap(({ requestKey, jobId, status }) =>
+    status === 'sent_syncing' && jobId ? [[requestKey, jobId]] : [],
+  ));
+  const refreshSentHead = useRef(page.refreshHead);
+  refreshSentHead.current = page.refreshHead;
+  useEffect(() => {
+    const attempts = JSON.parse(syncingSent) as [string, string][];
+    if (!attempts.length) return;
+    const controller = new AbortController();
+    const generation = getCacheSessionGeneration();
+    let timer: number | undefined;
+    let checks = 0;
+    const canRead = () => !controller.signal.aborted && generation === getCacheSessionGeneration() &&
+      document.visibilityState === 'visible' && navigator.onLine;
+    let checking = false;
+    const schedule = () => {
+      if (!canRead() || checking || timer !== undefined || checks >= 16) return;
+      timer = window.setTimeout(() => { timer = undefined; void readBack(); }, Math.min(900 * 2 ** Math.min(checks, 5), 20_000));
+    };
+    async function readBack() {
+      if (!canRead()) return;
+      checking = true;
+      try {
+        checks++;
+        const results = await Promise.all(attempts.map(async ([key, jobId]) => {
+          const status = await readMailSendStatus(jobId, controller.signal).catch(() => null);
+          return { key, status };
+        }));
+        if (controller.signal.aborted || generation !== getCacheSessionGeneration()) return;
+        for (const { key, status } of results) {
+          if (status?.state === 'sent' && status.threadId) onSentThreadId(key, status.threadId);
+        }
+        await refreshSentHead.current({ reportError: false });
+      } finally {
+        checking = false;
+        schedule();
+      }
+    }
+    schedule();
+    const resume = () => {
+      if (canRead() && checks >= 16) checks = 0;
+      schedule();
+    };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', resume);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', resume);
+    };
+  }, [syncingSent, inboxScope, account, onSentThreadId]);
+  type ListItem = LiveThreadItem | { id: string; timestamp: number; failedAttempt: MailSendHistoryEntry } |
+    { id: string; timestamp: number; sentAttempt: LocalSentAttempt };
+  const listEntries = useMemo((): ListItem[] => {
+    if (view !== 'sent') return sorted;
+    const localJobs = new Set(sentProjection.visible.map(({ jobId }) => jobId).filter(Boolean));
+    const local = sentProjection.visible
+      .filter((attempt) => !term || [attempt.subject, attempt.recipient, attempt.snippet, '发送中', '待确认', '发送失败']
+        .some((part) => part.toLowerCase().includes(term)))
+      .map((sentAttempt) => ({
+        id: `send-attempt:${sentAttempt.requestKey}`, timestamp: sentAttempt.timestamp, sentAttempt,
+      }));
+    const attempts = sendFailures.failedAttempts
+      .filter(({ jobId }) => !localJobs.has(jobId))
+      .filter(({ jobId }) => !term || ['发送失败', '邮件未发送', jobId.toLowerCase()].some((part) => part.includes(term)))
+      .map((failedAttempt) => {
+        const submitted = Date.parse(failedAttempt.submittedAt);
+        return {
+          id: `send-failed:${failedAttempt.jobId}`,
+          timestamp: Number.isFinite(submitted) ? Math.floor(submitted / 1000) : 0,
+          failedAttempt,
+        };
+      });
+    return [...sorted, ...local, ...attempts].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+  }, [view, sentProjection.visible, sendFailures.failedAttempts, sorted, term]);
+  useEffect(() => {
+    setPicked(new Set());
+    setBulkMenuOpen(false);
+  }, [account, folder, view]);
+  const selecting = canWrite && !opened && picked.size > 0;
+  const clearSelection = useCallback(() => {
+    setPicked(new Set());
+    setBulkMenuOpen(false);
+  }, []);
+  const togglePick = useCallback((id: string) => {
+    if (!canWrite) return;
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, [canWrite]);
+  const selectedThreads = useMemo(
+    () => ordered.filter((item) => picked.has(item.id) && !pendingMutations.has(item.id)),
+    [ordered, picked, pendingMutations],
+  );
+  useEffect(() => {
+    if (!canWrite || opened) return;
+    function onListKey(event: KeyboardEvent) {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        (target !== document.body && !navigation.list.current?.contains(target)) ||
+        hasOpenKeyboardLayer()
+      ) {
+        return;
+      }
+      const action = matchShortcut(event, mailListBindings, { allowCheckbox: true });
+      if (action === 'selectAll' && ordered.length > 0) {
+        event.preventDefault();
+        setPicked(new Set(ordered.filter(item => !pendingMutations.has(item.id)).map((item) => item.id)));
+        setBulkMenuOpen(false);
+      } else if (action === 'bulkMenu' && selecting) {
+        event.preventDefault();
+        setBulkMenuOpen(true);
+      } else if (action === 'clear' && selecting) {
+        event.preventDefault();
+        clearSelection();
+      }
+    }
+    return listenForShortcuts(document, onListKey, { capture: true });
+  }, [canWrite, opened, ordered, pendingMutations, selecting, clearSelection, navigation.list]);
+  async function applyBatch(actionId: MailBatchAction, label: string) {
+    if (!canWrite || selectedThreads.length === 0) return;
+    const targets = selectedThreads.filter((item) => {
+      if (actionId === 'read') return item.unread;
+      if (actionId === 'unread') return !item.unread;
+      if (actionId === 'star') return !item.starred;
+      if (actionId === 'unstar') return item.starred;
+      return true;
+    });
+    clearSelection();
+    if (!targets.length) return;
+    const results = await Promise.all(
+      targets.map((item) => {
+        if (actionId === 'read') return setUnread(item, false, { silent: true });
+        if (actionId === 'unread') return setUnread(item, true, { silent: true });
+        if (actionId === 'star' || actionId === 'unstar') return setStar(item, actionId === 'star', { silent: true });
+        if (actionId === 'archive') return moveThread(item, 'archive', { silent: true });
+        if (actionId === 'restoreArchive') return moveThread(item, 'restoreArchive', { silent: true });
+        if (actionId === 'trash') return moveThread(item, 'trash', { silent: true });
+        if (actionId === 'restoreTrash') return moveThread(item, 'restore', { silent: true });
+        return Promise.resolve(false);
+      }),
+    );
+    const succeededCount = results.filter(Boolean).length;
+    const failedCount = results.length - succeededCount;
+    const starAction = actionId === 'star' || actionId === 'unstar';
+    if (failedCount === 0 && succeededCount > 0) {
+      notify.success({ title: `已对 ${succeededCount} 个会话执行「${label}」` });
+    } else if (succeededCount > 0 && failedCount > 0) {
+      notify.warning({
+        title: `部分会话「${label}」未同步`,
+        description: starAction
+          ? `成功 ${succeededCount} 个，${failedCount} 个未能完全同步，请查看刷新后的状态`
+          : `成功 ${succeededCount} 个，${failedCount} 个未能完成，已核对实际状态`,
+      });
+    } else if (failedCount > 0) {
+      notify.error({
+        title: `「${label}」失败`,
+        description: starAction
+          ? `${failedCount} 个会话未能完全同步，请查看刷新后的状态`
+          : `${failedCount} 个会话未能完成，已核对实际状态`,
+      });
+    }
+  }
+  const groups = useMemo(
+    () => Map.groupBy(listEntries, (item) => {
+      let key = itemDayIndex.get(item);
+      if (key === undefined) {
+        key = item.timestamp ? dayKey(item.timestamp * 1000) : '';
+        itemDayIndex.set(item, key);
+      }
+      return group(key);
+    }),
+    [group, itemDayIndex, listEntries],
+  );
+  const virtualRows = useMemo<VirtualListRow<ListItem>[]>(() => {
+    const rows: VirtualListRow<ListItem>[] = [];
+    let itemIndex = 0;
+    let groupIndex = 0;
+    for (const [label, items] of groups) {
+      rows.push({
+        kind: 'header',
+        key: `header:${label}`,
+        label,
+        groupIndex,
+      });
+      for (const item of items) {
+        rows.push({
+          kind: 'item',
+          key: item.id,
+          item,
+          itemIndex,
+          groupIndex,
+        });
+        itemIndex += 1;
+      }
+      groupIndex += 1;
+    }
+    return rows;
+  }, [groups]);
+  const isVirtualized = listEntries.length >= LIST_DEFAULTS.virtualizeThreshold;
+  const { virtualizer, keyToIndex } = useListVirtualizer({
+    rows: virtualRows,
+    scrollElementRef: navigation.list,
+    estimateRowHeight: LIST_DEFAULTS.mailEstimateRowHeight,
+    estimateHeaderHeight: 36,
+    overscanPx: LIST_DEFAULTS.overscanPx,
+    focusedKey: opened?.id ?? null,
+    enabled: isVirtualized,
+  });
+  const getAnchorItemTop = useCallback(
+    (anchorKey: string) => {
+      const idx = keyToIndex.get(anchorKey);
+      if (idx === undefined) return null;
+      const offset = virtualizer.getOffsetForIndex(idx, 'start');
+      return offset ? offset[0] : null;
+    },
+    [keyToIndex, virtualizer],
+  );
+  const findVisibleAnchor = useCallback(
+    (scrollTop: number) => {
+      if (!isVirtualized) return null;
+      const first = virtualizer
+        .getVirtualItems()
+        .find((v) => v.end > scrollTop && virtualRows[v.index]?.kind === 'item');
+      const row = first ? virtualRows[first.index] : undefined;
+      if (!first || !row || row.kind !== 'item') return null;
+      return { key: row.key, offsetPx: first.start - scrollTop };
+    },
+    [isVirtualized, virtualRows, virtualizer],
+  );
+  const { save: saveScroll } = useListScrollRestoration({
+    scopeKey: scrollScope,
+    scrollElementRef: navigation.list,
+    ready: !page.pending,
+    getAnchorItemTop,
+    findVisibleAnchor,
+    focusedKey: opened?.id ?? null,
+  });
+
+  return (
+    <WorkspaceSplitMain
+      className="mx-main"
+      ref={navigation.detail}
+      aria-label={opened ? '邮件详情' : folder}
+    >
+      <header className="mx-toolbar workspace-split-toolbar">
+        <div className="mx-heading">
+          {opened ? (
+            <>
+              <WorkspaceAction
+                type="button"
+                className="mx-back"
+                onClick={closeThread}
+                aria-label="返回列表"
+                aria-keyshortcuts={ariaShortcut(mailNavigationBindings.back)}
+              >
+                <ArrowLeft className="size-4.25" />
+              </WorkspaceAction>
+              <h1>邮件详情</h1>
+            </>
+          ) : (
+            <>
+              <h1>{folder}</h1>
+              {account && (
+                <MailSyncStatus
+                  account={{ id: account, email: address }}
+                  align="start"
+                  busy={page.pending}
+                  showStatus={syncInProgress}
+                  onRefresh={() => {
+                    void (page.entries.length ? page.refresh({ manual: true }) : page.load());
+                    refreshTotal();
+                  }}
+                />
+              )}
+              {classificationPending && !syncInProgress && (
+                <span role="status" className="text-xs text-muted-foreground">分类尚未就绪</span>
+              )}
+            </>
+          )}
+        </div>
+      </header>
+      {notice && (
+        <p role="status" className="mx-notice">
+          {notice}
+        </p>
+      )}
+      {opened ? (
+        <div ref={readerScroll} className="mx-scroll workspace-split-scroll workspace-scroll-no-gutter">
+          <LiveThread
+            key={opened.id}
+            account={account}
+            address={address}
+            aliases={aliases}
+            thread={projectedOpened ?? opened}
+            folder={folder}
+            canWrite={canWrite}
+            setUnread={(thread, unread, beforeSubmit, knownMessageIds) => setUnread(thread, unread, { beforeSubmit, knownMessageIds })}
+            onStar={canWrite && !openedMutation ? (item) => void setStar(item, !item.starred) : undefined}
+            onArchive={(isInboxMailFolder(folder) || folder === '已归档') && canWrite && !openedMutation ? (item) => {
+              void moveThread(item, folder === '已归档' ? 'restoreArchive' : 'archive');
+            } : undefined}
+            onTrash={canWrite && !openedMutation ? (item) => {
+              const restoring = folder === '废纸篓';
+              void moveThread(item, restoring ? 'restore' : 'trash');
+            } : undefined}
+            onCompose={onCompose}
+            remoteImages={remoteImages}
+            blockTrackers={blockTrackers}
+            showTracking={showTracking}
+            onPopout={(id) => {
+              if (!openMailWindow(id)) setNotice('浏览器拦截了新窗口。');
+            }}
+            onContactChange={onContactChange}
+            blockedSenders={blockedSenders}
+            onBlockSender={canBlockSender ? handleBlockSender : undefined}
+            onUnblockSender={canBlockSender ? handleUnblockSender : undefined}
+            optimisticReplies={readerReplies}
+            onClearOptimisticReply={onClearOptimisticReply}
+            threadDrafts={readerDrafts}
+            isReplying={activeComposerThreadId === opened.id}
+            onResumeDraft={onResumeDraft}
+            onDeleteDraft={onDeleteDraft}
+          />
+        </div>
+      ) : (
+        <div
+          className={`mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset workspace-scroll-no-gutter${selecting ? ' mx-selecting' : ''}`}
+          onScroll={(event) => {
+            saveScroll();
+            const el = event.currentTarget;
+            if (
+              shouldAutoPrefetch({
+                scrollHeight: el.scrollHeight,
+                scrollTop: el.scrollTop,
+                clientHeight: el.clientHeight,
+                thresholdPx: LIST_DEFAULTS.prefetchDistancePx,
+                hasNextPage: Boolean(page.cursor),
+                isFetchingNextPage: page.pending,
+                hasError: Boolean(page.error),
+              })
+            ) {
+              void page.load(page.cursor);
+            }
+          }}
+          ref={navigation.list}
+          aria-busy={currentTerm !== term || undefined}
+        >
+
+          {page.error != null && !classificationPending && (
+            <MailReadError error={page.error} retry={() => void page.load(page.cursor)} />
+          )}
+          {page.pending && !page.error && !listEntries.length && !waitingForRows && <MailLoading fillList grouped />}
+          {!page.pending && !page.error && !waitingForRows && !listEntries.length && (term || !page.cursor) && (
+            term ? (
+              <MailState isSearchResult title="当前已加载邮件没有匹配项" />
+            ) : (
+              <MailState
+                centered
+                media={<EmptyTrayIllustration />}
+                title={folderEmptyCopy[folder]?.title ?? '此视图没有邮件'}
+                description={folderEmptyCopy[folder]?.description}
+              />
+            )
+          )}
+          <VirtualList
+            rows={virtualRows}
+            isVirtualized={isVirtualized}
+            virtualizer={virtualizer}
+            renderGroupHeader={(label, groupIndex) => (
+              <div className="mx-group" aria-label={label} data-mail-following-group={groupIndex > 0 || undefined}>
+                <DateGroupHeader label={label} />
+              </div>
+            )}
+            renderItem={(item) => {
+              const date = dateFields(item.timestamp);
+              if ('sentAttempt' in item) {
+                const attempt = item.sentAttempt;
+                const label = { sending: '发送中', sent_syncing: '已受理', unconfirmed: '待确认', failed: '发送失败' }[attempt.status];
+                return (
+                  <MailListRow
+                    key={item.id}
+                    readOnly
+                    showActions={false}
+                    message={{ ...date, id: item.id, name: attempt.subject, folder, from: attempt.recipient || '我', body: attempt.snippet }}
+                    direction={{ kind: 'outgoing', counterpart: attempt.recipient || '我' }}
+                    unread={false}
+                    count={1}
+                    sendStatus={label}
+                    sendFailure={attempt.status === 'failed' ? '未发送' : undefined}
+                    onOpen={() => onOpenSentAttempt(attempt)}
+                    onAction={() => {}}
+                  />
+                );
+              }
+              if ('failedAttempt' in item) {
+                return (
+                  <MailListRow
+                    key={item.id}
+                    readOnly
+                    showActions={false}
+                    message={{ ...date, id: item.id, name: '邮件未发送', folder, from: '发送失败',
+                      body: `编号 ${item.failedAttempt.jobId.slice(-8).toUpperCase()}` }}
+                    unread={false}
+                    count={1}
+                    sendFailure="未发送"
+                    onOpen={() => onOpenFailedAttempt(item.failedAttempt.jobId)}
+                    onAction={() => {}}
+                  />
+                );
+              }
+              const correspondent = mailListCorrespondent(item, address, aliases);
+              const draftSummary = draftSummaries.get(item.id);
+              return (
+                <MailListRow
+                  key={item.id}
+                  readOnly={!canWrite || pendingMutations.has(item.id)}
+                  canDone={canWrite && !pendingMutations.has(item.id) && (isInboxMailFolder(folder) || folder === '已归档')}
+                  picked={picked.has(item.id)}
+                  selecting={selecting}
+                  onToggle={() => togglePick(item.id)}
+                  canSetUnread={canWrite && !pendingMutations.has(item.id)}
+                  canSetStar={canWrite && !pendingMutations.has(item.id)}
+                  canCopyThreadLink={isMailThreadId(item.id)}
+                  showTracking={showTracking}
+                  sendFailure={view === 'sent' && sendFailures.bouncedThreadIds.has(item.id) ? '退信' : undefined}
+                  message={{
+                    ...item,
+                    ...date,
+                    name: subject(item),
+                    from: correspondent.label,
+                    body: item.snippet,
+                    star: item.starred,
+                    folder,
+                  }}
+                  fromTitle={correspondent.title}
+                  direction={correspondent.direction}
+                  unread={item.unread}
+                  showUnreadDot={showUnreadDot}
+                  count={item.count ?? 1}
+                  mergedThreadCount={item.isMerged ? (item.providerThreadCount ?? undefined) : undefined}
+                  hasAttachments={item.hasAttachments}
+                  draftCount={draftSummary?.count}
+                  draftSnippet={draftSummary?.latestSnippet}
+                  blockedSenders={blockedSenders.map((b) => b.email)}
+                  loadBlockSender={
+                    canBlockSender
+                      ? (signal) =>
+                          readMailBlockSender(account, item.id, address, aliases, signal)
+                      : undefined
+                  }
+                  canMoveBlockedThread={canWrite && !pendingMutations.has(item.id)}
+                  onBlockSender={
+                    canBlockSender ? (payload) => handleBlockSender(item, payload) : undefined
+                  }
+                  onUnblockSender={
+                    canBlockSender
+                      ? (sender) =>
+                          handleUnblockSender(
+                            typeof sender === 'string'
+                              ? { email: sender, name: sender }
+                              : sender,
+                          )
+                      : undefined
+                  }
+                  readSource={(signal) => readLatestMailSource(account, item.id, signal)}
+                  onOpen={() => openThread(item)}
+                  onAction={async (action) => {
+                    if (action === 'open') openThread(item);
+                    if (action === 'popout') {
+                      if (!openMailWindow(item.id)) setNotice('浏览器拦截了新窗口。');
+                    }
+                    if (action === 'unread') void setUnread(item, !item.unread);
+                    if (action === 'star') void setStar(item, !item.starred);
+                    if (action === 'archive') void moveThread(item, folder === '已归档' ? 'restoreArchive' : 'archive');
+                    if (action === 'trash') {
+                      const restoring = folder === '废纸篓';
+                      void moveThread(item, restoring ? 'restore' : 'trash');
+                    }
+                    if (
+                      action === 'copySubject' ||
+                      action === 'copyThreadLink' ||
+                      action === 'copyId'
+                    ) {
+                      try {
+                        const text =
+                          action === 'copyThreadLink'
+                            ? new URL(mailLocation(item.id), location.origin).href
+                            : action === 'copyId'
+                              ? item.id
+                              : subject(item);
+                        await navigator.clipboard.writeText(text);
+                        setNotice(
+                          action === 'copyThreadLink'
+                            ? '已复制线程链接。'
+                            : action === 'copyId'
+                              ? '已复制邮件 ID。'
+                              : '已复制邮件主题。',
+                        );
+                      } catch {
+                        setNotice('未能访问剪贴板。');
+                      }
+                    }
+                  }}
+                />
+              );
+            }}
+          />
+          {page.cursor && (
+            <div className="flex justify-center p-3">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={page.pending || Boolean(page.error)}
+                onClick={() => void page.load(page.cursor)}
+              >
+                {page.pending ? '正在加载…' : '加载更多'}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      {selecting && (
+        <MailBulkToolbar
+          messages={selectedThreads.map((item) => ({
+            id: item.id,
+            folder,
+            unread: item.unread,
+            star: item.starred,
+          }))}
+          selectionCount={selectedThreads.length}
+          open={bulkMenuOpen}
+          setOpen={setBulkMenuOpen}
+          onClear={clearSelection}
+          onApply={(actionId, label) => void applyBatch(actionId, label)}
+        />
+      )}
+    </WorkspaceSplitMain>
+  );
+}

@@ -1,0 +1,113 @@
+/* Match the workspace's existing gutter/toolbar/navigation geometry. */
+.vault-sidebar-controls {
+  display:grid;
+  gap:var(--space-workspace-list-gap);
+  margin-block-end:var(--space-workspace-list-gap);
+}
+.vault-section-trigger {
+  padding-inline:calc(var(--spacing) * 2.25);
+}
+.vault-list-pane {
+  padding:var(--space-workspace-list-inset);
+}
+.vault-detail-pane {
+  padding:var(--space-dialog-header-inline);
+}
+.vault-detail-heading {
+  display:flex;
+  min-width:0;
+  align-items:center;
+  justify-content:space-between;
+  gap:var(--space-workspace-list-gap);
+  min-height:var(--size-workspace-toolbar);
+  padding-block-end:var(--space-workspace-list-gap);
+  border-block-end:var(--size-workspace-divider) solid var(--color-line);
+}
+.vault-detail-dialog .vault-dialog-scroll {
+  min-height:0;
+  flex:1;
+  overflow:hidden;
+}
+.vault-detail-dialog .vault-dialog-scroll [data-slot="scroll-area-viewport"] {
+  max-height:calc(100dvh - 7rem);
+}
+.vault-item-row {
+  padding:var(--space-list-row-block) calc(var(--spacing) * 2);
+  gap:calc(var(--spacing) * 2.25);
+  min-height:var(--size-list-row-single);
+  line-height:var(--line-height-list-row);
+  border-radius:var(--radius-business-sm);
+}
+.vault-type-tag {
+  flex:none;
+  border:1px solid var(--color-line);
+  border-radius:var(--radius-control);
+  padding:calc(var(--spacing) * .5) calc(var(--spacing) * 1.5);
+  color:var(--color-text-muted);
+  font-size:var(--font-size-aux);
+  white-space:nowrap;
+}
+@container workspace-pane (width < 55rem) {
+  .vault-type-tag {display:none;}
+}
+
+.vault-item-form [data-slot="workspace-input"] { height:calc(var(--spacing) * 8); }
+
+.vault-list-row {
+  isolation:isolate;
+  padding-inline-end:var(--spacing);
+  /* As in a mail row, measured spacing never extends the hover fill. */
+  border-block-end:calc(var(--spacing) * 1.5) solid transparent;
+}
+.vault-list-row::after {
+  content:'';
+  position:absolute;
+  inset:0;
+  z-index:-1;
+  border-radius:var(--radius-row);
+  pointer-events:none;
+}
+.workspace-row-list [data-workspace-row].vault-list-row:hover,
+.workspace-row-list [data-workspace-row].vault-list-row[aria-current='true'] {
+  background-color:transparent;
+}
+@media (hover: hover) {
+  .vault-list-row:hover:not([data-disabled])::after {
+    background-color:var(--surface-row-hover);
+  }
+}
+.vault-list-row:has(> .vault-item-row:focus-visible)::after,
+.vault-list-row:has(.vault-row-actions [aria-expanded='true'])::after {
+  background-color:var(--surface-row-hover);
+}
+.vault-list-row[aria-current='true']::after {
+  background-color:var(--surface-row-current);
+}
+.vault-list-row:has(> .vault-item-row:focus-visible)::before,
+.vault-list-row:has(> .vault-item-row:focus-visible) + .vault-list-row::before,
+.vault-list-row:has(.vault-row-actions [aria-expanded='true'])::before,
+.vault-list-row:has(.vault-row-actions [aria-expanded='true']) + .vault-list-row::before {
+  opacity:0;
+}
+.vault-item-row:hover,.vault-item-row:focus-visible {
+  background:transparent;
+}
+.vault-item-row:focus-visible {
+  outline:2px solid var(--ring);
+  outline-offset:-2px;
+}
+.vault-row-actions {
+  gap:calc(var(--spacing) * .5);
+}
+@media (hover: hover) {
+  .vault-list-row .vault-row-actions {opacity:0;}
+  .vault-list-row:is(:hover,:focus-within) .vault-row-actions,
+  .vault-list-row .vault-row-actions:has([aria-expanded='true']) {opacity:1;}
+}
+@container workspace-pane (max-width:36rem) {
+  .vault-item-row {
+    gap:calc(var(--spacing) * 1.5);
+    padding-inline-end:calc(var(--spacing) * .75);
+  }
+  .vault-row-actions {gap:0;}
+}

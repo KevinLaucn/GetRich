@@ -358,10 +358,11 @@ audit: try {
   } else {
     // Strictly isolate the data plane while allowing the server-session bootstrap fixture.
     await call('Page.addScriptToEvaluateOnNewDocument', {
-      source: `localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');
+      source: `${process.argv.includes('--workspace-fonts-only') ? "performance.setResourceTimingBufferSize(10000); if (!localStorage.getItem('fcj-account-profile:dialog-test@example.test')) " : ""}localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');
         const browserFetch = window.fetch; window.fetch = (input, options) => {
         if (new URL(input instanceof Request ? input.url : input, location.origin).pathname === '/api/account/session') {
-          return Promise.resolve(Response.json({email:'dialog-test@example.test',isSuperAdmin:false}));
+          const vaultwardenOrigin = ${process.argv.includes('--workspace-tabs') ? "sessionStorage.getItem('focus-audit-vault-origin')" : 'null'};
+          return Promise.resolve(Response.json({email:'dialog-test@example.test',isSuperAdmin:false, ...(vaultwardenOrigin ? { vaultwardenOrigin } : {})}));
         } return browserFetch(input, options);
       };`,
     });
@@ -409,14 +410,44 @@ audit: try {
   if (process.argv.includes('--workspace-tabs')) {
     const panel = '[data-workspace-panel]';
     const tab = panel + ' [role=tab]';
-    const pages = Object.values(workspacePaths);
+    // The mock account session controls the same optional capability as AppEntry.
+    // Exercise disabled and enabled navigation, not a static list of every route.
+    const optionalRoutes = {
+      vault: { fixtureValue: 'https://vault.example.test', label: '保险库' },
+    };
+    const fixtureKey = 'focus-audit-vault-origin';
+    const vault = optionalRoutes.vault;
+    const pages = Object.entries(workspacePaths).filter(([route]) => !(route in optionalRoutes)).map(([, path]) => path);
+    const vaultButton = 'button[aria-label="' + vault.label + '"]';
+    const navButton = 'button[aria-label="打开导航"]';
+    const assertVaultNav = async (enabled, width) => {
+      if (width < 1024) {
+        await evaluate(`document.querySelector(${JSON.stringify(navButton)}).click()`);
+        await check("!!document.querySelector('[data-slot=sheet-content][data-open]')");
+        const count = await evaluate(`document.querySelectorAll('[data-slot=sheet-content][data-open] ' + ${JSON.stringify(vaultButton)}).length`);
+        assert.equal(count, enabled ? 1 : 0, 'Mobile navigation must reflect the session capability');
+        await key('Escape', 'Escape', 27);
+        await check("!document.querySelector('[data-slot=sheet-content][data-open]')");
+      } else {
+        const count = await evaluate(`document.querySelectorAll(${JSON.stringify(vaultButton)}).length`);
+        assert.equal(count, enabled ? 1 : 0, 'Desktop navigation must reflect the session capability');
+      }
+    };
     const near = (actual, expected, detail) => {
       assert.ok(Math.abs(actual - expected) < 0.2, detail + ': ' + actual + ' vs ' + expected);
     };
     for (const width of [1920, 1440, 1024, 768, 390]) {
       await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       let commonWidth;
-      for (const path of pages) {
+      await evaluate(`sessionStorage.removeItem(${JSON.stringify(fixtureKey)})`);
+      await openPath(workspacePaths.vault);
+      await check(`location.pathname === ${JSON.stringify(workspacePaths.home)} && !!document.querySelector(${JSON.stringify(tab)})`);
+      await assertVaultNav(false, width);
+      for (const path of [...pages, workspacePaths.vault]) {
+        if (path === workspacePaths.vault) {
+          // Synthetic account capability only; all /api/* and external requests remain blocked.
+          await evaluate(`sessionStorage.setItem(${JSON.stringify(fixtureKey)}, ${JSON.stringify(vault.fixtureValue)})`);
+        }
         await openPath(path);
         const routeReady = path === workspacePaths.settings
           ? 'location.pathname.startsWith(' + JSON.stringify(path) + ')'
@@ -449,6 +480,7 @@ audit: try {
           if (index > 0) near(area.left, layout.areas[index - 1].right, detail + ' consecutive hits');
           assert.equal(area.hit, true, detail + ' clickable centre');
         }
+        if (path === workspacePaths.vault) await assertVaultNav(true, width);
         if (path === '/app/mail' || path === '/app/tasks') {
           for (let index = 0; index < layout.areas.length; index++) {
             await evaluate(`document.querySelectorAll(${JSON.stringify(tab)})[${index}].click()`);
@@ -458,7 +490,7 @@ audit: try {
           }
         }
       }
-      console.log('Workspace tabs: ' + width + 'px, seven routes, ' + commonWidth.toFixed(2) + 'px shared hit width.');
+      console.log('Workspace tabs: ' + width + 'px, ' + pages.length + ' core routes + authorized Vault route, disabled Vault redirects and stays hidden; ' + commonWidth.toFixed(2) + 'px shared hit width.');
     }
     break audit;
   }
@@ -1154,7 +1186,11 @@ audit: try {
     const control = 'button[aria-label^="字体："]';
     await openPath(path);
     await routeCheck(path);
-    await check(`document.querySelector(${JSON.stringify(control)})?.textContent.includes('HarmonyOS Sans SC')`);
+    await check(`document.querySelector(${JSON.stringify(control)})?.textContent.includes('跟随设备')`);
+    await check("!document.documentElement.dataset.workspaceFont || document.documentElement.dataset.workspaceFont === 'system'");
+    assert.ok(await evaluate("!!document.querySelector('a.font-credit[href*=HarmonyOS-Sans-LICENSE]')"));
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(({name}) => /HarmonyOS_Sans_SC_.*\\.ttf/i.test(name))"), false,
+      'System font default must not download HarmonyOS faces');
     for (const [value, name] of [
       ['pingfang-sc', 'PingFang SC'],
       ['microsoft-yahei', 'Microsoft YaHei'],
@@ -1167,7 +1203,7 @@ audit: try {
       await check(`document.documentElement.dataset.workspaceFont === ${JSON.stringify(value)}`);
       const family = await evaluate('getComputedStyle(document.documentElement).fontFamily');
       assert.ok(family.split(',')[0].includes(name));
-      assert.ok(family.includes('HarmonyOS Sans SC'), 'Unavailable device fonts must fall back to the default');
+      assert.ok(family.includes('system-ui'), 'Unavailable device fonts must fall back to device/system fonts');
     }
     assert.equal(await evaluate("Array.from(document.fonts).filter(({family}) => /Noto |LXGW WenKai/.test(family)).length"), 0);
     assert.equal(await evaluate("performance.getEntriesByType('resource').some(({name}) => /(?:Noto(?:Sans|Serif)SC|LXGWWenKai).*\\.woff2/i.test(name))"), false);
@@ -1175,11 +1211,28 @@ audit: try {
     await check(`document.documentElement.dataset.workspaceFont === 'lxgw-wenkai' && document.querySelector(${JSON.stringify(control)})?.textContent.includes('LXGW WenKai')`);
     await click(control);
     await click('[role=menuitemradio][data-glide-row="system"]');
-    await check("document.documentElement.dataset.workspaceFont === 'system'");
+    await check("!document.documentElement.dataset.workspaceFont || document.documentElement.dataset.workspaceFont === 'system'");
+    assert.equal(await evaluate("performance.getEntriesByType('resource').some(({name}) => /HarmonyOS_Sans_SC_.*\\.ttf/i.test(name))"), false,
+      'Optional local device-font choices must not trigger HarmonyOS downloads');
     await click(control);
     await click('[role=menuitemradio][data-glide-row="harmony"]');
-    await check("!document.documentElement.dataset.workspaceFont");
-    console.log('Workspace fonts: five device font options, fallback, no optional downloads and reload persistence verified.');
+    await check("document.documentElement.dataset.workspaceFont === 'harmony'");
+    await check("getComputedStyle(document.documentElement).fontFamily.includes('HarmonyOS Sans SC')");
+    assert.ok(await evaluate("!!document.querySelector('a.font-credit[href*=HarmonyOS-Sans-LICENSE]')"));
+    const family = await evaluate('getComputedStyle(document.documentElement).fontFamily');
+    assert.ok(family.split(',')[0].includes('HarmonyOS Sans SC'));
+    assert.ok(family.includes('system-ui'), 'Unavailable HarmonyOS must fall back to device/system fonts');
+    const loaded = await evaluate(`(async () => {
+      await Promise.all([400, 500, 700].map(weight => document.fonts.load(weight + ' 14px "HarmonyOS Sans SC"', '中文ABC')));
+      return Array.from(document.fonts).filter(face => face.family.includes('HarmonyOS Sans SC')).length;
+    })()`);
+    assert.equal(loaded, 0, 'HarmonyOS must have no bundled CSS FontFace');
+    assert.equal(await evaluate("performance.getEntriesByType('resource').filter(({name}) => /HarmonyOS.*\\.(?:ttf|otf|woff2?)/i.test(name)).length"), 0);
+    await openPath(path);
+    await check(`document.documentElement.dataset.workspaceFont === 'harmony' && document.querySelector(${JSON.stringify(control)})?.textContent.includes('HarmonyOS Sans SC')`);
+    assert.ok((await evaluate('getComputedStyle(document.documentElement).fontFamily')).includes('system-ui'));
+    assert.equal(await evaluate("performance.getEntriesByType('resource').filter(({name}) => /HarmonyOS.*\\.(?:ttf|otf|woff2?)/i.test(name)).length"), 0);
+    console.log('Workspace fonts: default system, six device-only options, unchanged fallback, persistent choice, visible original license and zero HarmonyOS font downloads verified.');
     break audit;
   }
   if (process.argv.includes('--settings-layout-only')) {

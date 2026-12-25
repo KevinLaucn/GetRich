@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -22,8 +22,13 @@ import type {
   TaskActionType,
   TaskOriginType,
   TaskPriority,
+  TaskRecord,
 } from '@/generated/api';
 import { WorkspaceDialogContent } from './WorkspaceDialogContent';
+import { getMemoryCacheScope } from '@/lib/query-client';
+import { taskDetailPath } from '@/config/page-paths';
+import { navigateTo } from '@/lib/browser-navigation';
+import { notify } from './notifications/notification-service';
 
 export interface QuickTaskDraft {
   title: string;
@@ -60,7 +65,7 @@ export function QuickTaskDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   draft: QuickTaskDraft | null;
-  onSubmit: (payload: CreateTaskRequest) => Promise<void>;
+  onSubmit: (payload: CreateTaskRequest) => Promise<TaskRecord>;
   onCreated?: () => void;
 }) {
   const [title, setTitle] = useState('');
@@ -70,6 +75,7 @@ export function QuickTaskDialog({
   const [customerLabel, setCustomerLabel] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -85,17 +91,19 @@ export function QuickTaskDialog({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving || !draft) return;
+    if (savingRef.current || !draft) return;
     const trimmed = title.trim();
     if (!trimmed) {
       setError('请输入待办标题');
       return;
     }
+    const scope = getMemoryCacheScope();
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
       const dueAt = dueDate ? new Date(`${dueDate}T23:59:00`).toISOString() : undefined;
-      await onSubmit({
+      const created = await onSubmit({
         title: trimmed,
         description: description.trim() || undefined,
         priority,
@@ -107,18 +115,33 @@ export function QuickTaskDialog({
         dueHasTime: false,
         links: draft.links ?? [],
       });
+      // A submitted task may have succeeded on the original server even if
+      // this owner has left. Do not open its details or refresh the new account.
+      if (scope !== getMemoryCacheScope()) return;
+      notify.success({
+        title: '已添加到待办任务',
+        source: 'system',
+        scopeKey: scope,
+        action: {
+          label: '查看详情',
+          onClick: () => {
+            if (scope === getMemoryCacheScope()) navigateTo(taskDetailPath(created.id));
+          },
+        },
+      });
       onCreated?.();
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '创建任务失败，请重试');
+      if (scope === getMemoryCacheScope()) setError(err instanceof Error ? err.message : '创建任务失败，请重试');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <WorkspaceDialogContent>
+    <Dialog open={open} onOpenChange={(next: boolean) => { if (!savingRef.current) onOpenChange(next); }}>
+      <WorkspaceDialogContent closeDisabled={saving}>
         <DialogHeader>
           <DialogTitle>添加为待办任务</DialogTitle>
           <DialogDescription>

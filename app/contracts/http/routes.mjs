@@ -43,7 +43,7 @@ const preferences = z.strictObject({
   mailBlockedSenders: z.array(sender).max(maxBlockedSenders),
 });
 const preferencesPatch = preferences.partial().refine((v) => Object.keys(v).length > 0);
-const session = z.strictObject({ email: s, isSuperAdmin: b });
+const session = z.strictObject({ email: s, isSuperAdmin: b, vaultwardenOrigin: s.optional() });
 const subscription = z.strictObject({
   endpoint: s.max(2048),
   expirationTime: z.number().nullable().optional(),

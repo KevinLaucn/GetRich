@@ -7,14 +7,27 @@ import assert from 'node:assert/strict';
 import { isNavigationContextError, navigateDocument } from './document-ready.mjs';
 
 const preview = process.env.GETRICH_PREVIEW_URL && new URL(process.env.GETRICH_PREVIEW_URL);
-if (preview) assert.ok(['localhost', '127.0.0.1'].includes(preview.hostname) && preview.port && preview.port !== '4178');
-const freePort = async () => new Promise((resolve, reject) => {
-  const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+if (preview) assert.ok(
+  preview.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(preview.hostname) &&
+  preview.port && preview.port !== '4178' && !preview.username && !preview.password &&
+  preview.pathname === '/' && !preview.search && !preview.hash,
+  'GETRICH_PREVIEW_URL must be an isolated HTTP loopback origin on an explicit non-4178 port',
+);
+const freePort = async (requestedPort = 0) => new Promise((resolve, reject) => {
+  const server = createServer().once('error', reject).listen(requestedPort, '127.0.0.1', () => {
     const port = server.address().port;
     server.close(error => error ? reject(error) : resolve(port));
   });
 });
-const PORT = preview ? Number(preview.port) : Number(process.env.GETRICH_MAIL_BROWSER_PORT ?? await freePort());
+const requestedPort = Number(process.env.GETRICH_MAIL_BROWSER_PORT ?? 0);
+assert.ok(Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= 65535 &&
+  requestedPort !== 4178, 'GETRICH_MAIL_BROWSER_PORT must be 0 or an unused non-4178 port');
+const PORT = preview ? Number(preview.port) : await freePort(requestedPort);
+assert.ok(PORT !== 4178, 'Do not use the shared development preview');
+const cdpTimeoutMs = Number(process.env.GETRICH_BROWSER_CDP_TIMEOUT_MS ?? 30_000);
+assert.ok(Number.isInteger(cdpTimeoutMs) && cdpTimeoutMs >= 1000 && cdpTimeoutMs <= 180_000,
+  'GETRICH_BROWSER_CDP_TIMEOUT_MS must be between 1000 and 180000');
+const traceCommands = process.env.GETRICH_BROWSER_TRACE === '1';
 const BASE_URL = preview ? preview.origin : `http://127.0.0.1:${PORT}`;
 const ACC_1 = '1'.repeat(64);
 const ACC_2 = '2'.repeat(64);
@@ -37,24 +50,32 @@ const vite = preview ? undefined : spawn(
   },
 );
 
+// Drain stdout/stderr so a busy local transform cannot block its child.
+let viteOutput = '', viteExited = false, viteError;
+for (const output of [vite?.stdout, vite?.stderr]) {
+  output?.on('data', bytes => { viteOutput = (viteOutput + bytes.toString()).slice(-4096); });
+}
+vite?.once('exit', () => { viteExited = true; });
+vite?.once('error', error => { viteError = error; });
 let viteReady = false;
 for (let i = 0; i < 60; i++) {
   try {
-    const res = await fetch(`${BASE_URL}/`);
-    if (res.ok) {
+    if (viteExited || viteError) break;
+    const res = await fetch(`${BASE_URL}/`, { signal: AbortSignal.timeout(2000) });
+    if (res.ok && !viteExited && !viteError) {
       viteReady = true;
       break;
     }
-  } catch {
-    await wait(200);
-  }
+  } catch { /* transient while Vite starts */ }
+  await wait(200);
 }
 if (!viteReady) {
   vite?.kill('SIGKILL');
-  throw new Error('Vite dev server failed to start on ' + BASE_URL);
+  throw new Error('Vite dev server failed to start on ' + BASE_URL + '; ' + (viteError?.message ?? viteOutput));
 }
 
 
+console.info(`Mail regression fixture: ${BASE_URL}; CDP command timeout ${cdpTimeoutMs}ms; flags ${process.argv.slice(2).join(' ') || '(default)'}`);
 const noUndo = process.argv.includes('--no-undo');
 const admissionAudit = process.argv.includes('--admission-proof') ? 'proof' :
   process.argv.includes('--admission-http-error') ? 'http-error' : null;
@@ -67,6 +88,13 @@ regression: try {
   const ws = browser.socket;
   let id = 0;
   const listeners = new Set();
+  const pending = new Map();
+  const recentRoutes = [];
+  const failPending = () => {
+    for (const reject of [...pending.values()]) reject(Error('CDP WebSocket closed'));
+  };
+  ws.addEventListener('close', failPending);
+  ws.addEventListener('error', failPending);
   ws.addEventListener('message', ({ data }) => {
     const msg = JSON.parse(data);
     for (const fn of listeners) fn(msg);
@@ -74,14 +102,31 @@ regression: try {
   const call = (method, params = {}) =>
     new Promise((ok, fail) => {
       const seq = ++id;
+      const detail = method === 'Runtime.evaluate' ? String(params.expression ?? '').slice(0, 180)
+        : method === 'Page.navigate' ? params.url : '';
+      if (method === 'Page.navigate' || method === 'Page.reload' ||
+          (traceCommands && method !== 'Fetch.fulfillRequest')) {
+        console.info(`CDP #${seq} ${method} ${detail}`);
+      }
+      const cleanup = () => {
+        clearTimeout(timer);
+        listeners.delete(read);
+        pending.delete(seq);
+      };
+      const reject = error => { cleanup(); fail(error); };
       const read = (msg) => {
         if (msg.id !== seq) return;
-        listeners.delete(read);
+        cleanup();
         if (msg.error) fail(Object.assign(new Error(msg.error.message), msg.error));
         else ok(msg.result);
       };
+      const timer = setTimeout(() => reject(Error(
+        `CDP #${seq} ${method} timed out after ${cdpTimeoutMs}ms: ${detail}; recent fixture routes: ${recentRoutes.join(', ')}`,
+      )), cdpTimeoutMs);
       listeners.add(read);
-      ws.send(JSON.stringify({ id: seq, method, params }));
+      pending.set(seq, reject);
+      try { ws.send(JSON.stringify({ id: seq, method, params })); }
+      catch (error) { reject(error); }
     });
   const evaluate = async (expression) => {
     const r = await call('Runtime.evaluate', {
@@ -136,6 +181,9 @@ regression: try {
     const { requestId, request } = msg.params;
     const url = new URL(request.url);
     const path = url.pathname;
+    recentRoutes.push(`${request.method} ${path}`);
+    if (recentRoutes.length > 12) recentRoutes.shift();
+    if (traceCommands) console.info(`Fixture ${request.method} ${path}`);
 
     const reply = async (status, body) => {
       const json = JSON.stringify(body);

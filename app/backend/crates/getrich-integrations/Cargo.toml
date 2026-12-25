@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Explicit opt-in for a local isolated Vaultwarden fixture only.
+local-vaultwarden-test = []
+
 [dependencies]
 aes-gcm.workspace = true
 base64.workspace = true

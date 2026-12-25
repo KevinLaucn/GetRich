@@ -60,6 +60,7 @@ export function SegmentedControl<TValue extends string = string>({
 }: SegmentedControlProps<TValue>) {
   const rail = useWorkspaceTabRail({
     value: hidden ? undefined : active,
+    layoutKey: JSON.stringify(items.map((item) => typeof item === 'string' ? item : item.value)),
     appearance,
     density,
     className: cn(

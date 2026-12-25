@@ -69,6 +69,7 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build:desktop --workspace @getrich/frontend
+      - run: node scripts/release/check-native-vault-bundle.mjs dist
       - run: cargo test --locked -p getrich-desktop-core -p getrich-desktop-updates
       - name: Clippy (desktop crates)
         run: node scripts/release/rust-preflight.mjs desktop
@@ -119,6 +120,7 @@ jobs:
       - run: npm install --global npm@11.12.1
       - run: npm ci
       - run: npm run build:desktop --workspace @getrich/frontend
+      - run: node scripts/release/check-native-vault-bundle.mjs dist
       - name: Inject Tauri updater public key
         if: vars.TAURI_UPDATER_PUBLIC_KEY != ''
         shell: pwsh
@@ -147,7 +149,7 @@ jobs:
       - name: Generate SHA256SUMS and verify artifacts
         shell: bash
         run: node scripts/release/prepare-desktop-release.mjs target/release/bundle/nsis target/release/bundle/nsis
-      - name: Upload SHA256SUMS and RELEASE_NOTES.md
+      - name: Upload checksums, release notes and client source/license notices
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.verify.outputs.version }}
@@ -156,13 +158,24 @@ jobs:
           files: |
             target/release/bundle/nsis/SHA256SUMS
             target/release/bundle/nsis/RELEASE_NOTES.md
+            target/release/bundle/nsis/CLIENT-SOURCE.txt
+            target/release/bundle/nsis/CLIENT-LICENSES.txt
           prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
       - name: Publish verified Windows release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: v${{ needs.verify.outputs.version }}
-        run: gh release edit "$RELEASE_TAG" --draft=false
+        run: |
+          set -euo pipefail
+          # The tag and anonymous source archive must identify exactly the source
+          # built by this job before the signed artifact becomes public.
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
+          test "$tag_sha" = "$GITHUB_SHA"
+          grep -Fx "Source identity: $GITHUB_SHA" target/release/bundle/nsis/CLIENT-SOURCE.txt
+          curl --fail --silent --show-error --location --head --max-time 60 \
+            "https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz" >/dev/null
+          gh release edit "$RELEASE_TAG" --draft=false
 
   publish-windows-r2:
     needs: release-windows
@@ -208,6 +221,11 @@ jobs:
           bundle=$(mktemp -d)
           trap 'rm -rf "$bundle"' EXIT
           installer="GetRich_${version}_x64-setup.exe"
-          gh release download "v$version" --dir "$bundle" --pattern "$installer" --pattern "$installer.sig" --pattern SHA256SUMS
-          (cd "$bundle"; grep -F "  $installer" SHA256SUMS | sha256sum --check --strict)
+          gh release download "v$version" --dir "$bundle" --pattern "$installer" --pattern "$installer.sig" --pattern SHA256SUMS --pattern CLIENT-SOURCE.txt --pattern CLIENT-LICENSES.txt
+          (
+            cd "$bundle"
+            awk -v installer="$installer" '$2 == installer || $2 == installer ".sig" || $2 == "CLIENT-SOURCE.txt" || $2 == "CLIENT-LICENSES.txt" { if (seen[$2]++) exit 1; print; count++ } END { if (count != 4) exit 1 }' SHA256SUMS | sha256sum --check --strict
+          )
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/v$version" --jq .sha)
+          grep -Fx "Source identity: $tag_sha" "$bundle/CLIENT-SOURCE.txt"
           node scripts/release/publish-windows-update.mjs "$bundle"

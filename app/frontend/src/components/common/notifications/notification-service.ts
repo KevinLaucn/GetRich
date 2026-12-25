@@ -50,22 +50,24 @@ function nextNotificationId(input: NotificationInput): string {
 
 function renderToast(resolved: ResolvedNotification): string {
   const dismiss = (targetId: string) => {
+    if (activeNotifications.get(targetId) !== resolved) return;
     clearTimers(targetId);
     activeNotifications.delete(targetId);
     toast.dismiss(targetId);
+  };
+  const forgetIfCurrent = () => {
+    // Sonner's exit animation may call an old card's callback after its id
+    // has been reused in a newly authenticated scope.
+    if (activeNotifications.get(resolved.id) !== resolved) return;
+    clearTimers(resolved.id);
+    activeNotifications.delete(resolved.id);
   };
 
   toast.custom(() => createElement(NotificationCard, { notification: resolved, onDismiss: dismiss }), {
     id: resolved.id,
     duration: resolved.duration,
-    onDismiss: () => {
-      clearTimers(resolved.id);
-      activeNotifications.delete(resolved.id);
-    },
-    onAutoClose: () => {
-      clearTimers(resolved.id);
-      activeNotifications.delete(resolved.id);
-    },
+    onDismiss: forgetIfCurrent,
+    onAutoClose: forgetIfCurrent,
   });
 
   return resolved.id;
@@ -140,6 +142,10 @@ export const notify = {
     const prevScope = currentScopeKey;
     currentScopeKey = scopeKey;
     notify.clearScope(prevScope);
+    // Delayed loading cards have not reached activeNotifications yet. All
+    // pending timers belong to the retired scope, so cancel them immediately.
+    for (const id of [...pendingLoadingTimers.keys(), ...pendingFinishTimers.keys()]) clearTimers(id);
+    recentDedupeAt.clear();
   },
 
   clearScope(scopeKey: string): void {
@@ -154,7 +160,7 @@ export const notify = {
 
   show(input: NotificationInput): string {
     const now = Date.now();
-    if (input.scopeKey && currentScopeKey && input.scopeKey !== currentScopeKey) {
+    if (input.scopeKey !== undefined && input.scopeKey !== currentScopeKey) {
       return input.id ?? input.dedupeKey ?? '';
     }
     const key = input.id ?? input.dedupeKey;
@@ -176,16 +182,23 @@ export const notify = {
     }
 
     if (!input.id && input.dedupeKey && !previous) {
-      const last = recentDedupeAt.get(input.dedupeKey);
+      const dedupe = JSON.stringify([currentScopeKey, input.dedupeKey]);
+      const last = recentDedupeAt.get(dedupe);
       if (last !== undefined && now - last < NOTIFICATION_INTERACTION_POLICY.transientDedupeWindowMs) {
         return input.dedupeKey;
       }
-      recentDedupeAt.set(input.dedupeKey, now);
+      recentDedupeAt.delete(dedupe);
+      recentDedupeAt.set(dedupe, now);
       if (recentDedupeAt.size > 128) {
         for (const [k, ts] of recentDedupeAt.entries()) {
           if (now - ts >= NOTIFICATION_INTERACTION_POLICY.transientDedupeWindowMs) {
             recentDedupeAt.delete(k);
           }
+        }
+        while (recentDedupeAt.size > 128) {
+          const oldest = recentDedupeAt.keys().next().value;
+          if (oldest === undefined) break;
+          recentDedupeAt.delete(oldest);
         }
       }
     }
@@ -200,8 +213,9 @@ export const notify = {
       input.loadingDelayMs > 0
     ) {
       const timer = setTimeout(() => {
+        if (pendingLoadingTimers.get(resolved.id) !== timer) return;
         pendingLoadingTimers.delete(resolved.id);
-        if (resolved.scopeKey && currentScopeKey && resolved.scopeKey !== currentScopeKey) return;
+        if (resolved.scopeKey !== currentScopeKey) return;
         const stamped = { ...resolved, shownAt: Date.now() };
         enforceVisibleSlots(stamped, false);
         activeNotifications.set(stamped.id, stamped);
@@ -241,6 +255,7 @@ export const notify = {
   },
 
   update(id: string, input: Partial<NotificationInput>): string {
+    if (input.scopeKey !== undefined && input.scopeKey !== currentScopeKey) return id;
     const pendingTimer = pendingLoadingTimers.get(id);
     if (pendingTimer !== undefined) {
       clearTimeout(pendingTimer);
@@ -264,9 +279,10 @@ export const notify = {
         const existingFinish = pendingFinishTimers.get(id);
         if (existingFinish !== undefined) clearTimeout(existingFinish);
         const timer = setTimeout(() => {
+          if (pendingFinishTimers.get(id) !== timer) return;
           pendingFinishTimers.delete(id);
           const latestPrev = activeNotifications.get(id);
-          if (!latestPrev) return;
+          if (!latestPrev || latestPrev.scopeKey !== currentScopeKey) return;
           const resolved = resolveInput({ ...latestPrev, ...input, id } as NotificationInput, latestPrev);
           activeNotifications.set(resolved.id, resolved);
           renderToast(resolved);

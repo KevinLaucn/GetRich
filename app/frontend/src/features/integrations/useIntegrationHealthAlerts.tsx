@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { KeyRound, AlertTriangle } from 'lucide-react';
 import { notify } from '@/components/common/notifications';
 import { workspaceSettingsPath } from '@/config/page-paths';
@@ -8,28 +8,9 @@ import {
   type IntegrationStatusEntry,
 } from '@/services/integrations/connection-state';
 import { canUseMailEndpoint, readMailAccounts } from '@/services/integrations/mail';
+import { getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, readSessionAuxiliaryStorage, subscribeCacheScope, writeSessionAuxiliaryStorage } from '@/lib/query-client';
 
 const INTEGRATION_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
-const INTEGRATION_ALERT_STORAGE_PREFIX = 'getrich-integration-alert:';
-const recentIntegrationAlerts = new Map<string, number>();
-
-function canEmitIntegrationAlert(alertKey: string, now = Date.now()): boolean {
-  const memoryTs = recentIntegrationAlerts.get(alertKey) ?? 0;
-  if (now - memoryTs < INTEGRATION_ALERT_COOLDOWN_MS) return false;
-  try {
-    const storedTs = Number(localStorage.getItem(INTEGRATION_ALERT_STORAGE_PREFIX + alertKey) ?? 0);
-    if (Number.isFinite(storedTs) && now - storedTs < INTEGRATION_ALERT_COOLDOWN_MS) {
-      recentIntegrationAlerts.set(alertKey, storedTs);
-      return false;
-    }
-    localStorage.setItem(INTEGRATION_ALERT_STORAGE_PREFIX + alertKey, String(now));
-  } catch {
-    /* Fall back to in-memory cooldown when storage is unavailable. */
-  }
-  recentIntegrationAlerts.set(alertKey, now);
-  return true;
-}
-
 /**
  * 复用全局右下角通知组件（WorkspaceNotification）弹出集成授权过期或连接失败提醒，
  * 同服务同状态默认每 5 分钟最多弹出一次。
@@ -40,7 +21,7 @@ interface NotifyIntegrationHealthAlertOptions {
   status: string;
   detail?: string;
   href?: string;
-  accountEmail: string;
+  canEmit: (key: string) => boolean;
 }
 
 function notifyIntegrationHealthAlert({
@@ -49,11 +30,10 @@ function notifyIntegrationHealthAlert({
   status,
   detail,
   href,
-  accountEmail,
+  canEmit,
 }: NotifyIntegrationHealthAlertOptions): boolean {
   if (status !== 'auth_expired' && status !== 'error') return false;
-  const alertKey = `${accountEmail}:${id}:${status}`;
-  if (!canEmitIntegrationAlert(alertKey)) return false;
+  if (!canEmit(`${id}:${status}`)) return false;
 
   const isExpired = status === 'auth_expired';
   const Icon = isExpired ? KeyRound : AlertTriangle;
@@ -73,7 +53,7 @@ function notifyIntegrationHealthAlert({
   return true;
 }
 
-const mailInvalidStatuses = new Set(['invalid', 'expired', 'reauthorize', 'revoked', 'error']);
+const mailInvalidStatuses = new Set(['invalid', 'expired', 'reauthorize', 'reauth_required', 'revoked', 'error']);
 
 export interface UseIntegrationHealthAlertsOptions {
   active: boolean;
@@ -86,15 +66,34 @@ export function useIntegrationHealthAlerts({
   isSuperAdmin,
   accountEmail,
 }: UseIntegrationHealthAlertsOptions) {
+  const memoryScope = useSyncExternalStore(subscribeCacheScope, getMemoryCacheScope);
   useEffect(() => {
     if (!active) return undefined;
+    const scope = getActiveCacheScopeKey();
+    if (!scope) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
+    const generation = getCacheSessionGeneration();
+    const current = () => !signal.aborted && memoryScope === getMemoryCacheScope();
+    // Storage may be blocked; this in-memory fallback belongs only to this
+    // effect's authenticated scope/generation.
+    const recentAlerts = new Map<string, number>();
+    const canEmit = (key: string) => {
+      if (!current()) return false;
+      const now = Date.now();
+      const stored = Number(readSessionAuxiliaryStorage('integrationAlert', scope, key) ?? 0);
+      const previous = Math.max(recentAlerts.get(key) ?? 0, Number.isFinite(stored) && stored <= now ? stored : 0);
+      if (now - previous < INTEGRATION_ALERT_COOLDOWN_MS) return false;
+      recentAlerts.set(key, now);
+      writeSessionAuxiliaryStorage('integrationAlert', scope, key, String(now), generation);
+      return true;
+    };
     let timer: number | undefined;
     let pending = false;
     let lastCheckedAt = -Infinity;
 
     function reportSnapshot() {
+      if (!current()) return;
       const { zernio, frankfurter } = integrationStatuses.getSnapshot();
       const entries: Array<
         [string, string, IntegrationStatusEntry<unknown> | null | undefined]
@@ -112,7 +111,7 @@ export function useIntegrationHealthAlerts({
         const reconnectCount =
           data && typeof data.reconnectCount === 'number' ? data.reconnectCount : 0;
         notifyIntegrationHealthAlert({
-          id, name, status: entry.status, accountEmail,
+          id, name, status: entry.status, canEmit,
           detail: reconnectCount > 0 ? `${reconnectCount} 个社媒账号需重新授权` : undefined,
         });
       }
@@ -120,7 +119,7 @@ export function useIntegrationHealthAlerts({
     const unsubscribe = integrationStatuses.subscribe(reportSnapshot);
 
     async function check() {
-      if (signal.aborted || pending || document.visibilityState !== 'visible') return;
+      if (!current() || pending || document.visibilityState !== 'visible') return;
       if (Date.now() - lastCheckedAt < integrationRefreshInterval) return;
       pending = true;
       lastCheckedAt = Date.now();
@@ -128,10 +127,10 @@ export function useIntegrationHealthAlerts({
         const probes: Array<Promise<unknown>> = [integrationStatuses.refresh('frankfurter')];
         if (isSuperAdmin) probes.push(integrationStatuses.refresh('zernio'));
         if (canUseMailEndpoint()) probes.push(readMailAccounts(signal).then(({ accounts }) => {
-          if (signal.aborted) return;
+          if (!current()) return;
           const invalid = (accounts ?? []).filter((account) => {
-            const accountExtra = account as { grantStatus?: string | null; status?: string | null };
-            const rawStatus = String(accountExtra.grantStatus ?? accountExtra.status ?? '').toLowerCase();
+            const accountExtra = account as { authStatus?: string | null; grantStatus?: string | null; status?: string | null };
+            const rawStatus = String(accountExtra.authStatus ?? accountExtra.grantStatus ?? accountExtra.status ?? '').toLowerCase();
             return mailInvalidStatuses.has(rawStatus);
           });
           if (invalid.length === 0) {
@@ -140,14 +139,14 @@ export function useIntegrationHealthAlerts({
           }
           if (invalid.length === 1) {
             const account = invalid[0];
-            const accountExtra = account as { grantStatus?: string | null; status?: string | null };
-            const rawStatus = String(accountExtra.grantStatus ?? accountExtra.status ?? '').toLowerCase();
+            const accountExtra = account as { authStatus?: string | null; grantStatus?: string | null; status?: string | null };
+            const rawStatus = String(accountExtra.authStatus ?? accountExtra.grantStatus ?? accountExtra.status ?? '').toLowerCase();
             notifyIntegrationHealthAlert({
               id: 'mail:summary',
               name: account.email ? `邮箱 ${account.email}` : '邮箱账户',
               status: rawStatus === 'error' ? 'error' : 'auth_expired',
               href: workspaceSettingsPath('mail'),
-              accountEmail,
+              canEmit,
             });
           } else {
             notifyIntegrationHealthAlert({
@@ -156,7 +155,7 @@ export function useIntegrationHealthAlerts({
               status: 'auth_expired',
               detail: `${invalid.length} 个邮箱需要重新授权`,
               href: workspaceSettingsPath('mail'),
-              accountEmail,
+              canEmit,
             });
           }
         }));
@@ -177,5 +176,5 @@ export function useIntegrationHealthAlerts({
       unsubscribe();
       controller.abort();
     };
-  }, [active, isSuperAdmin, accountEmail]);
+  }, [active, isSuperAdmin, accountEmail, memoryScope]);
 }

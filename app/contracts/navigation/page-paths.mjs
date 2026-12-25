@@ -7,6 +7,7 @@ export const workspacePaths = Object.freeze({
   chat: `${workspaceRoot}/chat`,
   contacts: `${workspaceRoot}/contacts`,
   tasks: `${workspaceRoot}/tasks`,
+  vault: `${workspaceRoot}/vault`,
   settings: `${workspaceRoot}/settings`,
 });
 export const taskDetailPath = (taskId) =>

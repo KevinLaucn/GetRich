@@ -88,7 +88,7 @@ async function collectForwardFiles(
     } catch (cause) {
       signal.throwIfAborted();
       const reason = cause instanceof Error ? cause.message : '下载失败';
-      throw new Error(`无法附加原邮件文件「${filename}」：${reason}。邮件未发送。`);
+      throw new Error(`无法附加原邮件文件「${filename}」：${reason}。邮件未发送。`, { cause });
     }
     if (typeof byteSize === 'number' && byteSize > 0 && file.size !== byteSize) {
       throw new Error(`原邮件附件「${filename}」下载不完整，邮件未发送。请重新打开原邮件后重试。`);

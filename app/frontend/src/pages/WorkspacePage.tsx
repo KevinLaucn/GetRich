@@ -1,4 +1,5 @@
 import { lazy, Suspense, useSyncExternalStore, type ComponentType, type Dispatch, type SetStateAction } from 'react';
+import { WorkspaceRouteBoundary } from '@/components/common/WorkspaceRouteBoundary';
 import { Spinner } from '@/components/ui/spinner';
 import type { WorkspaceRoute } from '@/config/navigation';
 import type { AccountMailPreferencesState, LocalProfile, WorkspaceRecord } from '@/app/App';
@@ -44,6 +45,7 @@ const pages: Record<WorkspaceRoute, ComponentType<WorkspacePageProps>> = {
   ),
   mail: lazy(() => import('./mail/MailPage').then(({ MailPage }) => ({ default: MailPage }))),
   chat: lazy(() => import('./chat/ChatPage').then(({ ChatPage }) => ({ default: ChatPage }))),
+  vault: lazy(() => import('./vault/VaultPage').then(({ VaultPage }) => ({ default: VaultPage }))),
   settings: lazy(() =>
     import('./settings/SettingsPage').then(({ SettingsPage }) => ({ default: SettingsPage })),
   ),
@@ -53,7 +55,7 @@ const ContactDetailPage = lazy(() =>
     default: ContactDetailPage,
   })),
 );
-const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'tasks', 'quotes']);
+const splitRoutes = new Set<WorkspaceRoute>(['mail', 'chat', 'settings', 'contacts', 'tasks', 'quotes', 'vault']);
 
 export function WorkspacePage(props: WorkspacePageProps) {
   const { route } = props;
@@ -71,8 +73,8 @@ export function WorkspacePage(props: WorkspacePageProps) {
   return (
     <div
       className={`business-content workspace-content-width ${isSplit ? 'split-workspace-surface' : ''}`}
-      key={route + ':' + normalizeDataSource(props.profile?.dataSource)}
     >
+      <WorkspaceRouteBoundary key={normalizeDataSource(props.profile?.dataSource)} resetKey={route+':'+props.tab+':'+(contactMatch?contactMatch.kind+':'+contactMatch.id:'')} label="页面">
       <Suspense
         fallback={
           <div
@@ -99,6 +101,7 @@ export function WorkspacePage(props: WorkspacePageProps) {
           <Page {...props} />
         )}
       </Suspense>
+      </WorkspaceRouteBoundary>
     </div>
   );
 }

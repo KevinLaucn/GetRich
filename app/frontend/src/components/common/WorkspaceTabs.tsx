@@ -32,6 +32,8 @@ export interface UseWorkspaceTabRailOptions {
   appearance?: string;
   density?: string;
   value?: string;
+  /** Changes only when selectable row identity or order changes. */
+  layoutKey?: string;
 }
 
 interface SelectedGlideRect {
@@ -46,20 +48,38 @@ export function useWorkspaceTabRail({
   appearance,
   density,
   value,
+  layoutKey,
 }: UseWorkspaceTabRailOptions = {}) {
   const { bindings, hover, clearHover } = useListGlide(undefined, { trackWidth: true });
   const track = useRef<HTMLDivElement | null>(null);
   const [selected, setSelected] = useState<SelectedGlideRect | null>(null);
 
+  const selectionValue = useRef(value);
+  const measureSelection = useRef<(() => void) | null>(null);
+  const hasSelection = value !== undefined;
+
   // Tabs uses Base UI's native indicator. Radios and pressed buttons provide
   // the same visual glide without changing their selection semantics.
+  // Selection changes only require one synchronous geometry measurement;
+  // reconnect observation when the rail's row identity/order actually changes.
+  useLayoutEffect(() => {
+    selectionValue.current = value;
+    measureSelection.current?.();
+  }, [value]);
   useLayoutEffect(() => {
     const node = track.current;
-    if (value === undefined || !node) return;
+    if (!hasSelection || !node) {
+      setSelected(null);
+      return;
+    }
+    const items = new Map(
+      Array.from(node.querySelectorAll<HTMLElement>('[data-glide-row]'), (row) => [
+        row.dataset.glideRow,
+        row,
+      ]),
+    );
     const measure = () => {
-      const item = Array.from(node.querySelectorAll<HTMLElement>('[data-glide-row]')).find(
-        (row) => row.dataset.glideRow === String(value),
-      );
+      const item = items.get(selectionValue.current);
       if (!item) return setSelected(null);
       const next = measureGlideRow(item, node, true);
       setSelected((prev) =>
@@ -72,12 +92,18 @@ export function useWorkspaceTabRail({
           : next,
       );
     };
+    measureSelection.current = measure;
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
-    node.querySelectorAll('[data-glide-row]').forEach((item) => observer.observe(item));
-    return () => observer.disconnect();
-  }, [value]);
+    // Fixed-width rails still need measurements when a preceding item's size
+    // changes (for example after font loading). Never observe only the parent.
+    items.forEach((item) => observer.observe(item));
+    return () => {
+      measureSelection.current = null;
+      observer.disconnect();
+    };
+  }, [hasSelection, layoutKey]);
 
   return {
     props: {

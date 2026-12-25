@@ -15,6 +15,8 @@ import openaiLogo from '@/assets/brands/integrations/openai.png?inline';
 import upsLogo from '@/assets/brands/integrations/ups.svg';
 import wechatLogo from '@/assets/brands/integrations/wechat.svg';
 import whatsappLogo from '@/assets/brands/integrations/whatsapp.svg';
+import vaultwardenLogo from '@/assets/brands/integrations/vaultwarden.svg';
+import vaultwardenDarkLogo from '@/assets/brands/integrations/vaultwarden-dark.svg';
 import zernioLogo from '@/assets/brands/integrations/zernio.png?inline';
 
 interface ServiceBrandDisplay {
@@ -41,6 +43,7 @@ const serviceDisplay: Record<string, ServiceBrandDisplay> = {
   'custom-ai-api': { icon: Braces, rainbow: true },
   'google-translate': { logo: googleTranslateLogo },
   frankfurter: { logo: frankfurterLogo },
+  vaultwarden: { logo: vaultwardenLogo, darkLogo: vaultwardenDarkLogo },
   'wechat-bot': { logo: wechatLogo },
   web: { icon: chatChannelIcons.web, rainbow: true },
   instagram: { logo: instagramLogo, logoClass: 'rounded-lg' },

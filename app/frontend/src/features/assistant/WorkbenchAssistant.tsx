@@ -1,5 +1,5 @@
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { ArrowRight, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -213,7 +213,11 @@ export function WorkbenchAssistantContent({
   openAlert,
   available,
 }: WorkbenchAssistantContentProps) {
-  useEffect(() => () => model.stopDictation(), [model]);
+  const stopDictation = useRef(model.stopDictation);
+  stopDictation.current = model.stopDictation;
+  // Model updates are expected while dictating; only close the dictation when
+  // this panel unmounts. The model hook separately aborts on route/session change.
+  useEffect(() => () => stopDictation.current(), []);
 
   if (!available) {
     return (

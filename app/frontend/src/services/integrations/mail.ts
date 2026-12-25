@@ -1,3 +1,4 @@
+import { registerSessionRuntimeReset } from '../../lib/session-runtime-reset.ts';
 import {
   desktopPlatform,
   getActiveDesktopServer,
@@ -194,6 +195,8 @@ export function invalidateMailAccountDirectory(): void {
   accountDirectory = undefined;
   previous?.controller.abort();
 }
+
+registerSessionRuntimeReset('mailDirectory', invalidateMailAccountDirectory);
 
 export function readMailAccounts(signal?: AbortSignal): Promise<MailAccountsResponse> {
   if (signal?.aborted) return Promise.reject(signal.reason);

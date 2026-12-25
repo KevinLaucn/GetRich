@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,17 +20,47 @@ export function extractChangelogNotes(changelogText, targetVersion) {
 
 const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
 const notes = extractChangelogNotes(changelog, version);
-writeFileSync(join(outDir, 'RELEASE_NOTES.md'), `${notes}\n`, 'utf8');
+let releaseNotes = notes;
+if (existsSync(bundleDir)) {
+  const dir = join(root, 'dist/licenses');
+  const source = readFileSync(join(dir, 'GETRICH-CLIENT-SOURCE.txt'), 'utf8');
+  const match = source.match(/^Source identity: ([a-f0-9]{40})$/m);
+  assert.ok(match, 'Missing release corresponding-source identity');
+  if (process.env.GITHUB_SHA)
+    assert.equal(match[1], process.env.GITHUB_SHA, 'Source notice does not identify the CI build');
+  assert.ok(
+    !source.includes('Unpublished local build'),
+    'Cannot publish a local-build source notice',
+  );
+  const licenses = readFileSync(join(dir, 'LICENSES.txt'), 'utf8');
+  assert.ok(
+    licenses.includes('GNU GENERAL PUBLIC LICENSE') &&
+      licenses.includes('Bitwarden') &&
+      licenses.includes('Rust webview2-com@'),
+  );
+  copyFileSync(join(dir, 'GETRICH-CLIENT-SOURCE.txt'), join(outDir, 'CLIENT-SOURCE.txt'));
+  copyFileSync(join(dir, 'LICENSES.txt'), join(outDir, 'CLIENT-LICENSES.txt'));
+  releaseNotes += `\n\n## Client source and license notices\n\n- [Corresponding source (exact build commit)](https://github.com/KevinLaucn/GetRich/archive/${match[1]}.tar.gz)\n- [Client source details](https://github.com/KevinLaucn/GetRich/releases/download/v${version}/CLIENT-SOURCE.txt)\n- [Client and third-party licenses](https://github.com/KevinLaucn/GetRich/releases/download/v${version}/CLIENT-LICENSES.txt)\n`;
+}
+writeFileSync(join(outDir, 'RELEASE_NOTES.md'), `${releaseNotes}\n`, 'utf8');
 
 if (existsSync(bundleDir)) {
-  const files = readdirSync(bundleDir).filter((name) =>
-    name.endsWith('.exe') || name.endsWith('.sig') || name === 'latest.json',
+  const files = readdirSync(bundleDir).filter(
+    (name) => name.endsWith('.exe') || name.endsWith('.sig') || name === 'latest.json',
   );
-  assert(files.some((f) => f.endsWith('-setup.exe')), 'Missing Windows NSIS installer (.exe)');
-  const sums = files
-    .sort()
-    .map((name) => {
-      const digest = createHash('sha256').update(readFileSync(join(bundleDir, name))).digest('hex');
+  assert(
+    files.some((f) => f.endsWith('-setup.exe')),
+    'Missing Windows NSIS installer (.exe)',
+  );
+  const sums = [
+    ...files.map((name) => [name, bundleDir]),
+    ...['CLIENT-SOURCE.txt', 'CLIENT-LICENSES.txt'].map((name) => [name, outDir]),
+  ]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, dir]) => {
+      const digest = createHash('sha256')
+        .update(readFileSync(join(dir, name)))
+        .digest('hex');
       return `${digest}  ${name}`;
     })
     .join('\n');

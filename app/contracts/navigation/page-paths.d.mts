@@ -7,6 +7,7 @@ export declare const workspacePaths: Readonly<{
   chat: string;
   contacts: string;
   tasks: string;
+  vault: string;
   settings: string;
 }>;
 export declare function taskDetailPath(taskId: string): string;

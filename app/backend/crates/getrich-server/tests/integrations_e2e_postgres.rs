@@ -463,7 +463,332 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
         agent_store: None,
         infra: Arc::new(getrich_infra::InfraRuntime::disabled()),
     });
-    let app = build_router(state);
+    let app = build_router(state.clone());
+    // Optional password service is absent initially, and saving a disabled
+    // configuration cannot contact a deliberately nonexistent external host.
+    let vault_path = "/api/account/integrations/vaultwarden";
+    let (status, _, default) = req_json(&app, "GET", vault_path, cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(default["enabled"], false);
+    assert!(default["origin"].is_null());
+    let (status, _, _) = req_json(&app, "GET", vault_path, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, saved) = req_json(
+        &app,
+        "PUT",
+        vault_path,
+        cookie,
+        Some(json!({
+            "origin":"https://vault.example.invalid","enabled":false,"revision":null
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["enabled"], false);
+    assert!(saved["verifiedVersion"].is_null());
+    let (status, _, _) = req_json(
+        &app,
+        "PUT",
+        vault_path,
+        cookie,
+        Some(json!({
+            "origin":"https://vault.example.invalid","enabled":false,"revision":null
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = req_json(
+        &app,
+        "POST",
+        "/api/account/integrations/vaultwarden/test",
+        cookie,
+        Some(json!({
+            "origin":"https://127.0.0.1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = req_json(
+        &app,
+        "PUT",
+        vault_path,
+        cookie,
+        Some(json!({
+            "origin":"https://127.0.0.1","enabled":true,"revision":saved["revision"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, _, retained) = req_json(&app, "GET", vault_path, cookie, None).await;
+    assert_eq!(retained, saved);
+    let (status, _, prefix_saved) = req_json(
+        &app, "PUT", vault_path, cookie,
+        Some(json!({"origin":"https://vault.example.invalid/vault/","enabled":false,"revision":saved["revision"]})),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        prefix_saved["origin"],
+        "https://vault.example.invalid/vault"
+    );
+    for bad in [
+        "https://vault.example.invalid/vault/../api",
+        "https://vault.example.invalid/%76ault",
+        "https://vault.example.invalid/vault?x=1",
+    ] {
+        let (status, _, _) = req_json(
+            &app,
+            "POST",
+            "/api/account/integrations/vaultwarden/test",
+            cookie,
+            Some(json!({"origin":bad})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // Simulated already-verified committed metadata, used only to assert the
+    // session compatibility contract. No real credentials or provider calls.
+    let vault = &state.integrations.as_ref().unwrap().vaultwarden_origin;
+    vault.send_replace(Some("https://vault.example.test".into()));
+    let (_, _, legacy_session) = req_json(&app, "GET", "/api/account/session", cookie, None).await;
+    assert!(legacy_session.get("vaultwardenOrigin").is_none());
+    async fn opted_in_session(app: &Router, cookie: &str) -> Value {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/account/session")
+                    .header(header::HOST, HOST)
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::COOKIE, cookie)
+                    .header("x-getrich-vaultwarden", "1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+    }
+    assert_eq!(
+        opted_in_session(&app, session_cookie.as_str()).await["vaultwardenOrigin"],
+        "https://vault.example.test"
+    );
+    vault.send_replace(Some("https://vault.example.test/vault".into()));
+    assert_eq!(
+        opted_in_session(&app, session_cookie.as_str()).await["vaultwardenOrigin"],
+        "https://vault.example.test/vault"
+    );
+
+    // Even a restored local test address in an otherwise healthy production
+    // session cannot become active without the local build and exact runtime.
+    vault.send_replace(Some("http://127.0.0.1:8222".into()));
+    assert!(
+        opted_in_session(&app, session_cookie.as_str())
+            .await
+            .get("vaultwardenOrigin")
+            .is_none()
+    );
+    vault.send_replace(None);
+    // Synthetic credentials only. Seed the result of browser verification to
+    // exercise the real encrypted store, admin HTTP route and one-use release.
+    let admin = state.integrations.as_ref().unwrap();
+    let prior = uuid::Uuid::parse_str(prefix_saved["revision"].as_str().unwrap()).unwrap();
+    let fixture_url = "https://vault.example.invalid/vault";
+    let fixture_email = "vault-fixture@example.test";
+    let fixture_password = "synthetic-vault-password-not-real";
+    let rev = admin
+        .store
+        .write_vaultwarden(
+            Some(prior),
+            fixture_url,
+            true,
+            Some("1.38.0"),
+            email,
+            Some(fixture_email),
+            Some(fixture_password),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let sealed: String = sqlx::query_scalar(
+        "SELECT encrypted_master_password FROM facai.vaultwarden_connection WHERE singleton",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!sealed.contains(fixture_password));
+    assert!(
+        admin
+            .store
+            .read_vaultwarden_password(rev, "other@example.test", fixture_url)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        admin
+            .store
+            .read_vaultwarden_password(rev, email, "https://other.example.invalid")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (_, _, public) = req_json(&app, "GET", vault_path, cookie, None).await;
+    assert_eq!(public["hasPassword"], true);
+    assert_eq!(public["vaultEmail"], fixture_email);
+    assert!(!public.to_string().contains(fixture_password));
+    async fn unlock(
+        app: &Router,
+        cookie: Option<&str>,
+        origin: &str,
+        header_enabled: bool,
+        body: Value,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/account/integrations/vaultwarden/unlock")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(c) = cookie {
+            builder = builder.header(header::COOKIE, c);
+        }
+        if header_enabled {
+            builder = builder.header("x-getrich-vault-unlock", "1");
+        }
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let json =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        (status, headers, json)
+    }
+    assert_eq!(
+        unlock(
+            &app,
+            None,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":null})
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        unlock(
+            &app,
+            cookie,
+            "https://untrusted.example.test",
+            true,
+            json!({"origin":fixture_url,"challenge":null})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        unlock(
+            &app,
+            cookie,
+            ORIGIN,
+            false,
+            json!({"origin":fixture_url,"challenge":null})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, headers, challenge) = unlock(
+        &app,
+        cookie,
+        ORIGIN,
+        true,
+        json!({"origin":fixture_url,"challenge":null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(challenge.get("masterPassword").is_none());
+    let redemption = json!({"origin":fixture_url,"challenge":challenge["challenge"]});
+    let (status, headers, secret) = unlock(&app, cookie, ORIGIN, true, redemption.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(secret["masterPassword"], fixture_password);
+    assert_eq!(secret["email"], fixture_email);
+    assert_eq!(
+        unlock(&app, cookie, ORIGIN, true, redemption).await.0,
+        StatusCode::CONFLICT
+    );
+    let newrev = admin
+        .store
+        .write_vaultwarden(
+            Some(rev),
+            fixture_url,
+            true,
+            Some("1.38.0"),
+            email,
+            Some(fixture_email),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        admin
+            .store
+            .read_vaultwarden_password(rev, email, fixture_url)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        admin
+            .store
+            .read_vaultwarden_password(newrev, email, fixture_url)
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+        fixture_password
+    );
+    let (status,_,_)=req_json(&app,"PUT",vault_path,cookie,Some(json!({"origin":"https://other.example.invalid","revision":newrev.to_string(),"enabled":true,"vaultEmail":fixture_email}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    admin
+        .store
+        .write_vaultwarden(
+            Some(newrev),
+            fixture_url,
+            false,
+            Some("1.38.0"),
+            email,
+            Some(fixture_email),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        unlock(
+            &app,
+            cookie,
+            ORIGIN,
+            true,
+            json!({"origin":fixture_url,"challenge":null})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    println!(
+        "Vaultwarden encrypted credentials owner, CSRF, single-use nonce, CAS, disabled release PASS"
+    );
 
     // 1. Google Translate E2E
     let (st, _, gt_saved) = req_json(

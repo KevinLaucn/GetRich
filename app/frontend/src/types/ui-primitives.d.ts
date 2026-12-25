@@ -25,6 +25,7 @@ export default DefaultExport;
 export declare const Alert: LooseComponent;
 export declare const AlertDescription: LooseComponent;
 export declare const AlertTitle: LooseComponent;
+export declare const AlertAction: LooseComponent;
 export declare const AlertDialog: LooseComponent;
 export declare const AlertDialogAction: LooseComponent;
 export declare const AlertDialogCancel: LooseComponent;

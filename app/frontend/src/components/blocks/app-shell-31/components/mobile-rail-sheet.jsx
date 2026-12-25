@@ -17,6 +17,7 @@ import { MenuIcon } from 'lucide-react';
  *  takes the whole width and the sections stay one tap away. */
 export function MobileRailSheet({
   active,
+  vaultEnabled = false,
   onActiveChange,
   onSearch,
   onSettings,
@@ -68,6 +69,7 @@ export function MobileRailSheet({
           </SheetDescription>
           <FleetRail
             active={active}
+            vaultEnabled={vaultEnabled}
             accountEmail={accountEmail}
             operatorProfile={operatorProfile}
             onSignOut={onSignOut}

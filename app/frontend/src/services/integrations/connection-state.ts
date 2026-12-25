@@ -1,3 +1,4 @@
+import { registerSessionRuntimeReset } from '../../lib/session-runtime-reset.ts';
 import {
   PERSISTENT_CACHE_POLICIES,
   getActiveCacheScopeKey,
@@ -322,6 +323,7 @@ export const integrationStatuses = createIntegrationStatusStore<BuiltinIntegrati
     map: () => 'healthy',
   },
 }, Date.now, 'integrationStatuses');
+registerSessionRuntimeReset('integrationStatuses', (options) => integrationStatuses.reset(options));
 
 // A completed write makes any pre-write snapshot (including an outstanding read) obsolete.
 export function refreshIntegrationAfterWrite<K extends keyof BuiltinIntegrationDataMap>(id: K) {

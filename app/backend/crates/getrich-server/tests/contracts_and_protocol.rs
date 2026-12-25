@@ -264,6 +264,17 @@ async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
     )
     .unwrap();
 
+    std::fs::create_dir_all(dist_dir.join("assets")).unwrap();
+    for name in [
+        "bitwarden_wasm_internal_bg-ABCDEFGH.wasm",
+        "unknown-ABCDEFGH.wasm",
+    ] {
+        std::fs::write(dist_dir.join("assets").join(name), b"\0asm").unwrap();
+    }
+    for name in ["native-worker-ABCDEFGH.js", "other-worker-ABCDEFGH.js"] {
+        std::fs::write(dist_dir.join("assets").join(name), "self.onmessage=()=>{};").unwrap();
+    }
+
     let app = build_router(test_state(dist_dir.clone()));
 
     // 1. SPA deep link serves index.html with CSP & X-Frame-Options
@@ -286,6 +297,53 @@ async fn router_enforces_auth_spa_csp_and_protocol_boundaries() {
         res.headers().get("x-content-type-options").unwrap(),
         "nosniff"
     );
+
+    for (path, expected, wasm_eval) in [
+        (
+            "/assets/bitwarden_wasm_internal_bg-ABCDEFGH.wasm",
+            StatusCode::OK,
+            false,
+        ),
+        (
+            "/assets/unknown-ABCDEFGH.wasm",
+            StatusCode::NOT_FOUND,
+            false,
+        ),
+        ("/assets/native-worker-ABCDEFGH.js", StatusCode::OK, true),
+        ("/assets/other-worker-ABCDEFGH.js", StatusCode::OK, false),
+    ] {
+        let asset = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:4180")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(asset.status(), expected, "{path}");
+        if expected == StatusCode::OK {
+            assert_eq!(
+                asset.headers()["content-security-policy"]
+                    .to_str()
+                    .unwrap()
+                    .contains("'wasm-unsafe-eval'"),
+                wasm_eval,
+                "{path}"
+            );
+            if path.ends_with(".wasm") {
+                assert_eq!(asset.headers()["content-type"], "application/wasm");
+                assert!(
+                    asset.headers()["cache-control"]
+                        .to_str()
+                        .unwrap()
+                        .contains("immutable")
+                );
+            }
+        }
+    }
 
     // 2. Unknown /api path returns 404 JSON, never SPA HTML
     let res = app
@@ -507,6 +565,9 @@ async fn gmail_disabled_blocks_mail_mutations_and_makes_zero_upstream_calls() {
     });
     let admin = IntegrationAdministration {
         store: IntegrationSettingsStore::new(pool, crypto.clone()),
+        vaultwarden_origin: watch::channel(None).0,
+        vaultwarden_write: Mutex::default(),
+        vaultwarden_unlock: Mutex::default(),
         gmail: tx,
         gmail_write: Default::default(),
         zernio_write: Mutex::default(),

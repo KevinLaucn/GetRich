@@ -16,7 +16,7 @@ import {
   getActiveDesktopServer,
   isDesktopRuntime,
 } from '../lib/platform/index.ts';
-import { getCacheSessionGeneration } from '../lib/query-client.ts';
+import { getMemoryCacheScope, subscribeCacheScope } from '../lib/query-client.ts';
 import type {
   ForegroundMailEvent,
   WorkspaceNotificationEvent,
@@ -52,29 +52,66 @@ function resolveBaseUrl(): string {
   return globalThis.location?.origin ?? 'http://localhost';
 }
 
-async function desktopAwareFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  if (!isDesktopRuntime()) {
-    return fetch(input, init);
-  }
-  const serverUrl = getActiveDesktopServer();
+/** Capture the intended transport and identity before any async request preparation. */
+function captureRequestContext(signal?: AbortSignal) {
+  const baseUrl = resolveBaseUrl();
+  const scope = getMemoryCacheScope();
+  const desktopServer = isDesktopRuntime() ? getActiveDesktopServer() : null;
+  const ensureCurrent = () => {
+    signal?.throwIfAborted();
+    if (baseUrl !== resolveBaseUrl() || scope !== getMemoryCacheScope() ||
+        desktopServer !== (isDesktopRuntime() ? getActiveDesktopServer() : null)) {
+      throw new DOMException('Account context changed', 'AbortError');
+    }
+  };
+  return { baseUrl, desktopServer, ensureCurrent, signal };
+}
+type RequestContext = ReturnType<typeof captureRequestContext>;
+
+async function desktopAwareFetch(
+  context: RequestContext,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  context.ensureCurrent();
+  const serverUrl = context.desktopServer;
   if (!serverUrl) {
-    return fetch(input, init);
+    // A network error from a retired session is stale too.
+    try {
+      const response = await fetch(input, init);
+      context.ensureCurrent();
+      return response;
+    } catch (error) {
+      context.ensureCurrent();
+      throw error;
+    }
   }
-  const req = input instanceof Request ? input : new Request(input, init);
+  const req = input instanceof Request ? input : new Request(new URL(String(input), serverUrl), init);
   const parsedUrl = new URL(req.url, serverUrl);
+  if (parsedUrl.origin !== new URL(serverUrl).origin) throw invalid(400, 'invalid_request');
   const path = parsedUrl.pathname + parsedUrl.search;
   const headers: Record<string, string> = {};
   req.headers.forEach((value, key) => {
     headers[key] = value;
   });
   const body =
-    req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text().catch(() => undefined);
-  const res = await desktopPlatform.httpRequest(serverUrl, {
-    method: req.method,
-    path,
-    headers,
-    body,
-  });
+    req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text();
+  // Native IPC cannot be cancelled. Recheck after serializing the body, pin the
+  // original server, and reject its result after a scope change or abort.
+  context.ensureCurrent();
+  let res;
+  try {
+    res = await desktopPlatform.httpRequest(serverUrl, {
+      method: req.method,
+      path,
+      headers,
+      body,
+    });
+  } catch (error) {
+    context.ensureCurrent();
+    throw error;
+  }
+  context.ensureCurrent();
   let bodyInit: BodyInit | null = null;
   if (res.status !== 204 && res.status !== 304) {
     if (res.bodyBase64) {
@@ -94,6 +131,61 @@ async function desktopAwareFetch(input: RequestInfo | URL, init?: RequestInit): 
   });
 }
 
+/** Binary/SSE callers consume the body after the request promise returns. Retire
+ * its reader too, so already-open downloads/streams cannot leak into a new scope. */
+function guardStreamingResponse(response: Response, context: RequestContext): Response {
+  if (!response.body) return response;
+  context.ensureCurrent();
+  const reader = response.body.getReader();
+  let controller: ReadableStreamDefaultController<Uint8Array>;
+  let finished = false;
+  let unsubscribe: (() => void) | undefined;
+  const cleanup = () => {
+    finished = true;
+    unsubscribe?.();
+    context.signal?.removeEventListener('abort', check);
+  };
+  function check() {
+    if (finished) return;
+    try {
+      context.ensureCurrent();
+    } catch (error) {
+      cleanup();
+      controller.error(error);
+      void reader.cancel(error).catch(() => {});
+    }
+  }
+  const body = new ReadableStream<Uint8Array>({
+    start(target) {
+      controller = target;
+      unsubscribe = subscribeCacheScope(check);
+      context.signal?.addEventListener('abort', check, { once: true });
+      check();
+    },
+    async pull(target) {
+      if (finished) return;
+      try {
+        context.ensureCurrent();
+        const { done, value } = await reader.read();
+        if (finished) return;
+        context.ensureCurrent();
+        if (done) { cleanup(); target.close(); }
+        else target.enqueue(value);
+      } catch (error) {
+        if (finished) return;
+        cleanup();
+        target.error(error);
+        void reader.cancel(error).catch(() => {});
+      }
+    },
+    cancel(reason) {
+      cleanup();
+      return reader.cancel(reason);
+    },
+  }, { highWaterMark: 0 });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 export function binaryApiHref(id: ApiRouteId, query: Record<string, string>): string {
   const route = routes[id];
   const entries = new URLSearchParams(query);
@@ -106,6 +198,7 @@ export function binaryApiHref(id: ApiRouteId, query: Record<string, string>): st
 // Older desktop bundles validate strict response shapes; these reads opt in
 // to new mail metadata regardless of which API adapter the caller uses.
 function operationHeaders(id: string): Record<string, string> | undefined {
+  if (id === 'accountSession' || id === 'accountLogin') return { 'x-getrich-vaultwarden': '1' };
   if (id === 'mailSend') return { 'x-getrich-mail-send-protocol': '4' };
   if (id === 'mailSendStatus') return { 'x-getrich-mail-send-protocol': '3' };
   if (id === 'mailHealthSummary') return { 'x-getrich-mail-health': '2' };
@@ -128,6 +221,9 @@ export async function requestApi<T = unknown>(
   id: ApiRouteId | string,
   { query, payload, signal, keepalive }: RequestApiOptions = {},
 ): Promise<RequestApiResult<T>> {
+  const context = captureRequestContext(signal);
+  const { ensureCurrent, baseUrl } = context;
+  ensureCurrent();
   const route = Object.hasOwn(routes, id) ? routes[id as ApiRouteId] : undefined;
   const hasPathParams = Boolean(route && 'params' in route && route.params);
   const entries = new URLSearchParams(hasPathParams ? undefined : query);
@@ -179,30 +275,33 @@ export async function requestApi<T = unknown>(
     if (typeof operation !== 'function') throw invalid(400, 'invalid_request');
     const result = await operation({
       ...transport,
-      baseUrl: resolveBaseUrl(),
+      baseUrl,
       path: hasPathParams ? query : undefined,
       query: Object.fromEntries(entries),
       body: input?.data,
       parseAs: 'stream',
       responseStyle: 'fields',
       throwOnError: false,
-      fetch: desktopAwareFetch,
+      fetch: (input, init) => desktopAwareFetch(context, input, init),
     });
+    ensureCurrent();
     if (!result.response) throw result.error ?? invalid(502);
     response = result.response;
     sdkError = result.error;
   } else {
     // Binary responses must remain unread for downstream download callers.
     const url = route.path + (entries.size ? '?' + entries.toString() : '');
-    response = await desktopAwareFetch(url, { ...transport, method: route.method });
+    response = await desktopAwareFetch(context, new URL(url, baseUrl), { ...transport, method: route.method });
   }
-  if (response.ok && route.transport === 'binary') return { response };
+  ensureCurrent();
+  if (response.ok && route.transport === 'binary') return { response: guardStreamingResponse(response, context) };
   const data: unknown =
     route.transport === 'binary' || response.ok
       ? await response.json().catch(() => null)
       : typeof sdkError === 'string' || sdkError === undefined
         ? null
         : sdkError;
+  ensureCurrent();
   if (
     response.status === 401 &&
     !signal?.aborted &&
@@ -219,6 +318,7 @@ export async function requestApi<T = unknown>(
   } else if (data !== null && !apiFailureMatches(route, data)) {
     throw invalid(502);
   }
+  ensureCurrent();
   return { response, data: data as T };
 }
 
@@ -242,14 +342,8 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
 ): Promise<AccountOperationResponse<K>> {
   const schemaLoader = operationSchemaLoader(String(id));
   if (!schemaLoader) throw invalid(502, 'missing_response_schema');
-  const baseUrl = resolveBaseUrl();
-  const generation = getCacheSessionGeneration();
-  const ensureCurrent = () => {
-    options.signal?.throwIfAborted();
-    if (baseUrl !== resolveBaseUrl() || generation !== getCacheSessionGeneration()) {
-      throw new DOMException('Account context changed', 'AbortError');
-    }
-  };
+  const context = captureRequestContext(options.signal);
+  const { baseUrl, ensureCurrent } = context;
   ensureCurrent();
   // GET can start while its validators download. Mutations retain their
   // validation before dispatch and never run when their chunk fails to load.
@@ -296,7 +390,7 @@ export async function requestAccountOperation<K extends keyof typeof sdk>(
       // The SDK awaits request preparation before invoking fetch. Recheck
       // here as well, before an old operation can use the next account.
       ensureCurrent();
-      return desktopAwareFetch(input, init);
+      return desktopAwareFetch(context, input, init);
     },
   });
   ensureCurrent();
@@ -342,9 +436,11 @@ export async function requestAgentRunStream(
       { code: 'desktop_sse_unsupported', status: 501 },
     );
   }
-  const baseUrl = resolveBaseUrl();
+  const context = captureRequestContext(signal);
+  const { baseUrl, ensureCurrent } = context;
+  ensureCurrent();
   const target = baseUrl ? `${baseUrl}/api/account/agent/runs` : '/api/account/agent/runs';
-  const response = await desktopAwareFetch(target, {
+  const response = await desktopAwareFetch(context, target, {
     method: 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -356,6 +452,7 @@ export async function requestAgentRunStream(
     body: JSON.stringify(body),
     signal,
   });
+  ensureCurrent();
   if (response.status === 401 && !signal?.aborted) {
     accountSessionRejected.dispatchEvent(new Event('rejected'));
   }
@@ -369,9 +466,11 @@ export async function requestAgentRunStream(
     } catch {
       // ignore non-json error body
     }
+    ensureCurrent();
     throw invalid(response.status, errorCode);
   }
-  return response;
+  ensureCurrent();
+  return guardStreamingResponse(response, context);
 }
 
 export type ForegroundMailPayload = ForegroundMailEvent;
@@ -380,32 +479,63 @@ export type WorkspaceNotificationPayload = WorkspaceNotificationEvent;
 export function watchNotificationStream(
   onMail: (event: ForegroundMailPayload) => void | Promise<void>,
   onNotification?: (event: WorkspaceNotificationPayload) => void | Promise<void>,
+  signal?: AbortSignal,
 ): () => void {
-  const source = new EventSource(routes.pushForeground.path);
+  // Native HTTP sessions live in the desktop bridge, not the webview cookie
+  // jar. Until that bridge supports SSE, its existing notification poller owns
+  // delivery; opening a webview EventSource would use the wrong session.
+  if (signal?.aborted || isDesktopRuntime() || typeof EventSource === 'undefined') return () => {};
+  const context = captureRequestContext(signal);
+  const source = new EventSource(new URL(routes.pushForeground.path, context.baseUrl).href);
+  let closed = false;
+  let unsubscribe: (() => void) | undefined;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    source.close();
+    unsubscribe?.();
+    signal?.removeEventListener('abort', close);
+  };
+  const current = () => {
+    if (closed) return false;
+    try {
+      context.ensureCurrent();
+      return true;
+    } catch {
+      close();
+      return false;
+    }
+  };
+  unsubscribe = subscribeCacheScope(current);
+  signal?.addEventListener('abort', close, { once: true });
   source.addEventListener('mail', (event: MessageEvent<string>) => {
+    if (!current()) return;
     try {
       const parsed = foregroundMail.safeParse(JSON.parse(event.data));
-      if (parsed.success) void onMail(parsed.data as ForegroundMailPayload);
+      if (parsed.success) void Promise.resolve(onMail(parsed.data as ForegroundMailPayload)).catch(() => {});
     } catch {
       /* Ignore malformed events. */
     }
   });
   source.addEventListener('notification', (event: MessageEvent<string>) => {
-    if (!onNotification) return;
+    if (!onNotification || !current()) return;
     try {
       const parsed = zWorkspaceNotificationEvent.safeParse(JSON.parse(event.data));
-      if (parsed.success) void onNotification(parsed.data as WorkspaceNotificationPayload);
+      if (parsed.success) void Promise.resolve(onNotification(parsed.data as WorkspaceNotificationPayload)).catch(() => {});
     } catch {
       /* Ignore malformed events. */
     }
   });
-  return () => source.close();
+  // Let EventSource use its native reconnect policy. Every scope retirement
+  // closes the stream immediately, including queued old events.
+  return close;
 }
 
 export function watchMailStream(
   onMail: (event: ForegroundMailPayload) => void | Promise<void>,
+  signal?: AbortSignal,
 ): () => void {
-  return watchNotificationStream(onMail);
+  return watchNotificationStream(onMail, undefined, signal);
 }
 
 export function isValidSocialInboxConfiguration(payload: unknown): boolean {

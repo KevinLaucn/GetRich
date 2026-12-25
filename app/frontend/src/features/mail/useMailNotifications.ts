@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore, type MutableRefObject } from '
 import { NOTIFICATION_INTERACTION_POLICY, notify } from '@/components/common/notifications';
 import { isMailThreadId, mailThreadIdFromLocation, mailThreadPath, taskDetailPath } from '@/config/page-paths';
 import { mailNotificationContent, recoveredMailSummaryContent } from '../../../../contracts/mail/notification-content.mjs';
-import { appQueryClient, broadcastQueryInvalidation, queryKeys, getActiveCacheScopeKey, getMemoryCacheScope, subscribeCacheScope } from '@/lib/query-client';
+import { appQueryClient, broadcastQueryInvalidation, queryKeys, getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, readSessionAuxiliaryStorage, sessionAuxiliaryStorageKey, subscribeCacheScope, writeSessionAuxiliaryStorage } from '@/lib/query-client';
 import { invalidatePagedListHeads } from '@/lib/list/head-refresh';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import {
@@ -159,8 +159,10 @@ function reportOnce(
   usesPush: () => boolean,
 ): Promise<void> {
   const scope = getMemoryCacheScope();
-  const current = () => !signal.aborted && scope === getMemoryCacheScope();
-  const key = 'getrich-notified:v3:' + JSON.stringify([getActiveCacheScopeKey(), accountId]);
+  const storageScope = getActiveCacheScopeKey();
+  const generation = getCacheSessionGeneration();
+  const current = () => !signal.aborted && Boolean(storageScope) && scope === getMemoryCacheScope();
+  const key = sessionAuxiliaryStorageKey('mailNotificationSeen', storageScope, accountId);
   const deliver = async (): Promise<void> => {
     if (!current() || usesPush() || !canNotify(latest.current, accountId)) return;
     const foreground = isMailForeground();
@@ -168,7 +170,7 @@ function reportOnce(
       if (latest.current.browserNotificationsEnabled !== true) return;
       const locks = await navigator.locks?.query().catch(() => null);
       if (
-        signal.aborted ||
+        !current() ||
         usesPush() ||
         (!isMailForeground() && locks?.held?.some(({ name }) => name === mailForegroundLock))
       ) {
@@ -193,12 +195,14 @@ function reportOnce(
     const inApp = isMailForeground();
     if (!inApp && latest.current.browserNotificationsEnabled !== true) return;
     try {
-      const seen = JSON.parse(localStorage.getItem(key) ?? '[]') as string[];
+      const stored: unknown = JSON.parse(readSessionAuxiliaryStorage('mailNotificationSeen', storageScope, accountId) ?? '[]');
+      const seen = Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string').slice(0, 40) : [];
       if (seen.includes(message.id)) return;
-      localStorage.setItem(key, JSON.stringify([message.id, ...seen].slice(0, 40)));
+      writeSessionAuxiliaryStorage('mailNotificationSeen', storageScope, accountId, JSON.stringify([message.id, ...seen].slice(0, 40)), generation);
     } catch {
       /* This tab can still notify if storage is blocked. */
     }
+    if (!current()) return;
     if (!inApp && isDesktopRuntime()) {
       const { title, body } = mailNotificationContent(latest.current, message);
       const shown = await desktopPlatform.notifyNative({ eventId: message.id, title, body, path }).catch(() => false);
@@ -451,7 +455,7 @@ export function useMailNotifications(active: boolean, profile: MailNotificationP
       if (push !== next) baselines.clear();
       push = next;
       if (usesWebAccountApi && isMailForeground()) {
-        stream ??= watchForegroundNotifications(onMail, onNotification);
+        stream ??= watchForegroundNotifications(onMail, onNotification, signal);
       } else if (stream) {
         stream();
         stream = undefined;

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
+import { WorkspaceRouteBoundary } from '@/components/common/WorkspaceRouteBoundary';
 import { Spinner } from '@/components/ui/spinner';
 import { SignInPage } from '@/pages/sign-in/SignInPage';
 import { readDemoSession, signIn, signOut } from '@/services/auth/demo-session';
@@ -11,6 +12,7 @@ import {
 } from '@/services/auth/account-session';
 import { normalizeDataSource } from '@/config/data-source';
 import { readLocalProfile } from '@/services/auth/local-profile';
+import { VaultwardenOriginContext, VaultwardenOwnerContext, VaultwardenChangeEvent, VAULTWARDEN_CHANGED, VAULTWARDEN_SESSION_CLEAR, VAULTWARDEN_PEER_KEY } from '@/services/integrations/vaultwarden-capability';
 import { isWorkspaceRoute, routeFromPath } from '@/config/navigation';
 import {
   contactDetailFromPath,
@@ -23,8 +25,7 @@ import {
 } from '@/config/page-paths';
 import { movedSettingsPath, settingsSectionFromPath } from '@/pages/settings/settings-sections';
 import { navigateTo, readPath, subscribeToPath } from '@/lib/browser-navigation';
-import { invalidateMailAccountDirectory } from '@/services/integrations/mail';
-import { integrationStatuses } from '@/services/integrations/connection-state';
+import { resetSessionRuntimes } from '@/lib/session-runtime-reset';
 import { subscribeAccountSessionRejected } from '@/services/http-client';
 import {
   appQueryClient,
@@ -54,6 +55,7 @@ const workspaceLoading = (
 interface AccountSession {
   email: string;
   isSuperAdmin?: boolean;
+  vaultwardenOrigin?: string | null;
 }
 
 function getErrorStatus(error: unknown): number | undefined {
@@ -70,7 +72,7 @@ const isWorkspacePath = (path: string): boolean =>
   Boolean(contactDetailFromPath(path));
 const landingPath = (email: string): string => {
   const { landing } = readLocalProfile(email) as { landing?: string };
-  return landing && landing !== 'settings' && isWorkspaceRoute(landing)
+  return landing && landing !== 'settings' && landing !== 'vault' && isWorkspaceRoute(landing)
     ? workspacePaths[landing]
     : workspacePaths.home;
 };
@@ -84,6 +86,7 @@ export function AppEntry() {
   );
   const [sessionPending, setSessionPending] = useState<boolean>(useRemoteAccount);
   const path = useSyncExternalStore(subscribeToPath, readPath);
+  const sessionServerOrigin = desktopMode ? getActiveDesktopServer() || 'desktop' : window.location.origin;
   useEffect(() => {
     // On a direct workspace refresh, fetch the static shell concurrently with
     // session validation. Do not mount private pages or read account data until
@@ -97,14 +100,12 @@ export function AppEntry() {
   const previousIdentity = useRef<string | null>(null);
   const restoredDesktopIdentity = useRef<{ server: string; email: string } | null>(null);
   useLayoutEffect(() => subscribePeerSessionClear(() => {
+    window.dispatchEvent(new Event(VAULTWARDEN_SESSION_CLEAR));
     // The sending tab has already cleared shared storage.
-    integrationStatuses.reset({ clearPersisted: false });
-    invalidateMailAccountDirectory();
+    resetSessionRuntimes({ clearPersisted: false });
   }), []);
   useLayoutEffect(() => {
-    const serverOrigin = desktopMode
-      ? getActiveDesktopServer() || 'desktop'
-      : window.location.origin;
+    const serverOrigin = sessionServerOrigin;
     const nextEmail = session?.email ?? null;
     const nextDataSource = nextEmail
       ? normalizeDataSource(readLocalProfile(nextEmail).dataSource)
@@ -116,12 +117,12 @@ export function AppEntry() {
     });
     const nextIdentity = nextEmail ? `${serverOrigin}::${nextEmail.toLowerCase()}` : null;
     if (previousIdentity.current && previousIdentity.current !== nextIdentity) {
-      integrationStatuses.reset();
-      invalidateMailAccountDirectory();
+      window.dispatchEvent(new Event(VAULTWARDEN_SESSION_CLEAR));
+      resetSessionRuntimes();
       clearSessionQueryCache(false, false);
     }
     previousIdentity.current = nextIdentity;
-  }, [desktopMode, session?.email, session?.isSuperAdmin]);
+  }, [sessionServerOrigin, session?.email, session?.isSuperAdmin]);
 
   useEffect(() => {
     if (!useRemoteAccount) return;
@@ -129,6 +130,7 @@ export function AppEntry() {
     let desktopTemporarilyUnavailable = false;
     let bootstrapped = !desktopMode;
     let verifyAgain = false;
+    let requestedVault: string | null = null;
     function verifySession(recheckIfBusy = false) {
       if (cancelled || !bootstrapped) return;
       if (sessionCheck.current) {
@@ -143,6 +145,13 @@ export function AppEntry() {
           const reconnect = desktopMode && desktopTemporarilyUnavailable;
           desktopTemporarilyUnavailable = false;
           setSession(account);
+          if(requestedVault){
+            const destination=requestedVault;requestedVault=null;
+            if(account.vaultwardenOrigin?.replace(/\/$/,'')===destination){
+              // Navigate only after the authoritative account response admits the capability.
+              setTimeout(()=>{if(!cancelled&&readPath().startsWith(workspacePaths.settings))navigateTo(workspacePaths.vault);},0);
+            }else window.dispatchEvent(new Event(VAULTWARDEN_SESSION_CLEAR));
+          }
           if (reconnect) {
             void appQueryClient.invalidateQueries();
             void desktopPlatform.triggerMailSync().catch(() => {});
@@ -150,6 +159,7 @@ export function AppEntry() {
         },
         (error: unknown) => {
           if (controller.signal.aborted) return;
+          if(requestedVault){requestedVault=null;window.dispatchEvent(new Event(VAULTWARDEN_SESSION_CLEAR));}
           const status = getErrorStatus(error);
           if (status === 401) {
             const identity = restoredDesktopIdentity.current;
@@ -159,8 +169,7 @@ export function AppEntry() {
               void desktopPlatform.signOut(identity?.server ?? getActiveDesktopServer(), identity?.email).catch(() => {});
             }
             signOut();
-            integrationStatuses.reset();
-            invalidateMailAccountDirectory();
+            resetSessionRuntimes();
             clearSessionQueryCache(true, true);
             setSession(null);
           } else if (desktopMode && (status === undefined || status === 429 || status >= 500)) {
@@ -228,6 +237,21 @@ export function AppEntry() {
     }
     void bootstrapAndVerify();
     const unsubscribe = subscribeAccountSessionRejected(() => verifySession());
+    const onVaultChanged = (event: Event) => {
+      requestedVault = event instanceof VaultwardenChangeEvent && event.openOrigin ? event.openOrigin.replace(/\/$/,'') : null;
+      if(!requestedVault)window.dispatchEvent(new Event(VAULTWARDEN_SESSION_CLEAR));
+      // Hide the old endpoint immediately; re-admit only the fresh verified capability.
+      setSession(current => current ? { ...current, vaultwardenOrigin: null } : current);
+      sessionCheck.current?.abort();
+      sessionCheck.current = null;
+      verifySession();
+    };
+    window.addEventListener(VAULTWARDEN_CHANGED, onVaultChanged);
+    const onPeerVaultChange=(event:StorageEvent)=>{
+      if(event.key===VAULTWARDEN_PEER_KEY&&event.newValue)onVaultChanged(new VaultwardenChangeEvent());
+    };
+    window.addEventListener('storage',onPeerVaultChange);
+
     document.addEventListener('visibilitychange', onVisible);
     if (desktopMode) {
       window.addEventListener('online', onDesktopOnline);
@@ -236,6 +260,8 @@ export function AppEntry() {
     return () => {
       cancelled = true;
       unsubscribe();
+      window.removeEventListener(VAULTWARDEN_CHANGED, onVaultChanged);
+      window.removeEventListener('storage',onPeerVaultChange);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onDesktopOnline);
       window.removeEventListener('focus', onDesktopResume);
@@ -256,6 +282,8 @@ export function AppEntry() {
       const target = resume.current;
       resume.current = null;
       replaceRoute(target);
+    } else if (session && target === workspacePaths.vault && !session.vaultwardenOrigin) {
+      replaceRoute(workspacePaths.home);
     } else if (session && target !== path) {
       replaceRoute(target + location.search);
     } else if (session && !isWorkspacePath(path)) {
@@ -301,11 +329,14 @@ export function AppEntry() {
   }
 
   return (
+    <VaultwardenOwnerContext.Provider value={sessionServerOrigin+'::'+session.email.toLowerCase()}>
+    <VaultwardenOriginContext.Provider value={session.vaultwardenOrigin ?? null}>
     <QueryClientProvider client={appQueryClient}>
+      <WorkspaceRouteBoundary resetKey={sessionServerOrigin+'::'+session.email.toLowerCase()} label="工作台">
       <Suspense fallback={workspaceLoading}>
         <App
-          key={session.email}
-          route={routeFromPath(path)}
+          key={sessionServerOrigin+'::'+session.email.toLowerCase()}
+          route={routeFromPath(path) === 'vault' && !session.vaultwardenOrigin ? 'home' : routeFromPath(path)}
           accountEmail={session.email}
           isSuperAdmin={useRemoteAccount && session.isSuperAdmin === true}
           onSignOut={async (): Promise<void> => {
@@ -320,14 +351,16 @@ export function AppEntry() {
             sessionCheck.current = null;
             signOut();
             resume.current = null;
-            integrationStatuses.reset();
-            invalidateMailAccountDirectory();
+            resetSessionRuntimes();
             clearSessionQueryCache(true, true);
             setSession(null);
             replaceRoute(signInPath);
           }}
         />
       </Suspense>
+      </WorkspaceRouteBoundary>
     </QueryClientProvider>
+    </VaultwardenOriginContext.Provider>
+    </VaultwardenOwnerContext.Provider>
   );
 }

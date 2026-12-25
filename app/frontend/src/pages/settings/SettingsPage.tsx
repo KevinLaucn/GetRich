@@ -3,6 +3,7 @@ import type { AccountMailPreferencesState, LocalProfile } from '@/app/App';
 import { ArrowLeft, Sparkles, Webhook } from 'lucide-react';
 import { Badge } from '@/components/reui/badge';
 import { usesAccountApi } from '@/services/auth/account-session';
+import { WorkspaceRouteBoundary } from '@/components/common/WorkspaceRouteBoundary';
 import { WorkspaceNavigation } from '@/components/common/WorkspaceNavigation';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import {
@@ -173,6 +174,7 @@ export function SettingsPage({
               </div>
             </header>
             {(routedSection || compact === false) && (
+              <WorkspaceRouteBoundary resetKey={section+':'+normalizeDataSource(profile?.dataSource)} label={active.name}>
               <Suspense fallback={
                 <div className="space-y-4" aria-label="正在加载此项设置" aria-busy="true">
                   <Skeleton className="h-10 w-full motion-reduce:animate-none" aria-hidden="true" />
@@ -239,6 +241,7 @@ export function SettingsPage({
                   </Empty>
                 )}
               </Suspense>
+              </WorkspaceRouteBoundary>
             )}
           </div>
         </div>

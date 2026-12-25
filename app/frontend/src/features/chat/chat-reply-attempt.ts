@@ -1,0 +1,51 @@
+/**
+ * Persist only a scoped content fingerprint and provider idempotency key.
+ * Never put the reply text into browser storage. Reusing the key after a
+ * reload in the same authenticated scope protects an uncertain submission.
+ */
+const PREFIX = 'getrich:chat-reply-attempt:v2:';
+const DIGEST = /^[0-9a-f]{64}$/;
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function chatReplyAttemptStorageKey(scope: string, accountId: string, conversationId: string): string {
+  return PREFIX + JSON.stringify([scope, accountId, conversationId]);
+}
+
+export async function chatReplyFingerprint(storageKey: string, text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify([storageKey, text.trim()]));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function loadChatReplyAttempts(storageKey: string): Map<string, string> {
+  try {
+    const raw = globalThis.sessionStorage.getItem(storageKey);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!Array.isArray(parsed)) return new Map();
+    const attempts = new Map<string, string>();
+    for (const entry of parsed) {
+      if (Array.isArray(entry) && entry.length === 2 &&
+          typeof entry[0] === 'string' && DIGEST.test(entry[0]) &&
+          typeof entry[1] === 'string' && UUID_V4.test(entry[1])) {
+        attempts.set(entry[0], entry[1]);
+      }
+    }
+    return attempts;
+  } catch {
+    return new Map();
+  }
+}
+
+export function saveChatReplyAttempts(storageKey: string, attempts: ReadonlyMap<string, string>): boolean {
+  try {
+    if (attempts.size) {
+      globalThis.sessionStorage.setItem(storageKey, JSON.stringify([...attempts]));
+    } else {
+      globalThis.sessionStorage.removeItem(storageKey);
+    }
+    return true;
+  } catch {
+    // A session can still keep retry metadata in memory when storage is unavailable.
+    return false;
+  }
+}

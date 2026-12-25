@@ -1,0 +1,75 @@
+import {useState,useId,cloneElement,isValidElement,type ReactElement,type FormEvent} from 'react';
+import {Eye,EyeOff,Plus,Trash2,RefreshCw} from 'lucide-react';
+import {WorkspaceInput} from '@/components/common/WorkspaceField';
+import {WorkspaceSecretInput} from '@/components/common/WorkspaceSecretInput';
+import {Button} from '@/components/ui/button';
+import {Field as ReUIField,FieldLabel} from '@/components/ui/field';
+import {Checkbox} from '@/components/ui/checkbox';
+import {Textarea} from '@/components/ui/textarea';
+import {Select,SelectContent,SelectItem,SelectTrigger,SelectValue} from '@/components/ui/select';
+import {cardFields,identityFields,kinds,matchNames,makeVaultDraft,type VaultDraft,type VaultDetail,type VaultKind,type VaultDataset,type CustomField} from './vault-item-model';
+
+type Choice={id:string;label:string};
+function VaultSelect({id,label,value,options,onChange,disabled=false}:{id?:string;label:string;value:string;options:Choice[];onChange:(value:string)=>void;disabled?:boolean}){
+  return <Select items={options.map(o=>({value:o.id,label:o.label}))} value={value} onValueChange={(value:string|null)=>{if(value!==null)onChange(value);}} disabled={disabled}>
+    <SelectTrigger id={id} className="w-full min-w-0" aria-label={label}><SelectValue>{options.find(o=>o.id===value)?.label??value}</SelectValue></SelectTrigger>
+    <SelectContent alignItemWithTrigger={false}>{options.map(o=><SelectItem key={o.id} value={o.id}>{o.label}</SelectItem>)}</SelectContent>
+  </Select>;
+}
+function Field({label,children}:{label:string;children:React.ReactNode}){
+  const autoId=useId();
+  const input=isValidElement(children)?children as ReactElement<{id?:string;'aria-label'?:string}>:null;
+  const id=input?.props.id??autoId;
+  return <ReUIField className="grid min-w-0 gap-1.5"><FieldLabel htmlFor={id}>{label}</FieldLabel>{input?cloneElement(input,{id,'aria-label':input.props['aria-label']??label}):children}</ReUIField>;
+}
+const typeOptions:Choice[]=[{id:'0',label:'文本'},{id:'1',label:'隐藏'},{id:'2',label:'布尔'}];
+export function VaultItemForm({draft,update,editing,detail,folders,busy,conflict,onSubmit,onCancel,onReload,onCreateFolder,onGeneratePassword}:{draft:VaultDraft;update:(patch:Partial<VaultDraft>)=>void;editing:boolean;detail:VaultDetail|null;folders:VaultDataset['folders'];busy:boolean;conflict:boolean;onSubmit:()=>void;onCancel:()=>void;onReload:()=>void;onCreateFolder:(name:string)=>void;onGeneratePassword:()=>void}){
+  const [sshVisible,setSshVisible]=useState(false),[newFolder,setNewFolder]=useState(false),[folderName,setFolderName]=useState('');
+  const login=draft.kind==='login'||draft.kind==='totp';
+  const changeKind=(kind:string)=>{if(editing||!kinds.some(k=>k.id===kind))return;
+    update({...makeVaultDraft(undefined,kind as VaultKind,draft.folderId),name:draft.name,notes:draft.notes,favorite:draft.favorite});setSshVisible(false);
+  };
+  const setField=(index:number,patch:Partial<CustomField>)=>update({fields:draft.fields.map((f,i)=>i===index?{...f,...patch}:f)});
+  const setTypeFields=(kind:'card'|'identity',key:string,value:string)=>update({[kind]:{...draft[kind], [key]:value}});
+  const missingRequired=draft.kind==='api'&&!draft.fields.some(f=>f.name==='API Key'&&f.type===1&&!!f.value)||draft.kind==='totp'&&!editing&&!draft.totp.trim()||draft.kind==='ssh'&&!editing&&draft.sshMode==='import'&&!draft.sshPrivateKey.trim()||draft.fields.some(f=>!f.originalLinked&&!f.name?.trim());
+  const submit=(e:FormEvent)=>{e.preventDefault();onSubmit();};
+  return <form className="vault-item-form flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" autoComplete="off" onSubmit={submit}>
+    <fieldset disabled={busy} className="grid min-h-0 min-w-0 flex-1 content-start gap-4 overflow-y-auto px-4 pb-4"><p className="text-sm text-muted-foreground">类型由新建菜单确定。若要选择其他类型，请取消后重新新建。</p>
+    <Field label="类型"><VaultSelect label="项目类型" value={draft.kind} options={kinds.map(k=>({id:k.id,label:k.name}))} disabled={true} onChange={changeKind}/></Field>
+    <Field label="名称"><WorkspaceInput appearance="surface" className="h-8" required name="itemName" value={draft.name} onChange={e=>update({name:e.target.value})}/></Field>
+    <div className="grid gap-2"><Field label="文件夹"><VaultSelect label="文件夹" value={draft.folderId||'none'} options={[{id:'none',label:'无文件夹'},...folders.map(f=>({id:f.id,label:f.name}))]} onChange={v=>update({folderId:v==='none'?'':v})}/></Field>
+      {newFolder?<div className="flex min-w-0 flex-wrap gap-2"><WorkspaceInput appearance="surface" name="newFolder" aria-label="新文件夹名称" className="min-w-0 flex-1" value={folderName} onChange={e=>setFolderName(e.target.value)}/><Button type="button" variant="outline" size="sm" disabled={busy||!folderName.trim()} onClick={()=>{onCreateFolder(folderName.trim());setNewFolder(false);setFolderName('');}}>创建</Button><Button type="button" variant="ghost" size="sm" onClick={()=>setNewFolder(false)}>取消</Button></div>:<Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={()=>setNewFolder(true)}><Plus/>新建文件夹</Button>}
+    </div>
+    {login&&<section className="grid min-w-0 gap-3 border-t pt-3" aria-label="登录信息">
+      <h3 className="font-medium">{draft.kind==='totp'?'验证码信息':'登录信息'}</h3>
+      <Field label="用户名"><WorkspaceInput appearance="surface" name="username" value={draft.username} onChange={e=>update({username:e.target.value})}/></Field>
+      {draft.kind!=='totp'&&<div className="grid gap-2"><Field label="密码"><WorkspaceSecretInput id="itemPassword" label="密码" value={draft.password} onChange={password=>update({password})}/></Field><Button type="button" size="sm" variant="outline" className="justify-self-start" onClick={onGeneratePassword}><RefreshCw/>生成强密码</Button></div>}
+      <div className="grid gap-2"><span className="text-sm font-medium">网站 URI</span>{draft.uris.map((u,i)=><div key={i} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2 rounded-md border p-2">
+        <WorkspaceInput appearance="surface" name={'uri'+i} aria-label={'网站 URI '+(i+1)} placeholder="https://example.com" className="min-w-0" value={u.uri??''} onChange={e=>update({uris:draft.uris.map((x,j)=>i===j?{...x,uri:e.target.value,uriChecksum:undefined}:x)})}/>
+        <Button size="icon-sm" variant="ghost" type="button" aria-label={'移除网址 '+(i+1)} onClick={()=>update({uris:draft.uris.filter((_,j)=>i!==j)})}><Trash2/></Button>
+        <div className="col-span-full"><VaultSelect label={'URI 匹配规则 '+(i+1)} value={u.match==null?'default':String(u.match)} options={matchNames.map(([id,label])=>({id,label}))} onChange={v=>update({uris:draft.uris.map((x,j)=>i===j?{...x,match:v==='default'?undefined:Number(v),uriChecksum:undefined}:x)})}/></div>
+      </div>)}<Button className="justify-self-start" size="sm" variant="outline" type="button" onClick={()=>update({uris:[...draft.uris,{uri:''}]})}><Plus/>添加网址</Button></div>
+      <Field label="2FA 密钥"><WorkspaceSecretInput id="totp" label="2FA 密钥" placeholder={editing?'留空保持原验证码':'Base32 / otpauth URI'} value={draft.totp} onChange={totp=>update({totp,totpChanged:true})} required={draft.kind==='totp'&&!editing}/></Field>
+      {editing&&detail?.hasTotp&&<Button className="justify-self-start" size="sm" type="button" variant="outline" onClick={()=>update({totp:'',totpChanged:true})}>清除 2FA 密钥</Button>}
+      {draft.kind==='login'&&<section className="grid gap-2"><h4 className="text-sm font-medium">自动填充设置</h4><Field label="页面加载时自动填充"><VaultSelect label="页面加载时自动填充" value={draft.autofillOnPageLoad===undefined?'default':String(draft.autofillOnPageLoad)} options={[{id:'default',label:'客户端默认'},{id:'true',label:'允许'},{id:'false',label:'禁止'}]} onChange={v=>update({autofillOnPageLoad:v==='default'?undefined:v==='true'})}/></Field><Field label="HTTP 认证"><VaultSelect label="HTTP 认证" value={draft.httpAuthenticationEnabled===undefined?'default':String(draft.httpAuthenticationEnabled)} options={[{id:'default',label:'客户端默认'},{id:'true',label:'允许'},{id:'false',label:'禁止'}]} onChange={v=>update({httpAuthenticationEnabled:v==='default'?undefined:v==='true'})}/></Field><p className="text-xs text-muted-foreground">此设置供兼容的 Bitwarden 客户端使用；GetRich 不自动填充外部网站。</p></section>}
+    </section>}
+    {draft.kind==='card'&&<section aria-label="卡片信息" className="grid gap-3 border-t pt-3 sm:grid-cols-2"><h3 className="font-medium sm:col-span-2">卡片信息</h3>{cardFields.map(([key,label])=><div key={key} className={["expMonth","expYear"].includes(key)?"min-w-0":"min-w-0 sm:col-span-2"}><Field label={label}>{key==='number'||key==='code'?<WorkspaceSecretInput id={key} label={label} value={draft.card[key]??''} onChange={value=>setTypeFields('card',key,value)}/>:key==='expMonth'?<VaultSelect label={label} value={draft.card.expMonth||'none'} options={['none',...Array.from({length:12},(_,i)=>String(i+1)),...(draft.card.expMonth&&!/^(?:[1-9]|1[0-2])$/.test(draft.card.expMonth)?[draft.card.expMonth]:[])].map(id=>({id,label:id==='none'?'未选择':id.padStart(2,'0')}))} onChange={v=>setTypeFields('card','expMonth',v==='none'?'':v)}/>:key==='brand'?<VaultSelect label={label} value={draft.card.brand||'none'} options={['none','Visa','Mastercard','Amex','Discover','Diners Club','JCB','Maestro','UnionPay','RuPay','Other',...(draft.card.brand&&!['Visa','Mastercard','Amex','Discover','Diners Club','JCB','Maestro','UnionPay','RuPay','Other'].includes(draft.card.brand)?[draft.card.brand]:[])].map(id=>({id,label:id==='none'?'未选择':id==='Amex'?'American Express':id}))} onChange={v=>setTypeFields('card','brand',v==='none'?'':v)}/>:<WorkspaceInput appearance="surface" name={key} value={draft.card[key]??''} onChange={e=>setTypeFields('card',key,e.target.value)}/>}</Field></div>)}</section>}
+    {draft.kind==='identity'&&<section aria-label="身份信息" className="grid gap-3 border-t pt-3"><h3 className="font-medium">身份信息</h3>{identityFields.map(([key,label])=><Field key={key} label={label}>{['ssn','passportNumber','licenseNumber'].includes(key)?<WorkspaceSecretInput id={key} label={label} value={draft.identity[key]??''} onChange={value=>setTypeFields('identity',key,value)}/>:<WorkspaceInput appearance="surface" name={key} value={draft.identity[key]??''} onChange={e=>setTypeFields('identity',key,e.target.value)}/>}</Field>)}</section>}
+    {draft.kind==='ssh'&&<section aria-label="SSH 密钥" className="grid gap-3 border-t pt-3"><h3 className="font-medium">SSH 密钥</h3>{editing?<p className="text-sm text-muted-foreground">现有密钥材料保持不变，仅编辑名称、文件夹、自定义字段与备注。若需变更密钥，请新建项目。</p>:<>
+      <Field label="密钥来源"><VaultSelect label="密钥来源" value={draft.sshMode} options={[{id:'generate',label:'生成 Ed25519 密钥'},{id:'import',label:'导入私钥'}]} onChange={v=>{update({sshMode:v as VaultDraft['sshMode'],sshPrivateKey:'',sshPassphrase:''});setSshVisible(false);}}/></Field>
+      {draft.sshMode==='import'&&<><div className="grid gap-2"><div className="flex items-center justify-between"><label htmlFor="sshPrivateKey" className="text-sm font-medium">OpenSSH / PKCS8 私钥</label><Button type="button" variant="ghost" size="icon-sm" aria-label={sshVisible?'隐藏私钥':'显示私钥'} aria-pressed={sshVisible} onClick={()=>setSshVisible(x=>!x)}>{sshVisible?<EyeOff/>:<Eye/>}</Button></div>{sshVisible?<Textarea id="sshPrivateKey" name="sshPrivateKey" value={draft.sshPrivateKey} onChange={(e:React.ChangeEvent<HTMLTextAreaElement>)=>update({sshPrivateKey:e.target.value})}/>:<p className="rounded-md border px-3 py-2 text-muted-foreground">已隐藏，请点击显示以编辑私钥。</p>}</div><Field label="私钥口令（如有）"><WorkspaceSecretInput id="sshPassphrase" label="私钥口令" value={draft.sshPassphrase} onChange={sshPassphrase=>update({sshPassphrase})}/></Field></>}
+      <p className="text-sm text-muted-foreground">官方 SDK 在客户端生成或解析私钥，并推导公钥及指纹；密钥不会上传明文。</p>
+    </>}</section>}
+    <section aria-label="自定义字段" className="grid gap-3 border-t pt-3"><h3 className="font-medium">{draft.kind==='api'?'API 密钥与相关字段':'自定义字段'}</h3>{draft.kind==='api'&&<p className="text-sm text-muted-foreground">API Key 用于 Secret / Access Token；Key ID、环境和到期日期为普通文本字段，可与其他客户端同步。</p>}{draft.kind==='ssh'&&<p className="text-sm text-muted-foreground">登录用户和主机地址通过标准自定义字段同步。</p>}
+      {draft.fields.map((f,i)=><div key={f.localId??i} className="grid gap-2 rounded-md border p-2"><div className="flex min-w-0 items-center gap-2"><WorkspaceInput appearance="surface" aria-label={'字段名称 '+(i+1)} name={'fieldName'+i} value={f.name??''} disabled={f.originalLinked||draft.kind==='api'&&f.name==='API Key'&&f.type===1} onChange={e=>setField(i,{name:e.target.value})}/>{!f.originalLinked&&!(draft.kind==='api'&&f.name==='API Key'&&f.type===1)&&<Button variant="ghost" size="icon-sm" type="button" aria-label={'移除字段 '+(i+1)} onClick={()=>update({fields:draft.fields.filter((_,j)=>j!==i)})}><Trash2/></Button>}</div>
+        {f.originalLinked?<small className="text-muted-foreground">链接字段 · 原值保留</small>:<><VaultSelect label={'字段类型 '+(i+1)} options={login?[...typeOptions,{id:'3',label:'关联'}]:typeOptions} disabled={draft.kind==='api'&&f.name==='API Key'&&f.type===1} value={String(f.type)} onChange={v=>setField(i,{type:Number(v),value:v==='3'?undefined:v==='2'?'false':f.type===0||f.type===1?f.value:'',linkedId:v==='3'?100:undefined})}/>
+        {f.type===3?<VaultSelect label={'关联目标 '+(i+1)} value={String(f.linkedId??100)} options={[{id:'100',label:'用户名'},{id:'101',label:'密码'}]} onChange={v=>setField(i,{linkedId:Number(v),value:undefined})}/>:f.type===1?<WorkspaceSecretInput id={'fieldValue'+i} label={f.name||'隐藏字段'} value={f.value??''} required={draft.kind==='api'&&f.name==='API Key'} onChange={value=>setField(i,{value})}/>:f.type===2?<label className="flex items-center gap-2 text-sm"><Checkbox checked={f.value==='true'} onCheckedChange={(v:boolean)=>setField(i,{value:v?'true':'false'})}/>开启</label>:<WorkspaceInput appearance="surface" name={'fieldValue'+i} aria-label={'字段值 '+(i+1)} value={f.value??''} onChange={e=>setField(i,{value:e.target.value})}/>}</>}
+      </div>)}
+      <Button className="justify-self-start" size="sm" variant="outline" type="button" onClick={()=>update({fields:[...draft.fields,{name:'',value:'',type:0,localId:crypto.randomUUID()}]})}><Plus/>添加字段</Button>
+    </section>
+    <Field label={draft.kind==='note'?'安全笔记内容':'备注'}><Textarea value={draft.notes} name="notes" onChange={(e:React.ChangeEvent<HTMLTextAreaElement>)=>update({notes:e.target.value})}/></Field>
+    <div className="flex flex-wrap items-center gap-4"><label className="flex items-center gap-2 text-sm"><Checkbox checked={draft.favorite} onCheckedChange={(v:boolean)=>update({favorite:v})}/>收藏</label><label className="flex items-center gap-2 text-sm"><Checkbox checked={draft.archived} onCheckedChange={(v:boolean)=>update({archived:v})}/>归档</label></div>
+    </fieldset>
+    <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t px-4 py-3"><Button variant="outline" type="button" disabled={busy} onClick={onCancel}>取消</Button>{conflict&&<Button type="button" variant="outline" onClick={onReload} disabled={busy}>重新载入并审查</Button>}<Button type="submit" disabled={busy||conflict||!draft.name.trim()||missingRequired}>保存</Button></div>
+  </form>;
+}

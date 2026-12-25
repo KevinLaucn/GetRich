@@ -1808,7 +1808,8 @@ export const zMailPreferencesPatch = z.object({
 
 export const zSessionResponse = z.object({
     email: z.string(),
-    isSuperAdmin: z.boolean()
+    isSuperAdmin: z.boolean(),
+    vaultwardenOrigin: z.string().nullish()
 });
 
 export const zShippingDimensionUnit = z.enum(['cm', 'in']);
@@ -2416,6 +2417,43 @@ export const zAgentMessageListResponse = z.object({
     hasMore: z.boolean(),
     items: z.array(zAgentMessageRecord),
     nextCursor: z.string().nullish()
+});
+
+export const zVaultwardenConfigurationResponse = z.object({
+    enabled: z.boolean(),
+    hasPassword: z.boolean().optional(),
+    origin: z.string().nullish(),
+    revision: z.string().nullish(),
+    vaultEmail: z.string().nullish(),
+    verifiedVersion: z.string().nullish()
+});
+
+export const zVaultwardenTestRequest = z.object({
+    origin: z.string()
+});
+
+export const zVaultwardenTestResponse = z.object({
+    origin: z.string(),
+    version: z.string()
+});
+
+export const zVaultwardenUnlockRequest = z.object({
+    challenge: z.string().nullish(),
+    origin: z.string()
+});
+
+export const zVaultwardenUnlockResponse = z.object({
+    challenge: z.string().nullish(),
+    email: z.string().nullish(),
+    masterPassword: z.string().nullish()
+});
+
+export const zVaultwardenUpdateRequest = z.object({
+    enabled: z.boolean(),
+    masterPassword: z.string().nullish(),
+    origin: z.string(),
+    revision: z.string().nullish(),
+    vaultEmail: z.string().nullish()
 });
 
 export const zWorkspaceNotificationEvent = z.object({
@@ -3091,6 +3129,20 @@ export const zUpsConfigTestBody = zUpsTestRequest;
  * UPS OAuth verification result
  */
 export const zUpsConfigTestResponse = zShippingTestResponse;
+
+export const zVaultwardenConfigGetResponse = zVaultwardenConfigurationResponse;
+
+export const zVaultwardenConfigUpdateBody = zVaultwardenUpdateRequest;
+
+export const zVaultwardenConfigUpdateResponse = zVaultwardenConfigurationResponse;
+
+export const zVaultwardenConfigTestBody = zVaultwardenTestRequest;
+
+export const zVaultwardenConfigTestResponse = zVaultwardenTestResponse;
+
+export const zVaultwardenUnlockBody = zVaultwardenUnlockRequest;
+
+export const zVaultwardenUnlockResponse2 = zVaultwardenUnlockResponse;
 
 /**
  * YunTu configuration summary

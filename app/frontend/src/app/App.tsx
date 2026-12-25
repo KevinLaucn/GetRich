@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef, lazy } from 'react';
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef, lazy, createContext, useContext, type ReactNode } from 'react';
 import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
 import { AppShell } from '@/components/blocks/app-shell-31/components/app-shell';
 import { NotificationHost, notify } from '@/components/common/notifications';
 import { OptionalFeatureBoundary } from '@/components/common/OptionalFeatureBoundary';
@@ -18,12 +19,12 @@ import { useWorkbenchAssistant } from '@/features/assistant/useWorkbenchAssistan
 import { WorkspacePage } from '@/pages/WorkspacePage';
 import { quotes } from '@/services/demo-records';
 import { readCRM, crmStorageKey } from '@/features/crm/crm-browser-store';
-import { nav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
+import { availableNav, views, isWorkspaceRoute, type WorkspaceRoute } from '@/config/navigation';
 import { useSocialInbox } from '@/features/chat/useSocialInbox';
 import { defaultWorkspaceFont } from '@/config/workspace-fonts';
 import { contactDetailPath, workspacePaths } from '@/config/page-paths';
 import { normalizeDataSource, usesExampleData, usesLiveData } from '@/config/data-source';
-import { formatCacheScopeKey, setActiveCacheScope } from '@/lib/query-client';
+import { formatCacheScopeKey, getMemoryCacheScope, setActiveCacheScope, subscribeCacheScope } from '@/lib/query-client';
 import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
 import { navigateTo, readPath } from '@/lib/browser-navigation';
 import { resolveCrmMode, searchCrmRecords } from '@/services/crm';
@@ -142,7 +143,26 @@ function ActivateAssistantQueries({ activate }: { activate: () => void }) {
   return null;
 }
 
+// Keep the assistant hook alive across panel visibility/navigation, but only the
+// panel consumes its high-frequency streamed model. Updating the provider does
+// not recreate its passed-in workspace children or global tool descriptors.
+type AssistantModel = ReturnType<typeof useWorkbenchAssistant>;
+const AssistantModelContext = createContext<AssistantModel | null>(null);
+function AssistantModelProvider({route,example,account,enabled,children}:{
+  route:WorkspaceRoute;example:boolean;account:string|null;enabled:boolean;children:ReactNode;
+}) {
+  const model=useWorkbenchAssistant(route,example,account,enabled);
+  return <AssistantModelContext.Provider value={model}>{children}</AssistantModelContext.Provider>;
+}
+function AssistantPanelModel({available,openAlert}:{
+  available:boolean;openAlert:Parameters<typeof WorkbenchAssistantContent>[0]['openAlert'];
+}) {
+  const model=useContext(AssistantModelContext);
+  return model?<WorkbenchAssistantContent model={model} available={available} openAlert={openAlert}/>:null;
+}
+
 function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: endSession }: AppProps) {
+  const vaultEnabled = Boolean(useVaultwardenOrigin());
   const sendQueue = useMailSendQueue();
   function onSignOut(): Promise<void> | void {
     if (sendQueue.hasPending()) {
@@ -151,9 +171,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
     }
     return endSession();
   }
-  useEffect(() => {
-    notify.setScope(accountEmail || '');
-  }, [accountEmail]);
   const [selections, setSelections] = useState<Partial<Record<WorkspaceRoute, string>>>({});
   const { resolvedTheme } = useTheme();
   const theme = resolvedTheme ?? 'light';
@@ -266,6 +283,9 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   );
   useLayoutEffect(() => {
     setActiveCacheScope(cacheScope);
+    const updateNotificationScope = () => notify.setScope(getMemoryCacheScope());
+    updateNotificationScope();
+    return subscribeCacheScope(updateNotificationScope);
   }, [cacheScope]);
   useLayoutEffect(() => {
     setDateTimePreferences({
@@ -288,9 +308,6 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   const activateAssistant = useCallback(() => {
     if (liveAiAccount) setOpenedAssistantFor(liveAiAccount);
   }, [liveAiAccount]);
-  const assistantModel = useWorkbenchAssistant(
-    route, example, liveAiAccount, Boolean(liveAiAccount && openedAssistantFor === liveAiAccount),
-  );
   const [contactsByRoute, setContactsByRoute] = useState<
     Partial<Record<WorkspaceRoute, WorkspaceRecord | null>>
   >({});
@@ -351,7 +368,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
   useEffect(() => () => crmLookup.current?.abort(), [cacheScope]);
   const go = (requestedPage: string, record?: WorkspaceRecord | null): void => {
     crmLookup.current?.abort();
-    const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) ? requestedPage : 'home';
+    const page: WorkspaceRoute = isWorkspaceRoute(requestedPage) && (requestedPage !== 'vault' || vaultEnabled) ? requestedPage : 'home';
     setSearch(false);
     if (page === 'contacts' && record?.id) {
       const kind = record.type === 'company' ? 'company' : 'contact';
@@ -419,8 +436,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
             <ActivateAssistantQueries activate={activateAssistant} />
             <OptionalFeatureBoundary label="招财 AI"
               fallback={<Skeleton className="m-3 h-10" aria-label="正在加载招财 AI" aria-busy="true" />}>
-              <WorkbenchAssistantContent
-                model={assistantModel}
+              <AssistantPanelModel
                 available={example || Boolean(liveAiAccount)}
                 openAlert={(target) => {
                   if ('id' in target && target.id) {
@@ -433,15 +449,17 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         ),
       },
     ],
-    [activateAssistant, assistantModel, example, liveAiAccount],
+    [activateAssistant, example, liveAiAccount],
   );
   return (
     <Tooltip.Provider delay={150}>
-      <ContextPanelProvider moduleId={route} globalTools={globalContextTools}>
+      <AssistantModelProvider route={route} example={example} account={liveAiAccount} enabled={Boolean(liveAiAccount && openedAssistantFor === liveAiAccount)}>
+      <ContextPanelProvider moduleId={route} globalTools={globalContextTools} scopeKey={formatCacheScopeKey(cacheScope)}>
       {hasContactPanel && <RecordContactPanel route={route} source={activeContact} />}
       <div className="reui-app">
         <AppShell
           active={route}
+          vaultEnabled={vaultEnabled}
           onActiveChange={go}
           tabs={visibleTabs.map((label) => ({ id: label, label }))}
           value={tab}
@@ -504,7 +522,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         <OptionalFeatureBoundary label="全局搜索" onFailure={() => setSearch(false)}>
           <GlobalSearch
             records={[
-              ...nav.map(([page, name]) => ({ name, page })),
+              ...availableNav(vaultEnabled).map(([page, name]) => ({ name, page })),
               ...visibleQuotes.map((x) => ({ ...x, page: 'quotes' as const })),
             ]}
             crmScope={crmMode === 'live' ? formatCacheScopeKey(cacheScope) : null}
@@ -524,6 +542,7 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
       )}
     </div>
       </ContextPanelProvider>
+      </AssistantModelProvider>
     </Tooltip.Provider>
   );
 }

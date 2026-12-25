@@ -1,0 +1,36 @@
+// Original GetRich-inspired presentation theme for the separate Vaultwarden Web Vault.
+// Installed via Vaultwarden's optional user CSS mechanism, not in GetRich.
+// Do not hide or alter authentication, warnings, lock controls, or focus rings.
+:root {
+  --getrich-vault-theme-revision: v9;
+}
+
+app-user-layout {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+// Keep the native side-navigation's responsive behavior (including collapsing).
+#bit-side-nav {
+  &[style*="18rem"] {
+    max-width: 16.25rem;
+  }
+}
+
+app-vault {
+  table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  th {
+    font-weight: 500;
+  }
+  tbody tr {
+    transition: background-color 100ms ease;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  app-vault tbody tr {
+    transition: none;
+  }
+}

@@ -11,6 +11,7 @@ import {
   UsersRound,
   CheckSquare2,
   Settings,
+  ShieldCheck,
 } from 'lucide-react';
 
 export type WorkspaceRoute = keyof typeof workspacePaths;
@@ -33,6 +34,7 @@ export const nav: NavItemTuple[] = [
   ['chat', '网站消息', MessagesSquare],
   ['contacts', '客户', UsersRound],
   ['tasks', '任务', CheckSquare2],
+  ['vault', '保险库', ShieldCheck],
   ['settings', '设置', Settings],
 ];
 export const views: Record<WorkspaceRoute, readonly string[]> = {
@@ -43,6 +45,7 @@ export const views: Record<WorkspaceRoute, readonly string[]> = {
   chat: chatTabsForConnectedChannels([]),
   contacts: ['客户'],
   tasks: ['待办', '例行任务'],
+  vault: ['保险库'],
   settings: ['设置'],
 };
 export const scopes = {
@@ -66,3 +69,7 @@ export const RAIL_ITEMS: RailItem[] = nav.map(([id, label, Icon]) => ({
   label,
   icon: <Icon className="size-4.5" aria-hidden="true" />,
 }));
+
+// The optional vault must be gated consistently in both desktop and Web navigation.
+export const availableNav = (vaultEnabled: boolean) => nav.filter(([route]) => route !== 'vault' || vaultEnabled);
+export const availableRailItems = (vaultEnabled: boolean) => RAIL_ITEMS.filter(({ id }) => id !== 'vault' || vaultEnabled);
