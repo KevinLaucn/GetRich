@@ -360,10 +360,10 @@ impl DesktopHttpClient {
         }
         let mut headers = HashMap::new();
         for name in [header::CONTENT_TYPE, header::RETRY_AFTER] {
-            if let Some(value) = response.headers().get(&name).and_then(|v| v.to_str().ok()) {
-                if value.len() <= 1024 {
-                    headers.insert(name.as_str().to_owned(), value.to_owned());
-                }
+            if let Some(value) = response.headers().get(&name).and_then(|v| v.to_str().ok())
+                && value.len() <= 1024
+            {
+                headers.insert(name.as_str().to_owned(), value.to_owned());
             }
         }
         let body = self.read_vault_body(response, origin, generation).await?;
@@ -620,10 +620,9 @@ impl DesktopHttpClient {
                 .headers()
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
+                && value.len() <= 1024
             {
-                if value.len() <= 1024 {
-                    headers.insert("content-type".into(), value.to_owned());
-                }
+                headers.insert("content-type".into(), value.to_owned());
             }
             let body = self
                 .read_vault_body(resp, origin, expected_generation)

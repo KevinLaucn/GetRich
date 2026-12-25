@@ -55,6 +55,20 @@ pub enum IntegrationSettingsError {
     Unavailable,
 }
 
+type VaultwardenPublicRow = (Uuid, String, bool, Option<String>, Option<String>, bool);
+
+/// Connection write inputs must travel together; never format this struct as
+/// Debug because it may contain a plaintext master password.
+pub struct VaultwardenWrite<'a> {
+    pub expected: Option<Uuid>,
+    pub origin: &'a str,
+    pub enabled: bool,
+    pub verified_version: Option<&'a str>,
+    pub owner: &'a str,
+    pub vault_email: Option<&'a str>,
+    pub master_password: Option<&'a str>,
+}
+
 impl IntegrationSettingsStore {
     pub fn new(pool: PgPool, crypto: CredentialCrypto) -> Self {
         Self { pool, crypto }
@@ -71,7 +85,7 @@ impl IntegrationSettingsStore {
         &self,
         owner: Option<&str>,
     ) -> Result<VaultwardenConfigurationResponse, IntegrationSettingsError> {
-        let row: Option<(Uuid, String, bool, Option<String>, Option<String>, bool)> = sqlx::query_as(
+        let row: Option<VaultwardenPublicRow> = sqlx::query_as(
             "SELECT revision, origin, enabled, verified_version, CASE WHEN credential_owner=$1 THEN vault_email ELSE NULL END, COALESCE(credential_owner=$1 AND encrypted_master_password IS NOT NULL,false) FROM facai.vaultwarden_connection WHERE singleton",
         ).bind(owner).fetch_optional(&self.pool).await.map_err(|_| IntegrationSettingsError::Unavailable)?;
         Ok(row
@@ -133,14 +147,17 @@ impl IntegrationSettingsStore {
     /// only on explicit edit. A changed identity cannot inherit a previous secret.
     pub async fn write_vaultwarden(
         &self,
-        expected: Option<Uuid>,
-        origin: &str,
-        enabled: bool,
-        verified_version: Option<&str>,
-        owner: &str,
-        vault_email: Option<&str>,
-        master_password: Option<&str>,
+        input: VaultwardenWrite<'_>,
     ) -> Result<Option<Uuid>, IntegrationSettingsError> {
+        let VaultwardenWrite {
+            expected,
+            origin,
+            enabled,
+            verified_version,
+            owner,
+            vault_email,
+            master_password,
+        } = input;
         let revision = Uuid::new_v4();
         let rev = revision.to_string();
         let mut existing: Option<String> = None;

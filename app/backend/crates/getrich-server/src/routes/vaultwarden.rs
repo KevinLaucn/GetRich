@@ -14,6 +14,7 @@ use getrich_core::contracts::{
     VaultwardenTestResponse, VaultwardenUnlockRequest, VaultwardenUnlockResponse,
     VaultwardenUpdateRequest,
 };
+use getrich_db::integration_settings::VaultwardenWrite;
 use getrich_integrations::vaultwarden;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -251,15 +252,15 @@ pub async fn put_config(
     let _write_guard = admin.vaultwarden_write.lock().await;
     match admin
         .store
-        .write_vaultwarden(
+        .write_vaultwarden(VaultwardenWrite {
             expected,
-            &origin,
-            req.enabled,
-            version.as_deref(),
-            &owner,
-            vault_email.as_deref(),
-            password,
-        )
+            origin: &origin,
+            enabled: req.enabled,
+            verified_version: version.as_deref(),
+            owner: &owner,
+            vault_email: vault_email.as_deref(),
+            master_password: password,
+        })
         .await
     {
         Ok(Some(revision)) => {

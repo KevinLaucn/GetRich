@@ -35,19 +35,37 @@ These links are a **release template**, not a claim that an unreleased candidate
 
 ## Build from the exact source checkout
 
-Use the repository's fixed Node/npm and pinned Rust toolchain, rather than installing unpinned dependencies.
+Use the repository's fixed Node/npm and pinned Rust toolchain, rather than installing unpinned dependencies. Start from a fresh, clean checkout of the exact release commit (`<BUILD_SHA>`), and run these commands from the repository root. When building a modified source tree, do not identify it as the original release.
 
 ```sh
+export GETRICH_SOURCE_COMMIT="$(git rev-parse HEAD)"
 npm ci
 FACAI_ACCOUNT_API_BUILD=1 GETRICH_PRODUCTION_BUILD=1 npm run build --workspace @getrich/frontend
+CI=1 node scripts/release/prepare-client-notices.mjs dist --commit "$GETRICH_SOURCE_COMMIT"
 node scripts/release/check-native-vault-bundle.mjs dist
 ```
 
-On Windows, install the standard Tauri/NSIS build prerequisites and the pinned Rust toolchain, then run the checked-in desktop build. The existing CI provides an unsigned verification path: use an override JSON file containing `{"bundle":{"createUpdaterArtifacts":false}}` and run, from `app/desktop/windows/src-tauri`:
+Vite clears `dist` on each build, so generate the license and exact corresponding-source notices **after** Vite and before the bundle guard. The source commit must be exported **before** Vite so the in-app source link also identifies that exact commit.
+
+On Windows, install the standard Tauri/NSIS build prerequisites and the pinned Rust toolchain, then run the checked-in desktop build. The existing CI provides an unsigned verification path. From the repository root in PowerShell 7, for the same clean release checkout:
 
 ```powershell
-npm exec -- tauri build --bundles nsis --config <path-to-unsigned-override.json>
+$env:GETRICH_SOURCE_COMMIT = (git rev-parse HEAD).Trim()
+$env:CI = '1'
+npm ci
+$config = Join-Path $env:TEMP "getrich-unsigned-bundle.json"
+'{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -LiteralPath $config -Encoding utf8
+Push-Location app/desktop/windows/src-tauri
+try {
+    npm exec -- tauri build --bundles nsis --config $config
+    if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
+} finally {
+    Pop-Location
+}
+node scripts/release/check-native-vault-bundle.mjs dist
 ```
+
+The Tauri pre-build command prepares the installer and runs the desktop Vite build, which generates the npm and Windows-target Rust license notices before packaging.
 
 This allows building a locally installable client without the official release signing keys or private server configuration. Those credentials must not be included in the corresponding source. Configure your own update/signing infrastructure if publishing modified packages.
 

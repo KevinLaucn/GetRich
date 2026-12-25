@@ -6,7 +6,10 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use getrich_core::crypto::CredentialCrypto;
-use getrich_db::{integration_settings::IntegrationSettingsStore, pool::open_url_pool};
+use getrich_db::{
+    integration_settings::{IntegrationSettingsStore, VaultwardenWrite},
+    pool::open_url_pool,
+};
 use getrich_server::{
     auth::AccountSessionStore,
     config::{AppConfig, MailProviderMode, RuntimeMode},
@@ -599,15 +602,15 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     let fixture_password = "synthetic-vault-password-not-real";
     let rev = admin
         .store
-        .write_vaultwarden(
-            Some(prior),
-            fixture_url,
-            true,
-            Some("1.38.0"),
-            email,
-            Some(fixture_email),
-            Some(fixture_password),
-        )
+        .write_vaultwarden(VaultwardenWrite {
+            expected: Some(prior),
+            origin: fixture_url,
+            enabled: true,
+            verified_version: Some("1.38.0"),
+            owner: email,
+            vault_email: Some(fixture_email),
+            master_password: Some(fixture_password),
+        })
         .await
         .unwrap()
         .unwrap();
@@ -728,15 +731,15 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     );
     let newrev = admin
         .store
-        .write_vaultwarden(
-            Some(rev),
-            fixture_url,
-            true,
-            Some("1.38.0"),
-            email,
-            Some(fixture_email),
-            None,
-        )
+        .write_vaultwarden(VaultwardenWrite {
+            expected: Some(rev),
+            origin: fixture_url,
+            enabled: true,
+            verified_version: Some("1.38.0"),
+            owner: email,
+            vault_email: Some(fixture_email),
+            master_password: None,
+        })
         .await
         .unwrap()
         .unwrap();
@@ -762,15 +765,15 @@ async fn translate_commerce_and_shipping_e2e_postgres() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     admin
         .store
-        .write_vaultwarden(
-            Some(newrev),
-            fixture_url,
-            false,
-            Some("1.38.0"),
-            email,
-            Some(fixture_email),
-            None,
-        )
+        .write_vaultwarden(VaultwardenWrite {
+            expected: Some(newrev),
+            origin: fixture_url,
+            enabled: false,
+            verified_version: Some("1.38.0"),
+            owner: email,
+            vault_email: Some(fixture_email),
+            master_password: None,
+        })
         .await
         .unwrap()
         .unwrap();
