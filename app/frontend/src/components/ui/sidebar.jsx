@@ -1,5 +1,6 @@
 import * as React from "react"
 import { mergeProps } from "@base-ui/react/merge-props"
+import { Dialog } from "@base-ui/react/dialog"
 import { useRender } from "@base-ui/react/use-render"
 import { cva } from "class-variance-authority";
 import { cn } from "cn"
@@ -8,7 +9,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PanelLeftIcon } from "lucide-react"
@@ -42,6 +43,7 @@ function SidebarProvider({
 }) {
   const isMobile = useIsMobile()
   const [openMobile, setOpenMobile] = React.useState(false)
+  const [mobileSheetHandle] = React.useState(() => Dialog.createHandle())
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
@@ -93,9 +95,10 @@ function SidebarProvider({
     setOpen,
     isMobile,
     openMobile,
+    mobileSheetHandle,
     setOpenMobile,
     toggleSidebar,
-  }), [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar])
+  }), [state, open, setOpen, isMobile, openMobile, mobileSheetHandle, setOpenMobile, toggleSidebar])
 
   return (
     <SidebarContext.Provider value={contextValue}>
@@ -129,7 +132,9 @@ function Sidebar({
   dir,
   ...props
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const { isMobile, state, openMobile, setOpenMobile, mobileSheetHandle } = useSidebar()
+  // A modal must contain keyboard focus; focus the container, not a control.
+  const mobilePopup = React.useRef(null)
 
   if (collapsible === "none") {
     return (
@@ -148,12 +153,15 @@ function Sidebar({
 
   if (isMobile) {
     return (
-      <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
+      <Sheet open={openMobile} onOpenChange={setOpenMobile} handle={mobileSheetHandle} {...props}>
         <SheetContent
           dir={dir}
           data-sidebar="sidebar"
           data-slot="sidebar"
           data-mobile="true"
+          ref={mobilePopup}
+          initialFocus={mobilePopup}
+          tabIndex={-1}
           className="w-(--sidebar-width) bg-sidebar p-0 text-sidebar-foreground [&>button]:hidden"
           style={
             {
@@ -223,7 +231,23 @@ function SidebarTrigger({
   onClick,
   ...props
 }) {
-  const { toggleSidebar } = useSidebar()
+  const { toggleSidebar, isMobile, mobileSheetHandle } = useSidebar()
+
+  if (isMobile) {
+    return (
+      <SheetTrigger
+        handle={mobileSheetHandle}
+        render={<Button variant="ghost" size="icon-sm" className={className} />}
+        data-sidebar="trigger"
+        data-slot="sidebar-trigger"
+        onClick={onClick}
+        {...props}
+      >
+        <PanelLeftIcon />
+        <span className="sr-only">Toggle Sidebar</span>
+      </SheetTrigger>
+    )
+  }
 
   return (
     <Button

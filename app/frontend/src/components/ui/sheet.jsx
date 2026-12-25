@@ -45,6 +45,7 @@ function SheetContent({
   children,
   side = 'right',
   showCloseButton = true,
+  initialFocus = false,
   ...props
 }) {
   return (
@@ -59,7 +60,7 @@ function SheetContent({
           className,
         )}
         {...props}
-        initialFocus={false}
+        initialFocus={initialFocus}
         finalFocus={false}
       >
         {children}

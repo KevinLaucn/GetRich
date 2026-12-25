@@ -1,6 +1,6 @@
 {
   "name": "getrich",
-  "version": "0.1.60",
+  "version": "0.1.61",
   "private": true,
   "packageManager": "npm@11.12.1",
   "workspaces": [

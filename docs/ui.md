@@ -43,7 +43,7 @@ MCP 不可用时，明确说明不可用，继续核查项目已有组件与已�
 | 可折叠信息面板                     | [Collapsible](../app/frontend/src/components/ui/collapsible.jsx)，与已有 ReUI Frame 组合，业务字段留在所属模块。                                                                                                                                                                                                                                                                                                                   |
 | 图标与简短说明                     | 优先使用已安装的 Lucide；Tooltip 用现有 Base UI 实现，参考 [邮件详情操作](../app/frontend/src/features/mail/MailDetailActions.tsx)                                                                                                                                                                                                                                                                                                                           |
 
-WorkspaceSplit 可容纳由业务提供的可选导航栏。聊天使用双栏，列表上方以现有控件切换状态；邮件、设置、任务分类使用各自侧栏中的 `WorkspaceNavigation`。桌面工作区不显示顶部面包屑或大型模块页签；窄屏保留打开主导航的按钮。
+WorkspaceSplit 可容纳由业务提供的可选导航栏。聊天使用双栏，列表上方以现有控件切换状态；邮件、设置、任务分类使用各自侧栏中的 `WorkspaceNavigation`。桌面工作区不显示顶部面包屑或大型模块页签；窄屏保留打开主导航的按钮。 窄屏主导航作为模态侧栏时，焦点仅进入侧栏容器，不自动聚焦输入框或导航项；Tab 在侧栏内移动，Esc 关闭。
 
 邮件文件夹栏、邮件列表、聊天与设置双栏共用 `workspace-pane-inset`（宽屏四边 14px，窄屏 8px）。邮件列表的滚动容器横向贴边，实际记录行及加载骨架使用统一的 8px 左右边距，列表上下按宽窄屏保留 14/8px。栏内滚动用 `workspace-scroll-no-gutter` 避免浏览器再占一层宽度；标题、列表高亮和输入框不得重复补外围间距。
 

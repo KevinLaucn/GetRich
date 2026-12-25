@@ -32,7 +32,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Notify, watch};
 use tower::ServiceExt;
 
 const HOST: &str = "desk.example.test";
@@ -93,13 +93,25 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     // Simulate exactly the provider boundary without live credentials or mailbox requests.
     let hits = Arc::new(AtomicUsize::new(0));
     let limited = Arc::new(AtomicBool::new(false));
+    // Hold the first provider response until the test has locked the running
+    // job row. Result publication can then complete before queue acknowledgment.
+    let first_started = Arc::new(Notify::new());
+    let first_release = Arc::new(Notify::new());
+    let mock_started = Arc::clone(&first_started);
+    let mock_release = Arc::clone(&first_release);
     let mock_hits = Arc::clone(&hits);
     let mock_limited = Arc::clone(&limited);
     let mock = Router::new().route("/language/translate/v2", post(move |Json(body): Json<Value>| {
         let hits = Arc::clone(&mock_hits);
         let limited = Arc::clone(&mock_limited);
+        let started = Arc::clone(&mock_started);
+        let release = Arc::clone(&mock_release);
         async move {
             let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                started.notify_one();
+                release.notified().await;
+            }
             assert_eq!(body["format"], "text");
             assert_eq!(body["target"], "zh-CN");
             assert_eq!(body["q"][0], "Fresh inbound");
@@ -302,6 +314,17 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
 
     let (stop, stopping) = watch::channel(false);
     let worker = getrich_server::mail_translation::start(&state, stopping).unwrap();
+    tokio::time::timeout(Duration::from_secs(6), first_started.notified())
+        .await
+        .expect("first provider request");
+    let mut ack_gate = pool.begin().await.unwrap();
+    let first_job: uuid::Uuid = sqlx::query_scalar(
+        "SELECT id FROM facai.background_jobs WHERE queue='mail_translation' AND status='running' FOR UPDATE",
+    )
+    .fetch_one(&mut *ack_gate)
+    .await
+    .unwrap();
+    first_release.notify_one();
     assert_eq!(
         wait_for(&app, &message_url, cookie, "ready", None).await["translatedText"],
         r#"{"nodes":[{"id":"n0","text":"译文 1"}],"v":2}"#
@@ -309,7 +332,7 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
     limited.store(true, Ordering::SeqCst);
-    let (status, _) = request(
+    let (status, queued) = request(
         &app,
         "POST",
         MESSAGE,
@@ -320,6 +343,34 @@ async fn automatic_mail_translation_warms_results_and_recovers_from_rate_limit()
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        queued["status"], "pending",
+        "explicit retry must queue despite old result acknowledgment still running"
+    );
+    let retry_job: uuid::Uuid = sqlx::query_scalar(
+        "SELECT id FROM facai.background_jobs WHERE queue='mail_translation' AND status='pending'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_ne!(first_job, retry_job);
+    // Repeated retry while the replacement is genuinely pending must deduplicate.
+    let (status, again) = request(
+        &app,
+        "POST",
+        MESSAGE,
+        cookie,
+        Some(json!({
+            "accountId":account, "threadId":"thread-ref", "messageId":"msg-ref", "retry":true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["status"], "pending");
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM facai.background_jobs WHERE queue='mail_translation' AND status='pending'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(pending, 1);
+    ack_gate.commit().await.unwrap();
     let retry = wait_for(&app, &message_url, cookie, "pending", Some("rate_limited")).await;
     assert_eq!(
         retry["translatedText"],

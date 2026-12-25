@@ -110,8 +110,8 @@ audit: try {
           name: '测试访客', preview: '测试摘要', updatedAt: '2026-12-16T07:00:00Z',
           archived: false, unread: false };
         const data = {
-          inbox: { accounts: [account], conversations: [preview], failedAccountIds: [], truncated: false },
-          messages: { messages: [{ id: 'message', text: '测试历史消息', outgoing: false, sentAt: preview.updatedAt }] }
+          inbox: { accounts: [account], conversations: [preview], failedAccountIds: [], truncated: false, webhookChangeToken:'1:0' },
+          messages: { messages: [{ id: 'message', text: '测试历史消息', outgoing: false, sentAt: preview.updatedAt }], nextCursor:null }
         };
         localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"live"}');
         window.chatFixture = {
@@ -125,7 +125,8 @@ audit: try {
         window.fetch = (input, options) => {
           const path = new URL(input instanceof Request ? input.url : input, location.origin).pathname;
           if (path === '/api/account/session') return Promise.resolve(Response.json({ email: 'dialog-test@example.test', isSuperAdmin: true }));
-          const kind = path === '/api/account/chat/inbox' ? 'inbox'
+          if (path === '/api/account/chat/inbox/webhook-status') return Promise.resolve(Response.json({configured:true,changeToken:'1:0'}));
+          const kind = path === '/api/account/chat/inbox/page' ? 'inbox'
             : path === '/api/account/chat/inbox/messages' ? 'messages' : null;
           return kind ? new Promise((resolve) => pending[kind].push(resolve)) : browserFetch(input, options);
         };
@@ -361,7 +362,7 @@ audit: try {
   } else {
     // Strictly isolate the data plane while allowing the server-session bootstrap fixture.
     await call('Page.addScriptToEvaluateOnNewDocument', {
-      source: `${process.argv.includes('--workspace-fonts-only') ? "performance.setResourceTimingBufferSize(10000); if (!localStorage.getItem('fcj-account-profile:dialog-test@example.test')) " : ""}localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');
+      source: `${process.argv.includes('--workspace-fonts-only') ? "performance.setResourceTimingBufferSize(10000); " : ""}${process.argv.includes('--workspace-fonts-only') || process.argv.includes('--chat-data-only') ? "if (!localStorage.getItem('fcj-account-profile:dialog-test@example.test')) " : ""}localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"sample"}');
         const browserFetch = window.fetch; window.fetch = (input, options) => {
         if (new URL(input instanceof Request ? input.url : input, location.origin).pathname === '/api/account/session') {
           const vaultwardenOrigin = ${process.argv.includes('--workspace-tabs') ? "sessionStorage.getItem('focus-audit-vault-origin')" : 'null'};
@@ -812,33 +813,37 @@ audit: try {
     break audit;
   }
   if (chatLoadingAudit) {
-    const listBusy = "document.querySelector('.cx-entries')?.getAttribute('aria-busy')";
+    const list = '.cx-list-scroll';
+    const listBusy = "document.querySelector('.cx-list-scroll')?.getAttribute('aria-busy')";
     const detailBusy = "document.querySelector('.cx-detail')?.getAttribute('aria-busy')";
     await check(`${listBusy} === 'true' && ${detailBusy} === 'true' && window.chatFixture.pending.inbox.length === 1`);
-    await check("document.querySelectorAll('.cx-entries .cx-entry[aria-hidden=true]').length > 1");
+    await check("document.querySelectorAll('.cx-list-scroll [data-slot=skeleton]').length > 1");
     assert.equal(await evaluate("!!document.querySelector('.cx-detail-empty, .cx-empty')"), false);
     await evaluate("window.chatFixture.release('inbox')");
-    await check(`${listBusy} === 'false' && ${detailBusy} === 'true' && window.chatFixture.pending.messages.length === 1`);
+    await check(`${listBusy} === 'false' && !!document.querySelector('.cx-row')`);
+    await click('.cx-row');
+    await check(`${detailBusy} === 'true' && window.chatFixture.pending.messages.length === 1`);
     await check("document.querySelector('.cx-detail-head')?.textContent.includes('测试访客') && document.querySelectorAll('.cx-thread [data-slot=skeleton]').length > 1");
     await evaluate("window.chatFixture.release('messages')");
     await check(`${detailBusy} === 'false' && document.querySelector('.cx-thread').textContent.includes('测试历史消息')`);
+    await click('[data-chat-back]');
+    await check("!!document.querySelector('.cx-row')");
     await click('[aria-label="刷新会话"]');
-    await check('window.chatFixture.pending.inbox.length === 1 && window.chatFixture.pending.messages.length === 1');
-    await check(`${listBusy} === 'false' && ${detailBusy} === 'false' && document.querySelector('.cx-thread').textContent.includes('测试历史消息')`);
-    await evaluate("window.chatFixture.release('inbox', 'failed'); window.chatFixture.release('messages', 'failed')");
-    await check("document.querySelector('.cx-entries [role=alert]') && document.querySelector('.cx-detail [role=alert]') && document.querySelector('.cx-thread').textContent.includes('测试历史消息')");
+    await check("window.chatFixture.pending.inbox.length === 1");
+    await check(`${listBusy} === 'false' && document.querySelector('.cx-row').textContent.includes('测试访客')`);
+    await evaluate("window.chatFixture.release('inbox', 'failed')");
+    await check("document.querySelector('.cx-list-scroll').textContent.includes('加载下一页失败') && document.querySelector('.cx-row').textContent.includes('测试访客')");
     await call('Emulation.setDeviceMetricsOverride', { width: 720, height: 900, deviceScaleFactor: 1, mobile: false });
     await openPath('/app/chat');
     await check(`${listBusy} === 'true' && window.chatFixture.pending.inbox.length === 1`);
-    assert.equal(await evaluate("document.querySelector('.cx-list').scrollWidth <= document.querySelector('.cx-list').clientWidth"), true);
+    assert.equal(await evaluate(`document.querySelector('${list}').scrollWidth <= document.querySelector('${list}').clientWidth`), true);
     await evaluate("window.chatFixture.release('inbox', 'empty')");
-    await check(`${listBusy} === 'false' && document.querySelector('.cx-empty')?.textContent.includes('暂无匹配会话')`);
-    assert.equal(await evaluate("!!document.querySelector('.cx-entries [data-slot=skeleton], .cx-detail [data-slot=skeleton]')"), false);
+    await check(`${listBusy} === 'false' && !document.querySelector('.cx-row') && document.querySelector('${list}').textContent.includes('暂无会话')`);
+    assert.equal(await evaluate("!!document.querySelector('.cx-list-scroll [data-slot=skeleton]')"), false);
     await openPath('/app/chat');
     await check(`${listBusy} === 'true' && window.chatFixture.pending.inbox.length === 1`);
     await evaluate("window.chatFixture.release('inbox', 'failed')");
-    await check(`${listBusy} === 'false' && !!document.querySelector('.cx-entries [role=alert]')`);
-    assert.equal(await evaluate("!!document.querySelector('.cx-entries [data-slot=skeleton], .cx-detail [data-slot=skeleton]')"), false);
+    await check(`${listBusy} === 'false' && !!document.querySelector('.cx-list-scroll [role=alert]')`);
     console.log('Chat loading: conversation and history placeholders, retained rows on failed refresh, and narrow empty state.');
     break audit;
   }
@@ -1449,11 +1454,13 @@ audit: try {
       id:'LT-001', status:'open', channel:'web', replies:['浏览器旧版本留言'], unread:true,
     }]));`);
     await openPath('/app/chat');
+    await click('[data-chat-row-key="LT-001"]');
     await check("document.querySelector('[aria-label=聊天记录]')?.textContent.includes('浏览器旧版本留言')");
     assert.equal(await evaluate("!!document.querySelector('[data-workspace-content]') && !document.querySelector('[data-workspace-panel] > [role=tablist]')"), true);
     await click('[aria-label=标记星标]');
     await check("JSON.parse(localStorage.getItem('fcj-chat')).find(x=>x.id==='LT-001')?.starred");
     await openPath('/app/chat');
+    await click('[data-chat-row-key="LT-001"]');
     await check("!!document.querySelector('[aria-label=取消星标]')");
     await check("document.querySelector('[aria-label=聊天记录]')?.textContent.includes('浏览器旧版本留言')");
     await check("!!document.querySelector('.cx-composer input[type=file]')");
@@ -1479,9 +1486,10 @@ audit: try {
     await check("!document.querySelector('[role=dialog][data-open]')");
     await evaluate(`localStorage.setItem('fcj-account-profile:dialog-test@example.test', '{"dataSource":"live"}');`);
     await openPath('/app/chat');
-    await check("!!document.querySelector('.cx-detail') && !document.querySelector('.cx-entry')");
+    await check("!!document.querySelector('.cx-detail') && !document.querySelector('.cx-row')");
     assert.ok(await evaluate("!document.body.textContent.includes('浏览器旧版本留言')"));
-    assert.deepEqual(await evaluate(channelLabels), ['全部渠道']);
+    assert.equal(await evaluate("!!document.querySelector('[aria-label=社媒账号筛选]')"), false);
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('[aria-label=会话分类] [data-workspace-row]')].map(row=>row.dataset.workspaceRow)"), ['all','unread','archived']);
     console.log('Chat example legacy data, reload persistence, lightbox and live-mode isolation verified.');
     break audit;
   }
@@ -1499,15 +1507,15 @@ audit: try {
         await openPath(path);
         await routeCheck(path);
         await check(`(() => {
-          const page = document.querySelector('[data-slot=tabs-content]:not([hidden]) > .business-content');
+          const page = document.querySelector('[data-workspace-content] > .business-content');
           return !!page?.firstElementChild && !page.querySelector(':scope > [aria-label="正在加载页面"]');
         })()`);
         const metrics=await evaluate(`(() => {
-          const page=document.querySelector('[data-slot=tabs-content]:not([hidden]) > .business-content');
-          const viewport=page.closest('[data-slot=tabs-content]');
+          const page=document.querySelector('[data-workspace-content] > .business-content');
+          const viewport=page.closest('[data-workspace-content]');
           const visiblePanes=[...page.querySelectorAll('.workspace-split-main,.workspace-split-sidebar')].filter(n=>n.getClientRects().length);
           const body=document.documentElement;
-          return { page:page.clientWidth, content:page.scrollWidth, tabs:viewport.clientWidth, viewport:body.clientWidth,
+          return { page:page.clientWidth, content:page.scrollWidth, panel:viewport.clientWidth, viewport:body.clientWidth,
             document:body.scrollWidth, paneOverflow:visiblePanes.some(n=>n.scrollWidth>n.clientWidth+2) };
         })()`);
         assert.ok(metrics.page>0 && metrics.content<=metrics.page+2 && metrics.document<=metrics.viewport+2 &&
@@ -1524,23 +1532,26 @@ audit: try {
       const article=await evaluate(`(() => {
         const node=document.querySelector('.mx-thread-letter');
         return { width: Math.round(node.getBoundingClientRect().width),
-          available:node.parentElement.clientWidth, scroll:node.scrollWidth, inner:node.clientWidth };
+          available:node.parentElement.clientWidth, scroll:node.scrollWidth, inner:node.clientWidth,
+          readingLimit:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--width-workspace-reading')) };
       })()`);
-      assert.ok(Math.abs(article.width - Math.min(896,article.available))<=2 &&
+      assert.ok(Number.isFinite(article.readingLimit) && Math.abs(article.width - Math.min(article.readingLimit,article.available))<=2 &&
         article.scroll<=article.inner+2,JSON.stringify({width,...article}));
       await openPath('/app/chat');
       await routeCheck('/app/chat');
-      await click('.cx-entry');
+      await click('.cx-row');
       await check("!!document.querySelector('.cx-detail-head')?.getClientRects().length && !!document.querySelector('.cx-thread')");
       const chat=await evaluate(`(() => {
         const pane=document.querySelector('.cx-detail');
         const thread=document.querySelector('.cx-thread');
         const bubbles=[...thread.querySelectorAll('.cx-turn-body')];
         return { thread:thread.clientWidth, pane:pane.clientWidth, bubbles:bubbles.length,
+          available:thread.parentElement.clientWidth,
+          readingLimit:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--width-workspace-reading')),
           overflow:bubbles.some(n=>n.scrollWidth>n.clientWidth+2), scroll:thread.scrollWidth };
       })()`);
       assert.ok(chat.bubbles>0 && !chat.overflow && chat.scroll<=chat.thread+2 &&
-        chat.thread>=chat.pane-32,JSON.stringify({width,...chat}));
+        Number.isFinite(chat.readingLimit) && Math.abs(chat.thread-Math.min(chat.available,chat.readingLimit))<=2,JSON.stringify({width,...chat}));
       console.log(`Mail reading column and chat detail verified at ${width}px`);
     }
     break audit;
@@ -1557,13 +1568,9 @@ audit: try {
     await openPath(path);
     await routeCheck(path);
     await bodyFocus();
-    assert.equal(
-      await evaluate(
-        "document.querySelector('[data-slot=tabs-content]:not([hidden])')?.getAttribute('tabindex')",
-      ),
-      null,
-      path,
-    );
+    assert.equal(await evaluate("document.querySelectorAll('[data-workspace-content]').length"), 1, path);
+    assert.equal(await evaluate("document.querySelector('[data-workspace-content]').getAttribute('tabindex')"), null, path);
+    assert.equal(await evaluate("document.querySelectorAll('[data-workspace-panel] > [role=tablist]').length"), 0, path);
     await ok(path + ' arrival');
   }
   const listRow = '.mx-row';
@@ -1811,15 +1818,16 @@ audit: try {
   );
   await click('[data-workspace-back]');
   await check("location.pathname==='/app/settings' && document.activeElement===document.body");
-  await click('[aria-label=打开导航]');
+  await pointer('[aria-label=打开导航]');
   await check(
-    "!!document.querySelector('[data-slot=sheet-content][data-open]') && !document.activeElement.closest('[data-slot=sheet-content]')",
+    "document.activeElement === document.querySelector('[data-sidebar=sidebar][data-mobile=true][data-open]')",
+    // Focus the modal container, never an input or navigation item automatically.
   );
   await key('Tab', 'Tab', 9);
-  await check("!!document.activeElement.closest('[data-slot=sheet-content]')");
+  await check("!!document.activeElement.closest('[data-sidebar=sidebar][data-mobile=true]')");
   await key('Escape', 'Escape', 27);
-  await check("!document.querySelector('[data-slot=sheet-content][data-open]')");
-  await check("!document.activeElement.closest('[data-slot=sheet-content]')");
+  await check("!document.querySelector('[data-sidebar=sidebar][data-mobile=true][data-open]')");
+  await check("!document.activeElement.closest('[data-sidebar=sidebar][data-mobile=true]')");
   assert.notEqual(await evaluate("document.activeElement.getAttribute('aria-label')"), '打开导航');
   await ok('mobile navigation Sheet');
   console.log(JSON.stringify(record, null, 2));
