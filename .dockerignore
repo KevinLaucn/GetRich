@@ -2,6 +2,7 @@
 !Dockerfile
 !Cargo.toml
 !Cargo.lock
+!LICENSE.md
 !app
 !app/backend
 !app/backend/crates
@@ -9,6 +10,8 @@
 !app/backend/migrations
 !app/backend/migrations/*.sql
 !app/desktop
+!app/desktop/LICENSE
+!app/desktop/NOTICE.md
 !app/desktop/core
 !app/desktop/core/**
 !app/desktop/updates
@@ -20,6 +23,8 @@
 !package-lock.json
 !app/frontend
 !app/frontend/package.json
+!app/frontend/LICENSE
+!app/frontend/NOTICE.md
 !app/frontend/vite.config.js
 !app/frontend/tsconfig.json
 !app/frontend/index.html
@@ -41,6 +46,13 @@
 !scripts
 !scripts/build
 !scripts/build/compress-web-assets.mjs
+!scripts/release
+!scripts/release/check-native-vault-bundle.mjs
+!scripts/release/prepare-client-notices.mjs
+!docs
+!docs/brands.md
+!docs/notices
+!docs/notices/**
 **/.env*
 **/*.pem
 **/*.key
