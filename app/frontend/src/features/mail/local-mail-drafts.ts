@@ -1,9 +1,10 @@
 import type { LiveMailComposerSpec } from './LiveMailComposer';
-import { isDesktopRuntime } from '@/lib/platform';
+import { getActiveDesktopServer, isDesktopRuntime } from '@/lib/platform';
 
 const storeName = 'drafts';
 const indexName = 'draft-index';
 const sendIndexName = 'pending-intent';
+const directoryName = 'mailbox-directory';
 const databaseName = 'getrich-mail-drafts';
 const previewLimit = 600;
 
@@ -130,11 +131,13 @@ async function draftTransaction<T>(
   work: (tx: IDBTransaction) => () => T,
 ): Promise<T> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 2);
+    const request = indexedDB.open(databaseName, 3);
     let blocked = false;
     request.onupgradeneeded = ({ oldVersion }) => {
       const database = request.result;
       const tx = request.transaction as IDBTransaction;
+      if (oldVersion < 3) database.createObjectStore(directoryName);
+      if (oldVersion >= 2) return;
       const index = database.createObjectStore(indexName);
       index.createIndex(sendIndexName, 'intentLookup');
       if (oldVersion === 0) {
@@ -174,57 +177,106 @@ async function draftTransaction<T>(
   }
 }
 
-export interface UnboundMailDraft {
-  mailbox: string;
-  id: string;
-  updatedAt: number;
-  subject: string;
-  pending: boolean;
+interface VerifiedMailboxDirectory {
+  checkedAt: number;
+  connected?: string[];
+  disconnected?: Record<string, number>;
 }
 
-/**
- * Recovery only: neither the previous opaque mailbox ID nor its address proves
- * that a newly-authorized Google identity owns the previous mailbox. Inspect
- * the signed-in owner's local index; never enumerate another owner's records
- * or return orphan rows to the normal composer/send reconciliation paths.
- */
-export function canRecoverUnboundMailDrafts(): boolean {
-  // Web IndexedDB is isolated by a real server origin. Tauri uses one WebView
-  // origin across server profiles and the legacy keys contain no server ID.
-  // Never enumerate or export orphan data from this ambiguous namespace.
-  return !isDesktopRuntime() && ['http:', 'https:'].includes(globalThis.location?.protocol ?? '');
+function directoryKey(owner: string): string[] | undefined {
+  const normalizedOwner = owner.trim().toLowerCase();
+  const server = isDesktopRuntime() ? getActiveDesktopServer() : globalThis.location?.origin;
+  return normalizedOwner && server ? [server, normalizedOwner] : undefined;
 }
 
-export async function listUnboundMailDrafts(
+function deleteMailboxDrafts(
+  tx: IDBTransaction,
+  range: IDBKeyRange,
+  shouldRemove: (mailbox: string) => boolean,
+  before: number,
+  isCurrent: () => boolean,
+): void {
+  const cursorRequest = tx.objectStore(indexName).openCursor(range);
+  cursorRequest.onsuccess = () => {
+    if (!isCurrent()) { tx.abort(); return; }
+    const cursor = cursorRequest.result;
+    if (!cursor) return;
+    const key = cursor.primaryKey;
+    const row = cursor.value as MailDraftIndexRow;
+    if (Array.isArray(key) && key.length === 3 &&
+      typeof key[1] === 'string' && typeof key[2] === 'string' &&
+      shouldRemove(key[1]) && row.updatedAt <= before) {
+      tx.objectStore(storeName).delete(key);
+      cursor.delete();
+    }
+    cursor.continue();
+  };
+}
+
+/** Reconcile only actual successful directory reads. A durable freshness
+ * record in the same transaction prevents old responses and late writes
+ * (including writes from another tab) from recreating removed mailboxes.
+ * Desktop's old draft keys lack a server ID, so only web can sweep absent
+ * identities; desktop records the verified server directory but never sweeps
+ * another server's legacy rows. No provider requests or body reads. */
+export async function removeUnboundMailDrafts(
   owner: string,
   connectedMailboxes: readonly string[],
-): Promise<UnboundMailDraft[]> {
-  if (!canRecoverUnboundMailDrafts()) throw new Error('旧本机草稿缺少可验证的服务器归属。');
-  const normalizedOwner = owner.trim().toLowerCase();
-  if (!normalizedOwner) throw new Error('Missing local draft owner');
+  directoryStartedAt: number,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const key = directoryKey(owner);
+  if (!key || !isCurrent()) return;
   const connected = new Set(connectedMailboxes);
-  return draftTransaction('readonly', indexName, (tx) => {
-    const rows: UnboundMailDraft[] = [];
-    // IndexedDB orders strings before array keys, so this range contains all
-    // [owner, mailbox, draft] keys for exactly this owner, including Unicode.
-    const range = IDBKeyRange.bound([normalizedOwner], [normalizedOwner, []]);
-    const cursorRequest = tx.objectStore(indexName).openCursor(range);
-    cursorRequest.onsuccess = () => {
-      const cursor = cursorRequest.result;
-      if (!cursor) return;
-      const key = cursor.primaryKey;
-      if (Array.isArray(key) && key.length === 3 &&
-          key[0] === normalizedOwner && typeof key[1] === 'string' &&
-          typeof key[2] === 'string' && !connected.has(key[1])) {
-        const row = cursor.value as MailDraftIndexRow;
-        rows.push({
-          mailbox: key[1], id: key[2], updatedAt: row.updatedAt,
-          subject: row.subject, pending: Boolean(row.sendIntent),
-        });
+  await draftTransaction('readwrite', [storeName, indexName, directoryName], (tx) => {
+    const directory = tx.objectStore(directoryName);
+    const read = directory.get(key) as IDBRequest<VerifiedMailboxDirectory | undefined>;
+    read.onsuccess = () => {
+      if (!isCurrent()) { tx.abort(); return; }
+      const previous = read.result;
+      if (previous && previous.checkedAt >= directoryStartedAt) return;
+      const disconnected = Object.fromEntries(Object.entries(previous?.disconnected ?? {})
+        .filter(([, removedAt]) => removedAt >= directoryStartedAt));
+      directory.put({ checkedAt: directoryStartedAt, connected: [...connected], disconnected }, key);
+      if (!isDesktopRuntime() && ['http:', 'https:'].includes(globalThis.location?.protocol ?? '')) {
+        const normalizedOwner = owner.trim().toLowerCase();
+        const range = IDBKeyRange.bound([normalizedOwner], [normalizedOwner, []]);
+        deleteMailboxDrafts(tx, range, (mailbox) => !connected.has(mailbox), directoryStartedAt, isCurrent);
       }
-      cursor.continue();
     };
-    return () => rows.sort((a, b) => b.updatedAt - a.updatedAt);
+    return () => undefined;
+  });
+}
+
+/** Exact identity returned by a successful disconnect. The local copy,
+ * including pending-send metadata, is removed; the server's durable send
+ * ledger and Gmail objects are untouched. */
+export async function removeDisconnectedMailboxDrafts(
+  owner: string,
+  mailbox: string,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const key = directoryKey(owner);
+  if (!key || !mailbox || !isCurrent()) return;
+  const scope = [owner.trim().toLowerCase(), mailbox];
+  const confirmedAt = Date.now();
+  await draftTransaction('readwrite', [storeName, indexName, directoryName], (tx) => {
+    const directory = tx.objectStore(directoryName);
+    const read = directory.get(key) as IDBRequest<VerifiedMailboxDirectory | undefined>;
+    read.onsuccess = () => {
+      if (!isCurrent()) { tx.abort(); return; }
+      const previous = read.result;
+      // A newer verified reconnect must not be undone by a late cleanup.
+      if (previous && previous.checkedAt > confirmedAt && previous.connected?.includes(mailbox)) return;
+      directory.put({
+        ...previous,
+        checkedAt: previous?.checkedAt ?? 0,
+        disconnected: { ...previous?.disconnected, [mailbox]: confirmedAt },
+      }, key);
+      const range = IDBKeyRange.bound(scope, [...scope, []]);
+      deleteMailboxDrafts(tx, range, (id) => id === mailbox, confirmedAt, isCurrent);
+    };
+    return () => undefined;
   });
 }
 
@@ -269,18 +321,31 @@ export function localMailDraftStore(owner: string, mailbox: string) {
       });
     },
     async update(id: string, apply: (previous?: StoredMailDraft) => StoredMailDraft | undefined): Promise<MailDraftIndexRow | undefined> {
-      return transaction('readwrite', [storeName, indexName], (tx) => {
+      const directoryScope = directoryKey(owner);
+      return transaction('readwrite', [storeName, indexName, directoryName], (tx) => {
         const store = tx.objectStore(storeName);
-        const request = store.get(key(id)) as IDBRequest<StoredMailDraft | undefined>;
         let projection: MailDraftIndexRow | undefined;
-        request.onsuccess = () => {
-          const next = apply(request.result);
-          if (next) {
-            projection = indexDraft(next, scope);
-            store.put(next, key(id));
-            tx.objectStore(indexName).put(projection, key(id));
-          }
+        const write = () => {
+          const request = store.get(key(id)) as IDBRequest<StoredMailDraft | undefined>;
+          request.onsuccess = () => {
+            const next = apply(request.result);
+            if (next) {
+              projection = indexDraft(next, scope);
+              store.put(next, key(id));
+              tx.objectStore(indexName).put(projection, key(id));
+            }
+          };
         };
+        if (!directoryScope) write();
+        else {
+          const read = tx.objectStore(directoryName).get(directoryScope) as IDBRequest<VerifiedMailboxDirectory | undefined>;
+          read.onsuccess = () => {
+            const current = read.result;
+            if (current?.disconnected?.[mailbox] ||
+                (current?.connected && !current.connected.includes(mailbox))) return;
+            write();
+          };
+        }
         return () => projection;
       });
     },

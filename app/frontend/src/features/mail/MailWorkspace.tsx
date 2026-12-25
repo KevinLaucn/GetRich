@@ -749,6 +749,8 @@ export function MailWorkspace({
     >
       <MailSidebar
         folder={attachments || workflowView ? null : folder}
+        workflowView={workflowView ? view : undefined}
+        onWorkflowChange={selectView}
         query={q}
         searchLabel={attachments ? '搜索附件' : '搜索邮件'}
         onSearch={(value) => {

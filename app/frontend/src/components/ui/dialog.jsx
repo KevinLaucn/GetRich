@@ -3,7 +3,7 @@ import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { cn } from 'cn';
 
 import { ariaShortcut, dialogDismissBinding, shortcutHint } from '@/lib/shortcuts/bindings';
-import { Button } from '@/components/ui/button';
+import { Button } from "@/components/ui/button";
 import { XIcon } from 'lucide-react';
 import './dialog-chrome.css';
 

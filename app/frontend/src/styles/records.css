@@ -91,6 +91,18 @@
   opacity: 0;
 }
 
+/* The shell has a tinted backdrop, so the same list state needs a little more contrast. */
+.workspace-rail-item {
+  --surface-row-hover: var(--surface-rail-hover);
+  --surface-row-current: var(--surface-rail-current);
+}
+/* The optical adjustment is limited to main navigation glyphs, not text or the selection surface. */
+.workspace-rail-route > svg:first-child {
+  color: var(--color-rail-icon);
+}
+.workspace-rail-route[aria-current='page'] > svg:first-child {
+  color: var(--color-rail-icon-current);
+}
 /* These controls are used repeatedly: paint the state on the item, not on a moving overlay. */
 :is(.workspace-row-list [data-workspace-row], .workspace-rail-item, .workspace-menu-rows .workspace-menu-item) {
   transition: none;

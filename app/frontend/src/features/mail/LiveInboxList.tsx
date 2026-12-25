@@ -756,7 +756,9 @@ export function LiveInbox({
         >
 
           {page.error != null && !classificationPending && (
-            <MailReadError error={page.error} retry={() => void page.load(page.cursor)} />
+            <div className={listEntries.length ? 'px-(--space-workspace-toolbar-inline)' : 'flex min-h-full items-center justify-center workspace-pane-inset'}>
+              <MailReadError centered={!listEntries.length} error={page.error} retry={() => void page.load(page.cursor)} />
+            </div>
           )}
           {page.pending && !page.error && !listEntries.length && !waitingForRows && <MailLoading fillList grouped />}
           {!page.pending && !page.error && !waitingForRows && !listEntries.length && (term || !page.cursor) && (

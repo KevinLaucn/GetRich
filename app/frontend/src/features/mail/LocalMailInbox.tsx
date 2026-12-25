@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { notify } from '@/components/common/notifications';
-import { Modal } from '@/components/common/Modal';
-import { downloadAttachmentBlob } from '@/lib/local-attachment-store';
-import { exportUnboundMailDraft } from './local-mail-draft-recovery';
 import { EmptyTrayIllustration } from '@/components/list';
 import { desktopPlatform, isDesktopRuntime } from '@/lib/platform';
 import { getActiveCacheScopeKey, getCacheSessionGeneration, getMemoryCacheScope, subscribeCacheScope, getUiViewState, invalidateMailAfterSend, removePersistentIdbEntries, setUiViewState } from '@/lib/query-client';
@@ -17,7 +14,6 @@ import { WorkspaceSplit, WorkspaceSplitMain, WorkspaceSplitSidebar } from '@/com
 import { DateGroupHeader } from '@/components/common/datetime';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert';
 import { resolveMailThreadRoute, cancelMailSend, readMailSendStatus, releaseMailSend, sendMailMessage } from '@/services/integrations/mail';
 import { navigateTo, subscribeToPath } from '@/lib/browser-navigation';
 import { isMailThreadId, workspaceSettingsPath } from '@/config/page-paths';
@@ -31,7 +27,7 @@ import { mailListCorrespondent } from './mail-list-correspondent';
 import { mailRecipients, recipientIdentity } from './mail-recipients';
 import { useLiveMailboxPictures } from './useLiveMailboxPictures';
 import type { MailSendRequest } from '@/services/http-client';
-import { previewMailDraftIndex, localMailDraftStore, listUnboundMailDrafts, canRecoverUnboundMailDrafts, type MailDraftIndexRow, type StoredMailDraft, type UnboundMailDraft } from './local-mail-drafts';
+import { previewMailDraftIndex, localMailDraftStore, type MailDraftIndexRow, type StoredMailDraft } from './local-mail-drafts';
 import { useCachedMailAccounts } from './useAccountMailPreferences';
 import type { MailComposeDraft } from './MailComposeForm';
 import { type LiveThreadItem, type LiveMessageDetail, type LiveMailbox, type OptimisticMailReply, type LocalSentAttempt, pendingSentAttempt, optimisticReplySnippet, type LiveMailWorkspaceProps, dateFields, subject, getErrorInfo, folderEmptyCopy, MailState, MailLoading, MailReadError, type OpenedThread } from './live-mail-workspace-shared';
@@ -265,118 +261,6 @@ export function LocalInbox({
   activeDraftMailbox.current = mailboxId;
   const connectedDraftMailboxes = useRef<string[]>([]);
   connectedDraftMailboxes.current = accounts.map(({ id }) => id);
-  // Migration/identity changes can leave valid, authoritative local drafts under
-  // an old opaque mailbox key. Keep them separate from the active Gmail lists;
-  // a matching address without an old verified Google subject is not evidence
-  // that a replacement mailbox owns them.
-  const connectedRecoveryScope = JSON.stringify(accounts.map(({ id }) => id).sort());
-  const recoveryScope = JSON.stringify([accountEmail, getCacheSessionGeneration(), connectedRecoveryScope]);
-  const activeRecoveryScope = useRef(recoveryScope);
-  activeRecoveryScope.current = recoveryScope;
-  const [recoveryList, setRecoveryList] = useState<{
-    scope: string; rows?: UnboundMailDraft[]; error?: boolean;
-  }>();
-  const [recoveryDialogScope, setRecoveryDialogScope] = useState<string>();
-  const [recoveryRevision, setRecoveryRevision] = useState(0);
-  const [recoveringScope, setRecoveringScope] = useState<string>();
-  const recoveryController = useRef<AbortController | null>(null);
-  const recoveryAllowed = canRecoverUnboundMailDrafts();
-  const recoveryEnabled = recoveryAllowed && (inDrafts || !account) && !accountsQuery.isPending && !accountsQuery.error;
-  useEffect(() => {
-    if (!recoveryEnabled) return;
-    let active = true;
-    const generation = getCacheSessionGeneration();
-    const current = () => active && generation === getCacheSessionGeneration() &&
-      recoveryScope === activeRecoveryScope.current;
-    listUnboundMailDrafts(accountEmail, JSON.parse(connectedRecoveryScope) as string[]).then(
-      (rows) => { if (current()) setRecoveryList({ scope: recoveryScope, rows }); },
-      () => { if (current()) setRecoveryList({ scope: recoveryScope, error: true }); },
-    );
-    return () => { active = false; };
-  }, [accountEmail, connectedRecoveryScope, recoveryEnabled, recoveryScope, recoveryRevision]);
-  useEffect(() => () => {
-    recoveryController.current?.abort();
-    recoveryController.current = null;
-  }, [recoveryScope]);
-  const recoveryRows = recoveryList?.scope === recoveryScope ? recoveryList.rows : undefined;
-  const recoveryError = recoveryList?.scope === recoveryScope && recoveryList.error;
-  const closeRecovery = () => {
-    recoveryController.current?.abort();
-    recoveryController.current = null;
-    setRecoveringScope(undefined);
-    setRecoveryDialogScope(undefined);
-  };
-  const exportRecovery = async (entry: UnboundMailDraft) => {
-    if (!canRecoverUnboundMailDrafts() || recoveryController.current || connectedDraftMailboxes.current.includes(entry.mailbox)) return;
-    const controller = new AbortController();
-    const generation = getCacheSessionGeneration();
-    recoveryController.current = controller;
-    setRecoveringScope(recoveryScope);
-    const current = () => recoveryController.current === controller && !controller.signal.aborted &&
-      activeRecoveryScope.current === recoveryScope && generation === getCacheSessionGeneration() && canRecoverUnboundMailDrafts();
-    try {
-      const archive = await exportUnboundMailDraft(accountEmail, entry, controller.signal);
-      if (current()) downloadAttachmentBlob(archive, '本机邮件草稿.zip');
-    } catch (error) {
-      if (current()) notify.error({
-        title: '导出草稿失败，原草稿仍保留',
-        description: error instanceof Error ? error.message : undefined,
-      });
-    } finally {
-      if (recoveryController.current === controller) {
-        recoveryController.current = null;
-        setRecoveringScope(undefined);
-      }
-    }
-  };
-  const recoveryNotice = !recoveryAllowed ? (
-    <Alert variant="warning" className="mb-3">
-      <AlertTitle>旧邮箱本机草稿恢复限制</AlertTitle>
-      <AlertDescription>
-        桌面客户端的旧草稿未记录所属服务器。为防止切换服务器时泄露草稿，不提供旧邮箱草稿的恢复或导出；原记录保持不变。
-      </AlertDescription>
-    </Alert>
-  ) : recoveryRows?.length ? (
-    <Alert variant="warning" className="mb-3">
-      <AlertTitle>有 {recoveryRows.length} 封本机草稿属于未连接的邮箱</AlertTitle>
-      <AlertDescription>
-        原草稿未删除。为避免账号串号或重复发送，不会自动迁入新邮箱。
-        <Button type="button" size="sm" variant="outline" onClick={() => setRecoveryDialogScope(recoveryScope)}>
-          恢复旧邮箱草稿
-        </Button>
-      </AlertDescription>
-    </Alert>
-  ) : recoveryError ? (
-    <Alert variant="warning" className="mb-3">
-      <AlertTitle>暂时无法检查旧邮箱的本机草稿</AlertTitle>
-      <AlertDescription>
-        <Button type="button" size="sm" variant="outline" onClick={() => setRecoveryRevision((n) => n + 1)}>重试</Button>
-      </AlertDescription>
-    </Alert>
-  ) : null;
-  const recoveryDialog = recoveryEnabled && recoveryDialogScope === recoveryScope && recoveryRows?.length ? (
-    <Modal title="恢复旧邮箱草稿" close={closeRecovery}>
-      <Alert variant="warning">
-        <AlertDescription>
-          仅下载本机草稿备份（含正文、富文本和本机附件），不会发送邮件或绑定到其他邮箱。若发送结果未知，请先核对旧邮箱的已发送邮件，切勿直接重发。
-        </AlertDescription>
-      </Alert>
-      <ul className="grid gap-2">
-        {recoveryRows.map((row) => (
-          <li key={JSON.stringify([row.mailbox, row.id])} className="flex items-center justify-between gap-2">
-            <span className="min-w-0 break-words">
-              {row.subject || '（无主题）'}{row.pending ? ' · 发送结果待确认' : ''}
-            </span>
-            <Button type="button" variant="outline" size="sm" disabled={recoveringScope === recoveryScope}
-              aria-label={`导出草稿：${row.subject || '（无主题）'}`}
-              onClick={() => void exportRecovery(row)}>
-              导出备份
-            </Button>
-          </li>
-        ))}
-      </ul>
-    </Modal>
-  ) : null;
   useEffect(() => () => {
     openDraftAttempt.current?.abort();
   }, [accountEmail, mailboxId]);
@@ -384,7 +268,8 @@ export function LocalInbox({
   const persistDraft = useCallback(async (spec: LiveMailComposerSpec, expectedIntent?: string) => {
     const mailbox = spec.localDraftMailbox;
     const id = spec.localDraftId;
-    if (!id || !mailbox || accountEmail !== currentDraftOwner.current) return;
+    if (!id || !mailbox || accountEmail !== currentDraftOwner.current ||
+        !connectedDraftMailboxes.current.includes(mailbox)) return;
     const tombstone = draftTombstone(mailbox, id);
     if (deletedDraftIds.current.has(tombstone)) return;
     const store = localMailDraftStore(accountEmail, mailbox);
@@ -394,7 +279,8 @@ export function LocalInbox({
       : undefined;
     try {
       const saved = await store.update(id, (previous) => {
-        if (generation !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) return undefined;
+        if (generation !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current ||
+            !connectedDraftMailboxes.current.includes(mailbox)) return undefined;
         if (deletedDraftIds.current.has(tombstone)) return undefined;
         if (expectedIntent) {
           if (previous?.composer.retryPayload?.requestKey !== expectedIntent) return undefined;
@@ -440,10 +326,12 @@ export function LocalInbox({
     if (!spec.localDraftId || !spec.localDraftMailbox) throw new Error('无法确定草稿，邮件未发送。');
     const session = getCacheSessionGeneration();
     const mailbox = spec.localDraftMailbox;
+    if (!connectedDraftMailboxes.current.includes(mailbox)) throw new Error('邮箱已移除，邮件未发送。');
     const local = await localMailDraftStore(accountEmail, mailbox).getIndex(spec.localDraftId);
     if (session !== getCacheSessionGeneration() || accountEmail !== currentDraftOwner.current) {
       throw new Error('登录已切换，邮件未发送。请重新打开草稿。');
     }
+    if (!connectedDraftMailboxes.current.includes(mailbox)) throw new Error('邮箱已移除，邮件未发送。');
     if (local?.sendIntent || local?.updatedAt !== spec.localDraftUpdatedAt) {
       throw new Error('本机草稿已在别处更改，请重新打开草稿。');
     }
@@ -644,7 +532,8 @@ export function LocalInbox({
     writableAccounts.find(({ id }) => id === account?.id) ??
     writableAccounts.find(({ id }) => id === defaultAccountId) ??
     writableAccounts[0];
-  const composerAccount = composer
+  const composerAccount = composer &&
+    (!composer.localDraftMailbox || accounts.some(({ id }) => id === composer.localDraftMailbox))
     ? (accounts.find(({ id }) => id === composer.accountId) ?? (composer.localDraftId ? null : account))
     : null;
 
@@ -1157,7 +1046,6 @@ export function LocalInbox({
     }
     return (
       <>
-        {recoveryNotice}
         {renderEmpty ? renderEmpty('暂无已授权邮箱。') : (
           <MailState
             title="还没有连接邮箱"
@@ -1168,7 +1056,6 @@ export function LocalInbox({
             }
           />
         )}
-        {recoveryDialog}
       </>
     );
   }
@@ -1185,6 +1072,8 @@ export function LocalInbox({
           setComposer({ kind: 'new', accountId: (preferredSender ?? account).id });
         }}
         folder={workflow ? null : folder}
+        workflowView={workflow ? view : undefined}
+        onWorkflowChange={selectView}
         query={query}
         searchLabel={inDrafts ? "搜索草稿" : "搜索已加载邮件"}
         onSearch={(value) => {
@@ -1266,7 +1155,6 @@ export function LocalInbox({
             </div>
           </header>
           <div className={`mx-scroll workspace-split-scroll workspace-row-list mx-message-list workspace-pane-inset${selectingDrafts ? ' mx-selecting' : ''}`}>
-            {recoveryNotice}
             {currentDrafts?.error && <MailState title="无法读取本机草稿" action={
               <Button type="button" variant="outline" onClick={() => {
                 setDraftRevision((revision) => revision + 1);
@@ -1399,7 +1287,6 @@ export function LocalInbox({
           onDeleteDraft={(draft) => void removeLocalDraft(account.id, draft.id, draft.updatedAt)}
         />
       )}
-      {recoveryDialog}
       {composer && composerAccount && (
         <LiveMailComposer
           key={JSON.stringify([composer.localDraftId ?? [composer.kind, composer.accountId, composer.thread, composer.sourceMessageId], composer.retryPayload?.requestKey])}

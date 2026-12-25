@@ -286,6 +286,29 @@
   background: var(--color-surface);
   transition: border-color var(--motion-field-duration) ease;
 }
+/* The live plain-text editor shares one field outline and occupies the
+   resizable panel; the text area scrolls, rather than resizing independently. */
+.cx-plain-form {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding-block-start: var(--space-workspace-list-inset);
+}
+.cx-composer-plain {
+  align-items: stretch;
+  border-radius: var(--radius-card);
+}
+.cx-composer-plain textarea {
+  flex: 1;
+  min-height: 0;
+  field-sizing: fixed;
+  overflow-y: auto;
+  padding-inline: var(--space-workspace-edge);
+}
+.cx-composer-plain .cx-composer-actions {
+  flex: none;
+  justify-content: flex-end;
+}
 .cx-composer[data-mode='note'] {
   border-color: var(--color-warning-line);
 }

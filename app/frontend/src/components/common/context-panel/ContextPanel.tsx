@@ -6,7 +6,6 @@ import { ContextPanelResizeHandle } from './ContextPanelResizeHandle';
 import { MAX_CONTEXT_PANEL_WIDTH, MIN_CONTEXT_PANEL_WIDTH } from './types';
 
 const MIN_WORKSPACE_MAIN_BUDGET = 360;
-const RIGHT_TOOLBAR_RESERVE = 64;
 const PANEL_TRANSITION_FALLBACK_MS = 320;
 
 export function ContextPanelContent({ children }: { children: ReactNode }) {
@@ -28,6 +27,7 @@ export function ContextPanel() {
     useContextPanel();
   const asideRef = useRef<HTMLElement | null>(null);
   const [maxAllowedWidth, setMaxAllowedWidth] = useState(MAX_CONTEXT_PANEL_WIDTH);
+  const [overlay, setOverlay] = useState(false);
   const [retainedTool, setRetainedTool] = useState(activeTool);
 
   useEffect(() => {
@@ -45,11 +45,13 @@ export function ContextPanel() {
     const parent = asideRef.current?.parentElement;
     if (!parent || typeof ResizeObserver !== 'function') return;
     const measure = () => {
-      const available = parent.getBoundingClientRect().width - MIN_WORKSPACE_MAIN_BUDGET - RIGHT_TOOLBAR_RESERVE;
-      const nextMax = Math.max(
-        MIN_CONTEXT_PANEL_WIDTH,
-        Math.min(MAX_CONTEXT_PANEL_WIDTH, Math.floor(available)),
-      );
+      const toolbarWidth = parent.querySelector('[data-slot="right-context-toolbar"]')?.getBoundingClientRect().width ?? 0;
+      const available = Math.max(0, Math.floor(parent.clientWidth - toolbarWidth));
+      // On narrow layouts let the panel cover the content temporarily instead
+      // of squeezing the main column below its useful width.
+      const nextOverlay = available - MIN_WORKSPACE_MAIN_BUDGET < MIN_CONTEXT_PANEL_WIDTH;
+      const nextMax = Math.min(MAX_CONTEXT_PANEL_WIDTH, nextOverlay ? available : available - MIN_WORKSPACE_MAIN_BUDGET);
+      setOverlay(nextOverlay);
       setMaxAllowedWidth((prev) => (prev === nextMax ? prev : nextMax));
     };
     measure();
@@ -68,6 +70,7 @@ export function ContextPanel() {
       ref={asideRef}
       data-slot="context-panel"
       aria-label={visibleTool?.label ?? '上下文面板'}
+      data-overlay={overlay || undefined}
       aria-hidden={!open}
       inert={!open || undefined}
       onTransitionEnd={(event) => {
@@ -82,21 +85,26 @@ export function ContextPanel() {
         transitionTimingFunction: 'var(--motion-glide-ease)',
       }}
       className={cn(
-        'flex min-h-0 shrink-0 overflow-hidden pt-11 motion-reduce:transition-none!',
-        open ? 'max-w-[calc(100vw-4.75rem)] opacity-100' : 'pointer-events-none opacity-0',
+        'flex min-h-0 shrink-0 overflow-hidden bg-(--shell-sheet) motion-reduce:transition-none!',
+        overlay && 'absolute inset-y-0 end-(--size-context-toolbar) z-10',
+        overlay && open && 'border-s border-(--color-workspace-outline)',
+        open ? 'opacity-100' : 'pointer-events-none opacity-0',
       )}
     >
       {visibleTool ? (
         <div
           style={{ width: `${effectiveWidth}px` }}
-          className="flex min-h-0 shrink-0 flex-1 items-stretch pr-2"
+          className="flex min-h-0 shrink-0 flex-1 items-stretch"
         >
-          <ContextPanelResizeHandle
-            width={effectiveWidth}
-            onWidthChange={setWidth}
-            onDraggingChange={setDragging}
-          />
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[calc(var(--radius)+12px)] border border-(--shell-line) bg-(--shell-panel) p-1 shadow-(--assistant-panel-shadow)">
+          {!overlay && (
+            <ContextPanelResizeHandle
+              width={effectiveWidth}
+              maxWidth={maxAllowedWidth}
+              onWidthChange={setWidth}
+              onDraggingChange={setDragging}
+            />
+          )}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--shell-panel) p-1">
             <ContextPanelHeader tool={visibleTool} />
             <ContextPanelContent>{visibleTool.render()}</ContextPanelContent>
           </div>

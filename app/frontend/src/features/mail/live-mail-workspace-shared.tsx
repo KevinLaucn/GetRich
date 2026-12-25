@@ -97,8 +97,16 @@ export const addressList = (items: Array<{ name?: string | null; email?: string 
 export function getErrorInfo(err: unknown): { message: string; retryAfter?: number; code?: string } {
   if (typeof err === 'object' && err !== null) {
     const obj = err as { message?: unknown; retryAfter?: unknown; code?: unknown };
+    const message =
+      obj.code === 'mail_archive_unavailable'
+        ? '邮件尚未同步到本地，或归档服务暂不可用。请检查 Gmail 邮件同步设置。'
+        : obj.code === 'mail_sync_unavailable'
+          ? '邮件同步未启用，请在设置的服务连接中开启邮件同步。'
+          : typeof obj.message === 'string' && obj.message
+            ? obj.message
+            : '请求失败，请稍后重试。';
     return {
-      message: typeof obj.message === 'string' && obj.message ? obj.message : '请求失败，请稍后重试。',
+      message,
       retryAfter: typeof obj.retryAfter === 'number' ? obj.retryAfter : undefined,
       code: typeof obj.code === 'string' ? obj.code : undefined,
     };
@@ -179,7 +187,7 @@ export function MailLoading({ fillList = false, grouped = false }: { fillList?: 
   );
 }
 
-export function MailReadError({ error, retry }: { error: unknown; retry: () => void }) {
+export function MailReadError({ error, retry, centered = false }: { error: unknown; retry: () => void; centered?: boolean }) {
   const info = getErrorInfo(error);
   const [wait, setWait] = useState(false);
   useEffect(() => {
@@ -192,9 +200,9 @@ export function MailReadError({ error, retry }: { error: unknown; retry: () => v
     return () => clearTimeout(timer);
   }, [info.retryAfter]);
   return (
-    <Alert variant="warning" className="mb-3">
+    <Alert variant="warning" className={`w-fit max-w-[min(100%,var(--width-workspace-message))] ${centered ? '' : 'mb-3 self-start'}`}>
       <AlertTitle>未能读取邮件</AlertTitle>
-      <AlertDescription>
+      <AlertDescription className="min-w-0 wrap-anywhere">
         <p>{info.message}</p>
         <Button type="button" size="sm" variant="outline" disabled={wait} onClick={retry}>
           重试

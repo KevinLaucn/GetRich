@@ -312,6 +312,52 @@ audit: try {
     tick();
   })`);
 
+  if (process.argv.includes('--composer-layout')) {
+    await evaluate("document.querySelector('[data-chat-row-key=\"acc-ig-1:conv-0\"]').click()");
+    await evaluate(`new Promise((resolve, reject) => {
+      const deadline = Date.now() + 10000;
+      const tick = () => {
+        if (document.querySelector('.cx-composer-plain textarea')) return resolve(true);
+        if (Date.now() > deadline) return reject(new Error('Plain composer missing'));
+        setTimeout(tick, 30);
+      };
+      tick();
+    })`);
+    for (const width of [1440, 1024, 390]) {
+      for (const dark of [false, true]) {
+        await call('Emulation.setDeviceMetricsOverride', {width,height:844,deviceScaleFactor:1,mobile:false});
+        await evaluate(`document.documentElement.classList.toggle('dark', ${dark})`);
+        await wait(150);
+        const geometry = await evaluate(`(() => {
+          const box = document.querySelector('.cx-composer-plain');
+          const input = box.querySelector('textarea');
+          const send = box.querySelector('button[type=submit]');
+          const rect = box.getBoundingClientRect(), field = input.getBoundingClientRect(), button = send.getBoundingClientRect();
+          const style = getComputedStyle(input);
+          return {height:rect.height,border:style.borderTopWidth,resize:style.resize,
+            fieldHeight:field.height,bottomGap:rect.bottom-button.bottom,rightGap:rect.right-button.right,
+            buttonHeight:button.height,overlap:field.bottom-button.top,overflow:document.documentElement.scrollWidth>innerWidth,
+            disabled:send.disabled};
+        })()`);
+        assert.equal(geometry.border,'0px');
+        assert.equal(geometry.resize,'none');
+        assert.ok(geometry.fieldHeight >= 40 && geometry.height <= 128, JSON.stringify(geometry));
+        assert.ok(geometry.bottomGap >= 7 && geometry.bottomGap <= 14, JSON.stringify(geometry));
+        assert.ok(geometry.rightGap >= 7 && geometry.rightGap <= 14, JSON.stringify(geometry));
+        assert.ok(geometry.overlap <= 1 && !geometry.overflow && geometry.disabled, JSON.stringify(geometry));
+        console.log(JSON.stringify({width,dark,...geometry}));
+      }
+    }
+    await evaluate(`(() => {
+      const ta = document.querySelector('.cx-composer-plain textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(ta, 'Draft fixture');
+      ta.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await wait(50);
+    assert.equal(await evaluate("document.querySelector('.cx-composer-plain button[type=submit]').disabled"),false);
+    assert.equal(chatReplyRequests.length,0);
+    break audit;
+  }
   if (process.argv.includes('--time-format-projection')) {
     const counts = await evaluate(`(async () => {
       const { chatTime } = await import('/src/lib/chat-time.ts');

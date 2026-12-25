@@ -372,8 +372,8 @@ export function GmailSettingsDialog({
               </div>
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-sm font-medium">后台定时增量兜底</div>
-                  <div className="text-xs text-muted-foreground">基于持久化 historyId 补偿断网或漏推变更</div>
+                  <div className="text-sm font-medium">启用邮件同步</div>
+                  <div className="text-xs text-muted-foreground">包含首次历史同步和后续增量补偿；关闭后暂停全部收件同步。</div>
                 </div>
                 <Switch checked={syncEnabled} onCheckedChange={setSyncEnabled} />
               </div>

@@ -1,5 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import { Tooltip } from '@base-ui/react/tooltip';
+import { TooltipContent } from '@/components/ui/tooltip';
 import './action-tooltip.css';
 
 const popupSelector = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]';
@@ -68,19 +69,15 @@ export function ActionTooltip({
       ) : (
         <Tooltip.Trigger delay={0} closeDelay={0} render={trigger} />
       )}
-      <Tooltip.Portal>
-        <Tooltip.Positioner
-          side={side}
-          sideOffset={5}
-          collisionAvoidance={{ side: 'none', align: 'shift', fallbackAxisSide: 'none' }}
-          className="mx-tip-layer"
-        >
-          <Tooltip.Popup className="mx-action-tip">
-            {label}
-            {shortcut && <kbd>{shortcut}</kbd>}
-          </Tooltip.Popup>
-        </Tooltip.Positioner>
-      </Tooltip.Portal>
+      <TooltipContent
+        side={side}
+        sideOffset={6}
+        collisionAvoidance={{ side: 'none', align: 'shift', fallbackAxisSide: 'none' }}
+        positionerClassName="mx-tip-layer"
+      >
+        {label}
+        {shortcut && <kbd>{shortcut}</kbd>}
+      </TooltipContent>
     </Tooltip.Root>
   );
 }

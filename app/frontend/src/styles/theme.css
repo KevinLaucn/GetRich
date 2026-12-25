@@ -241,11 +241,19 @@
   --color-text-muted: var(--shell-ink-icon);
   --color-text-subtle: var(--shell-ink-soft);
   --color-line: var(--shell-line);
+  --color-workspace-outline: var(--color-line);
+  --color-folder-count-active-outline: var(--palette-mauve-300);
+  --size-context-toolbar: 44px;
   --color-divider: var(--palette-mauve-100);
   --color-fill-soft: color-mix(in srgb, var(--palette-mauve-100) 45%, transparent);
   --color-fill-hover: color-mix(in srgb, var(--palette-mauve-100) 20%, transparent);
   --surface-row-hover: color-mix(in srgb, var(--palette-neutral-400) 8%, var(--palette-white));
   --surface-row-current: color-mix(in srgb, var(--palette-neutral-400) 16%, var(--palette-white));
+  --surface-rail-hover: color-mix(in srgb, var(--palette-neutral-400) 14%, var(--palette-white));
+  --surface-rail-current: color-mix(in srgb, var(--palette-neutral-400) 22%, var(--palette-white));
+  /* Optical compensation for thin glyphs on the tinted left rail only. */
+  --color-rail-icon: color-mix(in srgb, var(--color-text) 96%, var(--palette-white));
+  --color-rail-icon-current: color-mix(in srgb, var(--workspace-nav-active-ink) 96%, var(--palette-white));
   --color-action: var(--palette-mauve-700);
   --color-on-action: var(--palette-white);
   --color-accent: var(--palette-teal-700);
@@ -273,6 +281,7 @@
   --color-action-tip-surface: var(--palette-white);
   --color-action-tip-ink: var(--palette-mauve-600);
   --color-action-tip-line: var(--palette-mauve-200);
+  --size-action-tip-arrow: calc(var(--spacing) * 1.5);
   --width-workspace-reading: 980px;
   --width-workspace-message: 38rem;
   --width-workspace-settings: 980px;
@@ -499,11 +508,17 @@
   --color-text-muted: var(--shell-ink-icon);
   --color-text-subtle: var(--shell-ink-soft);
   --color-line: var(--shell-line);
+  --color-workspace-outline: var(--color-line);
+  --color-folder-count-active-outline: var(--palette-mauve-600);
   --color-divider: color-mix(in srgb, var(--palette-white) 5%, transparent);
   --color-fill-soft: color-mix(in srgb, var(--palette-neutral-800) 52%, transparent);
   --color-fill-hover: color-mix(in srgb, var(--palette-neutral-800) 30%, transparent);
   --surface-row-hover: color-mix(in srgb, var(--palette-white) 6%, var(--palette-neutral-900));
   --surface-row-current: color-mix(in srgb, var(--palette-white) 11%, var(--palette-neutral-900));
+  --surface-rail-hover: color-mix(in srgb, var(--palette-white) 9%, var(--palette-neutral-900));
+  --surface-rail-current: color-mix(in srgb, var(--palette-white) 14%, var(--palette-neutral-900));
+  --color-rail-icon: var(--color-text);
+  --color-rail-icon-current: var(--workspace-nav-active-ink);
   --color-mail-thread-hover: var(--color-fill-hover);
   --color-action: var(--palette-mauve-200);
   --color-on-action: var(--palette-neutral-900);
@@ -605,6 +620,18 @@
 }
 
 /* User preference, set only while the signed-in workspace is mounted. */
+/* Keep the semantic outline usable in browsers without color-mix. */
+@supports (color: color-mix(in srgb, black, white)) {
+  :root {
+    --color-workspace-outline: color-mix(in srgb, var(--palette-neutral-400) 18%, var(--color-surface));
+    --color-folder-count-active-outline: color-mix(in srgb, var(--palette-neutral-400) 44%, var(--color-surface));
+  }
+  .dark {
+    --color-workspace-outline: color-mix(in srgb, var(--palette-white) 7%, var(--color-surface));
+    --color-folder-count-active-outline: color-mix(in srgb, var(--palette-white) 22%, var(--color-surface));
+  }
+}
+
 :root[data-workspace-font='system'] {
   --font-family: var(--font-device-sans);
 }
@@ -774,7 +801,6 @@
   color: color-mix(in srgb, rgb(var(--badge-pastel)) var(--pastel-badge-ink-strength), var(--foreground));
   border-color: color-mix(in srgb, rgb(var(--badge-pastel)) var(--pastel-badge-strength), var(--border));
 }
-
 
 /* Inactive tab stops share the background palette. Opaque fills keep depth
    independent of the overlap and preserve one continuous track gradient. */

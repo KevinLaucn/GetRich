@@ -69,6 +69,7 @@ interface AccountDirectorySlot {
   scope: string;
   controller: AbortController;
   expiresAt: number;
+  startedAt: number;
   consumers: number;
   pending: boolean;
   promise?: Promise<MailAccountsResponse>;
@@ -198,15 +199,22 @@ export function invalidateMailAccountDirectory(): void {
 
 registerSessionRuntimeReset('mailDirectory', invalidateMailAccountDirectory);
 
-export function readMailAccounts(signal?: AbortSignal): Promise<MailAccountsResponse> {
+export function readMailAccounts(
+  signal?: AbortSignal,
+  options?: { fresh?: boolean; onVerified?: (directory: MailAccountsResponse, startedAt: number, isCurrent: () => boolean) => void },
+): Promise<MailAccountsResponse> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   const scope = getMemoryCacheScope();
   if (accountDirectory && accountDirectory.scope !== scope) invalidateMailAccountDirectory();
+  // Local destructive reconciliation must not consume a completed 3-second
+  // cache hit. Concurrent actual directory fetches still share the request.
+  if (options?.fresh && accountDirectory && !accountDirectory.pending) invalidateMailAccountDirectory();
   if (!accountDirectory || accountDirectory.expiresAt <= Date.now()) {
     const controller = new AbortController();
     const slot: AccountDirectorySlot = {
       scope, controller,
       expiresAt: Infinity,
+      startedAt: Date.now(),
       consumers: 0,
       pending: true,
     };
@@ -229,6 +237,7 @@ export function readMailAccounts(signal?: AbortSignal): Promise<MailAccountsResp
       });
   }
   const slot = accountDirectory;
+  const isNetworkFetch = slot.pending;
   slot.consumers++;
   return new Promise<MailAccountsResponse>((resolve, reject) => {
     const done = () => {
@@ -246,8 +255,12 @@ export function readMailAccounts(signal?: AbortSignal): Promise<MailAccountsResp
       (value) => {
         if (!signal?.aborted) {
           done();
-          if (scope !== getMemoryCacheScope()) reject(new DOMException('Mailbox session changed', 'AbortError'));
-          else resolve(value);
+          if (scope !== getMemoryCacheScope() || slot.controller.signal.aborted) reject(new DOMException('Mailbox session changed', 'AbortError'));
+          else {
+            const current = () => accountDirectory === slot && !slot.controller.signal.aborted && scope === getMemoryCacheScope();
+            if (isNetworkFetch && current()) options?.onVerified?.(value, slot.startedAt, current);
+            resolve(value);
+          }
         }
       },
       (error: unknown) => {

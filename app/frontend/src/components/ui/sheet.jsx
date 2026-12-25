@@ -3,7 +3,7 @@ import { Dialog as SheetPrimitive } from '@base-ui/react/dialog';
 import { cn } from 'cn';
 
 import { ariaShortcut, dialogDismissBinding } from '@/lib/shortcuts/bindings';
-import { DialogCornerClose, DialogHeader } from '@/components/ui/dialog';
+import { DialogCornerClose, DialogHeader } from "@/components/ui/dialog";
 
 function Sheet({ ...props }) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;

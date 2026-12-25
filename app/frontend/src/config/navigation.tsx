@@ -67,7 +67,8 @@ export const routeFromPath = workspaceRouteKey;
 export const RAIL_ITEMS: RailItem[] = nav.map(([id, label, Icon]) => ({
   id,
   label,
-  icon: <Icon className="size-4.5" aria-hidden="true" />,
+  // Match the actual outline of a 15px mail glyph with Lucide stroke 2.
+  icon: <Icon className="size-4.5" strokeWidth={2 * 15 / 18} aria-hidden="true" />,
 }));
 
 // The optional vault must be gated consistently in both desktop and Web navigation.

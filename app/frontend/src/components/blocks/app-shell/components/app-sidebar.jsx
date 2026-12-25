@@ -1,0 +1,69 @@
+import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarTrigger } from "@/components/ui/sidebar"
+
+import { Logo } from "./logo"
+import { NavMain } from "./nav-main"
+import { NavWorkspace } from "./nav-workspace"
+import { NotificationsPopover } from "./notifications-popover"
+import { SearchForm } from "./search-form"
+
+export function AppSidebar({
+  active,
+  vaultEnabled = false,
+  onActiveChange,
+  onSearch,
+  onSettings,
+  onShortcuts,
+  renderFooterAction,
+  accountEmail,
+  operatorProfile,
+  onSignOut,
+}) {
+  return (
+    <Sidebar collapsible="icon" variant="inset">
+      {/* Header */}
+      <SidebarHeader className="flex flex-row items-center justify-between in-data-[state=collapsed]:flex-col in-data-[state=collapsed]:items-start in-data-[state=collapsed]:justify-center">
+        <div className="inline-flex min-h-10 items-center gap-2 px-0.5 transition-all duration-200 ease-linear">
+          <Logo />
+          <span className="text-sm font-medium in-data-[state=collapsed]:hidden">
+            搞钱办
+          </span>
+        </div>
+
+        <div className="inline-flex items-center gap-0.5 in-data-[state=collapsed]:flex-col">
+          <NotificationsPopover />
+          <SidebarTrigger className="workspace-rail-item opacity-60 hover:opacity-100 [&_svg]:size-4.5! [&_svg]:transition-transform [&_svg]:duration-200 in-data-[state=collapsed]:[&_svg]:rotate-180" />
+        </div>
+      </SidebarHeader>
+
+      {/* Sidebar */}
+      <SidebarContent>
+        <div className="py-2 pt-2">
+          <SearchForm onSearch={onSearch} />
+        </div>
+
+        <NavMain
+          active={active}
+          vaultEnabled={vaultEnabled}
+          onActiveChange={onActiveChange}
+        />
+      </SidebarContent>
+
+      {/* Footer */}
+      <SidebarFooter>
+        {renderFooterAction && (
+          <div className="flex items-center gap-1 px-1 in-data-[state=collapsed]:flex-col in-data-[state=collapsed]:px-0">
+            {renderFooterAction("size-8 text-muted-foreground hover:text-foreground")}
+          </div>
+        )}
+        <NavWorkspace
+          accountEmail={accountEmail}
+          operatorProfile={operatorProfile}
+          onSignOut={onSignOut}
+          onSettings={onSettings}
+          onShortcuts={onShortcuts}
+          onNavigate={onActiveChange}
+        />
+      </SidebarFooter>
+    </Sidebar>
+  )
+}

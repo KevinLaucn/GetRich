@@ -416,13 +416,14 @@ export function MailboxSettings({
                         onChecked={(value: string) =>
                           setConnectionState((current) => ({ ...current, [account.id]: value }))
                         }
-                        onRemoved={(id: string) =>
-                          setState((current) => ({
+                        onRemoved={(id: string) => {
+                          if (local) accountsQuery.confirmDisconnected(id);
+                          else setState((current) => ({
                             ...current,
                             mailAccounts:
                               current.mailAccounts?.filter((mailbox) => mailbox.id !== id) ?? [],
-                          }))
-                        }
+                          }));
+                        }}
                         onUpdated={updateAccount}
                         onReconnect={
                           state.configured && reconnectProviders.has(account.provider)

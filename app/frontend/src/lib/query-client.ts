@@ -224,6 +224,11 @@ export function getActiveCacheScopeKey(): string {
   return activeScope ? formatCacheScopeKey(activeScope) : '';
 }
 
+/** The authenticated live owner, not a parsed cache key or a demo identity. */
+export function getActiveLiveCacheOwner(): string | undefined {
+  return activeScope?.dataSource === 'live' ? activeScope.accountEmail : undefined;
+}
+
 export function getCacheSessionGeneration(): number {
   return cacheSessionGeneration;
 }

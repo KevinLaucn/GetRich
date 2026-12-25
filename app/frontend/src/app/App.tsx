@@ -3,7 +3,7 @@ import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useVaultwardenOrigin } from '@/services/integrations/vaultwarden-capability';
-import { AppShell } from '@/components/blocks/app-shell-31/components/app-shell';
+import { AppShell } from '@/components/blocks/app-shell/components/app-shell';
 import { NotificationHost, notify } from '@/components/common/notifications';
 import { OptionalFeatureBoundary } from '@/components/common/OptionalFeatureBoundary';
 import { Tooltip } from '@base-ui/react/tooltip';
@@ -461,35 +461,23 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
           active={route}
           vaultEnabled={vaultEnabled}
           onActiveChange={go}
-          tabs={visibleTabs.map((label) => ({ id: label, label }))}
-          value={tab}
-          onValueChange={selectTab}
           onSearch={() => setSearch(true)}
           onSettings={() => go('settings')}
-          renderFooterAction={(className: string) => (
-            <>
-              {isDesktopRuntime() && (
-                <OptionalFeatureBoundary label="桌面更新">
-                  <DesktopUpdateFooterButton className={className} />
-                </OptionalFeatureBoundary>
-              )}
-              <WorkspaceShortcuts
-                className={className}
-                open={shortcutsOpen}
-                onOpenChange={setShortcutsOpen}
-                readOnlyMail={usesLiveData(profile)}
-              />
-            </>
-          )}
+          onShortcuts={() => setShortcutsOpen(true)}
+          renderFooterAction={isDesktopRuntime() ? (className: string) => (
+            <OptionalFeatureBoundary label="桌面更新">
+              <DesktopUpdateFooterButton className={className} />
+            </OptionalFeatureBoundary>
+          ) : undefined}
           accountEmail={accountEmail}
           operatorProfile={profile}
           onSignOut={onSignOut}
           toolbar={null}
           assistant={
-            <div className="-ml-2 flex min-h-0 shrink-0 items-stretch">
+            <>
               <ContextPanel />
               <RightContextToolbar />
-            </div>
+            </>
           }
         >
         <WorkspacePage
@@ -518,6 +506,11 @@ function AuthenticatedWorkspace({ route, accountEmail, isSuperAdmin, onSignOut: 
         />
       </AppShell>
       <NotificationHost />
+      <WorkspaceShortcuts
+        open={shortcutsOpen}
+        onOpenChange={setShortcutsOpen}
+        readOnlyMail={usesLiveData(profile)}
+      />
       {search && (
         <OptionalFeatureBoundary label="全局搜索" onFailure={() => setSearch(false)}>
           <GlobalSearch

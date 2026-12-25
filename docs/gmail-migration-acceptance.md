@@ -79,7 +79,7 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 - **彻底切换与旧路由下线**：可执行 Nylas 客户端、集成配置、路由、Webhook、Worker 与前端 SDK 已移除；已发布的旧 SQL、仍兼容历史归档 connector 的数据库函数不等同于可运行旧服务，不得直接改已应用迁移；旧 `/api/integrations/nylas/*` 与 `/webhooks/nylas` 路由返回 `404`。新邮件接口统一迁移至 `/api/mail/*`，托管 Docker 由后台保存并启用 Gmail，无须设置 provider 环境变量；若旧启动配置仍显式指定 provider，使用 `GETRICH_MAIL_PROVIDER=gmail`（兼容 `FACAI_MAIL_PROVIDER=gmail`），旧 `nylas` 值在部署预检阶段即拒绝。
 - **旧 Nylas 绑定与发件保护**：历史 Nylas 账号标记为 `auth_status = 'reauth_required'`；旧 Nylas `mail_send` 待确认/排队任务在迁移 `0099` 及运行时均被严格阻断（`blocked` / `nylas_migrated_blocked`），绝不通过 Gmail 重发。重新通过 Google OAuth 授权后，从 Gmail 权威数据全量/按设置范围重新同步。
 - **回退限制（不可逆边界）**：旧版本回退依赖 Git 历史（`v0.1.51` / `adda3931d6a98f36e89e5778af311320a2006caa`）或旧版 Docker 镜像；**不承诺**仅切换代码即可回退数据库迁移（`0095` 起的已应用迁移）或已授权的 Gmail OAuth token / `watch` 状态。回退到旧镜像前须在评估库确认历史 Nylas 凭据与状态，且新授权的 Gmail 账号在旧镜像中不可用。
-- **旧邮箱本机草稿恢复**：旧版 IndexedDB 记录使用「登录账号 + 原邮箱 opaque ID」分区。旧绑定未保存可信 Google subject，即使 OAuth 重新验证相同邮箱地址，也不能自动将草稿归入新的 Gmail 身份。未连接邮箱的草稿保留原记录，浏览器端由同一服务器 Origin 的同一登录账号在「草稿 → 恢复旧邮箱草稿」逐封导出 ZIP（原正文、编辑器状态、附件字节、旧远端引用及待确认发送标记）。导出不删除、不重新保存、不请求远端草稿接口、不补发。发送结果待确认的旧草稿应先通过原邮箱核对，不能当作未发送草稿直接重发。桌面 WebView 在不同服务器之间共用 Origin；旧键没有服务器归属，因此禁止枚举或导出这类孤立草稿，提示恢复限制并保留原记录。
+- **已移除邮箱的本机草稿**：成功解除连接后清理当前登录账号、该 opaque mailbox ID 的本机草稿及索引，不触及原 Gmail 邮件、远端草稿或服务器发件对账记录。浏览器端仅在成功读取真实邮箱目录时清理当前 Origin、当前登录账号下已不属于目录的旧草稿；缓存、加载失败、未配置集成以及需重新授权但仍出现在目录内的账号不触发清理。真实请求开始时间与本机草稿库的服务器/账号目录记录共同防止旧响应误删新草稿、切换账号以及跨标签的迟到写入。桌面 WebView 的旧键没有服务器归属，不按目录扫描其他服务器的旧草稿；明确移除当前邮箱时仅清理精确匹配的 mailbox ID。
 - **旧版 Windows 客户端升级要求**：旧版 Windows 桌面客户端（`v0.1.51` 及之前）硬编码请求 `/api/integrations/nylas/mail/accounts`、`/api/integrations/nylas/mail/desktop-sync` 并依赖 `systemCapabilities.nylasEnabled`，与移除 Nylas 路由后的服务端不兼容（会收到 `404`）。升级服务端后，Windows 客户端必须同步升级至基于 MAIN 构建的 Gmail 原生版本（已切换为 `/api/mail/accounts`、`/api/mail/desktop-sync` 与 `mailEnabled`）。
 
 ## 4. 发布验收检查清单（可直接复制勾检）
@@ -100,7 +100,7 @@ curl -sf -H "Authorization: Bearer $TEST_GMAIL_TOKEN" \
 - [ ] 按 [真实 Redis 回归](database-tests.md#redis-真实回归) 使用隔离 Redis，显式要求真实集成测试；不能用普通跳过 Redis 的单测代替。
 - [ ] `bash app/backend/tests/run-rust-postgres.sh`（含 `gmail_e2e_postgres`、`gmail_sync_guard_postgres`、`zernio_settings_postgres`、`mail_translation_postgres`、`integrations_e2e_postgres`、`crm_postgres`、`tasks_postgres`、`agent_postgres`、`contracts_and_protocol`）
 
-- [ ] `node scripts/browser/mail-local-drafts.mjs --legacy-recovery`（同一隔离 Chromium profile 的 v1 IndexedDB、旧/新邮箱 ID、其他登录账号隔离、富文本与附件原始字节、待确认发件证据、零远端写入、刷新无重复）
+- [ ] `node scripts/browser/mail-local-drafts.mjs --legacy-recovery`（同一隔离 Chromium profile 的 v1 IndexedDB、目录失败保留、确认目录缺失清理旧邮箱草稿与索引、保留需重新授权及其他登录账号、避免跨桌面服务器清理、明确解除连接失败／成功、零远端写入、刷新不复现；隔离 Vite 源码预览可另加 `--directory-race` 检查跨窗口迟到写入和乱序目录恢复）
 
 ### C. 本地生产 Docker 镜像与反向代理冒烟（按需在本机或 CI 执行）
 

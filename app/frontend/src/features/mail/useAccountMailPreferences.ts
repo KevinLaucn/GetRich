@@ -4,6 +4,7 @@ import {
   broadcastQueryInvalidation,
   cachePolicies,
   getActiveCacheScopeKey,
+  getActiveLiveCacheOwner,
   getCacheSessionGeneration,
   queryKeys,
   readPersistentCache,
@@ -26,6 +27,7 @@ import {
   type MailPreferences,
   type MailPreferencesPatch,
 } from '@/services/http-client';
+import { removeDisconnectedMailboxDrafts, removeUnboundMailDrafts } from './local-mail-drafts';
 import { readMailAuthOutcome } from './mailbox-auth-outcome';
 export type { MailPreferences, MailPreferencesPatch };
 
@@ -184,7 +186,21 @@ export function useCachedMailAccounts<T>(enabled: boolean) {
     initialDataUpdatedAt: authReturn ? 0 : cachedEntry?.updatedAt,
     queryFn: async ({ signal }) => {
       const generation = getCacheSessionGeneration();
-      const result = await readMailAccounts(signal).catch((error: unknown) => {
+      const owner = getActiveLiveCacheOwner();
+      const current = () => !signal.aborted && generation === getCacheSessionGeneration() &&
+        Boolean(owner) && owner === getActiveLiveCacheOwner() && scopeKey === getActiveCacheScopeKey();
+      const result = await readMailAccounts(signal, {
+        fresh: true,
+        onVerified: (directory, startedAt, directoryCurrent) => {
+          if (owner && current()) {
+            // A successful authoritative directory includes temporarily
+            // unauthorized/re-auth-required mailboxes. Only absent identities
+            // are removed. Keep directory fetch independent from local storage.
+            void removeUnboundMailDrafts(owner, directory.accounts.map(({ id }) => id), startedAt, () => current() && directoryCurrent())
+              .catch(() => { /* local storage is retried on the next verified directory */ });
+          }
+        },
+      }).catch((error: unknown) => {
         if (directoryAccessDenied(error)) {
           removePersistentCacheEntry('mailAccounts', scopeKey, generation);
         }
@@ -206,7 +222,23 @@ export function useCachedMailAccounts<T>(enabled: boolean) {
     [queryClient, queryKey, scopeKey],
   );
 
+  const owner = getActiveLiveCacheOwner();
+  const generation = getCacheSessionGeneration();
+  const confirmDisconnected = useCallback((id: string) => {
+    const current = () => Boolean(owner) && owner === getActiveLiveCacheOwner() &&
+      generation === getCacheSessionGeneration() && scopeKey === getActiveCacheScopeKey();
+    if (!owner || !current()) return;
+    // Cancel older directory responses before changing the account projection.
+    void queryClient.cancelQueries({ queryKey });
+    setAccounts((accounts) => accounts.filter((account) => (account as { id?: string }).id !== id));
+    void removeDisconnectedMailboxDrafts(owner, id, current)
+      .catch(() => { /* a subsequent successful directory reconciles the web store */ });
+    broadcastQueryInvalidation(queryKey);
+    void queryClient.invalidateQueries({ queryKey });
+  }, [owner, generation, scopeKey, queryClient, queryKey, setAccounts]);
+
   return {
+    confirmDisconnected,
     accounts: enabled && !directoryAccessDenied(query.error) ? (query.data ?? []) : [],
     isPending: enabled && query.isPending && !query.data,
     error: enabled ? query.error : null,

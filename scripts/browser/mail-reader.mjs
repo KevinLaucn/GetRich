@@ -1031,6 +1031,8 @@ regression: try {
       await check(`Array.from(document.querySelectorAll('.mx-action-tip[data-open]')).some(
         (tip) => tip.firstChild?.textContent === ${JSON.stringify(label)}
           ${key ? `&& tip.querySelector('kbd')?.textContent === ${JSON.stringify(key)}` : ''}
+          && tip.querySelector('[data-slot="tooltip-arrow"][data-side="top"]')?.getBoundingClientRect().width > 0
+          && getComputedStyle(tip).backgroundColor === 'rgb(255, 255, 255)'
       )`);
     }
     assert.equal(await evaluate("document.body.innerText.includes('真实邮箱 · 只读')"), false);

@@ -1,0 +1,48 @@
+.mx-action-tip {
+  padding: var(--spacing) calc(var(--spacing) * 2);
+  border-radius: var(--radius-tip);
+  border: 1px solid var(--color-action-tip-line);
+  background: var(--color-action-tip-surface);
+  color: var(--color-action-tip-ink);
+  font-size: var(--font-size-aux);
+  overflow-wrap: anywhere;
+}
+.mx-action-tip kbd {
+  margin-inline-start: calc(var(--spacing) * 0.75);
+  padding-inline: calc(var(--spacing) * 0.75);
+  border: 1px solid var(--color-action-tip-line);
+  border-radius: var(--radius-tip);
+  font: inherit;
+  opacity: 0.75;
+}
+
+/* Positioner owns the cross-axis offset; the arrow sits exactly on the
+   popup edge, pointing toward its actual anchor after collision handling. */
+.workspace-tooltip-arrow {
+  inline-size: var(--size-action-tip-arrow);
+  block-size: var(--size-action-tip-arrow);
+  background: var(--color-action-tip-surface);
+  border: 0 solid var(--color-action-tip-line);
+  rotate: 45deg;
+  pointer-events: none;
+}
+.workspace-tooltip-arrow[data-side='top'] {
+  bottom: calc(var(--size-action-tip-arrow) / -2);
+  border-right-width: 1px;
+  border-bottom-width: 1px;
+}
+.workspace-tooltip-arrow[data-side='bottom'] {
+  top: calc(var(--size-action-tip-arrow) / -2);
+  border-top-width: 1px;
+  border-left-width: 1px;
+}
+.workspace-tooltip-arrow:is([data-side='left'], [data-side='inline-start']:dir(ltr), [data-side='inline-end']:dir(rtl)) {
+  right: calc(var(--size-action-tip-arrow) / -2);
+  border-top-width: 1px;
+  border-right-width: 1px;
+}
+.workspace-tooltip-arrow:is([data-side='right'], [data-side='inline-end']:dir(ltr), [data-side='inline-start']:dir(rtl)) {
+  left: calc(var(--size-action-tip-arrow) / -2);
+  border-left-width: 1px;
+  border-bottom-width: 1px;
+}

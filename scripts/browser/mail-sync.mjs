@@ -741,6 +741,37 @@ regression: try {
     await evaluate(`window.mailboxJunkFixture = 7;
       changeSync('mailbox-a',{state:'complete',syncedCount:970,totalCount:null,lastCompletedAt:'2026-12-16T02:50:00Z'});`);
     await check(`(${junkMail}).querySelector('.mx-folder-count')?.textContent.trim() === '7'`);
+    const folderBadge = () => evaluate(`(() => {
+        const element = (${junkMail}).querySelector('.mx-folder-count');
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {slot:element.dataset.slot, variant:element.dataset.badgeVariant,border:style.borderTopWidth,
+          color:style.borderTopColor,background:style.backgroundColor,height:rect.height,width:rect.width,
+          weight:style.fontWeight};
+      })()`);
+    const inboxFolder = `document.querySelector('button.mx-folder[data-workspace-row=收件箱]')`;
+    for (const dark of [false, true]) {
+      await evaluate(`document.documentElement.classList.toggle('dark', ${dark})`);
+      const badge = await folderBadge();
+      assert.equal(badge.slot,'badge');
+      assert.equal(badge.variant,'outline');
+      assert.equal(badge.border,'1px');
+      assert.equal(badge.background,'rgba(0, 0, 0, 0)');
+      assert.equal(badge.weight,'400');
+      assert.ok(badge.height >= 16 && badge.height <= 20 && badge.width >= badge.height - 1,JSON.stringify(badge));
+      await evaluate(`(${junkMail}).click()`);
+      await check(`(${junkMail}).getAttribute('aria-current') === 'page'`);
+      const active = await folderBadge();
+      assert.notEqual(active.color,badge.color,'Active badge must have a distinct outline');
+      assert.deepEqual({...active,color:badge.color},badge,'Only the outline color may change');
+      await evaluate(`(${inboxFolder}).click()`);
+      await check(`(${inboxFolder}).getAttribute('aria-current') === 'page'`);
+      assert.deepEqual(await folderBadge(),badge,'Inactive badge must regain its original appearance');
+      console.log(JSON.stringify({dark,...badge,activeColor:active.color}));
+    }
+    await evaluate(`window.mailboxJunkFixture = 298; changeSync('mailbox-a',{state:'complete',syncedCount:971,totalCount:null,dataRevision:'971',lastCompletedAt:'2026-12-16T02:51:00Z'});`);
+    await check(`(${junkMail}).querySelector('.mx-folder-count')?.textContent.trim() === '298'`);
+    assert.ok(await evaluate(`(${junkMail}).querySelector('.mx-folder-count').getBoundingClientRect().width > 18`));
     console.log('Verified sidebar hides unknown unread count and refreshes when initial mail sync completes.');
     break regression;
   }

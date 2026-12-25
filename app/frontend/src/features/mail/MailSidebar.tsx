@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import {
   Archive,
   Bell,
@@ -20,8 +20,10 @@ import { WorkspaceNavigation } from '@/components/common/WorkspaceNavigation';
 import { WorkspaceSearch } from '@/components/common/WorkspaceField';
 import { WorkspaceAction } from '@/components/common/WorkspaceAction';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/reui/badge';
 import { MailAccountMenu, type MailAccountMenuOption } from './MailAccountMenu';
 import { isClassifiedMailFolder, isPlannedMailFolder, mailFolderRoutes } from './mail-location';
+import { mailWorkflowLabels } from '@/config/mail-views';
 
 const folderIcons: Record<string, LucideIcon> = {
   inbox: Inbox,
@@ -52,6 +54,8 @@ export interface MailSidebarProps {
   onAccountChange: (id: string) => void;
   onConnect?: () => void;
   onFolderChange: (folder: string) => void;
+  workflowView?: string;
+  onWorkflowChange?: (view: string) => void;
   note?: string;
   status?: ReactNode;
   showInboxClassification?: boolean;
@@ -81,6 +85,8 @@ export function MailSidebar({
   onAccountChange,
   onConnect,
   onFolderChange,
+  workflowView,
+  onWorkflowChange,
   note,
   status,
   showInboxClassification = true,
@@ -99,9 +105,9 @@ export function MailSidebar({
     if (count === null) return null;
     const label = String(count);
     return (
-      <span className="mx-folder-count" style={{ '--mail-count-length': label.length } as CSSProperties} title={description}>
-        <span className="text-muted-foreground">{label}</span>
-      </span>
+      <Badge variant="outline" size="sm" className="mx-folder-count" title={description}>
+        {label}
+      </Badge>
     );
   };
   return (
@@ -207,6 +213,20 @@ export function MailSidebar({
               : null,
         }))}
       />
+      {onWorkflowChange && (
+        <WorkspaceNavigation
+          label="邮件工作流"
+          current={workflowView ?? ''}
+          onSelect={onWorkflowChange}
+          rows={mailWorkflowLabels.map((label, index) => ({
+            id: label,
+            name: label,
+            icon: index === 0 ? Mail : Flag,
+            className: 'mx-folder',
+            before: index === 0 ? <small className="mx-nav-section">工作流</small> : null,
+          }))}
+        />
+      )}
       {status && <small className="mx-demo">{status}</small>}
     </WorkspaceSplitSidebar>
   );

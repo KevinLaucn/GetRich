@@ -137,6 +137,7 @@ export declare const InputGroup: LooseComponent;
 export declare const InputGroupAddon: LooseComponent;
 export declare const InputGroupButton: LooseComponent;
 export declare const InputGroupInput: LooseComponent;
+export declare const InputGroupTextarea: React.ComponentType<React.TextareaHTMLAttributes<HTMLTextAreaElement> & Record<string, unknown>>;
 export declare const Item: LooseComponent;
 export declare const ItemActions: LooseComponent;
 export declare const ItemContent: LooseComponent;

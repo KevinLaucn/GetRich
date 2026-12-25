@@ -80,16 +80,14 @@
   padding: calc(var(--spacing) * 6) calc(var(--spacing) * 1.75) calc(var(--spacing) * 1.5);
 }
 .mx-folder-count {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  inline-size: max(
-    var(--workspace-nav-badge-min-width),
-    calc(var(--mail-count-length) * 1ch + 2 * var(--workspace-nav-badge-padding))
-  );
-  font-size: var(--font-size-aux);
-  font-weight: var(--font-weight-medium);
+  border-color: var(--color-workspace-outline);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-normal);
   font-variant-numeric: tabular-nums;
+}
+.mx-folder[aria-current="page"] .mx-folder-count {
+  border-color: var(--color-folder-count-active-outline);
 }
 .mx-demo {
   display: block;

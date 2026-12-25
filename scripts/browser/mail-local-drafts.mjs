@@ -107,6 +107,13 @@ test: try {
      const drafts = '/api/mail/drafts';
      if (req.method !== 'GET') {
        window.mailFixtureWrites.push(path);
+       if (${withRecovery} && path === '/api/mail/disconnect') {
+         const body = await req.json();
+         if (body.confirmEmail !== 'mailbox@example.test') return Response.json({error:'invalid_input'},{status:400});
+         if (sessionStorage.getItem('fixture-disconnect-fail')) return Response.json({error:'provider_unavailable'},{status:502});
+         sessionStorage.setItem('fixture-directory-error','1');
+         return Response.json({disconnected:true});
+       }
        if (hasCheckpoint && path.endsWith('/release')) {
          const { account } = await req.json();
          if (account !== 'a'.repeat(64)) return Response.json({error:'forbidden'},{status:403});
@@ -153,9 +160,17 @@ test: try {
        window.fixtureSendReads.push(path);
        return Response.json({jobId:fixtureJobId,state:'pending',undoUntil:new Date(Date.now()+60000).toISOString()});
      }
+     if (${withRecovery} && path === '/api/mail/accounts' && sessionStorage.getItem('fixture-directory-error')) {
+       return Response.json({error:'storage_error'},{status:500});
+     }
      const fixture = {
        '/api/account/session':{email,isSuperAdmin:true},
-       '/api/mail/accounts':{accounts:[{id:(sessionStorage.getItem('fixture-desktop-server') === 'https://server-a.example.test' ? 'b' : 'a').repeat(64),email:'mailbox@example.test',provider:'google',canWrite:hasProvider || hasCheckpoint},
+       '/api/integrations/gmail':{configured:true,enabled:true,syncEnabled:true,pubsubEnabled:false,
+         trackingEnabled:false,trackingAvailable:false,clientId:'fixture',hasClientSecret:true,
+         callbackUrl:'https://fixture.example.test/api/integrations/gmail/callback',
+         pubsubWebhookUrl:'https://fixture.example.test/webhooks/gmail/pubsub',requiredScopes:[]},
+
+       '/api/mail/accounts':{accounts:[{id:(sessionStorage.getItem('fixture-desktop-server') === 'https://server-a.example.test' ? 'b' : 'a').repeat(64),email:'mailbox@example.test',provider:'google',canWrite:hasProvider || hasCheckpoint,...(${withRecovery} ? {authStatus:'reauth_required',canDisconnect:true} : {})},
          ...(${withCloseRace} ? [{id:'b'.repeat(64),email:'sender@example.test',provider:'google',canWrite:true},
            {id:'c'.repeat(64),email:'alternate@example.test',provider:'google',canWrite:true}] : [])]},
        [drafts]: { drafts: [JSON.parse(sessionStorage.getItem(providerKey) || 'null')].filter(Boolean), nextCursor: null },
@@ -265,81 +280,121 @@ test: try {
           ${JSON.stringify([owner, oldMailbox, 'pending'])});
         store.put({...row,composer:{...row.composer,draft:{...row.composer.draft,name:${JSON.stringify(otherTitle)}}}},
           ${JSON.stringify(['different-owner@example.test', oldMailbox, id])});
+        store.put({...row,id:'current-draft', composer:{...row.composer,accountId:${JSON.stringify(newMailbox)},localDraftMailbox:${JSON.stringify(newMailbox)},localDraftId:'current-draft',draft:{...row.composer.draft,name:'当前邮箱草稿'}}},
+          ${JSON.stringify([owner,newMailbox,'current-draft'])});
         tx.oncomplete = () => { db.close(); resolve(true); };
         tx.onabort = () => { db.close(); reject(tx.error); };
       };
     })`);
-    await call('Page.navigate', { url: new URL('/app/mail', origin).href });
-    await click(nav('草稿'));
-    await check(`document.body.innerText.includes('有 2 封本机草稿属于未连接的邮箱')`);
-    assert.ok(!(await evaluate(`document.body.innerText.includes(${JSON.stringify(title)})`)),
-      'old content must not show in the new account draft list');
-    await click(byText('恢复旧邮箱草稿'));
-    await check(`document.body.innerText.includes(${JSON.stringify(title)}) && document.body.innerText.includes(${JSON.stringify(pendingTitle)})`);
-    assert.ok(!(await evaluate(`document.body.innerText.includes(${JSON.stringify(otherTitle)})`)));
-    await evaluate(`{
-      const original = URL.createObjectURL;
-      window.recoveryExports = [];
-      URL.createObjectURL = function(blob) {
-        if (blob.type === 'application/zip') window.recoveryExports.push(blob);
-        return original.call(URL, blob);
-      };
-    }`);
-    const { unzipSync } = await import('fflate');
-    for (const [subject, pending] of [[title, false], [pendingTitle, true]]) {
-      await click(`[...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === ${JSON.stringify('导出草稿：' + subject)})`);
-      await check('window.recoveryExports.length >= ' + (pending ? 2 : 1));
-      const bytes = await evaluate(`window.recoveryExports.at(-1).arrayBuffer().then(buf=>Array.from(new Uint8Array(buf)))`);
-      const zip = unzipSync(Uint8Array.from(bytes));
-      const data = JSON.parse(new TextDecoder().decode(zip['draft.json']));
-      assert.equal(data.pendingSend, pending);
-      assert.equal(data.mailbox, oldMailbox);
-      assert.equal(data.draft.composer.draft.editorState, rich);
-      assert.equal(data.draft.composer.draft.body, '草稿正文');
-      assert.equal(data.draft.remote.id, 'old-provider-id');
-      assert.equal(data.draft.composer.retryPayload?.requestKey, pending ? pendingFixtureKey : undefined);
-      assert.deepEqual([...zip[data.draft.composer.draft.localAttachments[0].file.archiveFile]], [0, 1, 254, 255]);
-    }
-    assert.deepEqual(await evaluate('mailFixtureWrites'), [], 'recovery must not submit or upload old drafts');
-    assert.deepEqual(await evaluate('fixtureSendReads'), [], 'unknown old intents must not enter the current mailbox reconciliation');
     const verifyStorage = () => evaluate(`new Promise((resolve,reject)=>{
       const open=indexedDB.open('getrich-mail-drafts');
       open.onerror=()=>reject(open.error);
       open.onsuccess=()=>{
         const db=open.result; const tx=db.transaction('drafts','readonly');
-        const old=tx.objectStore('drafts').get(${JSON.stringify([owner, oldMailbox, id])});
         const keys=tx.objectStore('drafts').getAllKeys();
-        tx.oncomplete=async()=>{db.close();resolve({keys:keys.result,file:Array.from(new Uint8Array(await old.result.composer.draft.localAttachments[0].file.arrayBuffer()))});};
+        tx.oncomplete=()=>{db.close();resolve(keys.result);};
         tx.onerror=()=>reject(tx.error);
       };
     })`);
-    const retained = await verifyStorage();
-    assert.deepEqual(retained.file, [0, 1, 254, 255]);
-    assert.equal(retained.keys.length, 3);
-    assert.ok(!retained.keys.some(key => key[1] === newMailbox));
+    await evaluate(`sessionStorage.setItem('fixture-directory-error','1')`);
+    await call('Page.navigate', { url: new URL('/app/mail', origin).href });
+    await check(`document.body.innerText.includes('未能读取邮件')`);
+    assert.equal((await verifyStorage()).length, 4, 'failed directory must not delete local drafts');
+    await evaluate(`sessionStorage.removeItem('fixture-directory-error')`);
     await call('Page.reload');
     await click(nav('草稿'));
-    await check(`document.body.innerText.includes('有 2 封本机草稿属于未连接的邮箱')`);
-    assert.deepEqual(await verifyStorage(), retained, 'reload must not duplicate or move records');
-    assert.deepEqual(await evaluate('mailFixtureWrites'), []);
-    console.log('Passed: v1 local draft recovery with separate provider identity, owner isolation, binary archive, pending send evidence, no new mailbox writes and no duplicates after reload.');
-    // Same WebView origin, same owner, different server. A sees its own
-    // connected mailbox's draft normally; B cannot enumerate or export it.
-    for (const [server, ownsDraft] of [['https://server-a.example.test', true], ['https://server-b.example.test', false]]) {
-      await evaluate(`sessionStorage.setItem('fixture-desktop-server',${JSON.stringify(server)})`);
-      await call('Page.reload');
-      await click(nav('草稿'));
-      await check(`document.body.innerText.includes('旧邮箱本机草稿恢复限制')`);
-      if (ownsDraft) await check(`document.body.innerText.includes(${JSON.stringify(title)})`);
-      else {
-        assert.ok(!(await evaluate(`document.body.innerText.includes(${JSON.stringify(title)}) || document.body.innerText.includes(${JSON.stringify(pendingTitle)})`)));
-        assert.ok(!(await evaluate(byText('恢复旧邮箱草稿') + ' != null')));
-      }
-      assert.equal(await evaluate('recoveryIndexScans'), 0, 'desktop must not enumerate ambiguous orphan scopes');
-      assert.deepEqual(await verifyStorage(), retained, 'desktop profile changes must not mutate legacy drafts');
-      assert.deepEqual(await evaluate('mailFixtureWrites'), []);
+    await check(`document.body.innerText.includes('当前邮箱草稿')`);
+    await check(`new Promise((resolve,reject)=>{
+      const open=indexedDB.open('getrich-mail-drafts');
+      open.onerror=()=>reject(open.error);
+      open.onsuccess=()=>{
+        const db=open.result;const tx=db.transaction(['drafts','draft-index'],'readonly');
+        const keys=tx.objectStore('drafts').getAllKeys(), index=tx.objectStore('draft-index').getAllKeys();
+        tx.oncomplete=()=>{db.close();resolve(keys.result.length===2 && index.result.length===2);};
+      };
+    })`);
+    const retained = await verifyStorage();
+    assert.deepEqual(retained.sort(), [[owner,newMailbox,'current-draft'], ['different-owner@example.test',oldMailbox,id]].sort(),
+      'confirmed absence removes only the disconnected mailbox, not connected reauth-required or other owners');
+    assert.ok(!(await evaluate(`document.body.innerText.includes('恢复旧邮箱草稿') || document.body.innerText.includes('属于未连接的邮箱')`)));
+    assert.deepEqual(await evaluate('mailFixtureWrites'), [], 'cleanup must not send, upload or delete provider drafts');
+    assert.deepEqual(await evaluate('fixtureSendReads'), [], 'old send intent must not enter the current mailbox reconciliation');
+    await call('Page.reload');
+    await click(nav('草稿'));
+    await check(`document.body.innerText.includes('当前邮箱草稿')`);
+    assert.deepEqual(await verifyStorage(), retained, 'reload must not recreate or move orphan records');
+    console.log('Passed: failed account read retains all, successful directory removes absent local mailbox records and projections, retains reauthorization-required and other owners, no provider writes.');
+    await evaluate(`sessionStorage.setItem('fixture-desktop-server','https://server-a.example.test')`);
+    await call('Page.reload');
+    await click(nav('草稿'));
+    await check(`document.body.innerText.includes('草稿')`);
+    assert.equal(await evaluate('recoveryIndexScans'), 0, 'desktop must not enumerate ambiguous orphan scopes');
+    assert.deepEqual(await verifyStorage(), retained, 'desktop profile changes must not mutate legacy drafts');
+    assert.ok(!(await evaluate(`document.body.innerText.includes('当前邮箱草稿') || document.body.innerText.includes('旧邮箱本机草稿恢复限制')`)));
+    console.log('Passed: desktop server switch does not expose or erase ambiguous legacy local drafts.');
+    await evaluate(`sessionStorage.removeItem('fixture-desktop-server');sessionStorage.setItem('fixture-disconnect-fail','1')`);
+    await call('Page.navigate', { url: new URL('/app/settings/mail', origin).href });
+    await click(`document.querySelector('[aria-label="邮箱操作：mailbox@example.test"]')`);
+    await click(byText('删除邮箱连接','[role=menuitem]'));
+    await check(`!!document.querySelector('[aria-label="确认邮箱地址"]')`);
+    await evaluate(`(() => {
+      const input=document.querySelector('[aria-label="确认邮箱地址"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'mailbox@example.test');
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await click(byText('删除邮箱连接'));
+    await check(`document.body.innerText.includes('邮箱服务商暂时不可达')`);
+    assert.deepEqual(await verifyStorage(),retained,'failed disconnect must retain its local drafts');
+    await evaluate(`sessionStorage.removeItem('fixture-disconnect-fail')`);
+    await click(byText('删除邮箱连接'));
+    await check(`!document.querySelector('[aria-label="确认邮箱地址"]')`);
+    await check(`new Promise((resolve,reject)=>{
+      const open=indexedDB.open('getrich-mail-drafts');
+      open.onerror=()=>reject(open.error);
+      open.onsuccess=()=>{
+        const db=open.result;const tx=db.transaction(['drafts','draft-index'],'readonly');
+        const keys=tx.objectStore('drafts').getAllKeys(), index=tx.objectStore('draft-index').getAllKeys();
+        tx.oncomplete=()=>{db.close();resolve(keys.result.length===1 && index.result.length===1);};
+      };
+    })`);
+    assert.deepEqual(await verifyStorage(),[['different-owner@example.test',oldMailbox,id]],'successful explicit disconnect clears only its own mailbox even if directory refresh fails');
+    assert.deepEqual(await evaluate('mailFixtureWrites'),['/api/mail/disconnect','/api/mail/disconnect']);
+    console.log('Passed: failed explicit disconnect preserves drafts; confirmed explicit disconnect removes only its own mailbox and index, even with failed directory refresh.');
+    // Optional direct, deterministic IndexedDB transaction race probe requires
+    // the isolated Vite source server (not a static production bundle).
+    if (process.argv.includes('--directory-race')) {
+      const races = await evaluate(`(async()=>{
+        const { localMailDraftStore, removeUnboundMailDrafts } = await import('/src/features/mail/local-mail-drafts.ts');
+        const owner=${JSON.stringify(owner)}, mailbox=${JSON.stringify(newMailbox)};
+        const verified=await new Promise((resolve,reject)=>{
+          const open=indexedDB.open('getrich-mail-drafts');
+          open.onerror=()=>reject(open.error);
+          open.onsuccess=()=>{
+            const db=open.result,tx=db.transaction('mailbox-directory','readonly');
+            const req=tx.objectStore('mailbox-directory').get([location.origin,owner]);
+            tx.oncomplete=()=>{db.close();resolve(req.result);};
+          };
+        });
+        const confirmedAt=verified.disconnected[mailbox];
+        const staleWriter=localMailDraftStore(owner,mailbox);
+        const row={id:'late-write',updatedAt:confirmedAt+20,composer:{
+          kind:'new',accountId:mailbox,localDraftMailbox:mailbox,localDraftId:'late-write',
+          draft:{kind:'new',name:'Late write',to:'',cc:'',bcc:'',body:'',files:[]}
+        }};
+        const late=await staleWriter.update(row.id,()=>row);
+        await removeUnboundMailDrafts(owner,[mailbox],confirmedAt-1,()=>true);
+        const lateAfterStale=await staleWriter.update(row.id,()=>row);
+        const newReader=localMailDraftStore(owner,mailbox);
+        await removeUnboundMailDrafts(owner,[mailbox],confirmedAt+10,()=>true);
+        const reopened=await newReader.update(row.id,()=>row);
+        await removeUnboundMailDrafts(owner,[],confirmedAt+5,()=>true);
+        const preserved=await newReader.get(row.id);
+        return {late:!!late,lateAfterStale:!!lateAfterStale,reopened:!!reopened,preserved:!!preserved};
+      })()`);
+      assert.deepEqual(races,{late:false,lateAfterStale:false,reopened:true,preserved:true},'old writers and stale directory cannot resurrect disconnected drafts or delete a newly reconnected draft');
+      console.log('Passed: concurrent directory records fence late local writes; genuinely newer verified reconnect enables new writes; out-of-order empty directory cannot clear them.');
     }
-    console.log('Passed: same desktop WebView A/B servers, same signed-in owner, no old orphan disclosure/export, original records intact.');
+
     break test;
   }
   if (withIndex) {
@@ -452,7 +507,7 @@ test: try {
     await check(`${editor}?.textContent.includes('你好，保存')`);
     assert.deepEqual(await evaluate("draftBatchReads.filter(name => name === 'drafts')"), []);
     assert.deepEqual(await evaluate('mailFixtureWrites'), []);
-    console.log('Passed: v1 retained full text and File; v2 projection isolated owners; rich snapshots serialized once for a typing burst, zero whole-mailbox autosave reads; reopen, long-body search and per-draft pending send fence preserved.');
+    console.log('Passed: v1 retained full text and File; v3 additive migration preserves projection and isolates owners; rich snapshots serialized once for a typing burst, zero whole-mailbox autosave reads; reopen, long-body search and per-draft pending send fence preserved.');
     break test;
   }
   await call('Page.navigate', { url: new URL('/app/mail', origin).href });

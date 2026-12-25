@@ -62,8 +62,10 @@ audit: try {
   const sendAudit = process.argv.includes('--mail-send-queue');
   const sendHistoryAudit = process.argv.includes('--mail-send-history');
   const readStateAudit = process.argv.includes('--mail-read-state');
+  const readErrorWidthAudit = process.argv.includes('--mail-read-error-width');
+  let inboxReadInvalid = readErrorWidthAudit;
   let readAuditState;
-  const localRefreshAudit = mutationAudit || readStateAudit || rawMimeAudit || blockSenderAudit || rowContextAudit || sendAudit || sendHistoryAudit || process.argv.includes('--mail-local-refresh');
+  const localRefreshAudit = readErrorWidthAudit || mutationAudit || readStateAudit || rawMimeAudit || blockSenderAudit || rowContextAudit || sendAudit || sendHistoryAudit || process.argv.includes('--mail-local-refresh');
   const rawFixture = (id) => id === 'c'.repeat(64)
     ? 'From: newer@example.test\r\nDate: Mon, 14 Dec 2026 02:00:00 GMT\r\nMessage-ID: <newest@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=browser-test\r\n\r\n--browser-test\r\nContent-Disposition: attachment; filename="proof.bin"\r\n\r\noriginal attachment\r\n--browser-test--\r\n'
     : 'MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nolder raw source\r\n';
@@ -279,6 +281,7 @@ audit: try {
         return void await send(path.endsWith('-batch') ? {items:new URL(request.url).searchParams.get('accounts').split(',').map(account=>({outcome:'ok',account,status}))} : status);
       }
       if (path === base + 'inbox') {
+        if (inboxReadInvalid) return void await send({ source: 'archive', nextCursor: null, threads: 'invalid-test-contract' });
         const view = new URL(request.url).searchParams.get('view') ?? 'inbox';
         if (mutationAudit) {
           const selected = new URL(request.url).searchParams.get('account');
@@ -407,90 +410,252 @@ audit: try {
     });
   }
   const openPath = (path) => call('Page.navigate', { url: new URL(path, origin).href });
+  if (process.argv.includes('--workspace-frame')) {
+    const frame = '[data-workspace-panel]';
+    const rail = '[data-slot="right-context-toolbar"]';
+    const aside = '[data-slot="context-panel"]';
+    const open = '[aria-label="展开上下文面板"]';
+    const close = '[aria-label="收起上下文面板"]';
+    const measure = () => evaluate(`(() => {
+      const f=document.querySelector('${frame}'), r=document.querySelector('${rail}'), a=document.querySelector('${aside}'), m=document.querySelector('[data-workspace-main]'), d=document.querySelector('.workspace-split-handle');
+      const rect = el => {const b=el.getBoundingClientRect(); return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width};};
+      const cs=getComputedStyle(f); return {frame:rect(f),rail:rect(r),aside:rect(a),main:rect(m),divider:d&&rect(d),frameColor:cs.borderTopColor,border:parseFloat(cs.borderTopWidth),railColor:getComputedStyle(r).borderInlineStartColor,dividerColor:d&&getComputedStyle(d).backgroundColor,overlay:a.hasAttribute('data-overlay')};
+    })()`);
+    const near=(a,b,label)=>assert.ok(Math.abs(a-b)<1.1,label+': '+a+' / '+b);
+    for(const width of [1920,1440,1024,390]){
+      await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+      for(const path of ['/app/settings/account','/app/mail']){
+        await openPath(path);
+        await check(`location.pathname===${JSON.stringify(path)} && !!document.querySelector('.workspace-split') && !!document.querySelector(${JSON.stringify(rail)})`);
+        if(await evaluate(`!!document.querySelector(${JSON.stringify(close)})`)) await evaluate(`document.querySelector(${JSON.stringify(close)}).click()`);
+        await check(`document.querySelector(${JSON.stringify(aside)})?.getBoundingClientRect().width<1`);
+        const before=await measure();
+        assert.equal(before.border,1);
+        near(before.rail.top,before.frame.top+1,'rail top');
+        near(before.rail.bottom,before.frame.bottom-1,'rail bottom');
+        near(before.rail.right,before.frame.right-1,'rail right');
+        assert.equal(before.railColor,before.frameColor);
+        if(width>=1024 && before.divider && before.divider.width>0){
+          near(before.divider.top,before.frame.top+1,'split divider top');
+          near(before.divider.bottom,before.frame.bottom-1,'split divider bottom');
+          assert.equal(before.dividerColor,before.frameColor);
+        }
+        await evaluate(`document.querySelector(${JSON.stringify(open)}).click()`);
+        await check(`document.querySelector(${JSON.stringify(aside)})?.getBoundingClientRect().width>=260`);
+        await wait(400);
+        const after=await measure();
+        near(after.aside.top,after.frame.top+1,'panel top');
+        near(after.aside.bottom,after.frame.bottom-1,'panel bottom');
+        near(after.aside.right,after.rail.left,'panel extends left of the fixed rail');
+        near(after.rail.right,before.rail.right,'rail stays fixed');
+        if(width>=1024){
+          assert.equal(after.overlay,false);
+          near(before.main.width-after.main.width,after.aside.width,'panel makes room to its left');
+          assert.ok(after.main.width>=350,JSON.stringify(after));
+          if(width>=1440){
+            await evaluate("document.querySelector('[aria-label=调整上下文面板宽度]').focus()");
+            await key('ArrowLeft','ArrowLeft',37);
+            await wait(400);
+            const resized=await measure();
+            assert.ok(resized.aside.width>after.aside.width,JSON.stringify(resized));
+            await key('ArrowRight','ArrowRight',39);
+          }
+        } else {
+          assert.equal(after.overlay,true);
+          near(before.main.width,after.main.width,'narrow overlay keeps main width');
+          assert.ok(after.aside.left>=after.frame.left,JSON.stringify(after));
+        }
+        await evaluate(`document.querySelector(${JSON.stringify(close)}).click()`);
+        await check(`document.querySelector(${JSON.stringify(aside)})?.getBoundingClientRect().width<1`);
+        console.log(width+'px '+path+' unified frame/dividers and right panel passed');
+      }
+    }
+    break audit;
+  }
+  if (process.argv.includes('--workspace-sidebar')) {
+    const active = '[data-sidebar="menu-button"][aria-label="邮件中心"]';
+    const next = '[data-sidebar="menu-button"][aria-label="运营总览"]';
+    const sidebar = '[data-slot="sidebar"][data-collapsible="icon"]';
+    await check(`!!document.querySelector(${JSON.stringify(sidebar)}) && document.querySelector(${JSON.stringify(active)})?.getAttribute('aria-current') === 'page'`);
+    const inspect = () => evaluate(`(() => {
+      const b = document.querySelector(${JSON.stringify(active)}), icon = b.querySelector('svg');
+      const mail = document.querySelector('[aria-label="邮箱导航"] [aria-current="page"]');
+      const otherMail = document.querySelector('[aria-label="邮箱导航"] [data-workspace-row="收藏"]');
+      const a = b.getBoundingClientRect(), i = icon.getBoundingClientRect(), s = getComputedStyle(b);
+      const expectedColor = (variable) => {
+        const probe = document.createElement('span');
+        probe.style.color = 'var(' + variable + ')';
+        document.body.append(probe);
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+      };
+      return { width: i.width, button: a.width, offset: Math.abs(i.left+i.width/2-a.left-a.width/2),
+        current: s.backgroundColor, mail: getComputedStyle(mail).backgroundColor,
+        shadow: s.boxShadow, transition: s.transitionDuration, radius: s.borderTopLeftRadius,
+        weight: s.fontWeight, stroke: parseFloat(getComputedStyle(icon).strokeWidth) * i.width / 24, mailStroke: parseFloat(getComputedStyle(mail.querySelector('svg')).strokeWidth) * mail.querySelector('svg').getBoundingClientRect().width / 24, color: getComputedStyle(icon).color, otherColor: getComputedStyle(document.querySelector(${JSON.stringify(next)}).querySelector('svg')).color,
+        railCurrentInk: expectedColor('--color-rail-icon-current'), railInk: expectedColor('--color-rail-icon'), labelColor: getComputedStyle(b.querySelector('span')).color, mailColor: getComputedStyle(mail).color, mailIcon: getComputedStyle(mail.querySelector('svg')).color, otherMailColor: getComputedStyle(otherMail).color, mailRadius: getComputedStyle(mail).borderTopLeftRadius };
+    })()`);
+    const metrics = await inspect();
+    assert.ok(Math.abs(metrics.width - 18) < 0.1 && Math.abs(metrics.button - 36) < 0.1 && metrics.offset < 1, JSON.stringify(metrics));
+    const contrast = (rail, mail) => {
+      const channel = color => Number(color.match(/color\(srgb ([\d.]+)/)?.[1]);
+      const difference = channel(rail) - channel(mail);
+      assert.ok(theme === 'dark' ? difference > 0.015 && difference < 0.08 : difference < -0.015 && difference > -0.08, JSON.stringify({rail, mail, difference}));
+    };
+    contrast(metrics.current, metrics.mail);
+    assert.equal(metrics.radius, metrics.mailRadius);
+    assert.equal(metrics.shadow, 'none');
+    assert.equal(metrics.weight, '400');
+    assert.ok(Math.abs(metrics.stroke - metrics.mailStroke) < 0.025, JSON.stringify(metrics));
+    assert.equal(metrics.color, metrics.railCurrentInk);
+    if (theme === 'dark') assert.equal(metrics.color, metrics.mailIcon);
+    assert.equal(metrics.labelColor, metrics.mailColor);
+    assert.equal(metrics.otherColor, metrics.railInk);
+    if (theme === 'dark') assert.equal(metrics.otherColor, metrics.otherMailColor);
+    assert.equal(metrics.transition, '0s');
+    const hover = async selector => {
+      const point = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x:r.left+r.width/2, y:r.top+r.height/2 }; })()`);
+      await call('Input.dispatchMouseEvent', { type:'mouseMoved', ...point });
+      return evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).backgroundColor`);
+    };
+    const mailFolder = '[aria-label="邮箱导航"] [data-workspace-row="收藏"]';
+    const railHover = await hover(next);
+    const tooltipMetrics = async (label, side) => {
+      await check(`[...document.querySelectorAll('[data-slot=tooltip-content][data-open]')].some(el=>el.textContent.includes(${JSON.stringify(label)}))`);
+      const m = await evaluate(`(() => {
+        const popup = [...document.querySelectorAll('[data-slot=tooltip-content][data-open]')].find(el=>el.textContent.includes(${JSON.stringify(label)}));
+        const arrow = popup.querySelector('[data-slot=tooltip-arrow]');
+        const p = popup.getBoundingClientRect(), a = arrow.getBoundingClientRect(), cs = getComputedStyle(popup);
+        const side = arrow.dataset.side;
+        const edge = side === 'right' ? p.left : side === 'left' ? p.right : side === 'top' ? p.bottom : p.top;
+        const center = side === 'left' || side === 'right' ? a.left+a.width/2 : a.top+a.height/2;
+        return { side, fill:cs.backgroundColor, arrowFill:getComputedStyle(arrow).backgroundColor, ink: cs.color, border:cs.borderColor, width:a.width, edgeOffset:Math.abs(center-edge) };
+      })()`);
+      assert.equal(m.side, side, JSON.stringify(m));
+      assert.equal(m.fill, 'rgb(255, 255, 255)');
+      assert.equal(m.fill, m.arrowFill);
+      assert.ok(m.width > 0 && m.edgeOffset < 2, JSON.stringify(m));
+      return m;
+    };
+    const generic = await tooltipMetrics('运营总览', 'right');
+    const search = '#search';
+    assert.equal(await evaluate("document.querySelector('#search').innerText.trim()"), '', 'Collapsed search must not paint inline text');
+    await hover(search);
+    const searchHint = await tooltipMetrics('全局搜索', 'right');
+    assert.equal(searchHint.fill, generic.fill);
+    await check("!![...document.querySelectorAll('[data-slot=tooltip-content][data-open]')].find(el => el.textContent.includes('全局搜索'))?.querySelector('kbd')");
+    await evaluate("document.querySelector('#search').click()");
+    await check("!![...document.querySelectorAll('[role=dialog]')].find(el=>el.textContent.includes('全局搜索'))");
+    await key('Escape', 'Escape', 27);
+    await check("![...document.querySelectorAll('[role=dialog][data-open]')].find(el=>el.textContent.includes('全局搜索'))");
+
+    contrast(railHover, await hover(mailFolder));
+    const tool = '[aria-label="展开上下文面板"]';
+    await hover(tool);
+    const action = await tooltipMetrics('展开面板', 'left');
+    assert.equal(generic.fill, action.fill);
+    assert.equal(generic.ink, action.ink);
+    assert.equal(generic.border, action.border);
+    await evaluate("document.querySelector('[data-slot=sidebar-inner] [data-sidebar=trigger]').click()");
+    await check("!!document.querySelector('[data-slot=sidebar][data-state=expanded]')");
+    const expanded = await inspect();
+    contrast(expanded.current, expanded.mail);
+    assert.equal(expanded.color, expanded.railCurrentInk);
+    if (theme === 'dark') assert.equal(expanded.color, expanded.mailIcon);
+    assert.equal(expanded.labelColor, expanded.mailColor);
+    assert.equal(expanded.otherColor, expanded.railInk);
+    if (theme === 'dark') assert.equal(expanded.otherColor, expanded.otherMailColor);
+    assert.equal(expanded.weight, '400');
+    assert.ok(Math.abs(expanded.stroke - expanded.mailStroke) < 0.025 && Math.abs(expanded.width - 18) < 0.1, JSON.stringify(expanded));
+    await evaluate("document.querySelector('[data-slot=sidebar-inner] [data-sidebar=trigger]').click()");
+    await check(`!!document.querySelector(${JSON.stringify(sidebar)})`);
+    await evaluate(`document.querySelector(${JSON.stringify(next)}).click()`);
+    await check("location.pathname === '/app/home'");
+    console.log('Default collapsed rail, icon geometry, mail hover/active parity, expand and navigation:', JSON.stringify(metrics));
+    break audit;
+  }
+  if (readErrorWidthAudit) {
+    const alert = '[data-slot=alert]';
+    await check("Array.from(document.querySelectorAll('[data-slot=alert]')).some(el => el.textContent.includes('未能读取邮件') && el.textContent.includes('API contract violation'))");
+    for (const width of [1920, 1440, 1024, 390]) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      const dimensions = await evaluate(`(() => {
+        const el = [...document.querySelectorAll('${alert}')].find(el => el.textContent.includes('未能读取邮件'));
+        const rect = el.getBoundingClientRect(), pane = el.closest('.mx-message-list').getBoundingClientRect();
+        return { width: rect.width, parent: pane.width, right: rect.right, viewport: innerWidth,
+          xOffset: Math.abs(rect.left + rect.width / 2 - (pane.left + pane.width / 2)),
+          yOffset: Math.abs(rect.top + rect.height / 2 - (pane.top + pane.height / 2)) };
+      })()`);
+      assert.ok(dimensions.width > 0 && dimensions.width <= dimensions.parent + 1 && dimensions.right <= dimensions.viewport + 1, JSON.stringify(dimensions));
+      if (width >= 1024) assert.ok(dimensions.width < dimensions.parent * 0.75, JSON.stringify(dimensions));
+      assert.ok(dimensions.xOffset < 2 && dimensions.yOffset < 2, 'Empty list error must be centered: ' + JSON.stringify(dimensions));
+      console.log('Mail read alert ' + width + 'px: ' + JSON.stringify(dimensions));
+    }
+    inboxReadInvalid = false;
+    await evaluate("[...document.querySelectorAll('[data-slot=alert]')].find(el=>el.textContent.includes('未能读取邮件')).querySelector('button').click()");
+    await check("!Array.from(document.querySelectorAll('[data-slot=alert]')).some(el => el.textContent.includes('未能读取邮件'))");
+    console.log('Retry replaces error with valid data');
+    break audit;
+  }
   if (process.argv.includes('--workspace-tabs')) {
     const panel = '[data-workspace-panel]';
-    const tab = panel + ' [role=tab]';
-    // The mock account session controls the same optional capability as AppEntry.
-    // Exercise disabled and enabled navigation, not a static list of every route.
-    const optionalRoutes = {
-      vault: { fixtureValue: 'https://vault.example.test', label: '保险库' },
-    };
+    const content = '[data-workspace-content]';
     const fixtureKey = 'focus-audit-vault-origin';
-    const vault = optionalRoutes.vault;
-    const pages = Object.entries(workspacePaths).filter(([route]) => !(route in optionalRoutes)).map(([, path]) => path);
-    const vaultButton = 'button[aria-label="' + vault.label + '"]';
-    const navButton = 'button[aria-label="打开导航"]';
+    const pages = Object.entries(workspacePaths).filter(([route]) => route !== 'vault').map(([, path]) => path);
+    const vaultCount = "[...document.querySelectorAll('[data-sidebar=menu-button]')].filter(el => el.textContent.trim() === '保险库').length";
     const assertVaultNav = async (enabled, width) => {
-      if (width < 1024) {
-        await evaluate(`document.querySelector(${JSON.stringify(navButton)}).click()`);
-        await check("!!document.querySelector('[data-slot=sheet-content][data-open]')");
-        const count = await evaluate(`document.querySelectorAll('[data-slot=sheet-content][data-open] ' + ${JSON.stringify(vaultButton)}).length`);
-        assert.equal(count, enabled ? 1 : 0, 'Mobile navigation must reflect the session capability');
+      if (width < 768) {
+        await check("!!document.querySelector('header [data-sidebar=trigger]')");
+        await evaluate("document.querySelector('header [data-sidebar=trigger]').click()");
+        await check("!!document.querySelector('[data-sidebar=sidebar][data-mobile=true]')");
+        assert.equal(await evaluate(vaultCount), enabled ? 1 : 0);
         await key('Escape', 'Escape', 27);
-        await check("!document.querySelector('[data-slot=sheet-content][data-open]')");
+        await check("!document.querySelector('[data-sidebar=sidebar][data-mobile=true]')");
       } else {
-        const count = await evaluate(`document.querySelectorAll(${JSON.stringify(vaultButton)}).length`);
-        assert.equal(count, enabled ? 1 : 0, 'Desktop navigation must reflect the session capability');
+        assert.equal(await evaluate(vaultCount), enabled ? 1 : 0);
       }
-    };
-    const near = (actual, expected, detail) => {
-      assert.ok(Math.abs(actual - expected) < 0.2, detail + ': ' + actual + ' vs ' + expected);
     };
     for (const width of [1920, 1440, 1024, 768, 390]) {
       await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-      let commonWidth;
       await evaluate(`sessionStorage.removeItem(${JSON.stringify(fixtureKey)})`);
       await openPath(workspacePaths.vault);
-      await check(`location.pathname === ${JSON.stringify(workspacePaths.home)} && !!document.querySelector(${JSON.stringify(tab)})`);
+      await check(`location.pathname === ${JSON.stringify(workspacePaths.home)} && !!document.querySelector(${JSON.stringify(content)})`);
       await assertVaultNav(false, width);
       for (const path of [...pages, workspacePaths.vault]) {
         if (path === workspacePaths.vault) {
-          // Synthetic account capability only; all /api/* and external requests remain blocked.
-          await evaluate(`sessionStorage.setItem(${JSON.stringify(fixtureKey)}, ${JSON.stringify(vault.fixtureValue)})`);
+          await evaluate(`sessionStorage.setItem(${JSON.stringify(fixtureKey)}, 'https://vault.example.test')`);
         }
         await openPath(path);
-        const routeReady = path === workspacePaths.settings
-          ? 'location.pathname.startsWith(' + JSON.stringify(path) + ')'
-          : 'location.pathname === ' + JSON.stringify(path);
-        await check(routeReady + ' && !!document.querySelector(' + JSON.stringify(tab) + ')');
+        await check(`location.pathname.startsWith(${JSON.stringify(path)}) && !!document.querySelector(${JSON.stringify(content)}) && !document.querySelector('[aria-label="正在加载页面"]')`);
         const layout = await evaluate(`(() => {
           const p = document.querySelector(${JSON.stringify(panel)});
-          const rail = p.querySelector('[role=tablist]').getBoundingClientRect();
-          const track = p.querySelector(':scope > svg').getBoundingClientRect();
-          const areas = Array.from(p.querySelectorAll('[role=tab]'), (element) => {
-            const { width, height, right, left, top, bottom } = element.getBoundingClientRect();
-            const x = (left + right) / 2;
-            return { width, height, left, right, hit: element.contains(document.elementFromPoint(x, (top + bottom) / 2)) };
-          });
-          return {
-            areas, railWidth: rail.width, trackWidth: track.width, railRight: rail.right,
-            panelRight: p.getBoundingClientRect().right, route: location.pathname,
-          };
+          const c = document.querySelector(${JSON.stringify(content)});
+          const a = p.getBoundingClientRect(), b = c.getBoundingClientRect();
+          return { panes: p.querySelectorAll(':scope > [data-workspace-main] > [data-workspace-content]').length,
+            outerTabs: p.querySelectorAll(':scope > [role=tablist], :scope > svg').length,
+            top: b.top - a.top, width: b.width, right: b.right, viewport: innerWidth };
         })()`);
-        const detail = width + 'px ' + path;
-        assert.ok(layout.areas.length > 0, detail);
-        assert.ok(layout.route === path || (path === workspacePaths.settings && layout.route.startsWith(path + '/')), 'Requested route must render');
-        near(layout.trackWidth, layout.railWidth, detail + ' hit rail and SVG width');
-        assert.ok(layout.railRight <= layout.panelRight + 0.2, detail + ' does not overflow');
-        for (const [index, area] of layout.areas.entries()) {
-          near(area.height, width >= 1024 ? 44 : 36, detail + ' tab height');
-          commonWidth ??= area.width;
-          near(area.width, commonWidth, detail + ' same width across modules');
-          if (width >= 1024) near(area.width, 220, detail + ' full width');
-          if (index > 0) near(area.left, layout.areas[index - 1].right, detail + ' consecutive hits');
-          assert.equal(area.hit, true, detail + ' clickable centre');
-        }
+        assert.equal(layout.panes, 1, path);
+        assert.equal(layout.outerTabs, 0, path);
+        assert.equal(await evaluate("document.querySelectorAll('[data-slot=breadcrumb]').length"),0,path+' no page breadcrumb');
+        assert.ok(Math.abs(layout.top - 1) < 0.2 && layout.width > 0 && layout.right <= layout.viewport + 1, JSON.stringify(layout));
         if (path === workspacePaths.vault) await assertVaultNav(true, width);
-        if (path === '/app/mail' || path === '/app/tasks') {
-          for (let index = 0; index < layout.areas.length; index++) {
-            await evaluate(`document.querySelectorAll(${JSON.stringify(tab)})[${index}].click()`);
-            await check(`document.querySelectorAll(${JSON.stringify(tab)})[${index}].getAttribute('aria-selected') === 'true'`);
-            const after = await evaluate(`document.querySelectorAll(${JSON.stringify(tab)})[${index}].getBoundingClientRect().width`);
-            near(after, commonWidth, detail + ' stable after selecting a tab');
-          }
+        if (width >= 1024 && path === workspacePaths.mail) {
+          const workflow = '[aria-label="邮件工作流"] [data-workspace-row="待回复"]';
+          await check(`!!document.querySelector(${JSON.stringify(workflow)})`);
+          await evaluate(`document.querySelector(${JSON.stringify(workflow)}).click()`);
+          await check(`document.querySelector(${JSON.stringify(workflow)})?.getAttribute('aria-current') === 'page'`);
+          await evaluate("document.querySelector('[aria-label=邮箱导航] [data-workspace-row=收件箱]').click()");
+          await check(`document.querySelector(${JSON.stringify(workflow)})?.getAttribute('aria-current') !== 'page'`);
+        }
+        if (width >= 1024 && path === workspacePaths.tasks) {
+          await check("!!document.querySelector('[aria-label=任务分类] [data-workspace-row=routines]')");
+          await evaluate("document.querySelector('[aria-label=任务分类] [data-workspace-row=routines]').click()");
+          await check("document.querySelector('[aria-label=任务分类] [data-workspace-row=routines]')?.getAttribute('aria-current') === 'page'");
         }
       }
-      console.log('Workspace tabs: ' + width + 'px, ' + pages.length + ' core routes + authorized Vault route, disabled Vault redirects and stays hidden; ' + commonWidth.toFixed(2) + 'px shared hit width.');
+      console.log('Workspace without top tabs: ' + width + 'px, ' + pages.length + ' core routes + authorized Vault; side navigation preserved.');
     }
     break audit;
   }
@@ -544,11 +709,14 @@ audit: try {
     await openPath(workspacePaths.tasks);
     await clickText('新建待办');
     await measure('新建待办');
-    await clickText('例行任务', '[data-workspace-panel] [role=tab]');
+    await check("!!document.querySelector('[aria-label=任务分类] [data-workspace-row=routines]')");
+    await evaluate("document.querySelector('[aria-label=任务分类] [data-workspace-row=routines]').click()");
     await clickText('新建例行任务');
     await measure('新建例行任务');
-    await check("!!document.querySelector('[aria-label=快捷键]')");
-    await evaluate("document.querySelector('[aria-label=快捷键]').click()");
+    await check("!!document.querySelector('button[aria-label=账户菜单]')");
+    await evaluate("document.querySelector('button[aria-label=账户菜单]').click()");
+    await check("!![...document.querySelectorAll('[aria-label=账户菜单] [role=menuitem]')].find(el=>el.textContent.includes('键盘快捷键'))");
+    await evaluate("[...document.querySelectorAll('[aria-label=账户菜单] [role=menuitem]')].find(el=>el.textContent.includes('键盘快捷键')).click()");
     await measure('键盘快捷键');
     await openPath(workspacePaths.settings + '/connections?category=ai');
     await clickText('管理', '[role=article][aria-label="OpenAI Codex"] button');
@@ -559,42 +727,38 @@ audit: try {
   if (accountMenuAudit) {
     const trigger = "[...document.querySelectorAll('button[aria-label=账户菜单]')].find(el => el.getClientRects().length)";
     const menu = "document.querySelector('[aria-label=账户菜单][role=menu]')";
-    for (const width of [1440, 520]) {
-      await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-      if (width === 520) {
-        await check("!!document.querySelector('button[aria-label=打开导航]')");
-        await evaluate("document.querySelector('button[aria-label=打开导航]').click()");
+    const openMenu = async (width) => {
+      if (width < 768 && !await evaluate("!!document.querySelector('[data-sidebar=sidebar][data-mobile=true]')")) {
+        await check("!!document.querySelector('header [data-sidebar=trigger]')");
+        await evaluate("document.querySelector('header [data-sidebar=trigger]').click()");
       }
       await check('!!(' + trigger + ')');
-      assert.ok(await evaluate(trigger + ".querySelector('svg.lucide-settings') !== null"));
       await evaluate(trigger + ".click()");
       await check('!!(' + menu + ')');
-      const appearance = await evaluate(`(() => {
-        const popup = ${menu};
-        const header = popup.querySelector('[data-slot=dropdown-menu-label]');
-        const reference = document.createElement('div');
-        reference.style.backgroundColor = 'var(--popover)';
-        popup.append(reference);
-        const backgroundMatches = getComputedStyle(popup).backgroundColor === getComputedStyle(reference).backgroundColor;
-        reference.remove();
-        const { left, right } = popup.getBoundingClientRect();
-        return {
-          avatar: !!header.querySelector('.lucide-user-round'),
-          wash: getComputedStyle(header).backgroundImage.includes('gradient'),
-          backgroundMatches,
-          withinViewport: left >= -1 && right <= innerWidth + 1,
-        };
+    };
+    for(const width of [1440,520]){
+      await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+      await openMenu(width);
+      const appearance=await evaluate(`(() => {
+        const popup=${menu}, button=${trigger};
+        const labels=[...popup.querySelectorAll('[role=menuitem]')].map(x=>x.textContent.trim());
+        const {left,right}=popup.getBoundingClientRect();
+        return { labels,account: popup.textContent.includes('dialog-test@example.test'), avatar: !!button.querySelector('[data-slot=avatar]'),
+          withinViewport:left>=-1&&right<=innerWidth+1, demo:/Claude|Vercel|Enterprise|OpenAI|设计系统|消费限额|Active Projects|Design System/.test(popup.textContent), phantom:!![...document.querySelectorAll('body *')].find(el=>el.childElementCount===0 && ['Active Projects','消费限额','Design System','进行中的项目'].includes(el.textContent.trim())) };
       })()`);
-      assert.deepEqual(appearance, { avatar: true, wash: true, backgroundMatches: true, withinViewport: true });
-      await key('Escape', 'Escape', 27);
-      await check('!' + menu);
+      assert.ok(appearance.account && appearance.avatar && appearance.withinViewport && !appearance.demo && !appearance.phantom,JSON.stringify(appearance));
+      assert.equal(appearance.labels.length,4,JSON.stringify(appearance));
+      assert.ok(appearance.labels.some(x=>x.includes('偏好设置'))&&appearance.labels.some(x=>x.includes('主题'))&&appearance.labels.some(x=>x.includes('键盘快捷键'))&&appearance.labels.some(x=>x.includes('退出登录')));
+      await evaluate(`[...${menu}.querySelectorAll('[role=menuitem]')].find(el=>el.textContent.includes('键盘快捷键')).click()`);
+      await check("!!document.querySelector('[data-workspace-shortcuts][data-open]')");
+      await key('Escape','Escape',27);
+      await check("!document.querySelector('[data-workspace-shortcuts][data-open]')");
+      await openMenu(width);
+      await evaluate(`[...${menu}.querySelectorAll('[role=menuitem]')].find(el=>el.textContent.includes('偏好设置')).click()`);
+      await check("location.pathname.startsWith('/app/settings')");
+      await openPath('/app/home');
+      console.log('Real account menu, no demo data, shortcuts and settings: '+width+'px');
     }
-    await check('!!(' + trigger + ')');
-    await evaluate(trigger + ".click()");
-    await check('!!(' + menu + ')');
-    await evaluate(`[...${menu}.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === '设置').click()`);
-    await check("location.pathname.startsWith('/app/settings')");
-    console.log('Account menu: desktop and narrow layouts, theme, icons, Escape and settings navigation passed (' + theme + ').');
     break audit;
   }
   const click = async (selector) => {
@@ -713,7 +877,7 @@ audit: try {
     check(
       'location.pathname===' +
         JSON.stringify(path) +
-        ' && !!document.querySelector("[role=tablist]")',
+        ' && !!document.querySelector("[data-workspace-content]")',
     );
   const field = (selector) =>
     check('document.activeElement.matches(' + JSON.stringify(selector) + ')');
@@ -1007,13 +1171,17 @@ audit: try {
   if (mailListInsetsAudit) {
     await check("!!document.querySelector('.mx-message-list .mx-row')");
     const insets = `(() => {
-      const style = getComputedStyle(document.querySelector('.mx-message-list'));
-      return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
+      const list = document.querySelector('.mx-message-list');
+      const row = list.querySelector('.mx-row-entry');
+      const style = getComputedStyle(list), rowStyle = getComputedStyle(row);
+      return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft, rowStyle.marginLeft, rowStyle.marginRight];
     })()`;
-    assert.deepEqual(await evaluate(insets), ['14px', '18px', '14px', '18px']);
+    // Since the mail list itself uses edge-to-edge scroll, spacing belongs to
+    // its rows (unchanged by the outer sheet/vertical divider adjustment).
+    assert.deepEqual(await evaluate(insets), ['14px', '0px', '14px', '0px', '8px', '8px']);
     await call('Emulation.setDeviceMetricsOverride', { width: 600, height: 900, deviceScaleFactor: 1, mobile: false });
-    await check(`${insets}.join(' ') === '8px 12px 8px 12px'`);
-    console.log('Mail list inline insets verified: desktop 18px, narrow 12px; block insets unchanged.');
+    await check(`${insets}.join(' ') === '8px 0px 8px 0px 8px 8px'`);
+    console.log('Mail list block insets 14/8px; 8px symmetric row margins on wide and narrow screens.');
     break audit;
   }
   if (rawMimeAudit) {
@@ -1119,7 +1287,7 @@ audit: try {
     assert.equal(await evaluate(q(launcher) + '?.textContent.includes("问问招财 AI")'), true);
     const launcherWidth = await evaluate(q(launcher) + '.getBoundingClientRect().width');
     assert.ok(launcherWidth >= 420, 'Desktop launcher should be a wide banner');
-    const workspace = '[data-slot=tabs-content][data-open], [role=tabpanel][data-open], [role=tabpanel]';
+    const workspace = '[data-workspace-content]';
     await click('button[aria-label*="Maya Chen"][aria-label*="Quote for square cotton"]');
     await check(q(contact) + '?.innerText.includes("Maya Chen")');
     const before = await evaluate(q(workspace) + '?.getBoundingClientRect().width');
@@ -1282,8 +1450,7 @@ audit: try {
     }]));`);
     await openPath('/app/chat');
     await check("document.querySelector('[aria-label=聊天记录]')?.textContent.includes('浏览器旧版本留言')");
-    const channelLabels = "[...document.querySelector('[role=tablist]').querySelectorAll('[role=tab]')].map(tab => tab.textContent.trim())";
-    assert.deepEqual(await evaluate(channelLabels), ['全部渠道']);
+    assert.equal(await evaluate("!!document.querySelector('[data-workspace-content]') && !document.querySelector('[data-workspace-panel] > [role=tablist]')"), true);
     await click('[aria-label=标记星标]');
     await check("JSON.parse(localStorage.getItem('fcj-chat')).find(x=>x.id==='LT-001')?.starred");
     await openPath('/app/chat');

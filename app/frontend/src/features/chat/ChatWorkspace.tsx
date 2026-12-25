@@ -878,8 +878,8 @@ export function ChatWorkspace({
                     aria-label="调整回复框高度"
                   />
                   <ResizablePanel
-                    defaultSize="13rem"
-                    minSize="10rem"
+                    defaultSize={example ? "13rem" : "8rem"}
+                    minSize={example ? "10rem" : "6rem"}
                     maxSize="23rem"
                     groupResizeBehavior="preserve-pixel-size"
                     className="cx-bottom-panel"

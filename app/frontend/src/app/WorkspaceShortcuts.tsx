@@ -1,4 +1,3 @@
-import { Keyboard } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -8,12 +7,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
 import { Kbd } from '@/components/ui/kbd';
 import {
-  ariaShortcut,
-  workspaceBindings,
   workspaceShortcutColumns,
 } from '@/lib/shortcuts/bindings';
 
@@ -36,34 +32,18 @@ const keyLabels: Record<string, string> = {
 };
 
 export interface WorkspaceShortcutsProps {
-  className?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   readOnlyMail: boolean;
 }
 
 export function WorkspaceShortcuts({
-  className,
   open,
   onOpenChange,
   readOnlyMail,
 }: WorkspaceShortcutsProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            className={className}
-            title="快捷键"
-            aria-label="快捷键"
-            aria-keyshortcuts={ariaShortcut(workspaceBindings.help)}
-          />
-        }
-      >
-        <Keyboard className="size-4.5" aria-hidden="true" />
-      </DialogTrigger>
       <DialogContent
         className="max-h-[85svh] overflow-y-auto sm:max-w-xl"
         data-workspace-shortcuts=""

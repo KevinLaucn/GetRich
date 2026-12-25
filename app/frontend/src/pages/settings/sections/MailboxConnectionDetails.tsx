@@ -602,7 +602,7 @@ function DisconnectMailboxDialog({
             <AlertDialogDescription>
               {sample
                 ? '只会移除此示例邮箱连接。'
-                : '将移除搞钱办保存的 Gmail 凭据并停止同步，原邮箱和本地归档保留。如需彻底撤销 Google 端授权，请在 Google 账号的第三方应用访问权限中移除。'}
+                : '将移除搞钱办保存的 Gmail 凭据并停止同步，该邮箱在本机保存的草稿将被移除，原邮箱和本地归档保留。如需彻底撤销 Google 端授权，请在 Google 账号的第三方应用访问权限中移除。'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <label className="grid gap-2 text-sm">

@@ -1,15 +1,17 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { clampContextPanelWidth } from './ContextPanelProvider';
-import { MAX_CONTEXT_PANEL_WIDTH, MIN_CONTEXT_PANEL_WIDTH } from './types';
+import { MIN_CONTEXT_PANEL_WIDTH } from './types';
 
 export interface ContextPanelResizeHandleProps {
   width: number;
+  maxWidth: number;
   onWidthChange: (width: number, options?: { persist?: boolean }) => void;
   onDraggingChange: (dragging: boolean) => void;
 }
 
 export function ContextPanelResizeHandle({
   width,
+  maxWidth,
   onWidthChange,
   onDraggingChange,
 }: ContextPanelResizeHandleProps) {
@@ -38,7 +40,7 @@ export function ContextPanelResizeHandle({
 
     const onMove = (moveEvent: PointerEvent) => {
       const delta = startX - moveEvent.clientX;
-      latestWidth = clampContextPanelWidth(startWidth + delta);
+      latestWidth = Math.min(maxWidth, clampContextPanelWidth(startWidth + delta));
       if (!frameId) {
         frameId = requestAnimationFrame(() => {
           frameId = 0;
@@ -70,20 +72,20 @@ export function ContextPanelResizeHandle({
       aria-orientation="vertical"
       aria-label="调整上下文面板宽度"
       aria-valuemin={MIN_CONTEXT_PANEL_WIDTH}
-      aria-valuemax={MAX_CONTEXT_PANEL_WIDTH}
+      aria-valuemax={maxWidth}
       aria-valuenow={width}
       tabIndex={0}
       onPointerDown={handlePointerDown}
       onKeyDown={(event) => {
         if (event.key === 'ArrowLeft') {
           event.preventDefault();
-          onWidthChange(clampContextPanelWidth(width + 16), { persist: true });
+          onWidthChange(Math.min(maxWidth, clampContextPanelWidth(width + 16)), { persist: true });
         } else if (event.key === 'ArrowRight') {
           event.preventDefault();
           onWidthChange(clampContextPanelWidth(width - 16), { persist: true });
         }
       }}
-      className="group relative -ml-2 flex w-3 shrink-0 cursor-col-resize items-center justify-center select-none"
+      className="group relative flex w-px shrink-0 cursor-col-resize items-center justify-center select-none bg-(--color-workspace-outline) after:absolute after:inset-y-0 after:-inset-x-1.5"
     >
       <span
         aria-hidden="true"

@@ -10,14 +10,19 @@
 /* A split owns its own gutters at the shell edges it reaches. On narrow
    layouts retain the shell padding; the 42rem threshold includes both
    1rem shell gutters around the 40rem split breakpoint. */
-[data-slot='tabs']:has(> [data-slot='tabs-content'] > .business-content > [data-sheet-edges]) {
+[data-workspace-main]:has(> [data-workspace-content] > .business-content > [data-sheet-edges]) {
   container: workspace-sheet / inline-size;
 }
+/* The outer sheet defines the top and bottom seams; each inner pane owns its content padding. */
+[data-workspace-content]:has(> .business-content > [data-sheet-edges]) {
+  padding-block: 0;
+}
+
 @container workspace-sheet (width > 42rem) {
-  [data-slot='tabs-content']:has(> .business-content > [data-sheet-edges~='start']) {
+  [data-workspace-content]:has(> .business-content > [data-sheet-edges~='start']) {
     padding-inline-start: 0;
   }
-  [data-slot='tabs-content']:has(> .business-content > [data-sheet-edges~='end']) {
+  [data-workspace-content]:has(> .business-content > [data-sheet-edges~='end']) {
     padding-inline-end: 0;
   }
 }
@@ -32,7 +37,7 @@
 
 .workspace-split-leading {
   padding-inline: var(--space-workspace-list-inset);
-  border-inline-end: var(--size-workspace-divider) solid var(--color-line);
+  border-inline-end: var(--size-workspace-divider) solid var(--color-workspace-outline);
   background: var(--color-surface);
 }
 
@@ -77,7 +82,7 @@
 }
 
 .workspace-split-handle {
-  background: var(--color-line);
+  background: var(--color-workspace-outline);
   inline-size: var(--size-workspace-divider);
   flex-shrink: 0;
 }
@@ -197,7 +202,7 @@
   }
 
   .workspace-split-grid[data-narrow='stack'] > [data-split-pane='sidebar'] {
-    border-block-end: var(--size-workspace-divider) solid var(--color-line);
+    border-block-end: var(--size-workspace-divider) solid var(--color-workspace-outline);
   }
 
   .workspace-split-grid[data-narrow='switch'][data-pane='sidebar'] > [data-split-pane='main'],

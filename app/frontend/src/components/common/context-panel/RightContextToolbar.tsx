@@ -1,7 +1,6 @@
 import { Tooltip } from '@base-ui/react/tooltip';
 import { PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { cn } from 'cn';
-import { GLASS_LEAN } from '@/components/blocks/app-shell-31/components/shell-tokens';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { Button } from '@/components/ui/button';
 import { useContextPanel } from './ContextPanelProvider';
@@ -49,16 +48,9 @@ export function RightContextToolbar() {
       <nav
         data-slot="right-context-toolbar"
         aria-label="上下文工具栏"
-        className="flex min-h-0 shrink-0 flex-col pt-11"
+        className="relative z-20 flex min-h-0 w-(--size-context-toolbar) shrink-0 flex-col border-s border-(--color-workspace-outline) bg-(--shell-sheet)"
       >
-        <div className="relative flex min-h-0 w-[44px] flex-1 flex-col items-center gap-1.5 rounded-[calc(var(--radius)+12px)] bg-(--shell-rail-surface) py-2 shadow-(--shell-rail-shadow)">
-          <span
-            aria-hidden="true"
-            className={cn(
-              'pointer-events-none absolute inset-0 rounded-[inherit] shadow-(--shell-rim)',
-              GLASS_LEAN,
-            )}
-          />
+        <div className="relative flex min-h-0 flex-1 flex-col items-center gap-1.5 py-2">
           <ActionTooltip
             side="left"
             label={open ? '收起面板' : '展开面板'}
@@ -81,7 +73,7 @@ export function RightContextToolbar() {
             }
           />
 
-          <span aria-hidden="true" className="my-0.5 h-px w-5 bg-(--shell-line)" />
+          <span aria-hidden="true" className="my-0.5 h-px w-5 bg-(--color-workspace-outline)" />
 
           <div className="flex flex-col items-center gap-1">
             {topTools.map(renderToolButton)}
