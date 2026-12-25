@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.59] - 2026-12-25
+
+### 修复
+
+- 修复 Gmail 实时推送与邮件入库、账号授权更新并发时可能发生的数据库死锁，保持通知去重及邮件同步游标一致。
+- 修复 Windows 签名发布在草稿尚未创建 Git 标签时失败的问题，保留对应源代码、精确提交和标签校验。
+
 ## [0.1.58] - 2026-12-25
 
 ### 新增

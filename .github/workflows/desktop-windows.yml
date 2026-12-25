@@ -168,13 +168,9 @@ jobs:
           RELEASE_TAG: v${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
-          # The tag and anonymous source archive must identify exactly the source
-          # built by this job before the signed artifact becomes public.
-          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
-          test "$tag_sha" = "$GITHUB_SHA"
-          grep -Fx "Source identity: $GITHUB_SHA" target/release/bundle/nsis/CLIENT-SOURCE.txt
-          curl --fail --silent --show-error --location --head --max-time 60 \
-            "https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz" >/dev/null
+          # A draft may have no Git ref yet. Establish only the exact build tag
+          # after verifying the draft, source notice and anonymous source archive.
+          node scripts/release/verify-windows-release-tag.mjs target/release/bundle/nsis/CLIENT-SOURCE.txt
           gh release edit "$RELEASE_TAG" --draft=false
 
   publish-windows-r2:

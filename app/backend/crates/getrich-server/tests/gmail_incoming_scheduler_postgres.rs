@@ -1111,3 +1111,273 @@ async fn gmail_recovery_notices_dedupe_and_aggregate_only_proven_new_mail() {
     );
     provider.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_pubsub_ingress_and_archive_fk_locks_do_not_deadlock() {
+    let pool = PgPool::connect(
+        &std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture"),
+    )
+    .await
+    .unwrap();
+    let store = PostgresGmailStore::new(
+        pool.clone(),
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+    );
+    let email = "pubsub-archive-lock@example.test";
+    let (ws, acct) = bind(&store, email, "pubsub-archive-lock-sub", "fixture-token").await;
+    let lease = Uuid::new_v4();
+    assert!(
+        store
+            .try_acquire_sync_lease(ws, acct, lease, 180)
+            .await
+            .unwrap()
+    );
+    let mut worker = pool.begin().await.unwrap();
+    let worker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *worker)
+        .await
+        .unwrap();
+    // This is the actual first statement of upsert_archived_message_and_stage_notice_with_change.
+    let revision: Option<i64> =
+        sqlx::query_scalar("SELECT facai.gmail_lock_semantic_revision($1,$2,$3)")
+            .bind(ws)
+            .bind(acct)
+            .bind(lease)
+            .fetch_one(&mut *worker)
+            .await
+            .unwrap();
+    assert!(revision.is_some());
+    let mut ingress = pool.acquire().await.unwrap();
+    let ingress_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ingress)
+        .await
+        .unwrap();
+    let push = tokio::spawn(async move {
+        sqlx::query_scalar::<_,String>("SELECT facai.gmail_enqueue_pubsub_notification_scoped($1,105,'pubsub-archive-lock-notice',NULL,$2)")
+            .bind(email).bind(CLIENT).fetch_one(&mut *ingress).await
+    });
+    // No timing guess: observe the real blocked query before taking the FK lock.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
+                .bind(worker_pid)
+                .bind(ingress_pid)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Pub/Sub must be blocked by the worker's real sync lease lock");
+    let message = json!({"id":"pubsub-archive-lock-mail","thread_id":"pubsub-archive-lock-thread","date":1700000000,"gmail_history_id":"104","direction":"inbound","label_ids":["INBOX"],"subject":"fixture","body_text":"fixture","expected_lease_token":lease});
+    // Actual notification candidate inserts mail_threads/mail_messages, whose FK requires
+    // KEY SHARE on mail_accounts while the same transaction holds mailbox sync.
+    let archived: Result<Option<(Uuid,Uuid,bool)>,sqlx::Error> = sqlx::query_as(
+        "SELECT local_message_id,local_thread_id,first_persisted FROM facai.gmail_upsert_message_notification_candidate($1,$2,$3,$4)")
+        .bind(ws).bind(acct).bind(message).bind(chrono::Utc::now()).fetch_optional(&mut *worker).await;
+    if archived.is_ok() {
+        worker.commit().await.unwrap();
+    } else {
+        worker.rollback().await.unwrap();
+    }
+    let pushed = tokio::time::timeout(Duration::from_secs(8), push)
+        .await
+        .expect("Pub/Sub completes after archive commit")
+        .unwrap();
+    assert!(
+        archived.is_ok() && pushed.is_ok(),
+        "real archive/push lock collision: archive={archived:?}, push={pushed:?}"
+    );
+    assert!(archived.unwrap().expect("notice candidate persisted").2);
+    assert_eq!(pushed.unwrap(), "inserted");
+    assert_eq!(
+        store
+            .enqueue_pubsub_notification_scoped(
+                email,
+                105,
+                "pubsub-archive-lock-notice",
+                None,
+                CLIENT
+            )
+            .await
+            .unwrap(),
+        "duplicate"
+    );
+    let state: String = sqlx::query_scalar("SELECT observed_latest_history_id::text FROM facai.gmail_mailbox_sync WHERE workspace_id=$1 AND account_id=$2")
+        .bind(ws).bind(acct).fetch_one(&pool).await.unwrap();
+    assert_eq!(state, "105");
+    store.release_sync_lease(ws, acct, lease).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via run-rust-postgres.sh"]
+async fn gmail_identity_writers_and_archive_fk_locks_do_not_deadlock() {
+    let db = std::env::var("GETRICH_INTEGRATIONS_E2E_TEST_DB_URL").expect("isolated fixture");
+    let pool = PgPool::connect(&db).await.unwrap();
+    let crypto =
+        CredentialCrypto::from_encoded("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+    let store = PostgresGmailStore::new(pool.clone(), crypto.clone());
+    for operation in ["reauthorize", "revoke", "disconnect"] {
+        let email = format!("identity-archive-lock-{operation}@example.test");
+        let grant = format!("gmail:{email}");
+        let subject = format!("identity-archive-lock-{operation}-sub");
+        let (ws, acct) = bind(&store, &email, &subject, "fixture-token").await;
+        let credentials = store.read_credentials(ws, acct).await.unwrap().unwrap();
+        let lease = Uuid::new_v4();
+        assert!(
+            store
+                .try_acquire_sync_lease(ws, acct, lease, 180)
+                .await
+                .unwrap()
+        );
+        let mut worker = pool.begin().await.unwrap();
+        let worker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *worker)
+            .await
+            .unwrap();
+        let revision: Option<i64> =
+            sqlx::query_scalar("SELECT facai.gmail_lock_semantic_revision($1,$2,$3)")
+                .bind(ws)
+                .bind(acct)
+                .bind(lease)
+                .fetch_one(&mut *worker)
+                .await
+                .unwrap();
+        assert!(revision.is_some());
+        // A single-connection pool lets us observe the actual competing Rust store
+        // transaction, without replacing its auth/credential/write path with mock SQL.
+        let identity_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&db)
+            .await
+            .unwrap();
+        let identity_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&identity_pool)
+            .await
+            .unwrap();
+        let identity_store = PostgresGmailStore::new(identity_pool, crypto.clone());
+        let email_for_task = email.clone();
+        let grant_for_task = grant.clone();
+        let subject_for_task = subject.clone();
+        let version = credentials.token_version;
+        let generation = credentials.auth_generation;
+        let identity = tokio::spawn(async move {
+            match operation {
+                "reauthorize" => identity_store
+                    .upsert_account_with_tokens(
+                        CLIENT,
+                        &grant_for_task,
+                        &email_for_task,
+                        Some(&subject_for_task),
+                        None,
+                        &tokens("reauthorized-token"),
+                    )
+                    .await
+                    .map(|ids| ids == (ws, acct)),
+                "revoke" => {
+                    identity_store
+                        .mark_auth_revoked_guarded(
+                            ws,
+                            acct,
+                            version,
+                            generation,
+                            Some(CLIENT),
+                            "revoked",
+                            "fixture_revoked",
+                        )
+                        .await
+                }
+                "disconnect" => {
+                    identity_store
+                        .disconnect_account_guarded(
+                            &grant_for_task,
+                            ws,
+                            acct,
+                            generation,
+                            Some(version),
+                        )
+                        .await
+                }
+                _ => unreachable!(),
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let blocked: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
+                    .bind(worker_pid)
+                    .bind(identity_pid)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{operation} must wait for actual worker sync lock"));
+        let message = json!({"id":format!("identity-archive-lock-{operation}-message"),"thread_id":format!("identity-archive-lock-{operation}-thread"),"date":1700000000,"gmail_history_id":"104","direction":"inbound","label_ids":["INBOX"],"subject":"fixture","body_text":"fixture","expected_lease_token":lease});
+        let archived: Result<Option<(Uuid,Uuid,bool)>,sqlx::Error>=sqlx::query_as("SELECT local_message_id,local_thread_id,first_persisted FROM facai.gmail_upsert_message_notification_candidate($1,$2,$3,$4)").bind(ws).bind(acct).bind(message).bind(chrono::Utc::now()).fetch_optional(&mut *worker).await;
+        if archived.is_ok() {
+            worker.commit().await.unwrap();
+        } else {
+            worker.rollback().await.unwrap();
+        }
+        let transition = tokio::time::timeout(Duration::from_secs(8), identity)
+            .await
+            .expect("identity transition completes after archive commit")
+            .unwrap();
+        assert!(
+            archived.is_ok() && transition.is_ok(),
+            "real archive/{operation} lock collision: archive={archived:?}, identity={transition:?}"
+        );
+        assert!(archived.unwrap().expect("archived message persisted").2);
+        assert!(
+            transition.unwrap(),
+            "{operation} applies only to intended identity"
+        );
+        match operation {
+            "reauthorize" => {
+                let fresh = store.read_credentials(ws, acct).await.unwrap().unwrap();
+                assert!(fresh.token_version > version);
+                assert_eq!(fresh.tokens.access_token, "reauthorized-token");
+                assert!(
+                    !store
+                        .mark_auth_revoked_guarded(
+                            ws,
+                            acct,
+                            version,
+                            generation,
+                            Some(CLIENT),
+                            "revoked",
+                            "stale_fixture"
+                        )
+                        .await
+                        .unwrap()
+                );
+            }
+            "revoke" => {
+                let revoked = store.read_credentials(ws, acct).await.unwrap().unwrap();
+                assert!(revoked.token_version > version);
+                assert_eq!(revoked.auth_state, "revoked");
+            }
+            "disconnect" => {
+                assert!(store.read_credentials(ws, acct).await.unwrap().is_none());
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            !store
+                .advance_processed_history_cas(ws, acct, lease, 106, true)
+                .await
+                .unwrap(),
+            "retired lease cannot advance cursor after {operation}"
+        );
+    }
+}
