@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.66] - 2026-12-26
+
+### 修复
+
+- 修复孤立浏览器回归在页面初始跳转尚未稳定时执行脚本导致的偶发导航竞态失败。
+
 ## [0.1.65] - 2026-12-26
 
 ### 新增

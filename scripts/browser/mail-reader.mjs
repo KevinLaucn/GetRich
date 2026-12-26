@@ -770,8 +770,11 @@ regression: try {
     break regression;
   }
   if (process.argv.includes('--quote-only-inline')) {
-    await openPath('/');
-    await check("location.origin===" + JSON.stringify(origin.origin));
+    await openPath('/app/mail');
+    await check(
+      'document.readyState==="complete" && Boolean(document.querySelector("#root > *")) && location.origin===' +
+        JSON.stringify(origin.origin),
+    );
     const result = await evaluate(`(async()=>{
       const {prepareMailReaderDocument,mailReaderInlineRefs}=await import('/src/features/mail/mail-reader-document.ts');
       const {buildMailOriginalQuote}=await import('/src/features/mail/mail-original-quote.ts');
@@ -1509,8 +1512,11 @@ regression: try {
   }
 
   if (process.argv.includes('--attachment-runtime-only')) {
-    await openPath('/');
-    await check("location.origin===" + JSON.stringify(origin.origin));
+    await openPath('/app/mail');
+    await check(
+      'document.readyState==="complete" && Boolean(document.querySelector("#root > *")) && location.origin===' +
+        JSON.stringify(origin.origin),
+    );
     const { default: utif } = await import('utif');
     const tiff = Buffer.from(utif.encodeImage(new Uint8Array([0, 0, 0, 255]).buffer, 1, 1)).toString('base64');
     const sample = Buffer.from('%PDF-1.7\n').toString('base64');
